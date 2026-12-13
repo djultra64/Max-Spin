@@ -1,0 +1,133 @@
+{
+  "$schema": "https://recomplauncher.com/schema/recomplauncher.json",
+  "format": 1,
+  "name": "Max Spin",
+  "repo": "djultra64/Max-Spin",
+  "inputs": [
+    {
+      "id": "game",
+      "role": "game",
+      "label": "Top Spin (USA) (En,Fr,De) for original Xbox, MS-053",
+      "help": "USA edition required. Select an ISO, XISO or the extracted folder containing default.xbe. If your image is in a 7z, extract the ISO first.",
+      "formats": [
+        { "type": "file", "extensions": ["iso", "xiso"] },
+        { "type": "folder" }
+      ],
+      "check": { "file": "TopSpin(Game).xbe", "xdvdfs": "TopSpin(Game).xbe" },
+      "dumps": [
+        { "name": "USA (En,Fr,De) XGD1", "size": 7825162240, "crc32": "0cba787b" },
+        { "name": "USA (En,Fr,De) XISO", "size": 2721906688, "crc32": "613c9399" }
+      ]
+    }
+  ],
+  "start": {
+    "program": ["MaxSpin.exe", "MaxSpin.sh"],
+    "args": ["--play"]
+  },
+  "prepare": {
+    "program": ["MaxSpin.exe", "MaxSpin.sh"],
+    "args": ["--prepare", "--game={input:game}"],
+    "label": "Verify Top Spin and prepare the menus, controller prompts and artwork",
+    "keeps_copy": true,
+    "done": [
+      "{data}/game/source.json",
+      "{data}/cache/resources/manifest.json",
+      "{data}/cache/resources/menu-pc-v5/manifest.json",
+      "{data}/cache/resources/sprite-ui-v1-menu/manifest.json",
+      "{data}/cache/resources/controller-prompts-v4-extended9-hud-v1/menu/manifest.txt",
+      "{data}/cache/resources/ui-layout-v1/manifest.json",
+      "{data}/cache/resources/ready.json"
+    ]
+  },
+  "saves": ["{data}/Saves/UserData", "{data}/Saves/TitleData", "{data}/Settings/graphics.ini"],
+  "folders": {
+    "game": [{ "path": "{data}/game" }],
+    "logs": [{ "path": "{data}/Logs" }],
+    "mods": [{ "path": "{data}/characters" }],
+    "saves": [{ "path": "{data}/Saves" }]
+  },
+  "actions": [
+    { "id": "mods", "label": "Open Mods Folder", "help": "Place each athlete package in its numbered slot before starting Max Spin.", "open": "mods" },
+    { "id": "saves", "label": "Open Saves Folder", "open": "saves" },
+    { "id": "logs", "label": "Open Logs Folder", "open": "logs" }
+  ],
+  "system": {
+    "windows": { "graphics": { "vulkan": "1.1" } },
+    "linux": { "graphics": { "vulkan": "1.1" } }
+  },
+  "looks": { "graphics": "vulkan", "lines": 720 },
+  "config": [
+    {
+      "id": "main",
+      "format": "ini",
+      "file": [{ "path": "{data}/Settings/graphics.ini" }],
+      "ensure": {
+        "version": "1", "resolution_height": "720", "aa": "guest",
+        "filter2d": "original", "frame_cap": "60", "window_mode": "windowed"
+      }
+    }
+  ],
+  "settings": [
+    {
+      "id": "resolution",
+      "label": "Resolution and antialiasing",
+      "group": "Video",
+      "help": "SSAA renders twice the width and height before reducing the image to your chosen resolution.",
+      "defaults": { "resolution_height": "720", "aa": "guest" },
+      "choices": [
+        { "label": "1280 × 720", "set": { "resolution_height": "720", "aa": "guest" } },
+        { "label": "1600 × 900", "set": { "resolution_height": "900", "aa": "guest" } },
+        { "label": "1920 × 1080", "set": { "resolution_height": "1080", "aa": "guest" } },
+        { "label": "2560 × 1440", "set": { "resolution_height": "1440", "aa": "guest" } },
+        { "label": "3200 × 1800", "set": { "resolution_height": "1800", "aa": "guest" } },
+        { "label": "3840 × 2160", "set": { "resolution_height": "2160", "aa": "guest" } },
+        { "label": "1280 × 720 · SSAA 2×2", "set": { "resolution_height": "720", "aa": "ssaa2x2" } },
+        { "label": "1600 × 900 · SSAA 2×2", "set": { "resolution_height": "900", "aa": "ssaa2x2" } },
+        { "label": "1920 × 1080 · SSAA 2×2", "set": { "resolution_height": "1080", "aa": "ssaa2x2" } }
+      ]
+    },
+    {
+      "id": "window",
+      "label": "Display mode",
+      "group": "Video",
+      "defaults": { "window_mode": "windowed" },
+      "choices": [
+        { "label": "Windowed", "set": { "window_mode": "windowed" } },
+        { "label": "Desktop fullscreen", "set": { "window_mode": "fullscreen" } }
+      ]
+    },
+    {
+      "id": "filter",
+      "label": "2D sprite filter",
+      "group": "Video",
+      "defaults": { "filter2d": "original" },
+      "choices": [
+        { "label": "Original", "set": { "filter2d": "original" } },
+        { "label": "Super-xBR 2×", "set": { "filter2d": "superxbr2x" } },
+        { "label": "Super-xBR 4×", "set": { "filter2d": "superxbr4x" } }
+      ]
+    },
+    {
+      "id": "prompts",
+      "label": "Button prompts",
+      "help": "Auto follows the last device you used.",
+      "group": "Controls",
+      "in": "args",
+      "choices": [
+        { "label": "Auto", "args": ["--controller-family=auto"] },
+        { "label": "Xbox", "args": ["--controller-family=xbox"] },
+        { "label": "PlayStation", "args": ["--controller-family=playstation"] },
+        { "label": "Nintendo Switch", "args": ["--controller-family=nintendo"] }
+      ]
+    }
+  ],
+  "exit_codes": {
+    "2": "Max Spin could not start. Check MaxSpin.log and run Easy Setup again if files are missing.",
+    "3": "Choose the USA release of Top Spin for the original Xbox (MS-053).",
+    "74": "Could not transfer the next game mode. Check free space and write access to the Max Spin data folder.",
+    "123": "Could not start Vulkan. Max Spin needs a discrete or integrated GPU with Vulkan 1.1 or newer. Check the graphics driver and MaxSpin.log.",
+    "124": "Vulkan could not finish a frame. Try a lower resolution with SSAA off and include MaxSpin.log in your report.",
+    "125": "This game mode encountered an unsupported instruction. Please include MaxSpin.log in your report.",
+    "126": "This game mode called a missing function. Please include MaxSpin.log in your report."
+  }
+}
