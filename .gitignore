@@ -3,6 +3,13 @@
 /bin/
 /out/
 /reports/
+/recompdata/
+/Saves/
+/Settings/
+/Logs/
+/Cache/
+/portable-runtime/
+/.pytest_cache/
 /.venv/
 /native-linux/analysis/
 /native-linux/src/recomp
@@ -13,6 +20,7 @@
 __pycache__/
 *.pyc
 *.iso
+*.xiso
 *.xbe
 *.exe
 *.dll

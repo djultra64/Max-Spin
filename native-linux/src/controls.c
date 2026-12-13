@@ -9,8 +9,8 @@
 #include <ctype.h>
 #include <stdatomic.h>
 #include "input/input_host.h"
-#include "usb/ohci.h"
 #include "controls.h"
+#include "keyboard_focus.h"
 static TopSpinActionBindings actions;
 static TopSpinControlContext context=TOPSPIN_CONTEXT_MENU;
 static InputHostConfig current_config;
@@ -21,6 +21,86 @@ static TopspinSources9 applied_prompt_sources;
 static void publish_prompt_sources(const InputHostConfig*cfg){(void)topspin_sources9_publish(&applied_prompt_sources,&cfg->padmap);}
 int topspin_controls_guest_sources9(uint8_t out[9]){return topspin_sources9_read(&applied_prompt_sources,out);}
 int topspin_controls_guest_sources(uint8_t out[6]){uint8_t all[9];if(!out||!topspin_controls_guest_sources9(all))return 0;memcpy(out,all,6);return 1;}
+
+/* SDL's X11 backend only reconciles modifiers on focus gain. The server
+ * can report the next repeat as an ordinary KeyDown. Snapshot the keys
+ * on this display at attachment and focus gain. SDL already owns Xlib. */
+static TopspinKeyHold key_hold;
+#ifndef _WIN32
+static SDL_WindowID input_window;
+static int last_focus;
+
+static int focused_x11_keys(unsigned char keys[32])
+{
+    SDL_Window *window = SDL_GetKeyboardFocus();
+    const char *driver = SDL_GetCurrentVideoDriver();
+    if (!window || !driver || strcmp(driver, "x11")) return 0;
+    void *display = SDL_GetPointerProperty(SDL_GetWindowProperties(window),
+                                            SDL_PROP_WINDOW_X11_DISPLAY_POINTER, NULL);
+    if (!display) return 0;
+    typedef int (*QueryKeys)(void *, char *);
+    static SDL_SharedObject *xlib;
+    static QueryKeys query;
+    if (!xlib) {
+        xlib = SDL_LoadObject("libX11.so.6");
+        if (xlib) query = (QueryKeys)SDL_LoadFunction(xlib, "XQueryKeymap");
+    }
+    return query && query(display, (char *)keys);
+}
+#endif
+
+static void keyboard_focus(int focused)
+{
+#ifndef _WIN32
+    last_focus = focused;
+    unsigned char keys[32];
+    topspin_held_keys_focus(&key_hold, focused && focused_x11_keys(keys) ? keys : NULL);
+#else
+    /* The native HWND host filters keys on the foreground owner. */
+    (void)focused;
+#endif
+}
+
+void topspin_controls_event(const SDL_Event *event)
+{
+    if (event->type == SDL_EVENT_WINDOW_FOCUS_GAINED || event->type == SDL_EVENT_WINDOW_FOCUS_LOST) {
+#ifndef _WIN32
+        if (input_window && event->window.windowID != input_window) return;
+#endif
+        int focused = event->type == SDL_EVENT_WINDOW_FOCUS_GAINED;
+        keyboard_focus(focused);
+        xbox_HostInputFocus(focused);
+    } else if (event->type == SDL_EVENT_KEY_UP ||
+               (event->type == SDL_EVENT_KEY_DOWN && !event->key.repeat)) {
+        int down = event->type == SDL_EVENT_KEY_DOWN;
+        if (topspin_held_key_event(&key_hold, event->key.raw, down))
+            topspin_controls_key(event->key.key, down);
+    }
+}
+
+void topspin_controls_finish_events(void)
+{
+#ifndef _WIN32
+    /* A worker can attach to an already focused X11 window. Reconcile the
+     * drained event queue with SDL's current focus, just as the Windows
+     * owner checks its HWND. Never accept input for a different window. */
+    if (input_window) {
+        SDL_Window *window = SDL_GetKeyboardFocus();
+        int focused = window && SDL_GetWindowID(window) == input_window;
+        if (focused != last_focus) {
+            keyboard_focus(focused);
+            xbox_HostInputFocus(focused);
+        }
+    }
+    /* KeyUp can be absent if a key pressed elsewhere was released before
+     * its first repeat. Only revisit a nonempty mask, never add new keys. */
+    if (key_hold.pending) {
+        unsigned char keys[32];
+        if (focused_x11_keys(keys)) topspin_held_keys_refresh(&key_hold, keys);
+        else topspin_held_keys_focus(&key_hold, NULL);
+    }
+#endif
+}
 
 void topspin_controls_start(void) {
     InputHostConfig cfg;
@@ -93,14 +173,31 @@ void topspin_controls_start(void) {
         topspin_actions_defaults(&actions);
         topspin_actions_project(&actions,context,&cfg.padmap,&cfg.keys);
     }
+    /* Read nothing until the window is known to have the focus. The Windows
+     * host reports it every frame from the first. Elsewhere SDL sends no
+     * focus-lost event to a window that never had it (a game image attaching
+     * while another window is in front), so ask. Own work: djultra64. */
+#ifdef _WIN32
+    cfg.start_unfocused=1;
+#else
+    int windows=0;
+    SDL_Window **attached = SDL_GetWindows(&windows);
+    input_window = attached && windows == 1 ? SDL_GetWindowID(attached[0]) : 0;
+    SDL_free(attached);
+    cfg.start_unfocused=windows>0&&!SDL_GetKeyboardFocus();
+    keyboard_focus(windows>0 && !cfg.start_unfocused);
+#endif
+    /* RecompLauncher names the controller it found; prompts follow it until
+     * player 1's pad, real input or a chosen family says otherwise. */
+    const char*launcher_pad=getenv("RECOMPLAUNCHER_PAD");
+    if(launcher_pad&&!strcmp(launcher_pad,"xbox"))cfg.default_family=INPUT_FAMILY_XBOX;
+    if(launcher_pad&&!strcmp(launcher_pad,"playstation"))cfg.default_family=INPUT_FAMILY_PLAYSTATION;
     current_config=cfg;
-    xbox_HostInputOnPadSlot(xbox_UsbSetPadCount);
     int found=xbox_HostInputStart(&cfg);
     publish_prompt_sources(&cfg);
     controls_started=1;
     const char*family=getenv("TOPSPIN_CONTROLLER_FAMILY");
     if(family){int f=topspin_family_parse(family);if(f==-2||!xbox_HostInputSetPromptFamily(f))fprintf(stderr,"[INPUT] Invalid controller family override\n");}
-    xbox_UsbSetPadCount(xbox_HostInputPlayerCount());
     fprintf(stderr,"[INPUT] Native probe: %d physical gamepad(s); keyboard navigation enabled\n",found);
 }
 

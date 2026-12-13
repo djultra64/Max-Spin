@@ -12,8 +12,10 @@
  */
 
 #include "nv2a_pgraph_d3d11.h"
-#if !defined(_WIN32) && defined(XBOXRECOMP_HAVE_VULKAN)
+#include "../d3d/pc_texture_bytes.h"
+#if defined(XBOXRECOMP_HAVE_VULKAN)
 #include "d3d/d3d8_sprite_xbr.h"
+#include "../kernel/nv2a_vsh_interp.h"
 static PgraphUiTextureAdmissionCallback s_ui_texture_admission;
 void pgraph_d3d11_set_ui_texture_admission_callback(PgraphUiTextureAdmissionCallback callback){s_ui_texture_admission=callback;}
 #endif
@@ -40,6 +42,15 @@ int pgraph_d3d11_diagnostic_readback(uint32_t color,void *rgba,uint32_t pitch)
     return diagnostic_readback_callback?diagnostic_readback_callback(color,rgba,pitch):0;
 }
 static PgraphSurfaceCallback surface_callback;
+static PgraphPresentSurfaceCallback stage_surface_callback;
+void pgraph_d3d11_set_stage_surface_callback(PgraphPresentSurfaceCallback callback)
+{
+    stage_surface_callback=callback;
+}
+void pgraph_d3d11_stage_surface(uint32_t guest_color)
+{
+    if(stage_surface_callback)stage_surface_callback(guest_color);
+}
 static PgraphPresentSurfaceCallback present_surface_callback;
 void pgraph_d3d11_set_present_surface_callback(PgraphPresentSurfaceCallback callback)
 {
@@ -102,15 +113,10 @@ typedef struct { TXD_Entry entries[512]; int count; } TXD_Dict;
 extern TXD_Dict g_global_txd;
 extern int g_textures_loaded;
 extern IDirect3DTexture8 *txd_find(const TXD_Dict *dict, const char *name);
-#else
-static int g_textures_loaded = 0;
-#endif
 
 /* Font atlas DXT5 data - reference-title frontend data. Only compiled in when
  * GAME_HAS_FONT_ATLAS is defined for a title whose HUD needs this mapping. */
-#ifdef GAME_HAS_FONT_ATLAS
 #include "font_atlas_data.h"
-#endif
 
 /* Create a D3D8 texture from raw DXT5 data */
 static IDirect3DTexture8 *create_dxt5_texture(IDirect3DDevice8 *dev,
@@ -122,7 +128,7 @@ static IDirect3DTexture8 *create_dxt5_texture(IDirect3DDevice8 *dev,
     HRESULT hr = dev->lpVtbl->CreateTexture(dev, width, height, 1,
         0 /*Usage*/, 0x0F /*DXT5*/, 0 /*D3DPOOL_DEFAULT*/, &tex);
     if (hr != 0 || !tex) {
-        fprintf(stderr, "[PGRAPH-D3D11] Failed to create font atlas texture: hr=0x%08X\n", hr);
+        fprintf(stderr, "[PGRAPH-D3D11] Failed to create font atlas texture: hr=0x%08X\n", (unsigned)hr);
         return NULL;
     }
 
@@ -135,10 +141,11 @@ static IDirect3DTexture8 *create_dxt5_texture(IDirect3DDevice8 *dev,
         fprintf(stderr, "[PGRAPH-D3D11] Created font atlas: %ux%u DXT5 (%u bytes)\n",
                 width, height, data_size);
     } else {
-        fprintf(stderr, "[PGRAPH-D3D11] Failed to lock font atlas: hr=0x%08X\n", hr);
+        fprintf(stderr, "[PGRAPH-D3D11] Failed to lock font atlas: hr=0x%08X\n", (unsigned)hr);
     }
     return tex;
 }
+#endif
 
 /* Method numbers come from nv2a_regs.h, included above.
  *
@@ -241,7 +248,7 @@ typedef struct {
     float x, y, z, rhw;
     uint32_t color;
     float u, v;
-#ifndef _WIN32
+#if !defined(_WIN32) || defined(XBOXRECOMP_HAVE_VULKAN)
     float fog;
 #endif
 } OutputVertex;
@@ -333,9 +340,11 @@ static float u2f(uint32_t u) {
  * ══════════════════════════════════════════════════════════════════════ */
 
 static void ready_cube_cache_clear(void);
+static void ready_texture_cache_clear(void);
 
 void pgraph_d3d11_init(void)
 {
+    ready_texture_cache_clear();
     ready_cube_cache_clear();
     memset(&g_pg, 0, sizeof(g_pg));
     g_pg.vert_stride = INLINE_VERT_DWORDS;  /* Default: 5 dwords per vertex */
@@ -360,8 +369,9 @@ void pgraph_d3d11_init(void)
 
 void pgraph_d3d11_shutdown(void)
 {
+    ready_texture_cache_clear();
     ready_cube_cache_clear();
-    texture_pack_shutdown(xbox_GetD3DDevice());
+    texture_pack_shutdown(texture_pack_active()?xbox_GetD3DDevice():NULL);
     g_pg.initialized = 0;
     fprintf(stderr, "[PGRAPH-D3D11] Translator shut down (draws=%u, verts=%u)\n",
             g_pg.stats.draw_calls, g_pg.stats.vertices_submitted);
@@ -425,7 +435,7 @@ static void submit_draw(void)
     /* Convert inline vertices to OutputVertex (28 bytes) */
     OutputVertex *out = (OutputVertex *)_alloca(out_vert_count * sizeof(OutputVertex));
     memset(out,0,out_vert_count*sizeof *out);
-#ifndef _WIN32
+#if !defined(_WIN32) || defined(XBOXRECOMP_HAVE_VULKAN)
     /* This legacy opt-in 2D format has no fog coordinate. Preserve its
      * previous unfogged result, rather than inventing a zero factor. */
     for(uint32_t i=0;i<out_vert_count;i++)out[i].fog=1.f;
@@ -624,6 +634,15 @@ static void submit_draw(void)
  * Method Handler
  * ══════════════════════════════════════════════════════════════════════ */
 
+/* Keep historical counters comparable. Only inline vertex data went to
+ * the auxiliary draw buffer. The normal renderer never consumed that copy. */
+void pgraph_pc_geometry_stats(uint32_t words,int recognized)
+{
+    if (!g_pg.initialized) return;
+    g_pg.stats.methods_handled+=words;
+    if (!recognized) g_pg.stats.methods_ignored+=words;
+}
+
 int pgraph_d3d11_method(int subchannel, uint32_t method, uint32_t param)
 {
     if (!g_pg.initialized)
@@ -693,8 +712,12 @@ int pgraph_d3d11_method(int subchannel, uint32_t method, uint32_t param)
 
     case NV097_CLEAR_SURFACE:
     {
+#if defined(XBOXRECOMP_HAVE_VULKAN)
+        if (pc_vk_ready()) {
+#else
         IDirect3DDevice8 *dev = xbox_GetD3DDevice();
         if (dev) {
+#endif
             uint32_t flags = 0;
             if (param & 0xF0) flags |= 1;  /* D3DCLEAR_TARGET */
             if (param & 0x01) flags |= 2;  /* D3DCLEAR_ZBUFFER */
@@ -705,7 +728,11 @@ int pgraph_d3d11_method(int subchannel, uint32_t method, uint32_t param)
             float zc = (float)(z16 ? (g_pg.zstencil_clear & 0xFFFFu)
                                    : (g_pg.zstencil_clear >> 8)) / g_pg.zmax;
             DWORD sc = z16 ? 0 : (g_pg.zstencil_clear & 0xFFu);
+#if defined(XBOXRECOMP_HAVE_VULKAN)
+            PcVkRect rect;
+#else
             D3DRECT rect;
+#endif
             DWORD rect_count=0;
             /* NV097 endpoints are inclusive and already use physical AA
              * pixels. They are independent of surface clip/scissor.
@@ -721,8 +748,13 @@ int pgraph_d3d11_method(int subchannel, uint32_t method, uint32_t param)
                 if(reported++<4)fprintf(stderr,"[PGRAPH-D3D11] partial clear rectangle known=%u raw=%08X/%08X; retaining legacy full clear\n",
                     g_pg.clear_rect_known,g_pg.clear_rect_h,g_pg.clear_rect_v);
             }
+#if defined(XBOXRECOMP_HAVE_VULKAN)
+            int chr = pc_vk_clear(rect_count?&rect:NULL,flags,g_pg.clear_color,
+                                  zc>1.0f?1.0f:zc,sc) ? 0 : -1;
+#else
             HRESULT chr = dev->lpVtbl->Clear(dev, rect_count, rect_count?&rect:NULL, flags,
                                              g_pg.clear_color, zc > 1.0f ? 1.0f : zc, sc);
+#endif
             {
                 /* RECOMP_CLEAR_TRACE=N: the first N clears with their depth. */
                 static long trace = -1;
@@ -936,10 +968,10 @@ int pgraph_d3d11_method(int subchannel, uint32_t method, uint32_t param)
 static int g_bind_stage;      /* the stage texture binds go to (0..3) */
 static int g_pack_bound[4];
 static uint32_t g_bound_mip_levels[4];
-int pgraph_d3d11_try_surface_texture(uint32_t addr,uint32_t w,uint32_t h,uint32_t fmt)
+int pgraph_d3d11_try_surface_texture(uint32_t addr,uint32_t w,uint32_t h,uint32_t fmt,uint32_t pitch)
 {
     if(!texture_alias_callback || !w || !h || !getenv("RECOMP_GUEST_TARGETS")) return 0;
-    int result=texture_alias_callback((unsigned)g_bind_stage,addr,w,h,fmt);
+    int result=texture_alias_callback((unsigned)g_bind_stage,addr,w,h,fmt,pitch);
     if(result) {
         g_pack_bound[g_bind_stage]=0;
         g_bound_mip_levels[g_bind_stage]=1;
@@ -955,6 +987,10 @@ int pgraph_d3d11_try_surface_texture(uint32_t addr,uint32_t w,uint32_t h,uint32_
 int pgraph_d3d11_try_texture_pack(const RecompTextureSource *source,
                                 RecompTextureSample sample, void *user)
 {
+    if(!texture_pack_active()) {
+        g_pack_bound[g_bind_stage]=0;
+        return 0;
+    }
     IDirect3DDevice8 *dev = xbox_GetD3DDevice();
     int bound = g_pg.initialized && dev && texture_pack_bind(dev, g_bind_stage, source, sample, user);
     g_pack_bound[g_bind_stage] = bound;
@@ -969,17 +1005,55 @@ int pgraph_d3d11_try_texture_pack(const RecompTextureSource *source,
     return bound;
 }
 #define READY_TEX_CACHE 256
-static struct {
-    uint32_t addr, format, width, height, levels;
+typedef struct {
+    uint32_t addr,format,width,height,levels,bytes,face_stride;
+    uint32_t palette_addr,palette_len;
+    uint8_t *indexed_source;
+    uint64_t last_use;
+#if defined(XBOXRECOMP_HAVE_VULKAN)
+    PcVkTexture *tex;
+#else
     IDirect3DTexture8 *tex;
-    /* What the bytes looked like at the last upload, and when that was last
-     * checked. See ready_tex_sig. */
     uint64_t sig;
-    ULONGLONG checked_ms;
-    ULONGLONG used_ms;                  /* last bound, for eviction */
-    uint32_t bytes;                     /* the level's size, for the cache's statistics */
-} s_ready_tex[READY_TEX_CACHE];
-static int s_ready_tex_count;
+#endif
+} ReadyTexture;
+static ReadyTexture s_ready_tex[READY_TEX_CACHE];
+static unsigned s_ready_tex_count;
+static uint64_t s_ready_tex_use;
+
+static void ready_texture_remove(ReadyTexture *entry)
+{
+    if(!entry->tex) return;
+#if defined(XBOXRECOMP_HAVE_VULKAN)
+    /* The Vulkan owner unbinds all matching stages before retiring a view. */
+    pc_vk_texture_release(entry->tex);
+#else
+    IDirect3DDevice8 *dev=xbox_GetD3DDevice();
+    for(DWORD stage=0;dev && stage<4;++stage) {
+        IDirect3DBaseTexture8 *cur=NULL;
+        if(SUCCEEDED(dev->lpVtbl->GetTexture(dev,stage,&cur)) && cur) {
+            if(cur==(IDirect3DBaseTexture8*)entry->tex)
+                dev->lpVtbl->SetTexture(dev,stage,NULL);
+            cur->lpVtbl->Release(cur);
+        }
+    }
+    entry->tex->lpVtbl->Release(entry->tex);
+#endif
+    g_pg.stats.texture_evictions++;
+    g_pg.stats.textures_cached--;
+    g_pg.stats.texture_cache_bytes-=entry->bytes;
+    free(entry->indexed_source);
+    memset(entry,0,sizeof *entry);
+}
+
+static void ready_texture_cache_clear(void)
+{
+    while(s_ready_tex_count) ready_texture_remove(&s_ready_tex[--s_ready_tex_count]);
+    s_ready_tex_use=0;
+    g_bind_stage=0;
+    memset(g_bound_mip_levels,0,sizeof g_bound_mip_levels);
+    memset(g_pack_bound,0,sizeof g_pack_bound);
+}
 
 /* Bytes a compressed level occupies, or 0 if the format is not one. */
 static uint32_t compressed_size(uint32_t fmt, uint32_t w, uint32_t h)
@@ -993,6 +1067,7 @@ static uint32_t compressed_size(uint32_t fmt, uint32_t w, uint32_t h)
     }
 }
 
+#if !defined(XBOXRECOMP_HAVE_VULKAN)
 /* A texture the title rewrites in place has to be uploaded again.
  *
  * The cache is keyed by address, so a surface the CPU refills every frame --
@@ -1040,6 +1115,8 @@ static uint64_t ready_tex_yuv_sig(const void *data, uint32_t bytes)
     return hash;
 }
 
+#endif
+
 UINT d3d8_format_bpp(D3DFORMAT fmt);   /* d3d8_resources.c */
 
 /* Bytes of guest data behind a texture and its shape, or 0 when the format
@@ -1056,6 +1133,7 @@ static uint32_t ready_tex_bytes(uint32_t fmt, uint32_t w, uint32_t h,
     return *bpp ? w * h * *bpp : 0;
 }
 
+#if !defined(XBOXRECOMP_HAVE_VULKAN)
 /* Copy the title's bytes into the host texture. Three shapes of texture, and
  * the D3D8 layer already knows which is which, so ask it rather than keeping a
  * second table here:
@@ -1098,6 +1176,8 @@ static int ready_tex_fill(IDirect3DTexture8 *tex, const void *data,
     return SUCCEEDED(tex->lpVtbl->UnlockRect(tex, level));
 }
 
+#endif
+
 /* Original guest levels are tightly concatenated; compressed tiny levels
  * still occupy at least one block. Validate before any cache/API access.
  * Own compatibility work: djultra64. */
@@ -1118,6 +1198,7 @@ static uint32_t ready_chain_bytes(uint32_t fmt,uint32_t w,uint32_t h,uint32_t le
     }
     return (uint32_t)total;
 }
+#if !defined(XBOXRECOMP_HAVE_VULKAN)
 static uint64_t ready_chain_sig(const void *data,uint32_t fmt,uint32_t w,uint32_t h,uint32_t levels)
 {
     const uint8_t *source=data;
@@ -1146,10 +1227,68 @@ static int ready_chain_fill(IDirect3DTexture8 *tex,const void *data,uint32_t w,u
     return 1;
 }
 
-/* Separate bounded cube cache keeps the historical2D/RT alias cache intact.
+#endif
+
+/* Separate bounded cube cache keeps the historical 2D/RT alias cache intact.
  * Layout stride belongs to the original guest allocation, not sample LOD.
  * Own compatibility work: djultra64. */
 #define READY_CUBE_CACHE 32
+#if defined(XBOXRECOMP_HAVE_VULKAN)
+static ReadyTexture s_ready_cube[READY_CUBE_CACHE];
+
+static void ready_cube_cache_clear(void)
+{
+    for(unsigned i=0;i<READY_CUBE_CACHE;i++) ready_texture_remove(&s_ready_cube[i]);
+}
+
+int pgraph_d3d11_set_cube_texture_ready(uint32_t addr,const void *data,
+    uint32_t edge,uint32_t fmt,uint32_t levels,uint32_t stride)
+{
+    unsigned stage=(unsigned)g_bind_stage;
+    g_pack_bound[stage]=0;
+    g_bound_mip_levels[stage]=0;
+    if(!g_pg.initialized || !pc_vk_ready()) return 0;
+    int compressed;
+    uint32_t bpp,bytes=ready_chain_bytes(fmt,edge,edge,levels,&compressed,&bpp);
+    uint64_t span=(uint64_t)stride*5+bytes;
+    if(!bytes || (edge&(edge-1)) || fmt==0x0b ||
+       (!compressed && !d3d8_format_is_swizzled(fmt)) ||
+       stride<bytes || (stride&127u) || span>64u*1024u*1024u) goto unbind;
+    ReadyTexture *entry=NULL,*oldest=s_ready_cube;
+    for(unsigned i=0;i<READY_CUBE_CACHE;i++) {
+        ReadyTexture *it=s_ready_cube+i;
+        if(it->tex && it->addr==addr && it->format==fmt && it->width==edge &&
+           it->levels==levels && it->face_stride==stride) {entry=it;break;}
+        if(it->last_use<oldest->last_use) oldest=it;
+    }
+    if(!entry) {
+        if(!data) goto unbind;
+        PcVkTexture *tex=pc_vk_cube_create(edge,fmt,levels);
+        if(!tex) goto unbind;
+        entry=oldest;
+        ready_texture_remove(entry);
+        *entry=(ReadyTexture){.addr=addr,.format=fmt,.width=edge,.height=edge,
+            .levels=levels,.face_stride=stride,.bytes=6*bytes,.tex=tex};
+        g_pg.stats.textures_cached++;
+        g_pg.stats.texture_cache_bytes+=entry->bytes;
+    }
+    entry->last_use=++s_ready_tex_use;
+    if(data) {
+        int changed=pc_vk_cube_update(entry->tex,data,(uint32_t)span,stride);
+        if(changed<0) {ready_texture_remove(entry);goto unbind;}
+        if(changed) {
+            g_pg.stats.textures_uploaded++;
+            g_pg.stats.texture_upload_bytes+=entry->bytes;
+        }
+    }
+    if(!pc_vk_texture_bind(stage,entry->tex)) goto unbind;
+    g_bound_mip_levels[stage]=levels;
+    return 1;
+unbind:
+    pgraph_d3d11_unbind_stage((int)stage);
+    return 0;
+}
+#else
 static struct {
  uint32_t addr,format,edge,levels,stride,bytes;
  IDirect3DCubeTexture8*tex;
@@ -1229,6 +1368,8 @@ int pgraph_d3d11_set_cube_texture_ready(uint32_t addr,const void*data,uint32_t e
  return SUCCEEDED(dev->lpVtbl->SetTexture(dev,g_bind_stage,(IDirect3DBaseTexture8*)s_ready_cube[slot].tex));
 }
 
+#endif
+
 static int s_ready_tex_force;           /* next hit refills now (replace) */
 
 int pgraph_d3d11_replace_texture_ready(uint32_t guest_addr, const void *data,
@@ -1248,185 +1389,170 @@ int pgraph_d3d11_set_texture_ready(uint32_t guest_addr, const void *data,
 {
     return pgraph_d3d11_set_texture_mips_ready(guest_addr,data,width,height,nv2a_format,1);
 }
+typedef struct {
+    uint32_t addr,entries;
+    const void *colors;
+    uint32_t **dump;
+} ReadyPalette;
+
+/* Store the index bytes and palette next to the image they describe. The
+ * eviction paths are shared, so a previous hit cannot outlive that image. */
+static int ready_indexed_pixels(ReadyTexture *entry,const ReadyPalette *palette,
+                                const void *indices,uint32_t **expanded)
+{
+    uint32_t n=entry->width*entry->height, count=palette->entries;
+    size_t palette_bytes=count*sizeof(uint32_t);
+    if(entry->indexed_source && entry->palette_len==count &&
+       pc_texture_equal(entry->indexed_source+n,palette->colors,palette_bytes) &&
+       pc_texture_equal(entry->indexed_source,indices,n)) return 0;
+    uint32_t colors[256]={0};
+    memcpy(colors,palette->colors,palette_bytes);
+    uint32_t *rgba=malloc((size_t)n*sizeof *rgba);
+    if(!rgba) return -1;
+    uint8_t *copy=realloc(entry->indexed_source,n+palette_bytes);
+    if(!copy) {free(rgba);return -1;}
+    entry->indexed_source=copy;
+    entry->palette_len=count;
+    memcpy(copy,indices,n);
+    memcpy(copy+n,colors,palette_bytes);
+    /* Expand backwards in the same buffer. No unread index is overwritten. */
+    uint8_t *linear=(uint8_t *)rgba;
+    xbox_unswizzle_rect(linear,copy,entry->width,entry->height,1);
+    for(uint32_t i=n;i-->0;) rgba[i]=colors[linear[i]];
+    *expanded=rgba;
+    return 1;
+}
+
+static int ready_bind_texture(uint32_t guest_addr,const void *data,
+    uint32_t width,uint32_t height,uint32_t nv2a_format,uint32_t levels,
+    const ReadyPalette *palette)
+{
+    unsigned stage=(unsigned)g_bind_stage;
+    uint32_t palette_addr=palette?palette->addr:0;
+    uint32_t *expanded=NULL;
+    g_pack_bound[stage]=0;
+    g_bound_mip_levels[stage]=0;
+    if(!g_pg.initialized) return 0;
+#if defined(XBOXRECOMP_HAVE_VULKAN)
+    if(!pc_vk_ready()) return 0;
+#else
+    IDirect3DDevice8 *dev=xbox_GetD3DDevice();
+    if(!dev) return 0;
+#endif
+    uint32_t bpp;
+    int compressed;
+    uint32_t bytes=ready_chain_bytes(nv2a_format,width,height,levels,&compressed,&bpp);
+    if(!bytes) goto unbind;
+    /* The GPU owns the most recent contents of a render-target alias. */
+    int alias=palette?0:pgraph_d3d11_try_surface_texture(guest_addr,width,height,nv2a_format,0);
+    if(alias) return alias>0;
+
+    /* Timestamp ties in a millisecond used to evict the same slot repeatedly.
+     * Count binds instead. Fill a vacant entry before displacing a live one. */
+    ReadyTexture *entry=NULL,*oldest=&s_ready_tex[0],*vacant=NULL;
+    for(unsigned i=0;i<s_ready_tex_count;++i) {
+        ReadyTexture *it=s_ready_tex+i;
+        if(!it->tex) { vacant=it;continue; }
+        if(it->addr==guest_addr && it->format==nv2a_format && it->width==width &&
+           it->height==height && it->levels==levels && it->palette_addr==palette_addr) {
+            entry=it;
+            break;
+        }
+        if(it->last_use<oldest->last_use) oldest=it;
+    }
+    int fresh=!entry;
+    if(fresh) {
+        if(!data) goto unbind; /* e.g. a palette conversion evicted earlier */
+        if(vacant) entry=vacant;
+        else if(s_ready_tex_count<READY_TEX_CACHE) entry=s_ready_tex+s_ready_tex_count++;
+        else { entry=oldest; ready_texture_remove(entry); }
+#if defined(XBOXRECOMP_HAVE_VULKAN)
+        entry->tex=pc_vk_texture_create(width,height,nv2a_format,levels);
+        if(!entry->tex) goto unbind;
+#else
+        if(FAILED(dev->lpVtbl->CreateTexture(dev,width,height,levels,0,nv2a_format,0,&entry->tex))
+           || !entry->tex) goto unbind;
+#endif
+        entry->addr=guest_addr;
+        entry->palette_addr=palette_addr;
+        entry->format=nv2a_format;
+        entry->width=width;
+        entry->height=height;
+        entry->levels=levels;
+        entry->bytes=bytes;
+        g_pg.stats.textures_cached++;
+        g_pg.stats.texture_cache_bytes+=bytes;
+    }
+    entry->last_use=++s_ready_tex_use;
+    int changed=0;
+    if(palette) {
+        if(ready_indexed_pixels(entry,palette,data,&expanded)<0) {
+            ready_texture_remove(entry);
+            goto unbind;
+        }
+        data=expanded;
+    }
+    if(data) {
+#if defined(XBOXRECOMP_HAVE_VULKAN)
+        changed=pc_vk_texture_update(entry->tex,data,bytes,s_ready_tex_force);
+#else
+        uint64_t sig=ready_chain_sig(data,nv2a_format,width,height,levels);
+        if(fresh || palette || s_ready_tex_force || entry->sig!=sig) {
+            changed=ready_chain_fill(entry->tex,data,width,height,nv2a_format,levels)?1:-1;
+            entry->sig=sig;
+        }
+#endif
+        if(changed<0) {
+            /* Do not show a prior frame's texture after a failed upload. */
+            ready_texture_remove(entry);
+            goto unbind;
+        }
+        if(changed) {
+            g_pg.stats.textures_uploaded++;
+            g_pg.stats.texture_upload_bytes+=bytes;
+        }
+    }
+    g_bound_mip_levels[stage]=levels;
+#if defined(XBOXRECOMP_HAVE_VULKAN)
+    uint32_t profile=levels==1 && s_ui_texture_admission?
+        s_ui_texture_admission(guest_addr,nv2a_format,width,height,levels,data,bytes):0;
+    d3d8_vk_sprite_texture_admit(entry->tex,profile,(unsigned)changed);
+    if(!pc_vk_texture_bind(stage,entry->tex)) goto unbind;
+#else
+    dev->lpVtbl->SetTexture(dev,stage,(IDirect3DBaseTexture8*)entry->tex);
+    static const DWORD modulate[]={0,4,2,0,4,2,0};
+    for(unsigned k=1;k<=6;k++) dev->lpVtbl->SetTextureStageState(dev,stage,k,modulate[k]);
+    dev->lpVtbl->SetTextureStageState(dev,stage,13,3);
+    dev->lpVtbl->SetTextureStageState(dev,stage,14,3);
+#endif
+    if(palette && palette->dump) *palette->dump=expanded;
+    else free(expanded);
+    return 1;
+unbind:
+    free(expanded);
+    pgraph_d3d11_unbind_stage((int)stage);
+    return 0;
+}
+
 int pgraph_d3d11_set_texture_mips_ready(uint32_t guest_addr,const void *data,
     uint32_t width,uint32_t height,uint32_t nv2a_format,uint32_t levels)
 {
-    IDirect3DDevice8 *dev;
-    IDirect3DTexture8 *tex = NULL;
-    uint32_t bytes, bpp;
-    int compressed;
-    int i;
-    unsigned ui_uploaded_now=0;
+    return ready_bind_texture(guest_addr,data,width,height,nv2a_format,levels,NULL);
+}
 
-    g_pack_bound[g_bind_stage] = 0;
-    g_bound_mip_levels[g_bind_stage] = 0;
-
-    if (!g_pg.initialized)
-        return 0;
-    dev = xbox_GetD3DDevice();
-    if (!dev)
-        return 0;
-
-    if (!width || !height) {
-        dev->lpVtbl->SetTexture(dev, g_bind_stage, NULL);
+int pgraph_d3d11_set_indexed_texture_ready(uint32_t guest_addr,const void *indices,
+    uint32_t width,uint32_t height,uint32_t palette_addr,const void *palette,
+    uint32_t entries,uint32_t **dump)
+{
+    if(dump) *dump=NULL;
+    if(!indices || !palette_addr || !palette || !entries || entries>256 ||
+       !width || !height || width>4096 || height>4096 ||
+       (width&(width-1)) || (height&(height-1))) {
+        pgraph_d3d11_unbind_stage(g_bind_stage);
         return 0;
     }
-
-    bytes=ready_chain_bytes(nv2a_format,width,height,levels,&compressed,&bpp);
-    if(!bytes){dev->lpVtbl->SetTexture(dev,g_bind_stage,NULL);return 0;}
-
-    /* The GPU owns newer contents at a render-target alias. CPU bytes and
-     * their cached signature can still contain a cleared/old crowd image. */
-    int alias=pgraph_d3d11_try_surface_texture(guest_addr,width,height,nv2a_format);
-    if(alias) return alias>0;
-
-    for (i = 0; i < s_ready_tex_count; i++) {
-        if (s_ready_tex[i].addr == guest_addr
-                && s_ready_tex[i].format == nv2a_format
-                && s_ready_tex[i].width == width
-                && s_ready_tex[i].height == height
-                && s_ready_tex[i].levels == levels) {
-            tex = s_ready_tex[i].tex;
-            s_ready_tex[i].used_ms = GetTickCount64();
-            break;
-        }
-    }
-
-    if (tex) {
-        /* No data means the caller converted this texture itself and has
-         * nothing new to say about it (a palettised texture, keyed by its
-         * palette): bind what was uploaded without reading anything. */
-        ULONGLONG now = GetTickCount64();
-        if (data && (s_ready_tex_force || now - s_ready_tex[i].checked_ms >= 8)) {
-            uint64_t sig;
-            s_ready_tex[i].checked_ms = now;
-            bytes = ready_chain_bytes(nv2a_format, width, height, levels, &compressed, &bpp);
-            sig = ready_chain_sig(data,nv2a_format,width,height,levels);
-            if ((s_ready_tex_force || sig != s_ready_tex[i].sig)
-                    && ready_chain_fill(tex,data,width,height,nv2a_format,levels)) {
-                ui_uploaded_now=1;
-                static uint32_t refreshed;
-                s_ready_tex[i].sig = sig;
-                g_pg.stats.textures_uploaded++;
-                g_pg.stats.texture_upload_bytes += bytes;
-                if (refreshed++ < 4 || refreshed % 1000 == 0)
-                    fprintf(stderr, "[PGRAPH-D3D11] texture 0x%08X %ux%u fmt 0x%02X"
-                                    " changed in place; uploaded again (#%u)\n",
-                            guest_addr, width, height, nv2a_format, refreshed);
-            }
-        }
-    } else {
-        if (!data) {
-            dev->lpVtbl->SetTexture(dev, g_bind_stage, NULL);
-            return 0;
-        }
-        bytes = ready_chain_bytes(nv2a_format, width, height, levels, &compressed, &bpp);
-        if (!bytes) {
-            static uint32_t moaned;
-            if (moaned++ < 8)
-                fprintf(stderr, "[PGRAPH-D3D11] texture format 0x%02X has"
-                                " no known size (%ux%u)\n",
-                        nv2a_format, width, height);
-            dev->lpVtbl->SetTexture(dev, g_bind_stage, NULL);
-            return 0;
-        }
-        int slot = s_ready_tex_count;
-        if (slot >= READY_TEX_CACHE) {
-            int j;
-            slot = 0;
-            for (j = 1; j < READY_TEX_CACHE; j++)
-                if (s_ready_tex[j].used_ms < s_ready_tex[slot].used_ms)
-                    slot = j;
-            /* Off every stage that holds it, not only the one being bound:
-             * the device keeps a bare pointer per stage, and the texture
-             * being evicted may sit in another (stages 1-3 are in use since
-             * the combiners, and a stage can stay bound across many draws).
-             * Freed while still bound there, the next draw read its format
-             * out of released memory. */
-            if (s_ready_tex[slot].tex) {
-                DWORD st;
-                for (st = 0; st < 4; st++) {
-                    IDirect3DBaseTexture8 *cur = NULL;
-                    if (SUCCEEDED(dev->lpVtbl->GetTexture(dev, st, &cur)) && cur) {
-                        cur->lpVtbl->Release(cur);          /* GetTexture's reference */
-                        if (cur == (IDirect3DBaseTexture8 *)s_ready_tex[slot].tex)
-                            dev->lpVtbl->SetTexture(dev, st, NULL);
-                    }
-                }
-            }
-            if (s_ready_tex[slot].tex) {
-                s_ready_tex[slot].tex->lpVtbl->Release(s_ready_tex[slot].tex);
-                g_pg.stats.texture_evictions++;
-                g_pg.stats.textures_cached--;
-                g_pg.stats.texture_cache_bytes -= s_ready_tex[slot].bytes;
-            }
-            s_ready_tex[slot].tex = NULL;
-            {
-                static unsigned evicted;
-                if (evicted++ < 4 || evicted % 1000 == 0)
-                    fprintf(stderr, "[PGRAPH-D3D11] texture cache full; evicted 0x%08X (#%u)\n",
-                            s_ready_tex[slot].addr, evicted);
-            }
-        }
-        if (FAILED(dev->lpVtbl->CreateTexture(dev, width, height, levels, 0,
-                                              nv2a_format, 0, &tex)) || !tex) {
-            dev->lpVtbl->SetTexture(dev, g_bind_stage, NULL);
-            return 0;
-        }
-        if (!ready_chain_fill(tex,data,width,height,nv2a_format,levels)) {
-            tex->lpVtbl->Release(tex);
-            dev->lpVtbl->SetTexture(dev, g_bind_stage, NULL);
-            return 0;
-        }
-        ui_uploaded_now=1;
-        s_ready_tex[slot].addr   = guest_addr;
-        s_ready_tex[slot].format = nv2a_format;
-        s_ready_tex[slot].width  = width;
-        s_ready_tex[slot].height = height;
-        s_ready_tex[slot].levels = levels;
-        s_ready_tex[slot].tex    = tex;
-        s_ready_tex[slot].sig    = ready_chain_sig(data,nv2a_format,width,height,levels);
-        s_ready_tex[slot].checked_ms = GetTickCount64();
-        s_ready_tex[slot].used_ms = s_ready_tex[slot].checked_ms;
-        s_ready_tex[slot].bytes  = bytes;
-        g_pg.stats.textures_uploaded++;
-        g_pg.stats.texture_upload_bytes += bytes;
-        g_pg.stats.textures_cached++;
-        g_pg.stats.texture_cache_bytes += bytes;
-        if (slot == s_ready_tex_count)
-            s_ready_tex_count++;
-        /* Which of the three shapes it took, because "uploaded" on its own
-         * does not say whether the swizzled path or the linear one ran, and
-         * those are the two that are new. Capped, since a title binds the same
-         * atlas thousands of times. */
-        {
-            static uint32_t reported;
-            if (reported++ < 12)
-                fprintf(stderr, "[PGRAPH-D3D11] uploaded %s texture 0x%08X "
-                                "%ux%u fmt 0x%02X (%u bytes)\n",
-                        compressed ? "compressed"
-                            : d3d8_format_is_swizzled(nv2a_format) ? "swizzled"
-                            : "linear",
-                        guest_addr, width, height, nv2a_format, bytes);
-            fflush(stderr);
-        }
-    }
-
-    g_bound_mip_levels[g_bind_stage]=levels;
-#if !defined(_WIN32) && defined(XBOXRECOMP_HAVE_VULKAN)
-    uint32_t ui_profile=levels==1&&s_ui_texture_admission?s_ui_texture_admission(guest_addr,nv2a_format,width,height,levels,data,bytes):0;
-    d3d8_vk_sprite_texture_admit(tex,ui_profile,ui_uploaded_now);
-#endif
-    dev->lpVtbl->SetTexture(dev, g_bind_stage, (IDirect3DBaseTexture8 *)tex);
-    dev->lpVtbl->SetTextureStageState(dev, g_bind_stage, 1  /*COLOROP*/,   4 /*MODULATE*/);
-    dev->lpVtbl->SetTextureStageState(dev, g_bind_stage, 2  /*COLORARG1*/, 2 /*TEXTURE*/);
-    dev->lpVtbl->SetTextureStageState(dev, g_bind_stage, 3  /*COLORARG2*/, 0 /*DIFFUSE*/);
-    dev->lpVtbl->SetTextureStageState(dev, g_bind_stage, 4  /*ALPHAOP*/,   4 /*MODULATE*/);
-    dev->lpVtbl->SetTextureStageState(dev, g_bind_stage, 5  /*ALPHAARG1*/, 2 /*TEXTURE*/);
-    dev->lpVtbl->SetTextureStageState(dev, g_bind_stage, 6  /*ALPHAARG2*/, 0 /*DIFFUSE*/);
-    dev->lpVtbl->SetTextureStageState(dev, g_bind_stage, 13 /*ADDRESSU*/,  3 /*CLAMP*/);
-    dev->lpVtbl->SetTextureStageState(dev, g_bind_stage, 14 /*ADDRESSV*/,  3 /*CLAMP*/);
-    return 1;
+    const ReadyPalette pal={palette_addr,entries,palette,dump};
+    return ready_bind_texture(guest_addr,indices,width,height,D3DFMT_LIN_A8R8G8B8,1,&pal);
 }
 
 /* Wrap, mirror and border as the title asked. Every bind used to leave both
@@ -1439,11 +1565,15 @@ void pgraph_d3d11_set_texture_address(uint32_t nv2a_u, uint32_t nv2a_v)
         3 /*0: unset -> clamp*/, 1 /*WRAP*/, 2 /*MIRROR*/, 3 /*CLAMP*/,
         4 /*BORDER*/, 3 /*CLAMP_OGL*/, 3, 3
     };
+#if defined(XBOXRECOMP_HAVE_VULKAN)
+    if(g_pg.initialized) pc_vk_sampler_address(g_bind_stage,map[nv2a_u&7],map[nv2a_v&7]);
+#else
     IDirect3DDevice8 *dev;
     if (!g_pg.initialized || !(dev = xbox_GetD3DDevice()))
         return;
     dev->lpVtbl->SetTextureStageState(dev, g_bind_stage, 13 /*ADDRESSU*/, map[nv2a_u & 7]);
     dev->lpVtbl->SetTextureStageState(dev, g_bind_stage, 14 /*ADDRESSV*/, map[nv2a_v & 7]);
+#endif
 }
 
 /* Nearest or linear, as SET_TEXTURE_FILTER (0x1B14) asks: minification in
@@ -1455,19 +1585,23 @@ void pgraph_d3d11_set_texture_address(uint32_t nv2a_u, uint32_t nv2a_v)
  * preserve the requested mip filter;0 (never set) keeps linear atLOD0. */
 void pgraph_d3d11_set_texture_filter(uint32_t nv2a_filter)
 {
-    IDirect3DDevice8 *dev;
+    if(!g_pg.initialized) return;
     uint32_t min = (nv2a_filter >> 16) & 0xFF, mag = (nv2a_filter >> 24) & 0xF;
     DWORD dmin = (min == 1 || min == 3 || min == 5) ? 1 /*POINT*/ : 2 /*LINEAR*/;
     DWORD dmag = (mag == 1) ? 1 : 2;
-    if (!g_pg.initialized || !(dev = xbox_GetD3DDevice()))
-        return;
-    dev->lpVtbl->SetTextureStageState(dev, g_bind_stage, 16 /*MAGFILTER*/, dmag);
-    dev->lpVtbl->SetTextureStageState(dev, g_bind_stage, 17 /*MINFILTER*/, dmin);
     /* BOX/TENT nearestLOD=3/4, interpolatedLOD=5/6. Mode7 is
      * convolution atLOD0, not a mipmapped filter. */
     DWORD mip=((min==3 || min==4)?1:(min==5 || min==6)?2:0);
     if(!g_pack_bound[g_bind_stage] && g_bound_mip_levels[g_bind_stage]<=1)mip=0;
-    dev->lpVtbl->SetTextureStageState(dev,g_bind_stage,18 /*MIPFILTER*/,mip);
+#if defined(XBOXRECOMP_HAVE_VULKAN)
+    pc_vk_sampler_filter(g_bind_stage,dmin,dmag,mip);
+#else
+    IDirect3DDevice8 *dev=xbox_GetD3DDevice();
+    if(!dev) return;
+    dev->lpVtbl->SetTextureStageState(dev,g_bind_stage,16,dmag);
+    dev->lpVtbl->SetTextureStageState(dev,g_bind_stage,17,dmin);
+    dev->lpVtbl->SetTextureStageState(dev,g_bind_stage,18,mip);
+#endif
 }
 
 /* Which texture stage the next set_texture_ready / set_texture_address
@@ -1487,11 +1621,16 @@ void pgraph_d3d11_set_surface_clip(uint32_t x, uint32_t y, uint32_t w, uint32_t 
 
 void pgraph_d3d11_unbind_stage(int stage)
 {
-    IDirect3DDevice8 *dev;
-    if (!g_pg.initialized || !(dev = xbox_GetD3DDevice()) || stage < 0 || stage > 3)
-        return;
+    if(!g_pg.initialized || stage<0 || stage>3) return;
+#if defined(XBOXRECOMP_HAVE_VULKAN)
+    pc_vk_texture_bind(stage,NULL);
+#else
+    IDirect3DDevice8 *dev=xbox_GetD3DDevice();
+    if(!dev) return;
     dev->lpVtbl->SetTexture(dev, (DWORD)stage, NULL);
+#endif
     g_pack_bound[stage] = 0;
+    g_bound_mip_levels[stage] = 0;
 }
 
 /* The title's register combiners for the next draws (M4f), from the NV097
@@ -1554,6 +1693,7 @@ void pgraph_d3d11_set_combiner_state(const Nv2aCombiner *rc)
  * Deliberately does not touch the inline accumulator or in_draw: a title can
  * use both paths, and a decoder that resolves arrays should not have to know
  * what the inline path is doing. */
+#if !defined(XBOXRECOMP_HAVE_VULKAN)
 /* Near-plane clipping, which the GPU does in clip space and a screen-space
  * vertex cannot. A triangle with a vertex behind the camera (w <= 0) came out
  * of the divide flipped and enormous -- x to 644,661 in a fight -- and drew
@@ -1667,122 +1807,88 @@ static PgraphReadyVertex *clip_batch_w(uint32_t mode, const PgraphReadyVertex *v
     *out_count = o;
     return out;
 }
+#endif
 
 /* The render state both vertex paths draw with: the title's depth, blend,
  * alpha test, colour mask and observed face culling, the vertex format
  * (which also picks the pixel shader). Returns 0 when the batch writes
  * nothing and is skipped. */
-static int ready_state(IDirect3DDevice8 *dev, float *zscale, int triangles)
+/* The two render paths share culling, color/stencil masks and blend
+ * semantics. Vulkan consumes a complete material without device dispatch.
+ * Own integration: djultra64. */
+static int ready_state(float *zscale,int triangles)
 {
-    int use_depth;
-
-    /* The same 2D state submit_draw() sets, because this path replaced it
-     * rather than joining it. Without it the draw goes through whatever the
-     * device was last left in, and in particular with no vertex format set at
-     * all, so every vertex is rejected and the frame stays the clear colour. */
-    /* The title's depth test. Def Jam's front end (EA's APT) clips with it the
-     * way Flash clips with a mask: a full-screen pass with colour writes off
-     * resets depth to near, the mask shape (the header's title text) is drawn
-     * with colour writes off to write a farther depth where its glyphs pass
-     * the alpha test, and the masked layer (the torn-paper texture) is drawn
-     * with LEQUAL at that depth, so it lands only inside the glyphs. With depth
-     * ignored the paper covered the whole header and the title never showed.
-     * RECOMP_NO_DEPTH=1 restores the old always-off state for comparison. */
-    {
-        static int no_depth = -1;
-        if (no_depth < 0)
-            no_depth = getenv("RECOMP_NO_DEPTH") != NULL;
-        use_depth = !no_depth && g_pg.depth_test;
+    static int no_depth=-1,no_stencil,force;
+    if(no_depth<0) {
+        no_depth=getenv("RECOMP_NO_DEPTH")!=NULL;
+        no_stencil=getenv("RECOMP_NO_STENCIL")!=NULL;
+        force=getenv("RECOMP_FORCE_ALPHA_BLEND")!=NULL;
     }
-    dev->lpVtbl->SetRenderState(dev, D3DRS_ZENABLE, use_depth);
-    if (use_depth) {
-        dev->lpVtbl->SetRenderState(dev, D3DRS_ZFUNC, nv2a_cmp_to_d3d(g_pg.depth_func));
-        dev->lpVtbl->SetRenderState(dev, D3DRS_ZWRITEENABLE, g_pg.depth_mask);
-    }
-    {
-        /* The title's stencil test (RECOMP_NO_STENCIL=1 leaves it off). */
-        static int no_stencil = -1;
-        int on;
-        if (no_stencil < 0)
-            no_stencil = getenv("RECOMP_NO_STENCIL") != NULL;
-        on = !no_stencil && g_pg.stencil_enable;
-        dev->lpVtbl->SetRenderState(dev, D3DRS_STENCILENABLE, on);
-        if (on) {
-            dev->lpVtbl->SetRenderState(dev, D3DRS_STENCILFUNC, nv2a_cmp_to_d3d(g_pg.stencil_func));
-            dev->lpVtbl->SetRenderState(dev, D3DRS_STENCILREF, g_pg.stencil_ref);
-            dev->lpVtbl->SetRenderState(dev, D3DRS_STENCILMASK, g_pg.stencil_rmask);
-            dev->lpVtbl->SetRenderState(dev, D3DRS_STENCILWRITEMASK, g_pg.stencil_wmask);
-            dev->lpVtbl->SetRenderState(dev, D3DRS_STENCILFAIL, nv2a_stencil_op_to_d3d(g_pg.stencil_fail));
-            dev->lpVtbl->SetRenderState(dev, D3DRS_STENCILZFAIL, nv2a_stencil_op_to_d3d(g_pg.stencil_zfail));
-            dev->lpVtbl->SetRenderState(dev, D3DRS_STENCILPASS, nv2a_stencil_op_to_d3d(g_pg.stencil_zpass));
+    uint32_t mask=g_pg.color_mask;
+    PcVkMaterial m={
+        .depth_test=!no_depth && g_pg.depth_test,
+        .depth_write=g_pg.depth_mask,
+        .depth_func=nv2a_cmp_to_d3d(g_pg.depth_func),
+        .stencil_test=!no_stencil && g_pg.stencil_enable,
+        .stencil_func=nv2a_cmp_to_d3d(g_pg.stencil_func),
+        .stencil_ref=g_pg.stencil_ref,
+        .stencil_read=g_pg.stencil_rmask,
+        .stencil_write=g_pg.stencil_wmask,
+        .stencil_fail=nv2a_stencil_op_to_d3d(g_pg.stencil_fail),
+        .depth_fail=nv2a_stencil_op_to_d3d(g_pg.stencil_zfail),
+        .stencil_pass=nv2a_stencil_op_to_d3d(g_pg.stencil_zpass),
+        .blend=force || g_pg.blend_enable,
+        .src=force?D3DBLEND_SRCALPHA:nv2a_blend_to_d3d(g_pg.blend_sfactor),
+        .dst=force?D3DBLEND_INVSRCALPHA:nv2a_blend_to_d3d(g_pg.blend_dfactor),
+        .operation=force?1:nv2a_blend_eq_to_d3d(g_pg.blend_equation),
+        .constant=g_pg.blend_color,
+        .alpha_test=!force && g_pg.alpha_test,
+        .alpha_ref=g_pg.alpha_ref,
+        .alpha_func=nv2a_cmp_to_d3d(g_pg.alpha_func),
+        .cull=D3DCULL_NONE,
+        .color_mask=((mask&0x00010000u)?1u:0u) | ((mask&0x00000100u)?2u:0u)
+                   | ((mask&0x00000001u)?4u:0u) | ((mask&0x01000000u)?8u:0u)
+    };
+    /* Alpha is consumed by later compositing. Stencil can change coverage
+     * even when both depth and color writes are off. */
+    if(!m.color_mask && !(m.depth_test && m.depth_write) && !(m.stencil_test && m.stencil_write))
+        return 0;
+    if(triangles && g_pg.cull_enable) {
+        if(g_pg.cull_face==NV097_SET_CULL_FACE_V_FRONT_AND_BACK) return 0;
+        if((g_pg.cull_face==NV097_SET_CULL_FACE_V_FRONT || g_pg.cull_face==NV097_SET_CULL_FACE_V_BACK)
+           && (g_pg.front_face==NV097_SET_FRONT_FACE_V_CW || g_pg.front_face==NV097_SET_FRONT_FACE_V_CCW)) {
+            int reject_cw=g_pg.front_face==NV097_SET_FRONT_FACE_V_CW;
+            if(g_pg.cull_face==NV097_SET_CULL_FACE_V_BACK) reject_cw=!reject_cw;
+            m.cull=reject_cw?D3DCULL_CW:D3DCULL_CCW;
         }
     }
-    dev->lpVtbl->SetRenderState(dev, D3DRS_LIGHTING, FALSE);
-    /* NV2A chooses a front orientation and a face to discard; D3D chooses
-     * the screen winding to discard. Apply only to triangle primitives.
-     * Unobserved/invalid enums do not invent an orientation. djultra64. */
-    DWORD cull = D3DCULL_NONE;
-    if (triangles && g_pg.cull_enable) {
-        if (g_pg.cull_face == NV097_SET_CULL_FACE_V_FRONT_AND_BACK)
-            return 0;
-        if ((g_pg.cull_face == NV097_SET_CULL_FACE_V_FRONT
-             || g_pg.cull_face == NV097_SET_CULL_FACE_V_BACK)
-            && (g_pg.front_face == NV097_SET_FRONT_FACE_V_CW
-                || g_pg.front_face == NV097_SET_FRONT_FACE_V_CCW)) {
-            int reject_cw = g_pg.front_face == NV097_SET_FRONT_FACE_V_CW;
-            if (g_pg.cull_face == NV097_SET_CULL_FACE_V_BACK)
-                reject_cw = !reject_cw;
-            cull = reject_cw ? D3DCULL_CW : D3DCULL_CCW;
-        }
-    }
-    dev->lpVtbl->SetRenderState(dev, D3DRS_CULLMODE, cull);
-    /* The title's own blend and alpha-test state, rather than "always blend
-     * over": a pass the title draws opaque stays opaque, and cut-out text and
-     * sprites keep their edges. RECOMP_FORCE_ALPHA_BLEND=1 brings back the old
-     * fixed state for comparison. */
-    {
-        static int force = -1;
-        if (force < 0)
-            force = getenv("RECOMP_FORCE_ALPHA_BLEND") != NULL;
-        if (force) {
-            dev->lpVtbl->SetRenderState(dev, D3DRS_ALPHABLENDENABLE, TRUE);
-            dev->lpVtbl->SetRenderState(dev, D3DRS_SRCBLEND, D3DBLEND_SRCALPHA);
-            dev->lpVtbl->SetRenderState(dev, D3DRS_DESTBLEND, D3DBLEND_INVSRCALPHA);
-            dev->lpVtbl->SetRenderState(dev, D3DRS_ALPHATESTENABLE, FALSE);
-        } else {
-            dev->lpVtbl->SetRenderState(dev, D3DRS_ALPHABLENDENABLE, g_pg.blend_enable);
-            dev->lpVtbl->SetRenderState(dev, D3DRS_SRCBLEND, nv2a_blend_to_d3d(g_pg.blend_sfactor));
-            dev->lpVtbl->SetRenderState(dev, D3DRS_DESTBLEND, nv2a_blend_to_d3d(g_pg.blend_dfactor));
-            dev->lpVtbl->SetRenderState(dev, D3DRS_BLENDOP, nv2a_blend_eq_to_d3d(g_pg.blend_equation));
-            {
-                extern void d3d8_SetBlendColor(DWORD argb);
-                d3d8_SetBlendColor(g_pg.blend_color);
-            }
-            dev->lpVtbl->SetRenderState(dev, D3DRS_ALPHATESTENABLE, g_pg.alpha_test);
-            dev->lpVtbl->SetRenderState(dev, D3DRS_ALPHAREF, g_pg.alpha_ref);
-            dev->lpVtbl->SetRenderState(dev, D3DRS_ALPHAFUNC, nv2a_cmp_to_d3d(g_pg.alpha_func));
-        }
-    }
-    dev->lpVtbl->SetVertexShader(dev, D3DFVF_XYZRHW | D3DFVF_DIFFUSE | D3DFVF_TEX1);
-
-    /* The title's colour write mask (SET_COLOR_MASK: A 0x01000000, R 0x010000,
-     * G 0x0100, B 0x01). A pass that writes only alpha or stencil must leave
-     * the picture alone: Def Jam's title screen draws a full-screen quad in
-     * opaque magenta with colour writes off, and with the mask ignored the
-     * whole screen came out magenta. No colour channel at all: skip the draw,
-     * unless it writes depth -- those are the mask passes above. */
-    {
-        uint32_t m = g_pg.color_mask;
-        DWORD cw = ((m & 0x00010000u) ? 1u : 0u) | ((m & 0x00000100u) ? 2u : 0u)
-                 | ((m & 0x00000001u) ? 4u : 0u) | ((m & 0x01000000u) ? 8u : 0u);
-        if (!(cw & 7u) && !(use_depth && g_pg.depth_mask))
-            return 0;
-        dev->lpVtbl->SetRenderState(dev, D3DRS_COLORWRITEENABLE, (cw & 7u) ? cw : 0u);
-    }
-    *zscale = g_pg.zmax > 0.0f ? 1.0f / g_pg.zmax : 0.0f;
+    *zscale=g_pg.zmax>0.0f?1.0f/g_pg.zmax:0.0f;
+#if defined(XBOXRECOMP_HAVE_VULKAN)
+    return pc_vk_set_material(&m);
+#else
+    IDirect3DDevice8 *dev=xbox_GetD3DDevice();
+    if(!dev) return 0;
+    const struct { D3DRENDERSTATETYPE selector; DWORD value; } states[]={
+        {D3DRS_ZENABLE,m.depth_test},{D3DRS_ZFUNC,m.depth_func},{D3DRS_ZWRITEENABLE,m.depth_write},
+        {D3DRS_STENCILENABLE,m.stencil_test},{D3DRS_STENCILFUNC,m.stencil_func},
+        {D3DRS_STENCILREF,m.stencil_ref},{D3DRS_STENCILMASK,m.stencil_read},
+        {D3DRS_STENCILWRITEMASK,m.stencil_write},{D3DRS_STENCILFAIL,m.stencil_fail},
+        {D3DRS_STENCILZFAIL,m.depth_fail},{D3DRS_STENCILPASS,m.stencil_pass},
+        {D3DRS_LIGHTING,FALSE},{D3DRS_CULLMODE,m.cull},{D3DRS_ALPHABLENDENABLE,m.blend},
+        {D3DRS_SRCBLEND,m.src},{D3DRS_DESTBLEND,m.dst},{D3DRS_BLENDOP,m.operation},
+        {D3DRS_ALPHATESTENABLE,m.alpha_test},{D3DRS_ALPHAREF,m.alpha_ref},
+        {D3DRS_ALPHAFUNC,m.alpha_func},{D3DRS_COLORWRITEENABLE,m.color_mask}
+    };
+    for(unsigned i=0;i<sizeof states/sizeof *states;i++)
+        dev->lpVtbl->SetRenderState(dev,states[i].selector,states[i].value);
+    extern void d3d8_SetBlendColor(DWORD argb);
+    d3d8_SetBlendColor(m.constant);
+    dev->lpVtbl->SetVertexShader(dev,D3DFVF_XYZRHW|D3DFVF_DIFFUSE|D3DFVF_TEX1);
     return 1;
+#endif
 }
 
+#if !defined(XBOXRECOMP_HAVE_VULKAN)
 /* The converted batch. Not the stack: a batch can be 32,768 vertices, and a
  * quad list half as long again, which is over a megabyte. Only the executor
  * thread draws, so one buffer that grows is enough. */
@@ -1800,20 +1906,28 @@ static OutputVertex *ready_out(uint32_t count)
     return buf;
 }
 
+#endif
+int pgraph_d3d11_native_topologies(void)
+{
+#if defined(XBOXRECOMP_HAVE_VULKAN)
+    return 1;
+#else
+    return 0;
+#endif
+}
+#if defined(XBOXRECOMP_HAVE_VULKAN)
+static const PcVkTopology pc_modes[]={
+    PC_VK_POINTS,PC_VK_LINES,PC_VK_LINE_LOOP,PC_VK_LINE_STRIP,
+    PC_VK_TRIANGLES,PC_VK_STRIP,PC_VK_FAN,PC_VK_QUADS,PC_VK_QUAD_STRIP,PC_VK_FAN
+};
+#endif
 void pgraph_d3d11_draw_ready(uint32_t nv2a_prim_mode,
                              const PgraphReadyVertex *verts, uint32_t count)
 {
-    IDirect3DDevice8 *dev;
-    OutputVertex *out;
-    uint32_t out_count, prim_count, i;
-    int prim_type;
     float zscale;
-
-    if (!g_pg.initialized || !verts || count < 3)
+    if (!g_pg.initialized || !verts || count<pgraph_primitive_minimum(nv2a_prim_mode))
         return;
-    dev = xbox_GetD3DDevice();
-    if (!dev)
-        return;
+#if !defined(XBOXRECOMP_HAVE_VULKAN)
     {
         /* Any vertex at or behind the camera: clip the batch in clip space
          * first (clip_batch_w). RECOMP_NO_W_CLIP=1 turns it off. */
@@ -1832,9 +1946,24 @@ void pgraph_d3d11_draw_ready(uint32_t nv2a_prim_mode,
         }
     }
 
-    if (!ready_state(dev, &zscale, nv2a_prim_mode >= 5))
+#endif
+    if (!ready_state(&zscale, nv2a_prim_mode >= 5))
         return;
-
+#if defined(XBOXRECOMP_HAVE_VULKAN)
+    if(!nv2a_prim_mode || nv2a_prim_mode>sizeof pc_modes/sizeof *pc_modes) return;
+    if(!pc_vk_draw_screen(pc_modes[nv2a_prim_mode-1],verts,count,zscale)) {
+        static unsigned reported;
+        if(reported++<5) fprintf(stderr,"[VULKAN] Screen draw rejected, mode=%u count=%u\n",nv2a_prim_mode,count);
+        return;
+    }
+    g_pg.stats.draw_calls++;
+    g_pg.stats.vertices_submitted+=count;
+#else
+    IDirect3DDevice8 *dev=xbox_GetD3DDevice();
+    OutputVertex *out;
+    uint32_t out_count,prim_count,i;
+    int prim_type;
+    if(!dev || count<3) return;
     /* Quads and quad strips have no Direct3D equivalent, so they become a
      * triangle list here. Everything else maps directly. */
     if (nv2a_prim_mode == 8 || nv2a_prim_mode == 9) {
@@ -1866,7 +1995,7 @@ void pgraph_d3d11_draw_ready(uint32_t nv2a_prim_mode,
                     o->z = v->z * zscale;
                     o->z = o->z < 0.0f ? 0.0f : o->z > 1.0f ? 1.0f : o->z;
                     o->color = v->color; o->u = v->u; o->v = v->v;
-#ifndef _WIN32
+#if !defined(_WIN32) || defined(XBOXRECOMP_HAVE_VULKAN)
                     o->fog = v->fog;
 #endif
                 }
@@ -1884,7 +2013,7 @@ void pgraph_d3d11_draw_ready(uint32_t nv2a_prim_mode,
             out[i].z = out[i].z < 0.0f ? 0.0f : out[i].z > 1.0f ? 1.0f : out[i].z;
             out[i].rhw = 1.0f;
             out[i].color = verts[i].color;
-#ifndef _WIN32
+#if !defined(_WIN32) || defined(XBOXRECOMP_HAVE_VULKAN)
             out[i].fog = verts[i].fog;
 #endif
             out[i].u = verts[i].u; out[i].v = verts[i].v;
@@ -1926,6 +2055,7 @@ void pgraph_d3d11_draw_ready(uint32_t nv2a_prim_mode,
             fprintf(stderr, "    v%u  x=%.1f y=%.1f  u=%.3f v=%.3f  argb=%08X\n",
                     k, out[k].x, out[k].y, out[k].u, out[k].v, out[k].color);
     }
+#endif
 }
 
 /* A batch drawn with the title's vertex program run on the GPU (M4e). See
@@ -1941,84 +2071,107 @@ extern int d3d8_Nv2aProgramDraw(uint32_t hash, const char *hlsl, uint32_t used,
                                 const float *verts, uint32_t nverts,
                                 const uint16_t *idx, uint32_t nidx);
 
-static uint32_t s_bad_prog[64];
+typedef struct {uint32_t hash,used;int points;} UnsupportedProgram;
+static UnsupportedProgram s_bad_prog[64];
 static int s_bad_prog_n;
+static char program_source[96*1024];
 
 /* The next draw_program batches are point lists (NV2A primitive 1), drawn as
  * point sprites; `size` is SET_POINT_SIZE in pixels, used when the vertex
  * program writes no size of its own. */
-/* Widescreen 2D placement for the next draws (nv2a_pb_exec.c, ws_place_batch). */
-void pgraph_d3d11_set_placement(float kx, float bx)
-{
-    extern void d3d8_SetDrawPlacement(float kx, float bx);
-    d3d8_SetDrawPlacement(kx, bx);
-}
-
 void pgraph_d3d11_set_point_mode(int on, float size)
 {
     extern void d3d8_Nv2aPointMode(int on, float fixed_size);
     g_pg.ready_point_mode = on != 0;
+#if defined(XBOXRECOMP_HAVE_VULKAN)
+    pc_vk_set_point_mode(on,size);
+#else
     d3d8_Nv2aPointMode(on, size);
+#endif
 }
 
-/* Whether the current program can take the GPU path (it has not failed). */
-int pgraph_d3d11_program_usable(void)
+static int unsupported_program(uint32_t hash,uint32_t used,int points)
 {
-    uint32_t hash = nv2a_vsh_program_hash();
-    int k;
-    for (k = 0; k < s_bad_prog_n; k++)
-        if (s_bad_prog[k] == hash)
-            return 0;
-    return 1;
+    if(s_bad_prog_n<64) s_bad_prog[s_bad_prog_n++]=(UnsupportedProgram){hash,used,points};
+    static int told;
+    if(told++<8) fprintf(stderr,"[PGRAPH] vertex program %08X takes the CPU path\n",hash);
+    return 0;
 }
 
-int pgraph_d3d11_draw_program(const float *verts, uint32_t nverts, uint32_t used,
+/* Decide while the original vertex streams are available. A driver failure
+ * affects this batch only. A translator rejection belongs to this variant. */
+int pgraph_d3d11_program_usable(uint32_t used,int points)
+{
+    uint32_t hash=nv2a_vsh_program_hash();
+    for(int k=0;k<s_bad_prog_n;k++){
+        const UnsupportedProgram *bad=s_bad_prog+k;
+        if(bad->hash==hash && bad->used==used && bad->points==points) return 0;
+    }
+#if defined(XBOXRECOMP_HAVE_VULKAN)
+    PcVkMeshResult r=pc_vk_prepare_program(hash,used,points,NULL);
+    if(r==PC_VK_MESH_NEEDS_SOURCE && !points){
+        uint32_t start;
+        const Nv2aVshInstruction *program=nv2a_vsh_program_data(NULL,&start);
+        if(program && start<NV2A_VSH_SLOTS)
+            r=pc_vk_prepared_vertex(hash,used,program+start,NV2A_VSH_SLOTS-start);
+    }
+    if(r==PC_VK_MESH_NEEDS_SOURCE){
+        uint32_t inputs=0;
+        if(nv2a_vsh_emit_hlsl(program_source,sizeof program_source,&inputs)<0 || inputs!=used)
+            return unsupported_program(hash,used,points);
+        r=pc_vk_prepare_program(hash,used,points,program_source);
+    }
+    if(r==PC_VK_MESH_UNSUPPORTED) return unsupported_program(hash,used,points);
+    return r==PC_VK_MESH_READY;
+#else
+    return 1;
+#endif
+}
+
+int pgraph_d3d11_draw_program(uint32_t primitive,const float *verts, uint32_t nverts, uint32_t used,
                               const uint16_t *idx, uint32_t nidx,
                               float tex_u_scale, float tex_v_scale)
 {
-    uint32_t *bad = s_bad_prog;
-    int bad_n = s_bad_prog_n;
-    IDirect3DDevice8 *dev;
     const float *consts;
     uint32_t hash, version;
     float zscale, ts[2];
-    int r, k;
+    int r;
 
-    if (!g_pg.initialized || !(dev = xbox_GetD3DDevice()))
+#if defined(XBOXRECOMP_HAVE_VULKAN)
+    if (!g_pg.initialized || !pc_vk_ready())
+#else
+    IDirect3DDevice8 *dev;
+    if (!g_pg.initialized || !(dev=xbox_GetD3DDevice()))
+#endif
         return -1;
     hash = nv2a_vsh_program_hash();
-    for (k = 0; k < bad_n; k++)
-        if (bad[k] == hash)
-            return -1;
-    if (!ready_state(dev, &zscale, !g_pg.ready_point_mode))
+    if (!primitive || nidx<pgraph_primitive_minimum(primitive)) return -1;
+    if (!ready_state(&zscale, primitive>=5))
         return 1;                           /* writes nothing: done */
     consts = nv2a_vsh_constants(&version);
     ts[0] = tex_u_scale;
     ts[1] = tex_v_scale;
+#if defined(XBOXRECOMP_HAVE_VULKAN)
+    PcVkMesh mesh={pc_modes[primitive-1],
+        hash,used,NULL,consts,version,zscale,{ts[0],ts[1]},verts,nverts,idx,nidx};
+    r=pc_vk_draw_mesh(&mesh);
+    if(r<=0 && !pc_vk_ready()) return 0;
+#else
     dev->lpVtbl->BeginScene(dev);
     r = d3d8_Nv2aProgramDraw(hash, NULL, used, consts, version, zscale, ts,
                              verts, nverts, idx, nidx);
     if (r == 0) {
-        static char hlsl[96 * 1024];
         uint32_t u = 0;
-        if (nv2a_vsh_emit_hlsl(hlsl, (int)sizeof hlsl, &u) < 0 || u != used) {
+        if (nv2a_vsh_emit_hlsl(program_source, sizeof program_source, &u) < 0 || u != used) {
             r = -1;
         } else {
-            r = d3d8_Nv2aProgramDraw(hash, hlsl, used, consts, version, zscale, ts,
+            r = d3d8_Nv2aProgramDraw(hash, program_source, used, consts, version, zscale, ts,
                                      verts, nverts, idx, nidx);
         }
     }
-    if (r < 0) {
-        if (s_bad_prog_n < 64)
-            s_bad_prog[s_bad_prog_n++] = hash;
-        {
-            static int told;
-            if (told++ < 8)
-                fprintf(stderr, "[PGRAPH-D3D11] vertex program %08X takes the CPU path%c",
-                        hash, 10);
-        }
-        return -1;
-    }
+    if(r<0) unsupported_program(hash,used,primitive==1);
+#endif
+    if(r<=0) return -1;
     g_pg.stats.draw_calls++;
     g_pg.stats.vertices_submitted += nidx;
     return 1;
@@ -2046,6 +2199,10 @@ void pgraph_d3d11_get_stats(PgraphD3D11Stats *out)
 void pgraph_d3d11_set_fog(uint32_t enabled,uint32_t mode,uint32_t raw_abgr,float bias,float multiplier) {
  uint32_t argb=(raw_abgr&0xff00ff00u)|((raw_abgr&255u)<<16)|((raw_abgr>>16)&255u);
  d3d8_combiners_set_fog(enabled!=0,mode,argb,bias,multiplier);
+#if defined(XBOXRECOMP_HAVE_VULKAN)
+ pc_vk_set_fog(enabled,argb);
+#else
  IDirect3DDevice8 *dev=xbox_GetD3DDevice();
  if(dev){dev->lpVtbl->SetRenderState(dev,D3DRS_FOGENABLE,enabled!=0);dev->lpVtbl->SetRenderState(dev,D3DRS_FOGCOLOR,argb);}
+#endif
 }

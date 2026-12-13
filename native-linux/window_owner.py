@@ -24,7 +24,8 @@ def _unique_object(pairs):
 
 def video_query_capable(build_dir, environment):
     """Never discover support by executing an unknown flag on a legacy title."""
-    path = build_dir / 'manifest.json'
+    data = environment.get('RECOMPLAUNCHER_DATA')
+    path = (Path(data)/'cache/resources' if data else build_dir) / 'manifest.json'
     try:
         fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
     except FileNotFoundError:
@@ -108,16 +109,26 @@ class PersistentWindow:
         self.build_dir = build_dir
         self.video_executable = video_executable
         self.session_height = None
-        self.enabled = self.environment.get('TOPSPIN_PERSISTENT_WINDOW') == '1'
+        requested = self.environment.get('TOPSPIN_PERSISTENT_WINDOW') == '1'
+        driver = (self.environment.get('SDL_VIDEO_DRIVER')
+                  or self.environment.get('SDL_VIDEODRIVER') or '').strip().lower()
+        # An X11 XID can survive a mode change. A Wayland surface belongs
+        # to its client connection, so the Vulkan worker must own its window.
+        # Keep the persistent window on mixed desktops unless Wayland was
+        # explicitly requested. Never force X11 on a Wayland-only session.
+        only_wayland = not self.environment.get('DISPLAY') and bool(
+            self.environment.get('WAYLAND_DISPLAY') or self.environment.get('WAYLAND_SOCKET'))
+        self.wayland = requested and (driver == 'wayland' or (not driver and only_wayland))
+        self.enabled = requested and not self.wayland
         self.executable = build_dir / 'topspin_window_host'
         self.owner = None
         self.messages = bytearray()
         self.quit_requested = False
 
     def __enter__(self):
-        if not self.enabled:
+        if not self.enabled and not self.wayland:
             return self
-        if not self.executable.is_file() or not os.access(self.executable, os.X_OK):
+        if self.enabled and (not self.executable.is_file() or not os.access(self.executable, os.X_OK)):
             raise ValueError(f'Persistent window host is not built: {self.executable}')
         width, height = 1280, 720
         if self.video_executable is not None and video_query_capable(self.build_dir, self.environment):
@@ -126,6 +137,12 @@ class PersistentWindow:
             print(f'[WINDOW-OWNER] startup output={width}x{height}; fixed until restart', flush=True)
         self.environment['TOPSPIN_WINDOW_WIDTH'] = str(width)
         self.environment['TOPSPIN_WINDOW_HEIGHT'] = str(height)
+        if self.wayland:
+            self.environment['SDL_VIDEO_DRIVER'] = 'wayland'
+            self.environment['SDL_VIDEODRIVER'] = 'wayland'
+            self.environment['TOPSPIN_PERSISTENT_WINDOW'] = '0'
+            print('[WINDOW-OWNER] native Wayland window per mode', flush=True)
+            return self
         self.environment['SDL_VIDEO_DRIVER'] = 'x11'
         self.environment['SDL_VIDEODRIVER'] = 'x11'
         try:

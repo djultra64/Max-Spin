@@ -2,7 +2,7 @@
 
 Native Windows testing has exercised the original **Menu → Exhibition → Game** flow, including a serve. This verifies a limited gameplay flow; complete graphics, audio, controller, mode transition, Career, and save compatibility remain under test. Windows builds are experimental.
 
-For downloaded packages, use the [portable ISO installer](install.md). End users select only an Xbox ISO and destination; the tools below are for developers.
+For downloaded packages, use the [portable ISO installer](install.md). Select the extracted **Top Spin USA ISO** for the original Xbox, MS-053. [RecompLauncher](recomplauncher.md) can also prepare it through Easy Setup.
 
 ## Building
 
@@ -29,7 +29,22 @@ Saves and Settings folders. It never asks for an individual Xbox executable.
 The bundled frontend also prepares optional athlete packages, without a system
 Python installation. Temporary native sessions stay in Cache/Sessions.
 
-## v0.1.2 build
+## Development verification
+
+Run `python windows/native/check_patch_manifests.py` before configuring and
+`python tools/check_feature_parity.py` before packaging. CMake prepares an
+isolated Windows SDK from the shared source and the four ordered patches.
+Pass the matching MSYS2 `bin` directory with `--dll-dir` to the packager.
+Check the DLL hashes and notices in `RELEASE_MANIFEST.json`. On another
+toolchain include its notices with `--extra-license`. See [third-party notices](../THIRD_PARTY.md).
+
+The [December validation record](native-port/PC-2026-12.md) separates
+native contract tests, synthetic graphics and user gameplay checks. For a
+portable launcher test use `tests/check_packaged_session.py` on a fresh copy
+with a private test directory. The script substitutes test workers for the
+nine game executables.
+
+## Historical v0.1.2 build
 
 The Windows build includes the shared replay viewport/aspect correction and the
 updated SDK capture interfaces (diagnostics are off by default). The v0.1.2

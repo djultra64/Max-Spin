@@ -2806,8 +2806,10 @@ class Lifter:
         ]
         for actual, first, step in possibilities:
             if len(actual) >= 2:
-                # Match the same first qualifying census that upstream used.
-                if actual != targets:
+                # The CFG census can list targets in ascending order while
+                # a table below the displacement is read backwards. Check
+                # multiplicity, then keep ordinal order from the XBE bytes.
+                if sorted(actual) != sorted(targets):
                     return []
                 return [(first + i * step, target) for i, target in enumerate(actual)]
         return []

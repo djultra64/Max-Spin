@@ -13,18 +13,18 @@
 
 static char *handoff_output;
 
-static void capture_page(uint32_t routine, const void *page, size_t size)
+static int capture_page(uint32_t routine, const void *page, size_t size)
 {
     char *temporary;
     int fd = -1, ok = 1;
     size_t sent = 0;
     topspin_host_input_shutdown();
     if (!handoff_output || routine != 2 || !page || size != 4096)
-        return;
+        return 0;
     temporary = malloc(strlen(handoff_output) + sizeof(".XXXXXX"));
     if (!temporary) {
         fprintf(stderr, "[HANDOFF] cannot allocate output filename\n");
-        return;
+        return TOPSPIN_HANDOFF_IO_ERROR;
     }
     sprintf(temporary, "%s.XXXXXX", handoff_output);
     fd = mkstemp(temporary);
@@ -45,12 +45,14 @@ static void capture_page(uint32_t routine, const void *page, size_t size)
     }
     if (ok && rename(temporary, handoff_output)) ok = 0;
     if (!ok) {
-        unlink(temporary);
-        fprintf(stderr, "[HANDOFF] failed to publish launch page: %s\n", strerror(errno));
+        const int error = errno;
+        if (fd >= 0) unlink(temporary);
+        fprintf(stderr, "[HANDOFF] failed to publish launch page: %s\n", strerror(error));
     } else {
         fprintf(stderr, "[HANDOFF] saved exact 4096-byte launch page\n");
     }
     free(temporary);
+    return ok ? 0 : TOPSPIN_HANDOFF_IO_ERROR;
 }
 
 int topspin_image_handoff_init(void)

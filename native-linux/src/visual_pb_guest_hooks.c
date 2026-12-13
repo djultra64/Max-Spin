@@ -1,5 +1,6 @@
 /* Exact original store once; preserve complete represented CPU. djultra64. */
 #include "visual_pb_hooks.h"
+#include "kernel/pc_commands.h"
 #define RECOMP_GENERATED_CODE
 #include "actor_binding_cpu_guard.h"
 #include <stdint.h>
@@ -8,7 +9,12 @@ static _Thread_local unsigned observation_depth,observation_broken;
 int topspin_pb_observe_scope_enter(void){if(observation_broken||observation_depth==16){observation_broken=1;return 0;}observation_depth++;return 1;}
 void topspin_pb_observe_scope_leave(void){if(!observation_depth){observation_broken=1;return;}observation_depth--;}
 int topspin_pb_observe_scope_active(void){return !observation_broken&&observation_depth!=0;}
-static void original_store(void*pointer,uint32_t va,uint32_t value){(void)va;*(volatile uint32_t*)pointer=value;}
+/* Publish only after the observer has copied the interval and attached its
+ * scene. The dummy device address still receives exactly one plain store. */
+static void original_store(void *pointer, uint32_t va, uint32_t value)
+{
+    pc_commands_publish(pointer, va, value);
+}
 void topspin_pb_lineage_put_store(uint32_t address,uint32_t value){
  VpliBridge*b=vpli_hooks_bridge();void*pointer=(void*)XBOX_PTR(address);
  if(!b){original_store(pointer,address,value);return;}

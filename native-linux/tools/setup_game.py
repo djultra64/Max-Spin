@@ -17,13 +17,14 @@ from menu_graphics_scene import prepare as prepare_graphics, resource_header
 from prepare_extended_prompts import prepare as prepare_prompts, EXTRA
 from prepare_hud_prompts import prepare as prepare_hud
 from prepare_sprite_cache import prepare as prepare_sprites
-from ui_layout import prepare as prepare_ui_layout, resource_header as ui_layout_header
+from ui_layout import (VERSION as UI_LAYOUT_VERSION, prepare as prepare_ui_layout,
+                       resource_header as ui_layout_header)
 
 NATIVE = Path(__file__).resolve().parents[1]
 ROOT = NATIVE.parent
 PROMPT_IMAGES = ('menu', 'game', 'career', 'training', 'playercreator', 'shop', 'online')
 PROMPT_CACHE = 'controller-prompts-v4-extended9-hud-v1'
-OUTPUTS = ('menu-pc-v4', 'sprite-ui-v1-menu', PROMPT_CACHE)
+OUTPUTS = ('menu-pc-v5', 'sprite-ui-v1-menu', PROMPT_CACHE)
 UI_LAYOUT = 'ui-layout-v1'
 LOCAL_OUTPUTS = OUTPUTS + (UI_LAYOUT,)
 BASE_ART = ('XboxSeriesX_A', 'XboxSeriesX_B', 'XboxSeriesX_X', 'XboxSeriesX_Y',
@@ -68,7 +69,7 @@ def verify_art(art):
             raise ValueError('controller artwork identity mismatch: ' + filename)
 
 
-def prepare(assets, build_dir, cache_root, art, progress=None, cancelled=None):
+def prepare(assets, build_dir, cache_root, art, progress=None, cancelled=None, *, manifest_path=None):
     def step(done,detail):
         if cancelled and cancelled():
             raise InterruptedError('Instalación cancelada.')
@@ -82,7 +83,7 @@ def prepare(assets, build_dir, cache_root, art, progress=None, cancelled=None):
     build_dir = Path(build_dir).absolute()
     if build_dir.is_symlink() or not build_dir.is_dir():
         raise ValueError('build directory must be an existing plain directory')
-    manifest_path = build_dir / 'manifest.json'
+    manifest_path = manifest_path or build_dir / 'manifest.json'
     if manifest_path.exists() or manifest_path.is_symlink():
         raise ValueError('build manifest already exists; use a new build directory')
     binaries = {}
@@ -135,18 +136,18 @@ def prepare(assets, build_dir, cache_root, art, progress=None, cancelled=None):
         manifest = dict(schema='max-spin-local-build-v1', author='djultra64',
                         images=binaries, controller_cache_version=4, controller_glyph_slots=9,
                         controller_hud_cache_version=1, ui_cache_version=4,
-                        native_graphics_screen=True, window_mode_options=True,
+                        native_graphics_screen=True, window_mode_options=True, video_config_query=True,
                         sprite_ui_cache_version=1, career_save_version=1,
                         sdk_patches_through=136)
         resources = {}
         for name in OUTPUTS:
             for path in sorted((temporary / name).rglob('*')):
                 if path.is_file():
-                    resources[str(path.relative_to(temporary))] = digest(path)
+                    resources[path.relative_to(temporary).as_posix()] = digest(path)
         if UI_LAYOUT in LOCAL_OUTPUTS:
-            manifest['ui_layout_cache_version'] = 1
+            manifest['ui_layout_cache_version'] = UI_LAYOUT_VERSION
             for path in [temporary / UI_LAYOUT / 'manifest.json', *sorted((temporary / UI_LAYOUT / 'patches').rglob('*.rui'))]:
-                resources[str(path.relative_to(temporary))] = digest(path)
+                resources[path.relative_to(temporary).as_posix()] = digest(path)
         manifest['local_resource_sha256'] = resources
         # Publish only after all inputs, generated guards and modules validate.
         # A failed final manifest commit rolls back only this invocation's trees.

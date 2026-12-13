@@ -9,6 +9,7 @@
 #include <wchar.h>
 #include "host_windows.h"
 #include "d3d8_vk.h"
+#include "pc_gpu.h"
 #include "d3d8_xbox.h"
 static unsigned created,destroyed;
 void guest_turn_set_code(const void*a,size_t b){(void)a;(void)b;}
@@ -18,8 +19,10 @@ static LRESULT CALLBACK procedure(HWND h,UINT m,WPARAM w,LPARAM l){if(m==WM_CREA
 #define CHECK(x) do{if(!(x)){fprintf(stderr,"FAIL line %d: %s\n",__LINE__,#x);return 1;}}while(0)
 static int worker(uintptr_t hwnd,unsigned iteration){
  D3D8VkHost host;topspin_windows_vulkan_host(&host,hwnd);VkApplicationInfo app={.sType=VK_STRUCTURE_TYPE_APPLICATION_INFO,.pApplicationName="Max Spin window contract",.apiVersion=VK_API_VERSION_1_1};VkInstanceCreateInfo ic={.sType=VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO,.pApplicationInfo=&app,.enabledExtensionCount=host.instance_extension_count,.ppEnabledExtensionNames=host.instance_extensions};VkInstance instance;CHECK(vkCreateInstance(&ic,NULL,&instance)==VK_SUCCESS);VkSurfaceKHR surface;CHECK(host.create_surface(instance,&surface,NULL));
- uint32_t count=0;CHECK(vkEnumeratePhysicalDevices(instance,&count,NULL)==VK_SUCCESS&&count);VkPhysicalDevice*devices=calloc(count,sizeof*devices);CHECK(devices&&vkEnumeratePhysicalDevices(instance,&count,devices)==VK_SUCCESS);VkPhysicalDevice physical=VK_NULL_HANDLE;uint32_t family=UINT32_MAX;
- for(unsigned d=0;d<count&&family==UINT32_MAX;d++){uint32_t queues=0;vkGetPhysicalDeviceQueueFamilyProperties(devices[d],&queues,NULL);VkQueueFamilyProperties*properties=calloc(queues,sizeof*properties);CHECK(properties);vkGetPhysicalDeviceQueueFamilyProperties(devices[d],&queues,properties);for(unsigned q=0;q<queues;q++){VkBool32 present=0;vkGetPhysicalDeviceSurfaceSupportKHR(devices[d],q,surface,&present);if(present&&(properties[q].queueFlags&VK_QUEUE_GRAPHICS_BIT)){physical=devices[d];family=q;break;}}free(properties);}free(devices);CHECK(family!=UINT32_MAX);
+ PcGpu gpu;
+ CHECK(pc_gpu_choose(instance,surface,1,&gpu));
+ VkPhysicalDevice physical=gpu.device;
+ uint32_t family=gpu.family;
  float priority=1;VkDeviceQueueCreateInfo qc={.sType=VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO,.queueFamilyIndex=family,.queueCount=1,.pQueuePriorities=&priority};const char*extension="VK_KHR_swapchain";VkDeviceCreateInfo dc={.sType=VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO,.queueCreateInfoCount=1,.pQueueCreateInfos=&qc,.enabledExtensionCount=1,.ppEnabledExtensionNames=&extension};VkDevice device;CHECK(vkCreateDevice(physical,&dc,NULL,&device)==VK_SUCCESS);VkQueue queue;vkGetDeviceQueue(device,family,0,&queue);
  VkSurfaceCapabilitiesKHR caps;CHECK(vkGetPhysicalDeviceSurfaceCapabilitiesKHR(physical,surface,&caps)==VK_SUCCESS);uint32_t formats=0;vkGetPhysicalDeviceSurfaceFormatsKHR(physical,surface,&formats,NULL);CHECK(formats);VkSurfaceFormatKHR*available=calloc(formats,sizeof*available);CHECK(available&&vkGetPhysicalDeviceSurfaceFormatsKHR(physical,surface,&formats,available)==VK_SUCCESS);VkSurfaceFormatKHR format=available[0];free(available);int width,height;host.drawable_size(&width,&height,NULL);VkExtent2D extent=caps.currentExtent;if(extent.width==UINT32_MAX){extent.width=(uint32_t)width;extent.height=(uint32_t)height;}
  CHECK(caps.supportedUsageFlags&VK_IMAGE_USAGE_TRANSFER_DST_BIT);VkCompositeAlphaFlagBitsKHR alpha=VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR;if(!(caps.supportedCompositeAlpha&alpha))alpha=(VkCompositeAlphaFlagBitsKHR)(caps.supportedCompositeAlpha&(~caps.supportedCompositeAlpha+1));uint32_t images=caps.minImageCount+1;if(caps.maxImageCount&&images>caps.maxImageCount)images=caps.maxImageCount;

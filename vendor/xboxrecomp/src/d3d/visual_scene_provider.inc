@@ -33,7 +33,7 @@ int d3d8_vk_scene_provider(VfpProvider*out,uint64_t*device){
 }
 int d3d8_vk_scene_prepare(void){
  if(!scene_ready())return 0;
- frame_submit();
+ if(!frame_submit())return 0;
  if(scene_context)vks_collect(scene_context);
  return scene_ready();
 }

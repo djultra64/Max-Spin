@@ -16,9 +16,15 @@ HERE = Path(__file__).resolve().parent
 IMAGES = json.loads((HERE / 'config/images.json').read_text())
 
 
+def resource_root(environment):
+    data = environment.get('RECOMPLAUNCHER_DATA')
+    return Path(data)/'cache/resources' if data else HERE/'cache'
+
+
 def select_prompt_cache(build_dir, environment):
     """Select new resources only for an explicitly capable frozen build."""
-    path = build_dir / 'manifest.json'
+    cache = resource_root(environment)
+    path = (cache if environment.get('RECOMPLAUNCHER_DATA') else build_dir) / 'manifest.json'
     try:
         fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
     except FileNotFoundError:
@@ -55,13 +61,13 @@ def select_prompt_cache(build_dir, environment):
         sprite_version = manifest.get('sprite_ui_cache_version')
         ui_version = manifest.get('ui_cache_version')
         if type(ui_version) is int and ui_version == 3 and manifest.get('native_graphics_screen') is True:
-            environment['TOPSPIN_MENU_PC_DIR'] = str(HERE / 'cache/menu-pc-v3')
+            environment['TOPSPIN_MENU_PC_DIR'] = str(cache / 'menu-pc-v3')
         if type(ui_version) is int and ui_version == 4 and manifest.get('native_graphics_screen') is True and manifest.get('window_mode_options') is True:
-            environment['TOPSPIN_MENU_PC_DIR'] = str(HERE / 'cache/menu-pc-v4')
+            environment['TOPSPIN_MENU_PC_DIR'] = str(cache / 'menu-pc-v5')
         if type(sprite_version) is int and sprite_version == 1:
-            environment['TOPSPIN_SPRITE_UI_CACHE'] = str(HERE / 'cache/sprite-ui-v1-menu')
+            environment['TOPSPIN_SPRITE_UI_CACHE'] = str(cache / 'sprite-ui-v1-menu')
         if type(version) is int and version == 4 and type(slots) is int and slots == 9:
-            environment['TOPSPIN_PROMPTS_ROOT'] = str(HERE / ('cache/controller-prompts-v4-extended9-hud-v1' if hud == 1 else 'cache/controller-prompts-v4-extended9'))
+            environment['TOPSPIN_PROMPTS_ROOT'] = str(cache / ('controller-prompts-v4-extended9-hud-v1' if hud == 1 else 'controller-prompts-v4-extended9'))
     finally:
         os.close(fd)
 
@@ -178,8 +184,9 @@ def supervise(image, build_dir, assets, saves):
     initial_command = image_command(image, build_dir, assets, saves)
     portable = os.environ.get('MAX_SPIN_PORTABLE_ROOT')
     session_root = None
-    if portable:
-        session_root = Path(portable).resolve() / 'Cache/Sessions'
+    data = os.environ.get('RECOMPLAUNCHER_DATA')
+    if portable or data:
+        session_root = Path(data)/'cache/Sessions' if data else Path(portable).resolve() / 'Cache/Sessions'
         session_root.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix='topspin-launch-', dir=session_root) as directory:
         freeze_render_preferences(child_env, Path(directory))
@@ -240,11 +247,21 @@ def _supervise_session(image, build_dir, assets, saves, child_env, initial_comma
             print(f'[LAUNCH] {generation}: {image} ({filename})', flush=True)
             # No shell, pipes, backgrounding, display/focus or console overrides.
             status = window.run(command, env)
+            if status == 123:  # TOPSPIN_VULKAN_STARTUP_ERROR in image_handoff.h
+                print('Could not start Vulkan. Max Spin needs a discrete or integrated GPU with Vulkan 1.1 or newer. Check the graphics driver and MaxSpin.log.', file=sys.stderr, flush=True)
             if status != 0:
                 return status if status > 0 else 128 - status
-            if not output.exists():
+            try:
+                fd = os.open(output, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
+            except FileNotFoundError:
                 return 0
-            page = output.read_bytes()
+            try:
+                if not stat.S_ISREG(os.fstat(fd).st_mode):
+                    raise ValueError('launch page is not a regular file')
+                with os.fdopen(fd, 'rb', closefd=False) as stream:
+                    page = stream.read(4097)
+            finally:
+                os.close(fd)
             destination = page_destination(page)
             # Keep the exact bytes needed to diagnose preferences/port routing
             # after the temporary supervisor session has gone away. One small,
@@ -276,8 +293,10 @@ def main(argv=None):
         build_dir = args.build_dir.resolve()
         print(f'[BUILD] {build_dir.name!r}; fixed for this session', flush=True)
         assets = args.assets.resolve()
-        layout = HERE / 'cache/ui-layout-v1'
-        if (layout.exists() or layout.is_symlink()) and assets == (HERE.parent / 'assets').resolve():
+        cache = resource_root(os.environ)
+        layout = cache / 'ui-layout-v1'
+        if (layout.exists() or layout.is_symlink()) and (
+                os.environ.get('RECOMPLAUNCHER_DATA') or assets == (HERE.parent / 'assets').resolve()):
             sys.path.insert(0, str(HERE / 'tools'))
             from ui_layout import select_assets
             assets = select_assets(assets, layout)
@@ -286,7 +305,7 @@ def main(argv=None):
         # Freeze one view for the complete session, including every original
         # image handoff. Keep it alive until the persistent window has closed.
         with asset_session(assets, args.characters.absolute(),
-                           temporary_root=HERE / 'cache/session-tmp') as selected_assets:
+                           temporary_root=cache / 'session-tmp') as selected_assets:
             return supervise(args.image, build_dir, selected_assets, args.saves.resolve())
     except (ValueError, OSError) as error:
         print(f'[LAUNCH] {error}', file=sys.stderr)

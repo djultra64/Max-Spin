@@ -1,0 +1,246 @@
+/* Link-time WSI responses and real presentation on a hidden test window.
+ * The real driver receives its supported modes and extents. Own work: djultra64. */
+#include <vulkan/vulkan.h>
+static struct {
+    int active, minimized, report_only, acquisition, presentation, scripted_modes;
+    unsigned chains, acquired, queued, clears, max_images, min_images;
+    VkExtent2D actual;
+    VkPresentModeKHR selected;
+    unsigned images;
+} resize_test;
+
+#define WSI_WRAP(result, name, args) \
+    VKAPI_ATTR result VKAPI_CALL __real_##name args; \
+    VKAPI_ATTR result VKAPI_CALL __wrap_##name args
+#include "vulkan_delivery.inc"
+WSI_WRAP(VkResult, vkGetPhysicalDeviceSurfaceCapabilitiesKHR,
+         (VkPhysicalDevice gpu, VkSurfaceKHR surface, VkSurfaceCapabilitiesKHR *caps))
+{
+    if (resize_test.active && delivery.reject_caps) {
+        --delivery.reject_caps;
+        return VK_ERROR_INITIALIZATION_FAILED;
+    }
+    VkResult r = __real_vkGetPhysicalDeviceSurfaceCapabilitiesKHR(gpu, surface, caps);
+    if (resize_test.active && r == VK_SUCCESS) {
+        resize_test.min_images = caps->minImageCount;
+        resize_test.max_images = caps->maxImageCount;
+        if (resize_test.report_only) caps->currentExtent = resize_test.actual;
+    }
+    return r;
+}
+WSI_WRAP(VkResult, vkGetPhysicalDeviceSurfacePresentModesKHR,
+         (VkPhysicalDevice gpu, VkSurfaceKHR surface, uint32_t *n, VkPresentModeKHR *modes))
+{
+    if (!resize_test.scripted_modes)
+        return __real_vkGetPhysicalDeviceSurfacePresentModesKHR(gpu, surface, n, modes);
+    static const VkPresentModeKHR ordered[] = { VK_PRESENT_MODE_FIFO_KHR,
+        VK_PRESENT_MODE_IMMEDIATE_KHR, VK_PRESENT_MODE_MAILBOX_KHR };
+    unsigned count = resize_test.scripted_modes;
+    if (modes && *n < count) return VK_INCOMPLETE;
+    *n = count;
+    if (modes) memcpy(modes, ordered, count * sizeof *modes);
+    return VK_SUCCESS;
+}
+WSI_WRAP(VkResult, vkCreateSwapchainKHR,
+         (VkDevice dev, const VkSwapchainCreateInfoKHR *info,
+          const VkAllocationCallbacks *alloc, VkSwapchainKHR *swap))
+{
+    VkSwapchainCreateInfoKHR ci = *info;
+    /* The artificial enumeration only tests the policy. Translate it to
+     * guaranteed FIFO for the actual driver. All resizes use its own list. */
+    if (resize_test.scripted_modes) ci.presentMode = VK_PRESENT_MODE_FIFO_KHR;
+    VkResult r = __real_vkCreateSwapchainKHR(dev, &ci, alloc, swap);
+    if (resize_test.active && r == VK_SUCCESS) {
+        ++resize_test.chains;
+        memset(delivery.images,0,sizeof delivery.images);
+        resize_test.actual = info->imageExtent;
+        resize_test.selected = info->presentMode;
+        resize_test.images = info->minImageCount;
+    }
+    return r;
+}
+WSI_WRAP(VkResult, vkAcquireNextImageKHR,
+         (VkDevice dev, VkSwapchainKHR swap, uint64_t timeout, VkSemaphore sem,
+          VkFence fence, uint32_t *index))
+{
+    if (resize_test.active) ++resize_test.acquired;
+    VkResult r = __real_vkAcquireNextImageKHR(dev, swap, timeout, sem, fence, index);
+    if (resize_test.active && (r == VK_SUCCESS || r == VK_SUBOPTIMAL_KHR)) {
+        delivery.index=*index;
+        delivery.acquired=sem;
+        return resize_test.acquisition ? VK_SUBOPTIMAL_KHR : VK_SUCCESS;
+    }
+    return r;
+}
+WSI_WRAP(VkResult, vkQueuePresentKHR, (VkQueue queue, const VkPresentInfoKHR *info))
+{
+    delivery.entered_ns=SDL_GetTicksNS();
+    if(resize_test.active) {
+        CHECK(info->swapchainCount==1 && info->pImageIndices[0]==delivery.index,
+              "presented a different image than acquired");
+        CHECK(delivery.queued==delivery.delivered+1,"present without corresponding submission");
+        CHECK(delivery.expect_host ? !info->waitSemaphoreCount :
+              info->waitSemaphoreCount==1 && info->pWaitSemaphores[0]==delivery.ready,
+              "present lacks the submission signal for this image");
+        ++delivery.delivered;
+        if(delivery.reject_present) {
+            delivery.reject_present=0;
+            delivery.reject_caps=2; /* the next frame's retry must fail too */
+            return VK_ERROR_OUT_OF_HOST_MEMORY; /* request not enqueued, semaphore unconsumed */
+        }
+    }
+    VkResult r = __real_vkQueuePresentKHR(queue, info);
+    if (resize_test.active && (r == VK_SUCCESS || r == VK_SUBOPTIMAL_KHR)) {
+        ++resize_test.queued;
+        return resize_test.presentation ? VK_SUBOPTIMAL_KHR : VK_SUCCESS;
+    }
+    return r;
+}
+WSI_WRAP(void, vkCmdClearColorImage,
+         (VkCommandBuffer cmd, VkImage image, VkImageLayout layout, const VkClearColorValue *color,
+          uint32_t count, const VkImageSubresourceRange *range))
+{
+    if (resize_test.active) ++resize_test.clears;
+    __real_vkCmdClearColorImage(cmd, image, layout, color, count, range);
+}
+#undef WSI_WRAP
+
+static void change_size(int *w, int *h, void *window)
+{
+    drawable_size(w, h, window);
+    if (resize_test.minimized) *w = *h = 0;
+    else if (resize_test.report_only) *w += 7;
+}
+
+static void present_visible(void)
+{
+    unsigned before = resize_test.queued;
+    for (int i = 0; i < 12 && resize_test.queued == before; i++) {
+        SDL_PumpEvents();
+        clear(GREEN, NULL);
+        PcVkFrame frame;
+        PcVkResult result = pc_vk_present(&frame);
+        CHECK(result == (resize_test.queued == before ? PC_VK_SKIPPED : PC_VK_QUEUED),
+              "queue receipt disagrees with the Vulkan driver");
+    }
+    CHECK(resize_test.queued > before, "no image reached the presentation queue");
+}
+
+static int window_changes(int init_loss, int host_wait)
+{
+    env_set("RECOMP_HEADLESS", "");
+    env_set("RECOMP_WINDOW_SHOT", "");
+    env_set("RECOMP_PRESENT_HOST_WAIT", host_wait ? "1" : "");
+    if (!SDL_Init(SDL_INIT_VIDEO)) return 2;
+    SDL_Window *window = SDL_CreateWindow("Synthetic presentation changes", 320, 180,
+        SDL_WINDOW_HIDDEN | SDL_WINDOW_BORDERLESS | SDL_WINDOW_RESIZABLE | SDL_WINDOW_VULKAN);
+    if (!window || !SDL_SyncWindow(window)) return 2;
+    D3D8VkHost host = {0};
+    host.instance_extensions = SDL_Vulkan_GetInstanceExtensions(&host.instance_extension_count);
+    host.create_surface = make_surface;
+    host.drawable_size = change_size;
+    host.user = window;
+    d3d8_vk_set_host(&host);
+    d3d8_present_enable_scaling(1);
+    d3d8_present_set_aspect(1, 16, 9);
+    resize_test.active = 1;
+    resize_test.scripted_modes = 3;
+    if (init_loss) {
+        delivery.lose_device=1;
+        delivery.reject_semaphore=1;
+        env_set("RECOMP_SHADER_CACHE", "0");
+        CHECK(!pc_vk_open_canvas(1280,720), "device loss during setup reported success");
+        CHECK(resize_test.chains==1 && !delivery.reject_semaphore && !pc_vk_ready(),
+              "did not exercise fatal window signal creation");
+        CHECK(!pc_vk_open_canvas(1280,720) && !xbox_GetD3DDevice() && !resize_test.acquired,
+              "lost device exposed or reset");
+        return failures != 0;
+    }
+    if (!start_device(&modes[0])) return 2;
+    if(host_wait) {
+        delivery.expect_host=1;
+        present_visible();
+        present_visible();
+        CHECK(delivery.waited==2 && delivery.delivered==2 && delivery.early==2 &&
+              !delivery.semaphores,"forced host wait did not select the synchronous path");
+        return failures != 0;
+    }
+    present_visible();
+    CHECK(resize_test.selected == VK_PRESENT_MODE_MAILBOX_KHR, "mode depended on enumeration order");
+    unsigned count = resize_test.min_images < 3 ? 3 : resize_test.min_images;
+    if (resize_test.max_images && count > resize_test.max_images) count = resize_test.max_images;
+    CHECK(resize_test.images == count, "mailbox images %u need %u", resize_test.images, count);
+    unsigned before = resize_test.clears;
+    present_visible();
+    CHECK(resize_test.clears == before, "redundant clear before full blit");
+    resize_test.scripted_modes = 2;
+    before = resize_test.chains;
+    resize_test.report_only = 1;
+    for (int i = 0; i < 4; ++i) present_visible();
+    CHECK(resize_test.chains == before + 1, "unexpected refresh count when caps constrain extent");
+    CHECK(resize_test.selected == VK_PRESENT_MODE_IMMEDIATE_KHR, "missing immediate fallback");
+    resize_test.scripted_modes = 1;
+    resize_test.report_only = 0;
+    present_visible();
+    CHECK(resize_test.selected == VK_PRESENT_MODE_FIFO_KHR, "missing FIFO fallback");
+    resize_test.scripted_modes = 0;
+    before = resize_test.acquired;
+    resize_test.minimized = 1;
+    for (int i = 0; i < 3; ++i) {
+        PcVkFrame frame;
+        clear(BLUE, NULL);
+        CHECK(pc_vk_present(&frame) == PC_VK_SKIPPED && frame.result == PC_VK_SKIPPED,
+              "a minimized frame counted toward presented FPS");
+    }
+    CHECK(resize_test.acquired == before, "acquired with zero drawable");
+    resize_test.minimized = 0;
+    present_visible();
+    before = resize_test.chains;
+    resize_test.acquisition = 1;
+    for (int i = 0; i < 3; ++i) present_visible();
+    CHECK(resize_test.chains == before + 1, "acquire-only suboptimal did not trigger exactly one refresh");
+    resize_test.acquisition = 0;
+    present_visible();
+    before = resize_test.chains;
+    resize_test.presentation = 1;
+    for (int i = 0; i < 4; ++i) present_visible();
+    CHECK(resize_test.chains == before + 1, "persistent suboptimal re-created the chain each frame");
+    resize_test.presentation = 0;
+    const int sizes[][2] = { {480,270}, {321,300}, {2560,1440}, {640,360} };
+    for (size_t i = 0; i < sizeof sizes / sizeof sizes[0]; ++i) {
+        int w = sizes[i][0], h = sizes[i][1];
+        if (!SDL_SetWindowSize(window, w, h) || !SDL_SyncWindow(window)) return 2;
+        SDL_PumpEvents();
+        present_visible();
+        CHECK(resize_test.actual.width == (unsigned)w && resize_test.actual.height == (unsigned)h,
+              "wanted %dx%d, got %ux%u", w, h, resize_test.actual.width, resize_test.actual.height);
+        before = resize_test.clears;
+        present_visible();
+        CHECK(resize_test.clears - before == (w * 9 != h * 16),
+              "border clear mismatch at %dx%d", w, h);
+    }
+    /* A failed present followed by two failed refreshes must never resume the
+     * old chain. Its image was acquired but its wait was not consumed. */
+    before=resize_test.chains;
+    delivery.reject_present=1;
+    present_visible();
+    CHECK(!delivery.reject_present && !delivery.reject_caps && resize_test.chains==before+1,
+          "failed presentation reused a retired or stranded image");
+    /* If per-image synchronization runs out of memory, keep the window
+     * functional with a host wait and release partial allocations. */
+    delivery.reject_semaphore=resize_test.images>1 ? 2 : 1;
+    resize_test.presentation=1;
+    present_visible();
+    resize_test.presentation=0;
+    CHECK(!delivery.reject_semaphore && delivery.semaphores && delivery.freed==delivery.semaphores,
+          "present semaphore allocation or cleanup mismatch");
+    delivery.expect_host=1;
+    present_visible();
+    CHECK(delivery.waited==delivery.queued && delivery.waited==delivery.delivered &&
+          delivery.early==1, "each submission needs one fence, only fallback waits early");
+    printf("presentation submission: %u deliveries, %u waits, %u host fallbacks, %u freed signals\n",
+           delivery.delivered,delivery.waited,delivery.early,delivery.freed);
+    printf("window changes: %u chains, %u acquires, %u queued, %u checks failed\n",
+           resize_test.chains, resize_test.acquired, resize_test.queued, failures);
+    return failures != 0;
+}

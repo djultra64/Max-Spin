@@ -1,0 +1,71 @@
+/* PC framebuffer selection shared by all modes. Own work: djultra64. */
+#ifndef TOPSPIN_CANVAS_LIMITS_H
+#define TOPSPIN_CANVAS_LIMITS_H
+#include "graphics_settings.h"
+#include "d3d/pc_vulkan.h"
+
+/* Some passes have two horizontal samples. They need a double-width
+ * attachment even when the resolved image fits the device as-is. */
+static inline int topspin_canvas_supported(uint32_t mw, uint32_t mh,
+                                          uint32_t height, unsigned factor)
+{
+    return height && height % 9u == 0 &&
+           (factor == 1 || (factor == 2 && height <= 1080)) &&
+           (uint64_t)(height/9u)*16u*factor*2u <= mw &&
+           (uint64_t)height*factor <= mh;
+}
+
+static inline unsigned topspin_canvas_bit(uint32_t height)
+{
+    static const uint32_t heights[] = {TOPSPIN_RESOLUTION_HEIGHTS};
+    for (unsigned i=0; i<sizeof heights/sizeof heights[0]; ++i)
+        if (heights[i] == height) return 1u << i;
+    return 0;
+}
+
+/* The five observed passes share one full-size depth buffer. Their union
+ * needs one double-width color/depth pair, four full-size colors and two
+ * full-size depths. These are the same physical sizes for SSAA and native
+ * presets at equal density. The driver can pad each allocation differently. */
+static inline unsigned topspin_canvas_modes(const PcVkRasterCaps *caps)
+{
+    static const uint32_t heights[] = {TOPSPIN_RESOLUTION_HEIGHTS};
+    unsigned modes = 0;
+    for (unsigned i=0; i<sizeof heights/sizeof heights[0]; ++i) {
+        uint32_t h=heights[i], w=h/9u*16u;
+        uint64_t color,depth,wide_color,wide_depth,available=caps->target_budget;
+        if (!topspin_canvas_supported(caps->max_width,caps->max_height,h,1) ||
+            !caps->measure(w,h,&color,&depth) || !caps->measure(2*w,h,&wide_color,&wide_depth))
+            continue;
+        if (color > available/4u) continue;
+        available -= 4u*color;
+        if (depth > available/2u) continue;
+        available -= 2u*depth;
+        if (wide_color > available || wide_depth > available-wide_color) continue;
+        modes |= 1u << i;
+    }
+    return modes;
+}
+
+/* Preserve output size first. Drop optional supersampling before trying
+ * a smaller internal canvas. Do not write the result back to preferences. */
+static inline int topspin_canvas_fit(unsigned modes, unsigned requested,
+                                     unsigned *factor, uint32_t *width, uint32_t *height)
+{
+    static const uint32_t heights[] = {TOPSPIN_RESOLUTION_HEIGHTS};
+    if (!factor || (*factor != 1 && *factor != 2) || !width || !height) return 0;
+    unsigned i = sizeof heights / sizeof heights[0];
+    while (i && heights[i-1] != requested) --i;
+    for (; i; --i) {
+        const uint32_t h = heights[i-1];
+        if (!(modes & topspin_canvas_bit(h))) continue;
+        const unsigned f = h == requested && *factor == 2 && h <= 1080 &&
+                           (modes & topspin_canvas_bit(h*2)) ? 2 : 1;
+        *width = h/9u*16u*f;
+        *height = h*f;
+        *factor = f;
+        return 1;
+    }
+    return 0;
+}
+#endif

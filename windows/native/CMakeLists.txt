@@ -10,14 +10,25 @@ if(NOT WIN32 OR NOT CMAKE_SIZEOF_VOID_P EQUAL 8 OR NOT CMAKE_C_COMPILER_ID MATCH
     message(FATAL_ERROR "Max Spin requires a native Windows x64 Clang toolchain")
 endif()
 set(MAXSPIN_WINDOWS_RUNTIME_DIR "${CMAKE_CURRENT_SOURCE_DIR}/runtime" CACHE PATH "Native Windows CPU/save runtime")
-if(NOT TOPSPIN_SDK_ROOT)
+set(MAXSPIN_SDK_DEFAULT "${CMAKE_CURRENT_BINARY_DIR}/sdk-windows")
+if(NOT TOPSPIN_SDK_ROOT OR TOPSPIN_SDK_ROOT STREQUAL MAXSPIN_SDK_DEFAULT
+        OR TOPSPIN_SDK_ROOT STREQUAL MAXSPIN_MANAGED_SDK)
     get_filename_component(MAXSPIN_PROJECT_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/../.." ABSOLUTE)
     set(MAXSPIN_SDK_SOURCE "${MAXSPIN_PROJECT_ROOT}/vendor/xboxrecomp")
     find_package(Python3 REQUIRED COMPONENTS Interpreter)
-    set(TOPSPIN_SDK_ROOT "${CMAKE_CURRENT_BINARY_DIR}/sdk-windows" CACHE PATH "Isolated Windows SDK")
+    # Re-evaluate the cache key on both modified and newly added sources.
+    # A cached TOPSPIN_SDK_ROOT alone does not prove the patches still match.
+    file(GLOB_RECURSE sdk_inputs CONFIGURE_DEPENDS LIST_DIRECTORIES false
+        "${MAXSPIN_SDK_SOURCE}/*" "${CMAKE_CURRENT_SOURCE_DIR}/*.patch")
+    list(FILTER sdk_inputs EXCLUDE REGEX "(__pycache__/|[.]pyc$)")
+    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
+        "${CMAKE_CURRENT_SOURCE_DIR}/prepare_sdk.py" ${sdk_inputs})
     execute_process(COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/prepare_sdk.py"
-        --source "${MAXSPIN_SDK_SOURCE}" --destination "${TOPSPIN_SDK_ROOT}"
+        --source "${MAXSPIN_SDK_SOURCE}" --destination "${MAXSPIN_SDK_DEFAULT}" --managed
+        OUTPUT_VARIABLE selected_sdk OUTPUT_STRIP_TRAILING_WHITESPACE
         COMMAND_ERROR_IS_FATAL ANY)
+    set(MAXSPIN_MANAGED_SDK "${selected_sdk}" CACHE INTERNAL "Automatic Windows SDK" FORCE)
+    set(TOPSPIN_SDK_ROOT "${selected_sdk}" CACHE PATH "Isolated Windows SDK" FORCE)
 endif()
 set(TOPSPIN_MATH_LIBRARY "" CACHE STRING "Windows CRT provides math")
 set(TOPSPIN_IMAGE menu CACHE STRING "Initial image")

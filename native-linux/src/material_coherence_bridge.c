@@ -5,7 +5,17 @@
 #include <string.h>
 #include <stdatomic.h>
 #define PIXELS (512u*512u*4u)
-typedef struct {McSnapshot proof;D3D8VkCoherenceDiagnostic diagnostic;unsigned char pixels[PIXELS];} McJobOutput;
+typedef struct {McSnapshot proof;D3D8VkCoherenceDiagnostic diagnostic;unsigned char pixels[];} McJobOutput;
+_Static_assert(sizeof(McJobOutput)+PIXELS<=NV2A_EXECUTOR_OUTPUT_MAX,"material output exceeds queue");
+static size_t pixel_bytes(const McLock*l){
+ if(!l||!l->width||l->width>512||!l->height||l->height>512)return 0;
+ uint32_t stride=l->width*4u;
+ if(l->format==18){
+  if(l->pitch<stride||l->pitch>2048u)return 0;
+  stride=l->pitch;
+ }
+ return (size_t)stride*l->height;
+}
 static McProducerCapture producer;
 static int enabled,diagnostic_enabled;
 static atomic_uint diagnostic_state;
@@ -28,13 +38,14 @@ static int rejected(McBridgeDiagnostic*d,unsigned stage,const McLock*l){
 }
 static atomic_flag busy=ATOMIC_FLAG_INIT;
 static int work(const void*in,uint32_t ins,void*out,uint32_t outs){
- if(!nv2a_executor_is_owner()||!producer||ins!=sizeof(McLock)||outs!=sizeof(McJobOutput))return 0;
+ if(!nv2a_executor_is_owner()||!producer||!out||ins!=sizeof(McLock))return 0;
  McJobOutput*r=out;const McLock*l=in;
- if(!l->width||l->width>512||!l->height||l->height>512)return 0;
+ size_t bytes=pixel_bytes(l);
+ if(!bytes||outs!=sizeof(McJobOutput)+bytes)return 0;
  /* Provider gets only owned job inputs/output. It must supply its real binding
   * ledger proof; this adapter deliberately never fabricates any identity bit. */
  if(diagnostic_enabled)d3d8_vk_coherence_diagnostic_scope(&r->diagnostic);
- int ok=producer(l,&r->proof,r->pixels,PIXELS);
+ int ok=producer(l,&r->proof,r->pixels,bytes);
  if(diagnostic_enabled)d3d8_vk_coherence_diagnostic_scope(NULL);
  r->proof.rgba=NULL; /* never publish an owner-job pointer across threads */
  return ok==1||ok==2?ok:0;
@@ -52,9 +63,12 @@ int mc_bridge_snapshot(const McLock*l,McOwnedSnapshot*out){
  McBridgeDiagnostic d={0};
  if(!l||!out)return rejected(&d,MCB_ARGUMENT,l);
  if(out->owned)return rejected(&d,MCB_ALREADY_OWNED,l);
+ size_t bytes=pixel_bytes(l);
+ if(!bytes)return rejected(&d,MCB_BYTES,l);
+ uint32_t output_bytes=(uint32_t)(sizeof(McJobOutput)+bytes);
  if(atomic_flag_test_and_set_explicit(&busy,memory_order_acquire))return rejected(&d,MCB_BUSY,l);
- McJobOutput*r=calloc(1,sizeof*r);int result=-1;unsigned stage=MCB_JOB_ALLOC;
- if(r){int callback_result=0,status=nv2a_executor_invoke_drained(work,l,sizeof*l,r,sizeof*r,2000,&callback_result);
+ McJobOutput*r=calloc(1,output_bytes);int result=-1;unsigned stage=MCB_JOB_ALLOC;
+ if(r){int callback_result=0,status=nv2a_executor_invoke_drained(work,l,sizeof*l,r,output_bytes,2000,&callback_result);
   if(diagnostic_enabled){d.invoke_observed=1;d.invoke_status=status;d.callback_result=callback_result;}
   stage=MCB_INVOKE;
   if(status==NV2A_EXECUTOR_DONE){
@@ -67,14 +81,13 @@ int mc_bridge_snapshot(const McLock*l,McOwnedSnapshot*out){
     if(same){
      if(callback_result==2){out->proof=r->proof;out->kind=2;out->proof.rgba=NULL;result=2;}
      else {
-      /* Retain only actual pixels, preserving the existing compact copy. */
-      size_t bytes=(size_t)(l->format==18?l->pitch:l->width*4u)*l->height;
       if(diagnostic_enabled){d.proof_observed=1;d.expected_bytes=bytes;d.proof_bytes=r->proof.bytes;}
       stage=MCB_BYTES;
-      if(bytes&&bytes<=PIXELS&&r->proof.bytes==bytes){
-       void*owned=malloc(bytes);stage=MCB_COMPACT_ALLOC;
-       if(owned){memcpy(owned,r->pixels,bytes);out->proof=r->proof;
-        out->owned=owned;out->proof.rgba=owned;out->kind=1;result=1;}
+      if(r->proof.bytes==bytes){
+       /* Transfer the caller's completed output, never the executor's private
+        * buffer. Its size already matches this mip, including linear stride. */
+       out->proof=r->proof;out->owned=r;out->proof.rgba=r->pixels;
+       out->kind=1;result=1;r=NULL;
       }
      }
     }

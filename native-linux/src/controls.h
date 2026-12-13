@@ -1,6 +1,9 @@
 /* Development input integration. Own work: djultra64. */
 void topspin_controls_start(void);
 void topspin_controls_key(unsigned key, int down);
+union SDL_Event;
+void topspin_controls_event(const union SDL_Event *event);
+void topspin_controls_finish_events(void);
 
 #include "controller_actions.h"
 /* Context is supplied by a verified title-state hook; no guessed state reads. */

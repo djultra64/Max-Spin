@@ -6,6 +6,9 @@
 #endif
 #include "creator_appearance_import.h"
 #include "creator_ui_diagnostic.h"
+#ifndef _WIN32
+#include "kernel_save_posix.h"
+#endif
 #define RECOMP_GENERATED_CODE
 #include "recomp_types.h"
 #include "menu_pc_sha256.h"
@@ -80,13 +83,18 @@ int topspin_creator_appearance_configure(const char*saves_root){
  struct stat parent_stat;
  if(stat(parent,&parent_stat)||!S_ISDIR(parent_stat.st_mode)||parent_stat.st_uid!=getuid()||(parent_stat.st_mode&0777)!=0700)return 0;
  if(!private_cache_dir(root,path,sizeof path))return 0;
- const char*dirs[]={"UserData/4d530035/12E9194916CD"};char resolved[PATH_MAX];
- for(unsigned i=0;i<1;i++)if(!path_join(path,sizeof path,root,dirs[i])||!realpath(path,resolved)||strcmp(path,resolved))return 0;
+ char title[PATH_MAX],fixture[PATH_MAX],resolved[PATH_MAX];
+#ifdef _WIN32
+ if(!path_join(title,sizeof title,root,"UserData/4d530035"))return 0;
+#else
+ if(!xbox_posix_save_title(root,title,sizeof title))return 0;
+#endif
+ if(!path_join(fixture,sizeof fixture,title,"12E9194916CD")||!realpath(fixture,resolved)||strcmp(fixture,resolved))return 0;
  int n=snprintf(expected_marker,sizeof expected_marker,"APPEARANCE-ONLY-PRIVATE-V1\n%s\n",root);
  if(n<=0||(size_t)n>=sizeof marker||!path_join(path,sizeof path,parent,"appearance-only.token")||!file_read(path,marker,(size_t)n)||memcmp(marker,expected_marker,(size_t)n))return 0;
  unsigned char ini[198],adn[808];
- if(!path_join(path,sizeof path,root,"UserData/4d530035/12E9194916CD/Player.ini")||!file_read(path,ini,sizeof ini)||!menu_pc_sha_is(ini,sizeof ini,"ffa68a958f9925169d7d3a03c1f0e3fe44991cc651e9993870e9a37c62f031ea"))return 0;
- if(!path_join(path,sizeof path,root,"UserData/4d530035/12E9194916CD/PlayerCreator00.ADN")||!file_read(path,adn,sizeof adn)||!menu_pc_sha_is(adn,sizeof adn,"f7e7999f68ed9844e4f8f459bfa295e10021b01c853187333a3d8fdc47545069"))return 0;
+ if(!path_join(path,sizeof path,fixture,"Player.ini")||!file_read(path,ini,sizeof ini)||!menu_pc_sha_is(ini,sizeof ini,"ffa68a958f9925169d7d3a03c1f0e3fe44991cc651e9993870e9a37c62f031ea"))return 0;
+ if(!path_join(path,sizeof path,fixture,"PlayerCreator00.ADN")||!file_read(path,adn,sizeof adn)||!menu_pc_sha_is(adn,sizeof adn,"f7e7999f68ed9844e4f8f459bfa295e10021b01c853187333a3d8fdc47545069"))return 0;
  if(!path_join(path,sizeof path,parent,"appearance-original.decoded.adn")||!file_read(path,imp.expected,sizeof imp.expected)||!menu_pc_sha_is(imp.expected,sizeof imp.expected,"5bc0925a6a8754e77b1fc2f42ce82ab48c2536ed217a4dba792a7039b7acbf3a"))return 0;
  struct stat output_stat;const char*diag=getenv("TOPSPIN_PRIVATE_APPEARANCE_DIAGNOSTIC");int diagnostic=diag&&!strcmp(diag,"1");
  const char*outputs[]={"Cache/AppearanceImportRoundtrip.ADN","Cache/AppearanceImportBefore.ADN","Cache/AppearanceImportAfter.ADN","Cache/AppearanceImportSecond.ADN"};

@@ -1,0 +1,101 @@
+{
+  "boot": {
+    "handler": "0005DDD0",
+    "current": "00069C68",
+    "output": "00058D36",
+    "palette": "00058DB8",
+    "sites": [
+      "0005DEF6",
+      "0005E2A2"
+    ],
+    "source_sha256": "1433a756273e3b1f1e3649d85ba7b34c987164828544d9ed321d45456f4ce30e"
+  },
+  "menu": {
+    "handler": "0015C4D0",
+    "current": "001687E8",
+    "output": "00157146",
+    "palette": "001571C8",
+    "sites": [
+      "0015C5F6",
+      "0015C9A2"
+    ],
+    "source_sha256": "ab81faf637bcf96d0e7fb09ec4d0ece8692ca3b0890650d9e2660d58241855fd"
+  },
+  "game": {
+    "handler": "001AFAB0",
+    "current": "001BBBC8",
+    "output": "001AA726",
+    "palette": "001AA7A8",
+    "sites": [
+      "001AFBD6",
+      "001AFF82"
+    ],
+    "source_sha256": "c4fdfb9b9cd8863ecfe8070e30b7cf81b8ebc5039eefb1b3305c99f5be6f195d"
+  },
+  "career": {
+    "handler": "0014DCD0",
+    "current": "00159DC8",
+    "output": "00148946",
+    "palette": "001489C8",
+    "sites": [
+      "0014DDF6",
+      "0014E1A2"
+    ],
+    "source_sha256": "8b791357a3eee5502f86ce54e695329fefeecbcedccedc0a62a102c41c0f8a08"
+  },
+  "training": {
+    "handler": "001BC490",
+    "current": "001C7CF0",
+    "output": "001BB54B",
+    "palette": "001BB5CD",
+    "sites": [
+      "001BC5B6",
+      "001BC962"
+    ],
+    "source_sha256": "2ab0a3cecdf8283f21da29d9a9ef53e5d4628a440f41e84b25bdfadf20109ef6"
+  },
+  "playercreator": {
+    "handler": "0015F2F0",
+    "current": "0016B3F8",
+    "output": "00159F66",
+    "palette": "00159FE8",
+    "sites": [
+      "0015F416",
+      "0015F7C2"
+    ],
+    "source_sha256": "19d9e45fb08ccf621847901ff17dd21c7f4e10f5041f86cd24332920b9363503"
+  },
+  "shop": {
+    "handler": "0014A190",
+    "current": "00156298",
+    "output": "00144E06",
+    "palette": "00144E88",
+    "sites": [
+      "0014A2B6",
+      "0014A662"
+    ],
+    "source_sha256": "ec099bdc464da56dbc7b174d9b8cd7b97820397325f70b1ad76226d72725d322"
+  },
+  "online": {
+    "handler": "00266090",
+    "current": "002721A8",
+    "output": "00260D06",
+    "palette": "00260D88",
+    "sites": [
+      "002661B6",
+      "00266562"
+    ],
+    "source_sha256": "2fc28da88d5dc95dda923817edb0e9dbdcfed58b31569b8107606338c4dcde18"
+  },
+  "stop": {
+    "handler": "000570A0",
+    "current": "00062958",
+    "output": "00052006",
+    "palette": "00052088",
+    "sites": [
+      "000571C6",
+      "00057572"
+    ],
+    "source_sha256": "7a7e79ae1200271e000cea97fd578e55487e76787d7afde5cb305c72e0650452"
+  }
+}

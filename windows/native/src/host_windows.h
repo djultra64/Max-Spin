@@ -40,10 +40,13 @@ void topspin_windows_backtrace(void);
 int topspin_windows_register_guest_code(void);
 uintptr_t topspin_windows_parent_window(void);
 int topspin_windows_attach_drawable(uintptr_t,int*,int*);
+int topspin_windows_sync_drawable(void);
 void topspin_windows_vulkan_host(struct D3D8VkHost*,uintptr_t);
 int topspin_windows_setenv(const char*,const char*,int);
+char *topspin_windows_getenv(const char*); /* UTF-8, like argv */
 FILE *topspin_windows_fopen(const char*,const char*);
 #ifndef MAX_SPIN_HOST_WINDOWS_IMPLEMENTATION
+#define getenv topspin_windows_getenv
 #define setenv topspin_windows_setenv
 #define fopen topspin_windows_fopen
 #define open topspin_windows_open

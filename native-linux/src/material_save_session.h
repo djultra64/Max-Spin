@@ -9,7 +9,8 @@ void mc_save_session_operation_begin(void);
  * No Career flags/signatures/progress are changed. DefaultOFF passes through. */
 int mc_save_before(void);
 void mc_save_after(void);
-/* Original7B93C consumes preflight-owned versions during Save, fresh producer proof before consumption.
+/* Each encoder reads its current producer during Save. Preflight metadata
+ * cannot authorize reuse of earlier pixel values.
  * 0=inactive,1=coherent copy,2=proven CPU-only,-1=unexpected source/rebind. */
 int mc_save_source_copy(const McLock*,void*,size_t);
 int mc_save_active(void);

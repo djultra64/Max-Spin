@@ -4,7 +4,7 @@ import argparse,json,os
 from pathlib import Path
 
 OUTPUTS={
- 'menu-pc-v4':('newmain.scene','newmain.sceneData','main_optionrules.sceneData','manifest.json'),
+ 'menu-pc-v5':('newmain.scene','newmain.sceneData','main_optionrules.sceneData','manifest.json'),
  'sprite-ui-v1-menu':('pc_cross.xpr','readystart.xpr','shop_slider.xpr','manifest.json'),
  'controller-prompts-v4-extended9-hud-v1':tuple(name+'/manifest.txt'for name in ('menu','game','career','training','playercreator','shop','online'))+('game/HudEng_Attitude.xpr','game/HudFre_Attitude.xpr','game/HudGer_Attitude.xpr')
 }
@@ -33,7 +33,7 @@ def check(root,build):
     ready=isinstance(data,dict)and type(data.get('ui_cache_version'))is int and data['ui_cache_version']==4 and type(data.get('controller_cache_version'))is int and data['controller_cache_version']==4 and all((native/'cache'/name/file).is_file()for name,files in OUTPUTS.items()for file in files)
     if ready and 'ui_layout_cache_version'in data:
      layout=native/'cache/ui-layout-v1'
-     ready=type(data['ui_layout_cache_version'])is int and data['ui_layout_cache_version']==1 and (layout/'manifest.json').is_file()and (layout/'view').is_dir()
+     ready=type(data['ui_layout_cache_version'])is int and data['ui_layout_cache_version']==2 and (layout/'manifest.json').is_file()and (layout/'view').is_dir()
   except (OSError,ValueError):pass
   if not ready:
    issues.append('Falta preparar los recursos para el primer inicio. Después de añadir tus archivos originales, sigue el paso de preparación de docs/install.md. No necesitas recompilar el juego si descargaste el paquete precompilado.')

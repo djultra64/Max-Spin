@@ -1,0 +1,356 @@
+# Estado de la conversión nativa
+
+**0.2.0 · Alcance intermedio.** El estado de guardado del Creador se
+adapta durante la preparación a partir del texto inglés, francés o alemán
+de la copia local. Los recursos de la interfaz se regeneran después de
+actualizar. Los programas de vértices independientes reciben sus atributos
+por columnas, con los índices y la precisión de la entrada original.
+Se mantiene el ritmo solicitado por el título para las repeticiones.
+
+**0.2.0 · Golpes fuertes.** El saque de riesgo mostraba rectángulos
+morados al presentar como color la textura que describe la distorsión.
+El sombreador vuelve a muestrear la pista en las coordenadas desplazadas.
+Se conservan el brillo al contacto y los colores definidos para cada golpe.
+
+**R26 · Recarga de Carrera y transiciones.** La recarga real de un
+perfil recién creado en Windows ya conserva su archivo de jugador. La
+comprobación de los turnos entre hilos respeta una fracción de 1 ms en
+la ruta ordinaria, con entrega inmediata para suspensión y prioridad.
+La carga de un JPG panorámico ajusta el rectángulo al lienzo y las UV a
+la zona válida de la textura. Los paquetes de estado de materiales de
+una misma familia se envían juntos. El supervisor permite sesiones de
+Wayland puro. [Mediciones, condiciones y límites](PC-2026-12.md).
+
+**R25 · Segundo arranque.** La apertura de TDATA sin barra final ahora usa
+Saves/TitleData en ambas plataformas. El arranque de Linux retira de la
+vista generada exclusivamente el directorio TDATA vacío que podía dejar R24.
+Los datos de vídeo y de Carrera se mantienen separados de esa reparación.
+
+**R24 · Vulkan en hardware.** Se acepta una GPU integrada o discreta con
+cola de gráficos y, cuando hay superficie, capacidad de presentación.
+El lanzador y las pruebas ya pueden enviar geometría y texturas sin la
+variable histórica de Direct3D. La inspección de los nueve módulos busca
+el selector compartido y rechaza los caminos antiguos de dibujo.
+Se eliminó la clasificación heredada que recorría vértices para adivinar
+si un dibujo de 640 × 480 pertenecía a un HUD o a una película. Estaba
+inactiva en este título. El menú y el vídeo conservan su ubicación
+explícita. El empaquetador rechaza módulos con la rutina anterior.
+Un fallo al iniciar el lienzo Vulkan devuelve el código 123. Tanto la
+aplicación como el perfil de RecompLauncher indican que se revise el
+controlador de la GPU. El 124 se reserva para fallos durante el dibujo.
+La comprobación del vídeo, el ritmo en pantalla y los cambios de modo
+jugables requiere una sesión del usuario en cada plataforma.
+
+**R23 · Jugadores ya conectados.** El teclado compartido y el receptor
+entran juntos por el puerto uno. El adaptador ahora deja que la primera
+actualización anuncie los puertos disponibles. El menú ejecuta su propia
+ruta de conexión y habilita cada jugador. En Windows el contrato de
+arranque falló en nueve módulos y SDL antes del cambio. Después pasaron
+las 31 pruebas de puertos, lectura y vibración ejecutadas en esa tanda.
+Falta la prueba manual con la versión corregida en ambos sistemas.
+
+En Linux se sincroniza la recepción de eventos X11 al adjuntar la ventana.
+Las pruebas cubren ganar o perder el foco antes de la primera lectura.
+
+En la RTX 2060 se compararon las cuatro vistas de textura con la ruta
+individual para 2.156 paquetes y 46.896 palabras. Las 12 escrituras
+repetidas conservan el camino individual. El resultado de cada píxel
+muestreado coincide y el observador recibe todas las palabras originales.
+
+**R22 · Mando en el inicio.** En la prueba del usuario con R19 Linux, SDL
+asignó el receptor XInput al jugador 1 y se abrió su puerto, pero la
+pantalla siguió en `PRESS_START`. El registro de esa versión no demuestra
+que se recibiera Start. En Windows se reprodujeron por separado la pérdida
+de un toque entre dos consultas y la falta de familia en un mando SDL de
+tipo estándar. El mismo perfil virtual ahora entrega Start y A con la
+disposición Xbox, incluso al pulsar y soltar durante una sola consulta.
+Quedan pendientes el receptor físico y el paso al menú en ambos equipos.
+
+**R22 · Solicitudes de presentación.** El hilo de dibujo retiene cada orden
+hasta que el reloj de PC la consume o publica el trabajo pendiente. Una
+prueba de Windows reprodujo la reanudación anticipada en R21 y comprobó
+100 000 entregas ordenadas con el cambio. La solicitud común de la edición
+USA ya se procesa en la cola de PC sin generar una interrupción de error.
+Los demás avisos y el trabajo simultáneo mantienen el despacho completo.
+Queda medir su uso en juego.
+
+**R21 · Música.** Siete modos pueden iniciar el flujo de música directamente
+desde la instalación. En Windows y Linux la prueba aislada del lector y la de
+archivos validaron cinco bancos USA. Falta confirmar sonido y transiciones
+en una sesión real. A04 sigue parcial.
+
+**R20 · Materiales.** La compilación incluye nueve programas de fragmento
+adicionales. La selección se comprueba contra las operaciones activas y
+los tipos de textura realmente enlazados. En ambos sistemas coincidieron los 27
+fotogramas de prueba y todas las comparaciones de estado. Las texturas
+con clave de color y los cambios de tipo de vista mantuvieron la ruta
+general. Falta medir la cobertura en una sesión real.
+
+**R19 · Datos de dibujo.** Windows pasó la comparación de 8 192 paquetes
+con Clang y GCC. Pasaron los seis formatos de datos, la lectura por
+palabra, la observación de cada argumento y las versiones de programas
+y constantes. La referencia de Vulkan conserva la imagen al dividir el
+programa a mitad de una instrucción. Queda medir la mezcla real de lotes
+en cada modo. Windows y Bazzite verificaron la geometría por lotes,
+los enlaces de los nueve modos, el reenlace de los diez ejecutables y
+la actualización de los paquetes R19 sin volver a introducir la ISO.
+
+**R18 · Resolución y recursos en vuelo.** La selección de resolución
+comprueba las superficies de doble ancho y la memoria de los cinco
+pases observados antes de reservar el lienzo. En Windows pasaron 25
+escenarios de dibujo y ventana, 15 de envío y retirada de recursos y
+111 combinaciones de dimensiones, formato de profundidad y presupuesto.
+En Bazzite pasaron los mismos 25 y 15 escenarios de Vulkan, y las pruebas
+de tenistas y reloj con el SDK de Linux. Falta la comprobación en partida.
+
+**R17 · Paquetes.** Windows y Bazzite verificaron los enlaces de los nueve
+módulos, la reconstrucción de los diez binarios, los formatos privados
+de distribución y la instalación desde el disco USA. Los dos sistemas
+conservaron los datos de prueba al actualizar sin disco. En Bazzite
+pasaron 110 592 comparaciones del productor de comandos. Se corrigió
+el enlace de las pruebas de reloj y del contrato de archivos de tenistas
+en Linux para la siguiente compilación.
+
+**R17 · Envío de comandos de PC.** Se verificaron los 27 cuerpos de los
+productores contra la copia USA. Los nueve módulos pasan 12 288 casos cada
+uno con Clang y GCC en Windows, incluida la publicación de Partido con su
+observador. La espera usa avisos del anfitrión con un límite solicitado de
+1 ms. Pasaron las comprobaciones de entrega entre hilos y el retroceso de
+la hora al demorar el hilo gráfico. El lector de comandos de GPU permanece.
+
+La lectura de vídeo con la superficie de la ventana oculta conserva la
+curva de color. En Windows pasan 95 comprobaciones sin ventana, 29 con
+ventana y 9 con curva de color en la imagen presentada. La prueba
+de Menú cubre 13 cambios de escena y la desactivación del registro. No
+se ha identificado aún el aviso concreto descrito por el jugador.
+
+**R15 · Paquetes de ambas plataformas.** En la HTPC se comprobaron desde
+el tar y AppImage la ISO USA, el rechazo de Europa y 7z, la preparación
+sin ISO, el menú v5 y 517 programas de vértices. Se verificó el reenlace
+de diez binarios Linux y diez Windows. La sesión de cada paquete se
+ejercitó con sustitutos de los módulos reales.
+
+**R16 · Reloj de pantalla.** Los pulsos simples de PC evitan el envío
+de una interrupción y una rutina aplazada. Se preserva el orden ante
+trabajos simultáneos. En Windows, 98 304 combinaciones por módulo con
+Clang y GCC dieron el mismo estado de pantalla que las rutinas aisladas.
+En 30 procesos se recibieron las 720 notificaciones previstas. La
+comprobación incluye la inicialización concurrente de la tabla de
+eventos y del contador. El funcionamiento en juego está pendiente.
+
+**R15 · Paquete de Windows.** La instalación y la preparación de la
+ISO USA produjeron 517 programas de vértices y 89 recursos idénticos.
+Superaron la comprobación el reenlace de los diez programas, los cuatro
+grupos de relevos con procesos de prueba y la actualización sin disco.
+
+**R14b · Paquetes de Linux.** El tar y el AppImage de Bazzite corrigieron
+la ausencia de fuentes del módulo de ajustes. El reenlace de los diez
+ejecutables con el runtime reconstruido pasó en una copia de prueba.
+Actualizar la escena de menú conservó los archivos importados y los
+ajustes y partidas sintéticos.
+
+**R15 · Presentación y cargas.** El consumidor de las dos entradas de la
+cola de pantalla usa señales del anfitrión en los nueve módulos USA. La
+curva de color se transfiere al propietario de Vulkan de una sola vez.
+En Windows se compararon 15 360 situaciones por módulo con las funciones
+traducidas en memoria sintética. En Menú se reprodujo el indicador de
+carga que seguía activo al rechazar un torneo guardado. El adaptador
+desactiva el indicador y deja intacto el aviso de error. La prueba aislada
+pasa los nueve escenarios con Clang y GCC. Queda la comprobación en juego.
+
+En Windows, al rotar el registro y leer un paquete de tenista se admite
+una espera breve y limitada si el archivo sigue ocupado. Los fallos
+persistentes conservan los límites y las comprobaciones de los originales.
+El detalle está en [las comprobaciones de diciembre](PC-2026-12.md).
+
+**R14b · Fuentes del runtime.** Al reconstruir el paquete de Linux R12b
+se detectó que faltaba el código del módulo de ajustes. El empaquetador
+ahora conserva las tres fuentes necesarias sin incluir la configuración
+del jugador. Ver [pruebas y alcance](PC-2026-12.md).
+
+**R14 · Menú.** La preparación reconstruye las cuatro entradas al menú
+para retirar el panel anterior de Carrera al recuperar el foco. La prueba
+usa la estructura y las curvas de la escena USA. Sigue pendiente identificar
+el aviso exacto del informe de Windows durante una partida.
+
+**R13 · Vídeos de Boot.** En Windows funcionan la composición por defecto,
+la supresión de la imagen de diagnóstico y el paso al clip siguiente sin
+una unidad PVIDEO virtual. La prueba de secuencia directa tiene 36 controles
+y la de color en el lienzo, 15. No se ha reproducido una intro real.
+
+**R12b y R13.** En Windows se verificaron los 122 sitios de llamada de
+entrada en los nueve binarios y el ZIP del corte R12b con ISO USA.
+El lector de R13 amplía de 512 a 517 los programas preparados en la copia
+de prueba. Ver [pruebas por plataforma](PC-2026-12.md).
+
+**R11 · G04.** Preparación durante la instalación con la copia USA.
+El generador de la compilación solo usa los ocho shaders fijos de PC.
+Windows comprobó ambas rutas con Vulkan, incluidas una caché dañada y
+rutas Unicode. Pendientes la repetición de R11 en Bazzite y la aceptación
+de una partida en ambos equipos.
+
+**13 de diciembre de 2026 · Validación en curso.** La [matriz de diciembre](PC-2026-12.md) separa los resultados de Windows y Linux. El inventario actual tiene 4 fichas NATIVE, 2 RECOMPILED_NATIVE, 9 COMPATIBILITY_LAYER, 7 EMULATED, 1 INTERPRETED, 22 PARTIAL y 1 UNKNOWN. La clasificación parcial de S03, G03–G06 e I02 refleja los adaptadores nuevos. Las pruebas en juego de ambas plataformas están pendientes.
+
+En R9 el lienzo retiene la imagen ya terminada antes de cambiar de destino. Las ventanas adjuntas esperan al primer dibujo. Los nueve módulos admiten vibración directa por SDL3 y el lector deja los eventos de ventana en el hilo principal. Se mantienen las comprobaciones de identidad y los casos de compatibilidad. Las pruebas de CPU, mandos virtuales y Vulkan de Windows figuran en la [matriz](PC-2026-12.md).
+
+En R10 el renderizador solicita la presentación mediante una señal por imagen y evita reutilizar la cadena tras una entrega fallida. El reloj de Windows reduce la demora al finalizar cada espera a 60 Hz. Se verificaron 18 escenarios de rasterización y 960 intervalos con los dos cambios en la RTX 2060. Falta repetir la parte de Vulkan en Bazzite.
+
+**19 de noviembre de 2026 · Port incompleto.** La auditoría inicial se basó en el export público `29df597` y los paquetes conservados de v0.1.4. En esa etapa el trabajo se centró en CPU, gráficos y audio por indicación del usuario. El primer adaptador de entrada del jugador 1 en Menu queda registrado abajo. [Roadmap vigente](ROADMAP.md)
+
+## Indicadores reproducibles de la referencia de noviembre
+
+| Indicador | Resultado de referencia | Cómo interpretarlo |
+| --- | --- | --- |
+| Cobertura de inventario | 46/46 fichas examinadas, 100 % del inventario definido | Todos los IDs tienen un punto de evidencia y una tarea. En 45/46 (97,8 %) hay evidencia suficiente para asignar un estado distinto de UNKNOWN. En E04 solo se identificaron referencias a IA. El denominador crece si se descubre otro subsistema. Estas cifras no miden líneas de código ni caminos ejecutados. |
+| Implementación identificada | 4/46 (8,7 %) clasificados NATIVE dentro de su alcance. Otros 2/46 corresponden a rutinas RECOMPILED_NATIVE. | Los cuatro son el envío/presentación Vulkan G08, salida PCM A05, instalación offline R01 y contrato/empaquetado T02. Dos son herramientas de PC. C01 y E02 conservan respectivamente código de CPU traducido y el integrador de pelota. Este reparto describe las unidades del inventario y no mide esfuerzo restante. |
+| Migraciones cerradas con el criterio nuevo | 0 cierres nuevos de las 42 fichas que no estaban en NATIVE al establecer la base (0 %) | Cerrar una ficha exige su prueba de comportamiento y de eliminación del camino heredado en ambos sistemas. El trabajo previo se conserva como evidencia. No hay todavía un porcentaje medido de instrucciones, escenas o tiempo de ejecución libres de emulación. |
+| Cobertura de validación de la auditoría inicial | 2/26 casillas de plataforma completas, 7,7 % | Trece casos V01–V13 × dos SO. V01 pasó en ambos por inspección de los paquetes. Los otros 24 quedan pendientes de su caso completo. Los resultados parciales de V04 se registran abajo. |
+
+| Clasificación | Cantidad | IDs |
+| --- | ---: | --- |
+| NATIVE | 4 | G08, A05, R01, T02 |
+| RECOMPILED_NATIVE | 2 | C01, E02 |
+| COMPATIBILITY_LAYER | 12 | C02, S01, S04, S06, G03, G05, G06, A06, I04, E01, E06, E07 |
+| EMULATED | 9 | C03, C04, S02, S03, G01, G02, A01, A02, I02 |
+| INTERPRETED | 2 | G04 (microcódigo de vértices), E05 (scripts de menú) |
+| PARTIAL | 16 | S05, S07, S08, S09, G07, G09, G10, A03, A04, I01, I03, E03, R02, R03, R04, T01 |
+| UNKNOWN | 1 | E04 |
+| BLOCKED / NOT_APPLICABLE | 0 | Sin fichas asignadas en esta base. La falta de acceso actual a una máquina afecta a futuras pruebas, no a la clasificación de un subsistema. |
+
+## Registro de evidencia
+
+| Momento, alcance y origen | Linux | Windows |
+| --- | --- | --- |
+| 22–25 de octubre · evidencia privada y descripción pública | Carrera existente, UI y repeticiones revisadas en alcances parciales. La Ally documentó un raster 3840×2160 en Menu y Game. En una captura de física hubo tramos activos próximos a 60 pasos/s. Condiciones, pausas de integración y captura importan. | Se documentó Menú → Exhibición → saque. Hay registro de Vulkan y XAudio2. No hay aceptación equivalente de Carrera completa, de raster 4K en partido ni de repetición para cada release. |
+| 25 de octubre · experimento 120 | El capturador experimental se cerró. Su pequeña comparación a 720p y los huecos de cobertura de actores/cámara están descritos en `xbox-recomp/docs/port120-closeout-20261025.md`. | Sin validación equivalente de 120 FPS. |
+| 31 de octubre · instalador v0.1.4 | Preparación desde ISO de prueba privada, 766 archivos, reubicación, GUI y helper de tenistas según acta. | Misma preparación y hashes de 766 archivos. La prueba nativa del helper fue 1/1. El acta registra 22 pruebas del lector ISO y 18 de interfaz Windows. |
+| 19 de noviembre · V01 estática | SHA-256 del tar coincide con el listado de la entrega. Nueve ELF64 x86-64 y propietario de ventana en el archivo. 11 prestaciones coinciden con la declaración pública. | SHA-256 del ZIP coincide. Nueve PE32+ AMD64 y propietario de ventana. Las mismas 11 prestaciones coinciden con la declaración pública. También coincidió el hash de la distribución de fuente. |
+| 19 de noviembre · medios de prueba | Consulta de identidad por SSH confirmó `ROGAllyX`, Linux x86-64. | La consulta SSH a la maquinita devolvió «No route to host». La causa no se determinó. Confirmar el destino Windows cuando vaya a compilarse el primer corte. |
+
+La suite de proyecto del instalador registró 140 aprobadas, 55 omitidas y 114 subpruebas aprobadas en su revisión histórica. Incluyendo el traductor de terceros registró 822 aprobadas, 68 omitidas, 245 subpruebas aprobadas y ocho fallos anteriores. Afectan a FPU, nombres C reservados, estado XMM y fallback de saltos. Las pruebas futuras deben contrastar cada fallo con el C realmente generado. [Acta v0.1.4](../portable-installer-validation.md) · [Estado de Windows](../windows.md) · [Rendimiento histórico](../performance-20261025.md)
+
+## Decisiones y trabajo abierto
+
+- **Línea de trabajo.** Usar el export público como base de ingeniería. Conservar la investigación privada, el ajuste X11 exclusivo de la rama HTPC, los originales, las partidas y las versiones anteriores. El SDK común y los parches efectivos de Windows forman una sola unidad de revisión.
+- **Entrada de Game.** Sigue pendiente el cambio de contexto entre el partido y la pausa. La intervención de esta revisión se limita a Menu, jugador 1, Confirmar y Cancelar.
+- **Pruebas pendientes.** V02–V13 siguen abiertos en ambas plataformas para los casos completos definidos en esta matriz. Las pruebas aisladas del primer corte avanzan V04. La aceptación visible en el juego le corresponde al usuario.
+- **Alcance de la auditoría inicial.** Solo documentación y comprobaciones de lectura. Los tres borradores temporales de Ubuntu Media se borraron tras recibir autorización.
+
+## Primer corte de I02 · Confirmar y Cancelar en Menu
+
+Los tres llamadores de `sub_001DD18C` en Menu corresponden a inicialización, reconexión y actualización. Usan respectivamente las direcciones de retorno `0x9e258`, `0x9e400` y `0x9e524`. La salida del primer puerto comienza en `0x32e6d8`. Los bytes 6 y 7 son las entradas analógicas que alimentan Confirmar y Cancelar. El código generado calcula el estado retenido y el flanco después de leerlos, con umbral mayor que 30. La ruta se comprobó en `recomp_0014.c` y `recomp_0053.c`, archivos locales regenerables.
+
+`menu_input_actions.c` admite la identidad SHA-256 del XBE en `original-images.json`. Llama al lector original y sustituye esos dos valores por la muestra del anfitrión que ya contiene el remapeo. Un puerto desconectado devuelve ambos valores a cero. Se conserva el cálculo de flancos del menú. La enumeración, el identificador de dispositivo y los demás campos aún usan el transporte original. El diagnóstico `TOPSPIN_MENU_NATIVE_ACTIONS=0` selecciona el comportamiento anterior en una ejecución. Los modos con informes de entrada guionizados conservan su ruta previa.
+
+Los dos contratos se compilan con los targets `topspin_menu_input_actions_test` y `topspin_menu_input_sdl_test`. El primero comprueba los tres llamadores, otros puertos, que los campos ajenos se conserven, muestras retenidas y desconexión. El segundo usa el anfitrión real SDL3 con mando virtual y teclado, y suprime los valores USB en el doble del lector original. Comprueba pulsación/liberación, pérdida de foco y remapeo. La verificación visible de navegación, glifos y mandos físicos queda pendiente.
+
+| Equipo | Evidencia del 19 de noviembre de 2026 |
+| --- | --- |
+| ROG Ally X · Linux / Bazzite | Menu ELF64 x86-64 compilado con GCC. SHA-256 `046652eeda22a30ea02654b954f8d3152c789142f69a3e08f065ce27864b1e18`. Pasaron los dos contratos, tres variantes de ruta heredada y el comprobador de paridad. |
+| Maquinita · Windows | Menu PE32+ x86-64 compilado con Clang. SHA-256 `e6bf2d238c90a5e45e4e45857521b0a9a71f7141347921914f60f4e497d34cfc`. Pasaron los dos contratos, tres variantes de ruta heredada y el comprobador de paridad. |
+
+Los ejecutables de Menu enlazan el adaptador en las tres llamadas verificadas. El contrato reveló el caso de reconexión omitido y pasó al incorporarlo. La ejecución aislada acredita la entrega de los dos valores al punto de consumo. Queda pendiente la aceptación visible de V04 con controles físicos. Se compiló únicamente la imagen de Menu. Las carpetas de revisión `Codex-Work/MaxSpin/menu-p1-20261119` en la Ally y `<unidad>:\Codex-Work\MaxSpin\menu-p1-20261119` en la maquinita contienen las copias de fuente, los binarios y los registros de compilación. La limpieza remota espera autorización.
+
+## CPU, gráficos y audio
+
+**CPU (C01/T01).** `--recomp-only` comprueba la identidad del XBE antes de usar análisis previos. Una ejecución interrumpida deja el análisis marcado como incompleto. Los manifiestos anteriores de la misma imagen siguen siendo válidos cuando todavía no existe el marcador nuevo. El traductor conserva ahora los ordinales originales de las tablas de salto que se leen hacia atrás, aunque el análisis de flujo enumere sus destinos en otro orden. La referencia de CPU además prueba las definiciones reales de estado x87 y XMM y reconoce las macros de cada compilador al comprobar los identificadores reservados.
+
+**Vulkan (G06/G08).** El mismo ejecutable de prueba, compilado para cada plataforma, genera SPIR-V y crea el módulo de shader. Usa los comandos Vulkan de limpieza y copia sobre una textura RGBA8 sintética de 4 × 3. Los 12 píxeles leídos coinciden con el patrón. Se conservó y comprobó también el target independiente de gráficos de Windows.
+
+**PCM (A05).** XAudio2 y SDL3 entregan al llamador contadores de tramas estéreo admitidas, buffers rechazados y períodos sin datos. El consumidor del diagnóstico lee y reinicia cada contador atómicamente. El backend SDL reinicia el estado de la cola antes de volver a abrir el dispositivo. La prueba de salida entrega una señal estéreo sintética, consulta los contadores y repite el recorrido después de cerrar y reabrir.
+
+| Verificación | Linux, ROG Ally X | Windows, maquinita |
+| --- | --- | --- |
+| Suite del traductor | 514 aprobadas, 1 omitida, 106 subpruebas aprobadas | 514 aprobadas, 1 omitida, 106 subpruebas aprobadas |
+| Identidad del análisis | 4 aprobadas | 4 aprobadas |
+| Kernel de compatibilidad | Compilado. Las definiciones x87 y XMM inspeccionadas son TLS en ELF | Compilado. Las tres definiciones inspeccionadas están en la sección TLS de COFF |
+| Prueba Vulkan | AMD Ryzen Z1 Extreme, RADV PHOENIX. Lectura exacta de RGBA8 | NVIDIA GeForce RTX 2060. Lectura exacta de RGBA8 en ambas entradas de prueba |
+| Prueba PCM | SDL3/PipeWire a 48 kHz. Dos aperturas con 4096 tramas aceptadas por apertura durante la ráfaga de prueba | XAudio2 a 48 kHz. Dos aperturas con 3072 tramas aceptadas por apertura durante la ráfaga de prueba |
+| Pruebas generales | 144 aprobadas, 55 omitidas y 114 subpruebas aprobadas | 121 aprobadas, 72 omitidas y 91 subpruebas aprobadas con la selección Windows |
+
+Las pruebas de identidad rechazaron dos casos que antes entraban al traductor. El fallo ejecutable de CPU se reprodujo con el índice negativo −3 y se corrigió en ambas plataformas. Los resultados corresponden a herramientas, código de CPU sintético y dispositivos anfitriones. La verificación del flujo de presentación con ventana, mezcla del juego y recorrido completo de los módulos sigue abierta en V03, V05, V06 y V13. El videojuego no se abrió para esta revisión.
+
+En Windows se usó CPython nativo para las pruebas generales. La selección excluyó los fixtures que ejecutan Bash o prueban enlaces y archivos ELF de Linux, y el caso de empaquetado que espera separadores POSIX. Linux pasó tras usar la ruta física `/var/home` para los temporales, porque el instalador rechaza directorios con ancestros enlazados. Las dos ejecuciones aprobaron el comprobador de paridad.
+
+Quedaron fuentes, ejecutables de prueba, dependencias locales, registros y salidas de pruebas en `~/Codex-Work/MaxSpin/cpu-gfx-audio-20261119` y `<unidad>:\Codex-Work\MaxSpin\cpu-gfx-audio-20261119`. La primera prueba de identidad en Linux también dejó `/tmp/pytest-of-<usuario>/pytest-0` y su enlace `pytest-current`. En Windows queda la tarea `MaxSpin-CloseBigBox-CPU-20261119`, usada una vez para cerrar BigBox de forma normal. La limpieza espera autorización.
+
+### Generación, dibujo de prueba y bloques PCM · 19 de noviembre de 2026
+
+**C01/T01.** Cada manifiesto nuevo registra si se reutilizó el análisis, las versiones de Python, pyxbe y Capstone y el SHA-256 del pipeline, del generador del SDK, de los datos de análisis que recibe el traductor, de los hooks y de cada archivo generado después de aplicar las adaptaciones. El pipeline detecta cambios en el SDK o en los datos de análisis durante la traducción y publica el manifiesto de forma atómica. Una prueba modifica el generador conservando la misma revisión base y comprueba que cambia su huella. Los otros casos comprueban la identidad del XBE, los bytes finales del C y de los encabezados, y la detección de cambios en el análisis. La siguiente verificación de T01 requiere reconstruir y cotejar los nueve módulos y el propietario de ventana.
+
+**G06/G08.** La prueba de Vulkan crea destinos RGBA8 de 4 × 3 y 7 × 5, dibuja un triángulo sintético y compara los 47 píxeles con el patrón esperado. También compila el combinador HLSL y crea su módulo de shader. El dibujo usa shaders propios de la prueba.
+
+**A05.** El monitor mezcla una vez cada período de 256 tramas estéreo que recibe del DSP. El acumulador conserva el orden y espera un bloque completo antes de entregarlo al dispositivo. WaveOut usa bloques de 2048 tramas y conserva intacto cada buffer mientras el dispositivo lo usa. En ambos sistemas, la prueba pasó con bloques de 1024, 2048 y 1000 tramas y con la secuencia de apertura, envío, contadores, cierre y reapertura del dispositivo principal.
+
+| Verificación | Linux, ROG Ally X | Windows, maquinita |
+| --- | --- | --- |
+| Generación y control de prestaciones | 6 pruebas aprobadas. Comprobador de paridad aprobado. | 6 pruebas aprobadas. Comprobador de paridad aprobado. |
+| Dibujo y lectura Vulkan | AMD Ryzen Z1 Extreme, RADV PHOENIX. 47 píxeles exactos. | NVIDIA GeForce RTX 2060. 47 píxeles exactos en la prueba común y en la compilación independiente del renderizador. |
+| Salida PCM a 48 kHz | SDL3/PipeWire. 4096 tramas aceptadas en cada apertura durante la ráfaga. | XAudio2. 3072 tramas aceptadas en cada apertura durante la ráfaga. |
+
+| Binario de prueba | SHA-256 Linux | SHA-256 Windows |
+| --- | --- | --- |
+| `topspin_vulkan_smoke` | `e2cdf2a0738d0ba821714ca9b14700894b46ee7771abc83a268db2b7d2fd3292` | `4fc51efdb62fac660d9a608ff69af53283e0c0800a8f43dd98614f524b429759` |
+| `topspin_pcm_output_smoke` | `6f03bd2b54bb1f837baa54c1e2460b0389276b34992f1a4fb1991578e014c6f5` | `5ba8ddd9ba80e40b9501385cb08d7889d597e37d757bf5eb192a9a3cfd2c557f` |
+
+Las fuentes de la revisión, las compilaciones, los registros y los temporales de prueba quedaron en `~/Codex-Work/MaxSpin/vulkan-provenance-20261119` y `<unidad>:\Codex-Work\MaxSpin\vulkan-provenance-20261119`. La revisión parte de `29df597`. La versión final de `pipeline.py` se probó en `analysis-inputs` en los dos equipos y su SHA-256 es `f44ae102479457d9959c2834e0ee84d83b24b1f8b359872111f5e4f3bd20fd91`. Por indicación del usuario se conservan los resultados y carpetas anteriores hasta el cierre del roadmap.
+
+**Salida de reserva de Windows (A05).** Una prueba aislada enlazó el monitor APU compilado y forzó el fallo de inicialización de XAudio2. Cotejó el PCM entregado a la llamada real a `waveOutWrite`. En cada una de dos aperturas el dispositivo aceptó y marcó como completos cinco bloques de 2048 tramas estéreo a 48 kHz. La prueba incluyó la reutilización de un buffer y verificó que un período parcial del primer recorrido no pasara al segundo. Quedan pendientes la comparación de la mezcla del juego y la medición de latencia en V06. Fuente, binario y registros en `<unidad>:\Codex-Work\MaxSpin\vulkan-provenance-20261119\waveout-device-check`.
+
+**Presentación en ventana (G08).** Una prueba aislada enlazó el renderizador compilado y presentó fondos sintéticos a 320 × 240 y 490 × 390. Comprobó el éxito de la presentación Vulkan y las dimensiones de la cadena de imágenes en cada tamaño. Después de minimizar y restaurar, presentó de nuevo a 490 × 390. En Windows usó el adaptador Win32 del proyecto en la RTX 2060. En Linux usó SDL3 sobre X11/Xwayland en la GPU de la Ally. La prueba de minimización en Linux pasó con una ventana normal y la activación al mostrar deshabilitada. SDL no confirmó la minimización al usar una ventana configurada para impedir el foco. Quedan pendientes el relevo entre procesos, el cambio de modo y la validación de escenas. Fuente, ejecutables y registros en `presentation-restore-managed-check` de la Ally y `presentation-restore-check` de la maquinita, bajo las rutas de esta revisión.
+
+## Reconstrucción nativa y cambios de modo · 19 de noviembre de 2026
+
+**T01/C01.** Se configuró un directorio de compilación nuevo por equipo. En la ROG Ally X y en la maquinita se construyeron las diez bibliotecas del runtime, el propietario nativo de ventana y las pruebas de entrada, Vulkan y PCM. Pasaron las cuatro pruebas en ambos sistemas y el contrato Win32 de publicación de páginas. La suite del traductor y del manifiesto registró 520 pruebas aprobadas, una omitida y 106 subpruebas aprobadas en cada plataforma. El comprobador de paridad aprobó las once prestaciones declaradas.
+
+El comprobador de generación recorrió las nueve claves con programas x86 sintéticos de una función. Cada uno pasó por análisis, identificación, ABI, generación C y enlace, y verificó el valor de retorno, la pila y el despacho directo e indirecto. La segunda generación reutilizó el análisis y produjo las mismas huellas de salida en cada equipo. El C y los encabezados coincidieron entre plataformas al unificar los finales de línea. La reconstrucción de los módulos del título y su aceptación en juego quedan pendientes en T01, V03 y V13.
+
+**S06/G08.** Una prueba aislada ejecutó 12 procesos y 11 relevos con los nueve destinos permitidos en Linux y Windows. Todos los procesos comprobaron la misma ventana nativa y los ajustes gráficos iniciales. Cada sucesor verificó los 4096 bytes recibidos y el cambio de familia del mando. En Windows se usó una variante de prueba del supervisor, con hashes de recursos sintéticos y sin diálogos modales. En Linux se ejecutaron el supervisor y el propietario SDL/X11 normales. Las pruebas comprobaron que un destino desconocido, una página de 4095 o 4097 bytes, un proceso fallido y un cierre de ventana detuvieran el relevo.
+
+Una carpeta en el lugar de la página se confundía con un cierre limpio en Windows. Ahora ambos supervisores rechazan ese resultado. Linux verifica que la salida sea un archivo regular y limita la lectura a 4097 bytes para detectar contenido de más. Los siete escenarios pasaron en cada plataforma tras el cambio. V09 conserva pendientes los relevos y la ventana durante el juego, así como los menús, pausa y cinemáticas. El usuario realiza esas pruebas.
+
+| Componente nativo | SHA-256 de esta revisión |
+| --- | --- |
+| Propietario SDL/X11 de Linux, `native-build/topspin_window_host` | `e97f194634b75bf96d589e587f144c2c0518e5429986b214656d8054b0a90466` |
+| Lanzador Win32, `native-build/title/MaxSpin.exe` | `d964a3adac59bf08dbc2dab9f3f790d44ce4718f772a0af5fa6f8b728d905381` |
+
+Las fuentes, compilaciones y registros quedaron en `~/Codex-Work/MaxSpin/mode-native-20261119` y `<unidad>:\Codex-Work\MaxSpin\mode-native-20261119`. `cases-verified` conserva la evidencia de los supervisores y `generation-pass` las dos generaciones sintéticas. Ubuntu Media conserva un archivo de transferencia en `/tmp/maxspin-mode-native-20261119.WgOlzZtj/source.tar.gz`. Las carpetas anteriores siguen reservadas para el cierre.
+
+**Relevo con presentación Vulkan (G08/S06).** Con `--present`, los doce procesos del recorrido normal enlazaron el renderizador y presentaron un fondo sintético con éxito antes de ceder la ventana. Se verificó que todos presentaran en el mismo identificador de ventana y que este siguiera siendo válido al terminar cada proceso. La ROG Ally usó SDL3 con la ventana X11 externa y su GPU RADV PHOENIX. La maquinita usó el adaptador Win32 del proyecto en la RTX 2060. Pasaron los siete escenarios del supervisor en ambos equipos. La prueba Linux adjunta la ventana desde el hilo principal del proceso sintético. Quedan pendientes el recorrido en juego y su traspaso de escenas en V05 y V09. Las fuentes y registros de las pruebas se conservan en `~/Codex-Work/MaxSpin/presentation-handoff-20261119` y `<unidad>:\Codex-Work\MaxSpin\presentation-handoff-20261119`.
+
+## Copias jugables para probar los lanzadores · 19 de noviembre de 2026
+
+Se integraron los lanzadores de esta revisión con los nueve módulos precompilados de v0.1.4 en cada plataforma. En Linux se sustituyeron el supervisor y el propietario de ventana. En Windows se sustituyó `MaxSpin.exe`. Los módulos conservan sus hashes de v0.1.4 y, por tanto, la revisión de CPU, PCM y entrada enlazada dentro de esos módulos sigue siendo la de esa versión.
+
+En ambos equipos se cotejaron los 766 archivos originales, los recursos de interfaz ya preparados y los nueve módulos x86-64. Se validaron el comando de arranque, el asistente portátil y la declaración de las once prestaciones. Linux comprobó también la vista de recursos y las dependencias del nuevo propietario de ventana. La ejecución del juego queda a cargo del usuario.
+
+| Equipo | Punto de entrada en la copia de prueba |
+| --- | --- |
+| ROG Ally X | `~/Codex-Work/MaxSpin/integracion-lanzadores-20261119/Max-Spin-v0.1.4-linux-x86_64/MaxSpin.sh` |
+| Maquinita | `<unidad>:\Codex-Work\MaxSpin\integracion-lanzadores-20261119\Max-Spin-v0.1.4-windows-x86_64\MaxSpin.exe` |
+
+Cada copia empieza con su propia carpeta `Saves` vacía. Los archivos anteriores y los registros de integración se conservan hasta el cierre. [Recorrido de prueba](VALIDATION.md#recorrido-manual-de-referencia-para-v014)
+
+## Continuidad
+
+Al retomar, leer primero el [roadmap](ROADMAP.md), elegir el primer corte pendiente y actualizar su ficha en [SUBSYSTEMS](SUBSYSTEMS.md). Para cada resultado añadir fecha, IDs, revisión y hashes, qué pasó en Linux y en Windows, tipo de prueba y ubicación de evidencia. Si los dos resultados difieren, mantener abierta la unidad. Recalcular los indicadores desde las filas y los casos completos de [VALIDATION](VALIDATION.md). Actualizar también [AUDIT](AUDIT.md) y [ARCHITECTURE](ARCHITECTURE.md) cuando cambien las rutas efectivas.
+
+## Guardados importados en Linux · 12 de diciembre de 2026
+
+| Plataforma | Evidencia para S04, S05 y V08 |
+| --- | --- |
+| Linux · HTPC Bazzite | El export de referencia leyó la carpeta plana obsoleta frente a un marcador válido. El contrato CPU corregido lee, enumera y escribe la generación activa, conserva las mayúsculas y admite TitleData por su ruta habitual. Comprueba el intercambio y la apertura desde otro proceso, la cancelación, el cambio de datos de origen, los cambios de marcador, las rutas con enlaces y el layout Linux sin marcador. |
+| Windows | El contrato de ida y vuelta reabrió la generación después de dos publicaciones en la HTPC. Se conservaron tanto el origen como la instantánea importada. Los recorridos de juego de V08 siguen a cargo del usuario. |
+
+## Enumeración y puertos nativos de PC · 13 de diciembre de 2026
+
+Las nueve imágenes USA inician la entrada y gestionan los mandos con la misma unidad XAPI. Se identificaron `XInitDevices`, `XGetDevices`, `XGetDeviceChanges`, `XInputOpen`, `XInputClose` y `XInputGetCapabilities`. `native-linux/config/port-adapters.json` fija por imagen las direcciones y los retornos verificados. `port_host.c` atiende solo el tipo de mando de juego. Los demás tipos de dispositivo, como la tabla del menú y las consultas del modo en línea, siguen en el código original. Los descriptores que entrega pertenecen a un bloque propio del montón invitado con la forma de un descriptor XID sin dispositivo.
+
+La ruta de desarrollo conserva el puerto lógico de cada jugador y usa SDL3 de forma predeterminada. `TOPSPIN_NATIVE_PORTS=live` notifica además las retiradas, incluido el cambio completo de un mando por otro entre dos consultas. El teclado compartido mantiene el puerto conectado. Con las seis entradas verificadas, lectura y vibración directas y sin ajustes de diagnóstico USB, se omite la inicialización de OHCI. La ruta anterior sigue disponible con `TOPSPIN_NATIVE_PORTS=0` y se recupera ante un origen de inicialización no reconocido.
+
+| Plataforma | Evidencia para I02 |
+| --- | --- |
+| Linux · HTPC Bazzite | Pendiente. No se compiló ni se ejecutó. |
+| Windows x64 | La edición USA confirmó los seis puntos de entrada de cada imagen, incluidos el único llamador de inicialización y la llamada del controlador a OHCI. Fallaron los dos casos nuevos de reconexión antes de conservar una revisión de cada puerto. Tras el cambio pasaron 93 ejecuciones de CPU y mandos virtuales en tres tandas. Se verificó la ruta predeterminada con cuatro mandos, teclado compartido y cero arranques de USB. |
+
+Faltan las pruebas del usuario con mandos físicos, en especial al cambiar de pantalla. A partir de R23, los puertos conectados al arrancar se anuncian en la primera consulta de cambios. Se pueden comparar el modo predeterminado, `live` y `0` para identificar cambios respecto al concentrador anterior.

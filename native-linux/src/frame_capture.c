@@ -20,19 +20,17 @@
 static void le16(unsigned char *p,unsigned v) { p[0]=(unsigned char)v;p[1]=(unsigned char)(v>>8); }
 static void le32(unsigned char *p,uint32_t v) { for(unsigned i=0;i<4;i++)p[i]=(unsigned char)(v>>(8*i)); }
 
-/* This runtime's sf_LockRect explicitly returns RGBA bytes, even though
- * GetDesc names A8R8G8B8. See d3d8_vk.c's backbuffer implementation. BMP BI_RGB
- * stores BGRA; use top-down rows and preserve RGB exactly with opaque alpha. */
-static int write_bmp(const char *path,const D3DSURFACE_DESC *desc,const D3DLOCKED_RECT *lock,int exclusive)
+/* Native Vulkan readback is top-down RGBA8. BMP BI_RGB stores BGRA. */
+static int write_bmp(const char *path,const PcVkFrame *desc,const PcVkPixels *pixels,int exclusive)
 {
-    uint64_t rowbytes=(uint64_t)desc->Width*4,bytes=rowbytes*desc->Height;
+    uint64_t rowbytes=(uint64_t)desc->width*4,bytes=rowbytes*desc->height;
     unsigned char header[54]={0},*row;
     char temporary[1100];
     FILE *f;
     int ok=1;
-    if(desc->Format!=D3DFMT_A8R8G8B8 || !desc->Width || !desc->Height ||
-       desc->Width>INT32_MAX || desc->Height>INT32_MAX || bytes>UINT32_MAX-54 ||
-       lock->Pitch<0 || (uint64_t)lock->Pitch<rowbytes || !lock->pBits)
+    if(!desc->width || !desc->height ||
+       desc->width>INT32_MAX || desc->height>INT32_MAX || bytes>UINT32_MAX-54 ||
+       (uint64_t)pixels->pitch<rowbytes || !pixels->rgba)
         return 0;
     if(snprintf(temporary,sizeof temporary,"%s.tmp",path)>=(int)sizeof temporary)
         return 0;
@@ -49,12 +47,12 @@ static int write_bmp(const char *path,const D3DSURFACE_DESC *desc,const D3DLOCKE
     }else f=fopen(temporary,"wb");
     if(!f){free(row);return 0;}
     header[0]='B';header[1]='M';le32(header+2,(uint32_t)bytes+54);le32(header+10,54);
-    le32(header+14,40);le32(header+18,desc->Width);le32(header+22,0u-desc->Height);
+    le32(header+14,40);le32(header+18,desc->width);le32(header+22,0u-desc->height);
     le16(header+26,1);le16(header+28,32);le32(header+34,(uint32_t)bytes);
     if(fwrite(header,1,sizeof header,f)!=sizeof header)ok=0;
-    for(unsigned y=0;ok && y<desc->Height;y++){
-        const unsigned char *src=(const unsigned char*)lock->pBits+(size_t)y*lock->Pitch;
-        for(unsigned x=0;x<desc->Width;x++){
+    for(unsigned y=0;ok && y<desc->height;y++){
+        const unsigned char *src=(const unsigned char*)pixels->rgba+(size_t)y*pixels->pitch;
+        for(unsigned x=0;x<desc->width;x++){
             row[x*4]=src[x*4+2];row[x*4+1]=src[x*4+1];row[x*4+2]=src[x*4];row[x*4+3]=255;
         }
         if(fwrite(row,1,(size_t)rowbytes,f)!=(size_t)rowbytes)ok=0;
@@ -74,32 +72,22 @@ static int write_bmp(const char *path,const D3DSURFACE_DESC *desc,const D3DLOCKE
 }
 
 
-static int capture_backbuffer_limited(IDirect3DDevice8 *device,const char *path,
-                              D3DSURFACE_DESC *desc,HRESULT *api_result,int exclusive,uint64_t limit)
+static int capture_backbuffer_limited(const PcVkFrame *canvas,const char *path,
+                                      int *result,int exclusive,uint64_t limit)
 {
-    IDirect3DSurface8 *surface=NULL;
-    D3DLOCKED_RECT lock={0};
-    memset(desc,0,sizeof *desc);
-    int locked=0,ok=0;
-    HRESULT result=device->lpVtbl->GetBackBuffer(device,0,0,&surface);
-    if(result>=0 && surface){
-        result=surface->lpVtbl->GetDesc(surface,desc);
-        if(result>=0 && limit && (desc->Width>4096 || desc->Height>4096 ||
-           (uint64_t)desc->Width*desc->Height*4u+54u>limit))
-            result=(HRESULT)0x80004005u;
-        if(result>=0){
-            result=surface->lpVtbl->LockRect(surface,&lock,NULL,D3DLOCK_READONLY);
-            if(result>=0){locked=1;ok=write_bmp(path,desc,&lock,exclusive);}
-        }
-        if(locked)surface->lpVtbl->UnlockRect(surface);
-        surface->lpVtbl->Release(surface);
+    PcVkPixels pixels;
+    if (limit && (canvas->width > 4096 || canvas->height > 4096 ||
+                  (uint64_t)canvas->width * canvas->height * 4u + 54u > limit)) {
+        *result = -2;
+        return 0;
     }
-    *api_result=result;return ok;
+    *result = pc_vk_read_rgba(canvas, &pixels) ? 0 : -1;
+    return *result == 0 && write_bmp(path, canvas, &pixels, exclusive);
 }
-static int capture_backbuffer(IDirect3DDevice8 *device,const char *path,
-                              D3DSURFACE_DESC *desc,HRESULT *api_result,int exclusive)
+
+static int capture_backbuffer(const PcVkFrame *canvas,const char *path,int *result,int exclusive)
 {
-    return capture_backbuffer_limited(device,path,desc,api_result,exclusive,0);
+    return capture_backbuffer_limited(canvas,path,result,exclusive,0);
 }
 
 /* The guest CPU publishes only bounded counters, never guest memory addresses.
@@ -132,10 +120,10 @@ void topspin_frame_capture_replay_view(void)
             break;
         }
 }
-static void capture_replay_after_present(IDirect3DDevice8 *device,uint64_t elapsed_ns,uint64_t frame)
+static void capture_replay_after_present(const PcVkFrame *canvas,uint64_t elapsed_ns,uint64_t frame)
 {
     static int initialized,enabled;static unsigned attempts;static char prefix[768];
-    if(!replay_capture_on()||!device||attempts>=6)return;
+    if(!replay_capture_on()||!canvas||attempts>=6)return;
     unsigned pending=atomic_exchange_explicit(&replay_pending,0,memory_order_acquire);
     if(!pending)return;
     if(!initialized){
@@ -150,12 +138,12 @@ static void capture_replay_after_present(IDirect3DDevice8 *device,uint64_t elaps
     for(unsigned i=0;i<sizeof replay_thresholds/sizeof *replay_thresholds;i++)
         if(pending&(1u<<i))view=replay_thresholds[i];
     attempts++; /* Failures consume a bounded attempt; no repeated API/IO loop. */
-    char path[1024];D3DSURFACE_DESC desc={0};HRESULT result=0;
+    char path[1024];int result=0;
     snprintf(path,sizeof path,"%s-replay-view%06u-frame%08llu.bmp",prefix,view,(unsigned long long)frame);
-    int ok=capture_backbuffer(device,path,&desc,&result,1);
-    fprintf(stderr,"[REPLAY-RENDER-CAPTURE] %s %s view=%u coalesced_mask=%02X attempt=%u actual=%.3fs frame=%llu size=%ux%u format=%08X api=%08X\n",
+    int ok=capture_backbuffer(canvas,path,&result,1);
+    fprintf(stderr,"[REPLAY-RENDER-CAPTURE] %s %s view=%u coalesced_mask=%02X attempt=%u actual=%.3fs frame=%llu size=%ux%u format=RGBA8 api=%08X\n",
             ok?"saved":"FAILED",path,view,pending,attempts,(double)elapsed_ns/1e9,
-            (unsigned long long)frame,desc.Width,desc.Height,(unsigned)desc.Format,(unsigned)result);
+            (unsigned long long)frame,canvas->width,canvas->height,(unsigned)result);
     /* Synchronous post-Present history belongs to the same completed image.
      * Keep it even if readback/file creation failed, to retain that evidence. */
     extern void nv2a_pb_dump_present_history(uint64_t,uint64_t);
@@ -163,8 +151,8 @@ static void capture_replay_after_present(IDirect3DDevice8 *device,uint64_t elaps
 }
 #else
 void topspin_frame_capture_replay_view(void) { }
-static void capture_replay_after_present(IDirect3DDevice8 *device,uint64_t elapsed_ns,uint64_t frame)
-{ (void)device;(void)elapsed_ns;(void)frame; }
+static void capture_replay_after_present(const PcVkFrame *canvas,uint64_t elapsed_ns,uint64_t frame)
+{ (void)canvas;(void)elapsed_ns;(void)frame; }
 #endif
 
 /* Optional app-local requests; all state belongs to this GPU executor thread.
@@ -181,7 +169,7 @@ static int request_counter(const unsigned char *data,size_t bytes,uint64_t *out)
  }
  *out=value;return 1;
 }
-static void capture_request_after_present(IDirect3DDevice8 *device,uint64_t elapsed_ns,uint64_t frame)
+static void capture_request_after_present(const PcVkFrame *canvas,uint64_t elapsed_ns,uint64_t frame)
 {
  static int initialized,enabled,primed;static unsigned attempts,reported;
  static uint64_t last;static char path[1024],prefix[768];
@@ -194,7 +182,7 @@ static void capture_request_after_present(IDirect3DDevice8 *device,uint64_t elap
   }
   memcpy(path,request,strlen(request)+1);memcpy(prefix,p,strlen(p)+1);enabled=1;
  }
- if(!enabled||!device||attempts>=16)return;
+ if(!enabled||!canvas||attempts>=16)return;
  unsigned reason=0;uint64_t value=0;unsigned char data[17];
  int fd=open(path,O_RDONLY|O_NOFOLLOW|O_CLOEXEC|O_NONBLOCK);
  if(fd<0){if(errno==ENOENT){primed=1;return;}reason=1;goto rejected;}
@@ -213,17 +201,17 @@ static void capture_request_after_present(IDirect3DDevice8 *device,uint64_t elap
  if(!primed){last=value;primed=1;return;} /* stale existing counter at child startup */
  if(value<=last)return;
  last=value;attempts++; /* consume before API/write failure: never retry same request */
- char output[1024];D3DSURFACE_DESC desc={0};HRESULT result=0;
+ char output[1024];int result=0;
  snprintf(output,sizeof output,"%s-request%08llu.bmp",prefix,(unsigned long long)value);
- int ok=capture_backbuffer(device,output,&desc,&result,0);
- fprintf(stderr,"[FRAME-CAPTURE-REQUEST] %s %s counter=%llu attempt=%u actual=%.3fs frame=%llu size=%ux%u format=%08X api=%08X\n",ok?"saved":"FAILED",output,(unsigned long long)value,attempts,(double)elapsed_ns/1e9,(unsigned long long)frame,desc.Width,desc.Height,(unsigned)desc.Format,(unsigned)result);
+ int ok=capture_backbuffer(canvas,output,&result,0);
+ fprintf(stderr,"[FRAME-CAPTURE-REQUEST] %s %s counter=%llu attempt=%u actual=%.3fs frame=%llu size=%ux%u format=RGBA8 api=%08X\n",ok?"saved":"FAILED",output,(unsigned long long)value,attempts,(double)elapsed_ns/1e9,(unsigned long long)frame,canvas->width,canvas->height,(unsigned)result);
  return;
 rejected:
  if(!(reported&(1u<<reason))){reported|=1u<<reason;fprintf(stderr,"[FRAME-CAPTURE-REQUEST] ignored invalid request reason=%u (open=1,private-file=2,transient-read=3,counter=4)\n",reason);}
 }
 #else
-static void capture_request_after_present(IDirect3DDevice8 *device,uint64_t elapsed_ns,uint64_t frame)
-{ (void)device;(void)elapsed_ns;(void)frame; }
+static void capture_request_after_present(const PcVkFrame *canvas,uint64_t elapsed_ns,uint64_t frame)
+{ (void)canvas;(void)elapsed_ns;(void)frame; }
 #endif
 
 /* Independent, defaultOFF capture of actual live procedural crowd images.
@@ -263,7 +251,7 @@ static int crowd_write(const char *path,const unsigned char *data,size_t bytes)
     if(!ok)unlink(path); /* Only a file exclusively created by this call. */
     return ok;
 }
-static void capture_crowd_after_present(IDirect3DDevice8 *device,uint64_t elapsed_ns,uint64_t frame)
+static void capture_crowd_after_present(const PcVkFrame *canvas,uint64_t elapsed_ns,uint64_t frame)
 {
     static int initialized,enabled,match_hair;
     static unsigned attempts,queries,hair_queries,exhausted_reported;
@@ -295,7 +283,7 @@ static void capture_crowd_after_present(IDirect3DDevice8 *device,uint64_t elapse
         memcpy(prefix,p,strlen(p)+1);memcpy(stem,slash+1,length+1);
         next_frame=minimum;enabled=1;
     }
-    if(!enabled||!device||attempts>=CROWD_SNAPSHOTS||frame<minimum||frame<=last_frame)return;
+    if(!enabled||!canvas||attempts>=CROWD_SNAPSHOTS||frame<minimum||frame<=last_frame)return;
     last_frame=frame;
     uint32_t hair_flip=0;
     if(match_hair) {
@@ -312,11 +300,11 @@ static void capture_crowd_after_present(IDirect3DDevice8 *device,uint64_t elapse
     char name[256],path[1024],image_name[256];
     snprintf(image_name,sizeof image_name,"%s-crowd-snapshot%02u-frame%08llu.bmp",stem,attempts,(unsigned long long)frame);
     snprintf(path,sizeof path,"%s-crowd-snapshot%02u-frame%08llu.bmp",prefix,attempts,(unsigned long long)frame);
-    D3DSURFACE_DESC desc={0};HRESULT result=0;int image_ok=0;
+    int result=0;int image_ok=0;
     uint64_t remaining=CROWD_BMP_BUDGET-bmp_written;
-    if(remaining>54)image_ok=capture_backbuffer_limited(device,path,&desc,&result,1,
+    if(remaining>54)image_ok=capture_backbuffer_limited(canvas,path,&result,1,
         remaining<CROWD_BMP_SINGLE?remaining:CROWD_BMP_SINGLE);
-    if(image_ok)bmp_written+=(uint64_t)desc.Width*desc.Height*4u+54u;
+    if(image_ok)bmp_written+=(uint64_t)canvas->width*canvas->height*4u+54u;
     struct CrowdImage {uint32_t address;int readback,saved;uint64_t hash;D3D8VkRasterExtent extent;char name[256];} rows[CROWD_ATLASES];
     memset(rows,0,sizeof rows);unsigned saved=0;
     unsigned char *rgba=malloc(CROWD_PIXELS);
@@ -342,7 +330,7 @@ static void capture_crowd_after_present(IDirect3DDevice8 *device,uint64_t elapse
     if(metadata) {
         if(fprintf(metadata,"{\"author\":\"djultra64\",\"host_frame\":%llu,\"elapsed_ns\":%llu,\"hair_payload_flip\":%u,\"snapshot\":%u,\"total_live_atlases\":%u,\"enumerated_atlases\":%u,\"saved_atlases\":%u,\"complete\":%s,\"backbuffer_saved\":%s,\"backbuffer\":\"%s\",\"backbuffer_width\":%u,\"backbuffer_height\":%u,\"atlas_width\":64,\"atlas_height\":128,\"layout\":\"RGBA8\",\"source\":\"live_GPU_RT_readback\",\"atlases\":[",
            (unsigned long long)frame,(unsigned long long)elapsed_ns,hair_flip,attempts,total,count,saved,
-           saved==total&&image_ok?"true":"false",image_ok?"true":"false",image_name,desc.Width,desc.Height)<0)metadata_ok=0;
+           saved==total&&image_ok?"true":"false",image_ok?"true":"false",image_name,canvas->width,canvas->height)<0)metadata_ok=0;
         for(unsigned i=0;i<count;i++)if(fprintf(metadata,"%s{\"address\":\"%08X\",\"readback\":%d,\"saved\":%s,\"bytes\":%u,\"raster_width\":%u,\"raster_height\":%u,\"fnv1a64\":\"%016llx\",\"file\":\"%s\"}",
             i?",":"",rows[i].address,rows[i].readback,rows[i].saved?"true":"false",rows[i].saved?CROWD_PIXELS:0,rows[i].extent.raster_width,rows[i].extent.raster_height,(unsigned long long)rows[i].hash,rows[i].name)<0)metadata_ok=0;
         if(fputs("]}\n",metadata)==EOF)metadata_ok=0;
@@ -362,8 +350,8 @@ invalid:
     fputs("[CROWD-ATLAS-CAPTURE] invalid/missing private prefix, configuration or backend API; disabled\n",stderr);
 }
 #else
-static void capture_crowd_after_present(IDirect3DDevice8 *device,uint64_t elapsed_ns,uint64_t frame)
-{ (void)device;(void)elapsed_ns;(void)frame; }
+static void capture_crowd_after_present(const PcVkFrame *canvas,uint64_t elapsed_ns,uint64_t frame)
+{ (void)canvas;(void)elapsed_ns;(void)frame; }
 #endif
 
 /* Diagnostic only: the API copies the live GPU target, never guest RAM. */
@@ -412,12 +400,12 @@ static void capture_rt(const char *prefix,uint64_t frame,uint32_t address)
     free(rgba);
 }
 
-void topspin_frame_capture_after_present(IDirect3DDevice8 *device,
+void topspin_frame_capture_after_present(const PcVkFrame *canvas,
                                          uint64_t elapsed_ns,uint64_t frame)
 {
-    capture_replay_after_present(device,elapsed_ns,frame);
-    capture_request_after_present(device,elapsed_ns,frame);
-    capture_crowd_after_present(device,elapsed_ns,frame);
+    capture_replay_after_present(canvas,elapsed_ns,frame);
+    capture_request_after_present(canvas,elapsed_ns,frame);
+    capture_crowd_after_present(canvas,elapsed_ns,frame);
     static int initialized,enabled,frames_mode;
     static char prefix[768];
     static uint64_t targets[16];
@@ -487,7 +475,7 @@ void topspin_frame_capture_after_present(IDirect3DDevice8 *device,
             else fputs("[FRAME-CAPTURE-RT] invalid address: expected exactly8 hex digits; RT capture disabled\n",stderr);
         }
     }
-    if(!enabled || !device || next>=count)return;
+    if(!enabled || !canvas || next>=count)return;
     if(frames_mode){
         while(next<count && targets[next]<frame){
             fprintf(stderr,"[FRAME-CAPTURE] missed requested_frame=%llu actual_frame=%llu\n",
@@ -500,15 +488,15 @@ void topspin_frame_capture_after_present(IDirect3DDevice8 *device,
     char path[1024];
     if(frames_mode)snprintf(path,sizeof path,"%s-frame%08llu.bmp",prefix,(unsigned long long)wanted);
     else snprintf(path,sizeof path,"%s-%06llums.bmp",prefix,(unsigned long long)(wanted/1000000));
-    D3DSURFACE_DESC desc={0};HRESULT result=0;
-    int ok=capture_backbuffer(device,path,&desc,&result,0);
+    int result=0;
+    int ok=capture_backbuffer(canvas,path,&result,0);
     if(frames_mode)
-        fprintf(stderr,"[FRAME-CAPTURE] %s %s requested_frame=%llu actual=%.3fs frame=%llu size=%ux%u format=%08X api=%08X\n",
+        fprintf(stderr,"[FRAME-CAPTURE] %s %s requested_frame=%llu actual=%.3fs frame=%llu size=%ux%u format=RGBA8 api=%08X\n",
                 ok?"saved":"FAILED",path,(unsigned long long)wanted,(double)elapsed_ns/1e9,
-                (unsigned long long)frame,desc.Width,desc.Height,(unsigned)desc.Format,(unsigned)result);
-    else fprintf(stderr,"[FRAME-CAPTURE] %s %s requested=%.3fs actual=%.3fs frame=%llu size=%ux%u format=%08X api=%08X\n",
+                (unsigned long long)frame,canvas->width,canvas->height,(unsigned)result);
+    else fprintf(stderr,"[FRAME-CAPTURE] %s %s requested=%.3fs actual=%.3fs frame=%llu size=%ux%u format=RGBA8 api=%08X\n",
             ok?"saved":"FAILED",path,(double)wanted/1e9,(double)elapsed_ns/1e9,
-            (unsigned long long)frame,desc.Width,desc.Height,(unsigned)desc.Format,(unsigned)result);
+            (unsigned long long)frame,canvas->width,canvas->height,(unsigned)result);
     if(rt_enabled)capture_rt(prefix,frame,rt_address);
     /* Pair bounded screenshots with the exact completed PB frame. This is
      * diagnostic IO only; leave disabled during performance measurements. */

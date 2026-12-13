@@ -5,7 +5,7 @@
 #include <string.h>
 #include <wchar.h>
 #include "image_handoff.h"
-static void (*callback)(uint32_t,const void*,size_t);
+static int (*callback)(uint32_t,const void*,size_t);
 static unsigned char initial[4096];
 static size_t initial_size;
 static unsigned shutdowns;
@@ -13,7 +13,7 @@ int xbox_SetInitialLaunchDataPage(const void *page,size_t bytes){
     if(bytes!=0 && bytes!=sizeof initial)return 0;
     if(bytes)memcpy(initial,page,bytes);initial_size=bytes;return 1;
 }
-void xbox_SetFirmwareReturnCallback(void (*fn)(uint32_t,const void*,size_t)){callback=fn;}
+void xbox_SetFirmwareReturnCallback(int (*fn)(uint32_t,const void*,size_t)){callback=fn;}
 void topspin_host_input_shutdown(void){shutdowns++;}
 #define CHECK(x) do {if(!(x)){fprintf(stderr,"FAIL line %d: %s (Win32 %lu)\n",__LINE__,#x,GetLastError());return 1;}}while(0)
 static int write_bytes(const wchar_t *path,const void *bytes,DWORD count){
@@ -64,7 +64,8 @@ int main(void){
     CHECK(!topspin_image_handoff_init());CHECK(GetFileAttributesW(dir)&FILE_ATTRIBUTE_DIRECTORY);
     puts("PASS input/output directories rejected without deleting directory");
     SetEnvironmentVariableW(L"TOPSPIN_LAUNCH_PAGE_OUT",output);CHECK(topspin_image_handoff_init());
-    CHECK(CreateDirectoryW(output,NULL));callback(2,page,4096);CHECK(GetFileAttributesW(output)&FILE_ATTRIBUTE_DIRECTORY);
+    CHECK(CreateDirectoryW(output,NULL));CHECK(callback(2,page,4096)==TOPSPIN_HANDOFF_IO_ERROR);
+    CHECK(GetFileAttributesW(output)&FILE_ATTRIBUTE_DIRECTORY);
     CHECK(RemoveDirectoryW(output));
     WIN32_FIND_DATAW find;wchar_t pattern[MAX_PATH];CHECK(swprintf(pattern,MAX_PATH,L"%ls\\*.tmp",dir)>0);
     HANDLE h=FindFirstFileW(pattern,&find);CHECK(h==INVALID_HANDLE_VALUE);

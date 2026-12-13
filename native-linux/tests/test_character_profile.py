@@ -13,7 +13,35 @@ TOOLS = Path(__file__).resolve().parents[1] / 'tools'
 sys.path.insert(0, str(TOOLS))
 
 
+def profile_fixture(original):
+    """Make two source rows from the disc when private research is absent."""
+    from character_formats import Pml, payloads, pack_zlb, rebuild_pam, unpack_zlb
+    members = payloads(original)
+    updates = {}
+    for key in ('media/db/players(m).pml', 'media/db/profils(m).pml', 'media/db/playerlist.pml'):
+        tree = Pml(unpack_zlb(members[key]))
+        if key.endswith('playerlist.pml'):
+            for outfit in (0, 1):
+                tree.set(f'TPLayerInfo/DirName=TukurXX{outfit:02d}', 'ShortName', 'Fed')
+        else:
+            for player, left in ((15, '0'), (16, '1')):
+                node = f'TRPlayer/Id={player}'
+                tree.set(node, 'LeftHanded', left)
+                tree.set(node + '/Name=Style', 'Value', left)
+        updates[key] = pack_zlb(tree.encode(), members[key])
+    return rebuild_pam(original, updates)
+
+
 class CharacterProfileTests(unittest.TestCase):
+    def face_compiler(self, prep, name):
+        script = prep.ROOT / 'face-builder/compile.py'
+        if not script.is_file() or not prep.DEFAULT_RESEARCH.exists():
+            self.skipTest('optional Face Builder or private research is absent')
+        spec = importlib.util.spec_from_file_location(name, script)
+        compiler = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(compiler)
+        return compiler
+
     def module(self):
         self.assertTrue((TOOLS / 'character_profile.py').is_file(), 'native profile validation is missing')
         return importlib.import_module('character_profile')
@@ -45,7 +73,12 @@ class CharacterProfileTests(unittest.TestCase):
         module = self.module()
         if not (module.ROOT / 'assets/Media/Wads/Db.wad').is_file():
             self.skipTest('private original assets are not installed')
-        catalog = module.profile_catalog()
+        import prepare_characters as prep
+        if prep.DEFAULT_RESEARCH.exists():
+            catalog = module.profile_catalog()
+        else:
+            db = (module.ROOT / 'assets/Media/Wads/Db.wad').read_bytes()
+            catalog = module.profile_catalog(original_db=db, source_db=profile_fixture(db))
         self.assertEqual(catalog['defaults']['federer']['shortName'], 'Fed')
         self.assertFalse(catalog['defaults']['federer']['leftHanded'])
         self.assertTrue(catalog['defaults']['nadal']['leftHanded'])
@@ -63,7 +96,8 @@ class CharacterProfileTests(unittest.TestCase):
         if not (module.ROOT / 'assets/Media/Wads/Db.wad').is_file():
             self.skipTest('private original assets are not installed')
         original = (module.ROOT / 'assets/Media/Wads/Db.wad').read_bytes()
-        source = (prep.DEFAULT_RESEARCH / 'build/Federer-Creator-Test/Media/Wads/Db.wad').read_bytes()
+        preserved = prep.DEFAULT_RESEARCH / 'build/Federer-Creator-Test/Media/Wads/Db.wad'
+        source = preserved.read_bytes() if prep.DEFAULT_RESEARCH.exists() else profile_fixture(original)
         catalog = module.profile_catalog(original_db=original, source_db=source)
         override = {'displayName': 'T. Tester', 'firstName': 'Test', 'lastName': 'Tester',
                     'shortName': 'Tst', 'age': 30, 'countryId': 36, 'leftHanded': True,
@@ -138,6 +172,8 @@ class CharacterProfileTests(unittest.TestCase):
         from character_formats import payloads, unpack_zlb, convert_model, parse_texpak
         if not (prep.ROOT / 'assets/Media/Wads/PlayerCreatorMaleCloth.wad').is_file():
             self.skipTest('private original Xbox wardrobe assets are not installed')
+        if not prep.DEFAULT_RESEARCH.exists():
+            self.skipTest('private wardrobe research is absent')
         source = payloads((prep.DEFAULT_RESEARCH / 'build/Federer-Creator-Test/Media/Wads/Players/TukurXX00.wad').read_bytes())
         prefix = 'media/gamepart/players/tukurxx00/'
         models = {name: convert_model(unpack_zlb(source[prefix + name]))[0] for name in ('playerlod00.ooo', 'playerlod01.ooo')}
@@ -156,9 +192,7 @@ class CharacterProfileTests(unittest.TestCase):
         import character_uv
         if not (prep.ROOT / 'assets/Media/Wads/GamePart.wad').is_file():
             self.skipTest('private native sources are not installed')
-        specification = importlib.util.spec_from_file_location('profile_test_face_compiler', prep.ROOT / 'face-builder/compile.py')
-        compiler = importlib.util.module_from_spec(specification)
-        specification.loader.exec_module(compiler)
+        compiler = self.face_compiler(prep, 'profile_test_face_compiler')
         source = compiler.trusted_source('federer')
         triangles = character_uv.trusted_face('federer')
         index = next(i for i, triangle in enumerate(triangles) if .49 < triangle[0]['uv'][0] < .51 and .49 < triangle[0]['uv'][1] < .55)
@@ -184,9 +218,7 @@ class CharacterProfileTests(unittest.TestCase):
         from character_formats import payloads, unpack_zlb, parse_texpak
         if not (prep.ROOT / 'assets/Media/Wads/PlayerCreatorMaleCloth.wad').is_file():
             self.skipTest('private original Xbox wardrobe assets are not installed')
-        specification = importlib.util.spec_from_file_location('wardrobe_test_face_compiler', prep.ROOT / 'face-builder/compile.py')
-        compiler = importlib.util.module_from_spec(specification)
-        specification.loader.exec_module(compiler)
+        compiler = self.face_compiler(prep, 'wardrobe_test_face_compiler')
         source = compiler.trusted_source('federer')
         catalog = character_wardrobe.build_catalog(prep.ROOT / 'assets', include_previews=False)
         shirt = next(c['id'] for row in catalog['categories'] if row['id'] == 'shirt' for c in row['choices'] if c['id'] != 'preserved' and c['enabled'])

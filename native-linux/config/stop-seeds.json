@@ -38,5 +38,15 @@
   {
     "start": "0x119a7",
     "observed": false
+  },
+  {
+    "start": "0x53600",
+    "observed": true,
+    "note": "issue #3: render-state table 0x5DEC8, index 0x89, called at 0x52E62"
+  },
+  {
+    "start": "0x54460",
+    "observed": false,
+    "note": "render-state table 0x5DEC8, index 0x9E, same shape as 0x53600"
   }
 ]

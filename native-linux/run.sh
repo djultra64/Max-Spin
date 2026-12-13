@@ -16,7 +16,7 @@ fi
 mkdir -p "$probe_dir/logs" "$probe_dir/saves"
 mkdir -p "$probe_dir/cache"
 export RECOMP_SHADER_CACHE=${RECOMP_SHADER_CACHE:-"$probe_dir/cache"}
-export RECOMP_PB_EXEC=1 RECOMP_PB_D3D11=1 RECOMP_VBLANK=1 RECOMP_USB=1
+export RECOMP_PB_EXEC=1 RECOMP_VBLANK=1 RECOMP_USB=1
 if [[ ${TOPSPIN_MANUAL_DIAGNOSTICS:-0} == 1 ]]; then
     export RECOMP_STUB_LOG=1
     export RECOMP_RUNTIME_QUIET=${RECOMP_RUNTIME_QUIET:-0}

@@ -1,6 +1,7 @@
 /* Included in exact Menu resource/focus adapter; guest token required.
  * Own work: djultra64. No SDL/window/overlay/input interception. */
 #include "controller_family_session.h"
+#include "render_config.h"
 #include "sprite_ui_graphics.h"
 #include "input/input_host.h"
 extern void sub_00027EF0(void);
@@ -81,7 +82,12 @@ static void graphics_guest_poll(void){
  uint32_t focus=current_focus(pc.scene);if(!control_valid(focus,pc.scene)){graphics.editing=0;graphics.pending_restore=0;return;}
  unsigned id=0;for(unsigned i=0;i<sizeof graphics_controls/sizeof*graphics_controls;i++)if(focus==graphics.control[graphics_controls[i].id]){id=graphics_controls[i].id;break;}
  if(!id){graphics.editing=0;graphics.pending_restore=0;return;}
- if(!graphics.editing){graphics.model.running.filter2d=topspin_sprite_ui_filter_current();topspin_native_graphics_begin(&graphics.model);graphics.editing=1;graphics_refresh();}
+ if(!graphics.editing){
+  graphics.model.running.resolution_height=topspin_render_active_height();
+  graphics.model.running.aa=topspin_render_antialiasing();
+  graphics.model.running.filter2d=topspin_sprite_ui_filter_current();
+  topspin_native_graphics_begin(&graphics.model);graphics.editing=1;graphics_refresh();
+ }
  if(graphics.pending_restore){if(graphics_set_focus(graphics.pending_restore)){graphics.pending_restore=0;graphics_refresh();}return;}
  if(id>=235&&id<=242){unsigned row=(id-235)/2;topspin_native_graphics_adjust(&graphics.model,row,(id&1)?-1:1);graphics.pending_restore=217+3*row;}
  else if(id==260||id==261){topspin_native_graphics_adjust(&graphics.model,4,id==260?-1:1);graphics.pending_restore=256;}

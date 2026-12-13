@@ -51,16 +51,16 @@ class RuntimeHelpersDefinedTest(unittest.TestCase):
             "lifter emits XMM helpers the runtime header never defines; the "
             "generated C would not compile: " + ", ".join(missing))
 
-    def test_xmm_registers_are_global_state(self):
-        """PR #10 removed the function-local declaration, so the runtime has
-        to supply the storage and map the guest names onto it."""
+    def test_xmm_registers_are_per_thread_runtime_state(self):
+        """The lifted calls share their XMM state on each guest thread."""
         runtime = _RUNTIME.read_text(encoding="utf-8")
+        memory_layout = (_ROOT / "src" / "kernel" / "xbox_memory_layout.c").read_text(
+            encoding="utf-8")
+        definitions = re.findall(r"^RECOMP_TLS RecompXmm ([^;]+);", memory_layout, re.M)
         for i in range(8):
             self.assertIn(f"#define xmm{i} g_xmm{i}", runtime)
+            self.assertRegex(", ".join(definitions), rf"\bg_xmm{i}\b")
         self.assertIn("typedef union RecompXmm", runtime)
-        main_c = (_ROOT / "templates" / "new-game" / "src" / "main.c").read_text(
-            encoding="utf-8")
-        self.assertIn("RecompXmm g_xmm0", main_c)
 
 
 if __name__ == "__main__":

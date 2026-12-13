@@ -6,6 +6,7 @@ No elevation or link support needed.
 """
 import os
 from pathlib import Path
+import time
 
 if os.name == 'nt':
     import ctypes
@@ -100,6 +101,19 @@ def read_bounded(root, relative, limit):
     root = Path(os.path.abspath(root))
     if str(root).startswith(('\\\\?\\', '\\\\.\\')):
         raise ValueError('Windows device namespace roots are unsupported')
+    # A writer can still own a newly copied package or a parent directory.
+    # Retry only sharing/lock violations, with the same checks on every open.
+    for attempt in range(13):
+        try:
+            return _read_once(root, parts, limit)
+        except OSError as error:
+            if attempt == 12 or getattr(error, 'winerror', None) not in (32, 33):
+                raise
+            time.sleep(0.025)
+
+
+def _read_once(root, parts, limit):
+    from character_packages import _relative
     handles, selected = [], []
     try:
         current = Path(root.anchor)

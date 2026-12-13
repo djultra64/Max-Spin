@@ -28,6 +28,22 @@ def bump_model():
     return bytes(changed)
 
 
+@unittest.skipUnless(importlib.util.find_spec('numpy'), 'model assembly requires NumPy')
+class RelocatedMaterials(unittest.TestCase):
+    def test_mtl_references_follow_the_same_build_on_both_platforms(self):
+        from approved_character_models import _material_path
+        build = ROOT / 'face-builder/build'
+        folder = build / 'mesh'
+        for name in ('/old/tree/face-builder/build/images/iris.png',
+                     r'D:\old tree\face-builder\build\images\iris.png', '../images/iris.png'):
+            with self.subTest(name=name):
+                self.assertEqual(_material_path(build, folder, name), (build / 'images/iris.png').resolve())
+        for name in ('/other/iris.png', r'D:\other\iris.png', '../../outside.png',
+                     '/old/tree/face-builder/build/../outside.png'):
+            with self.subTest(name=name), self.assertRaises(ValueError):
+                _material_path(build, folder, name)
+
+
 class OriginalXboxBumpStreams(unittest.TestCase):
     def test_rigid_65536_is_68_byte_geometry_not_skin_weights(self):
         raw = bump_model()

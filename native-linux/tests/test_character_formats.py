@@ -413,7 +413,16 @@ class CharacterFormats(unittest.TestCase):
             assets.mkdir()
             research.mkdir()
             alias = root / 'alias'
-            alias.symlink_to(research, target_is_directory=True)
+            try:
+                alias.symlink_to(research, target_is_directory=True)
+            except OSError as error:
+                if getattr(error, 'winerror', None) != 1314:
+                    raise
+                # Standard Windows accounts can make a directory junction
+                # without the separate symbolic-link creation privilege.
+                import _winapi
+                _winapi.CreateJunction(str(research), str(alias))
+                self.assertTrue(alias.is_junction())
             for output in (alias / 'new-candidates', root / 'unused/../assets/new-candidates'):
                 with self.subTest(output=output):
                     with self.assertRaises(ValueError):

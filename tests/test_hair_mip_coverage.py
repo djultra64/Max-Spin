@@ -49,7 +49,7 @@ def levels(raw):
         struct.pack_into('<II', header, 12, h, w)
         struct.pack_into('<I', header, 28, 1)
         image = Image.open(io.BytesIO(bytes(header)+raw[offset:offset+size])).convert('RGBA')
-        yield offset, size, list(image.getchannel('A').getdata())
+        yield offset, size, list(image.getchannel('A').tobytes())
         offset += size
 
 

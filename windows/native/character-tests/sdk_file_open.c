@@ -21,6 +21,14 @@ BOOL xbox_translate_path(const char *guest,xbox_host_char *host,DWORD count)
 #endif
 }
 
+#ifndef _WIN32
+/* This fixture only routes disc files. Match the unconfigured POSIX save
+ * resolver without pulling in the complete path and save implementation. */
+int xbox_posix_save_map(char *path,size_t capacity){(void)path;(void)capacity;return 1;}
+int xbox_posix_save_is_user_data(const char *path){(void)path;return 0;}
+int xbox_posix_save_is_generation(const char *path){(void)path;return 0;}
+#endif
+
 int character_sdk_read(const char *guest,const char *expected,unsigned length)
 {
  XBOX_ANSI_STRING name={(USHORT)strlen(guest),(USHORT)(strlen(guest)+1),(char*)guest};

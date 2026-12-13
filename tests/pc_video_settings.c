@@ -1,0 +1,103 @@
+/* Exercise real graphics.ini and the pre-device renderer. No title or GPU. djultra64. */
+#include "render_config.h"
+#include "d3d/d3d8_present.h"
+#include "d3d/d3d8_sprite_xbr.h"
+#include "d3d/d3d8_vk_rt.h"
+#include "d3d/pc_vulkan.h"
+#include <assert.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#ifdef _WIN32
+/* This test links without host_windows.c; its values are ASCII. */
+#undef getenv
+char *topspin_windows_getenv(const char *key) { return getenv(key); }
+int topspin_windows_setenv(const char *key, const char *value, int replace)
+{
+    return !replace && getenv(key) ? 0 : _putenv_s(key, value);
+}
+#endif
+static unsigned numerator, factor, calls;
+static uint32_t limit_w = 8192, limit_h = 8192;
+static int depth_bytes = 4, padded, measurements;
+static int measure(uint32_t w, uint32_t h, uint64_t *color, uint64_t *depth)
+{
+    assert(w <= limit_w && h <= limit_h);
+    ++measurements;
+    *color = (uint64_t)w*h*4 + padded;
+    *depth = (uint64_t)w*h*depth_bytes + padded;
+    return 1;
+}
+int sxui_available(void) { return 1; }
+int d3d8_vk_sprite_filter_supported(void) { return 1; }
+int d3d8_vk_set_sprite_filter(unsigned f) { factor = f; return 1; }
+int pc_vk_set_raster(uint32_t width, uint32_t height, uint32_t aa1_width, uint32_t aa1_height)
+{
+    assert(aa1_width == 640 && aa1_height == 480 && height && width*9 == height*16 && !calls++);
+    numerator = height;
+    return 1;
+}
+int d3d8_vk_raster_limits(uint32_t *w, uint32_t *h)
+{
+    *w = limit_w;
+    *h = limit_h;
+    return 1;
+}
+void d3d8_present_enable_scaling(int enabled) { assert(enabled); }
+void d3d8_present_set_render_scale(unsigned scale) { assert(scale == 1); }
+void d3d8_present_set_canvas_aspect(unsigned n, unsigned d) { assert(!n && !d); }
+void d3d8_present_set_aspect(int keep, unsigned n, unsigned d) { assert(keep && n == 16 && d == 9); }
+
+int main(int argc, char **argv)
+{
+    TopspinGraphicsSettings value, stored;
+    topspin_graphics_settings_defaults(&value);
+    char error[192] = "";
+    if (argc == 2 && !strcmp(argv[1], "write")) {
+        TopspinGraphicsCapabilities caps;
+        topspin_graphics_capabilities_defaults(&caps);
+        if (!topspin_graphics_settings_apply("graphics.ini", &value, &caps, &stored, error, sizeof error) ||
+            !topspin_graphics_settings_load("graphics.ini", &value, error, sizeof error)) {
+            fprintf(stderr, "Cannot round trip graphics.ini: %s\n", error);
+            return 2;
+        }
+        return 0;
+    }
+    if (!topspin_configure_render_scale()) return 2;
+    unsigned w, h;
+    topspin_render_output_size(&w, &h);
+    if ((argc == 4 || argc == 7) && !strcmp(argv[1], "fit")) {
+        limit_w = (uint32_t)strtoul(argv[2], NULL, 10);
+        limit_h = (uint32_t)strtoul(argv[3], NULL, 10);
+        uint32_t rw = numerator / 9u * 16u, rh = numerator;
+        value.resolution_height = h;
+        value.aa = topspin_render_antialiasing();
+        PcVkRasterCaps caps = {limit_w, limit_h, UINT64_MAX, measure};
+        if (argc == 7) {
+            caps.target_budget = strtoull(argv[4],NULL,10);
+            depth_bytes = atoi(argv[5]);
+            padded = atoi(argv[6]);
+        }
+        int accepted = topspin_render_fit(&caps, &rw, &rh);
+        int measured = measurements;
+        int ready = topspin_render_graphics_ready(&value, NULL);
+        assert(measured <= 12 && measured == measurements);
+        unsigned after_w, after_h;
+        topspin_render_output_size(&after_w, &after_h);
+        assert(w == after_w && h == after_h);
+        if (!accepted) {
+            assert(!ready && rh == numerator && rw == numerator / 9u * 16u);
+            puts("0");
+            return 0;
+        }
+        value.resolution_height = topspin_render_active_height();
+        value.aa = topspin_render_antialiasing();
+        assert(topspin_render_graphics_ready(&value, NULL));
+        printf("%u %u %u %u %u %d %d\n", w, h, rw, rh, value.resolution_height,
+               value.aa == TOPSPIN_AA_SSAA2X2, ready);
+        return 0;
+    }
+    printf("%u %u %u %u %d\n", w, h, numerator, factor, (int)topspin_graphics_session_window_mode());
+    return 0;
+}

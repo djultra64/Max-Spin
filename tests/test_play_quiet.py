@@ -1,6 +1,9 @@
 """Real play/run shell branches with fake CPU child; no title/SDL/GPU. djultra64."""
 from pathlib import Path
 import tempfile,subprocess,os,json
+if os.name == 'nt':
+ from unittest import SkipTest
+ raise SkipTest('play.sh and run.sh require Linux paths and executable bits')
 N=Path(__file__).resolve().parents[1]/'native-linux'
 with tempfile.TemporaryDirectory(prefix='topspin-play-quiet-')as tmp:
  root=Path(tmp);native=root/'native-linux';native.mkdir();assets=root/'assets';assets.mkdir();(assets/'TopSpin(Menu).xbe').touch()

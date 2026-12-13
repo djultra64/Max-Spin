@@ -1,0 +1,11 @@
+{
+  "boot": {"writer": "000CED90", "stop": "000328F0", "update": "00032972", "feedback": "0018FEA0"},
+  "menu": {"writer": "001DD1FF", "stop": "0009C370", "update": "0009C3F2", "feedback": "0032E7A0"},
+  "game": {"writer": "0021B9BF", "stop": "00088FC0", "update": "00089042", "feedback": "00412DF0"},
+  "career": {"writer": "001C5EF5", "stop": "000D96C0", "update": "000D9742", "feedback": "002A3CB8"},
+  "playercreator": {"writer": "001D7515", "stop": "000BB420", "update": "000BB4A2", "feedback": "002B8C40"},
+  "training": {"writer": "00227B35", "stop": "00063180", "update": "00063202", "feedback": "00312318"},
+  "shop": {"writer": "001C23B5", "stop": "000CA250", "update": "000CA2D2", "feedback": "0029EA58"},
+  "online": {"writer": "0031D3BF", "stop": "000D8EF0", "update": "000D8F72", "feedback": "005322C8"},
+  "stop": {"writer": "0007FE05", "stop": "00018FF0", "update": "00019072", "feedback": "0013E018"}
+}

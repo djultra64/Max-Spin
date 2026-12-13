@@ -14,11 +14,11 @@
  * 3. Zero-fill the BSS region
  * 4. Set memory protection (read-only for .rdata)
  */
-
 #include "resource_epoch_memory.h"
 #include "kernel.h"
 #include "guest_vmem.h"
 #include "nv2a_executor_job.h"
+#include "nv2a_executor_service.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -1346,7 +1346,7 @@ static int nv2a_trace_requested(void)
     /* These report-driven probes otherwise depend on the implicit PB_EXEC
      * tracing switch. Quiet must not silently prevent an explicit request. */
     static const char *probes[] = {
-        "RECOMP_FB_DUMP", "RECOMP_PB_REPORT_MS", "RECOMP_PEEK",
+        "RECOMP_PB_REPORT_MS", "RECOMP_PEEK",
         "RECOMP_PEEK_CHAIN", "RECOMP_FIND_NAN", "RECOMP_FIND_QUAD",
         "RECOMP_TEX_STATE", "RECOMP_PB_UNHANDLED_ALL"
     };
@@ -1418,6 +1418,10 @@ static void framebuffer_probe_tick(void)
  * like PUT; 0 until the first PUT is seen. It is GET: the GPU's read
  * position, behind PUT while the executor is stopped at a software method
  * (nv2a_pb_stall), level with it otherwise. */
+#include "pc_commands.h"
+/* Selected before launching the render owner. Never have two writers sample
+ * and publish the millisecond clock independently. */
+static int s_ack_ticks = 1;
 static uint32_t s_run_pos;
 static volatile uint32_t *s_put_reg;
 /* For the hitch probe: the executor stopped at a software method, and since when. */
@@ -1441,7 +1445,7 @@ uint32_t xbox_Nv2aBacklog(void)
         return 0;
     base = *(volatile uint32_t *)((uintptr_t)(dev + 0x24) + g_memory_offset) & 0x0FFFFFFFu;
     limit = *(volatile uint32_t *)((uintptr_t)(dev + 0x28) + g_memory_offset) & 0x0FFFFFFFu;
-    put = *s_put_reg & 0x0FFFFFFFu;
+    put = pc_commands_position(s_put_reg) & 0x0FFFFFFFu;
     at = s_run_pos;
     {
         /* The walk's own position while a run is in progress, if it is in the
@@ -1470,7 +1474,7 @@ int xbox_nv2a_probe_json(char *out, size_t size)
 {
     extern void kernel_nv2a_swm_state(int *queued, uint32_t *intr, int *servicing, uint32_t *fifo);
     uint32_t latest = 0, fence = 0, intr = 0, fifo = 0;
-    uint32_t put = s_put_reg ? *s_put_reg & 0x0FFFFFFFu : 0;
+    uint32_t put = s_put_reg ? pc_commands_position(s_put_reg) & 0x0FFFFFFFu : 0;
     volatile uint32_t *f = g_fence_mirror_count ? fence_location(0, &latest) : NULL;
     int queued = 0, servicing = 0, n;
     long wait_ms = -1;
@@ -1492,6 +1496,7 @@ int xbox_nv2a_probe_json(char *out, size_t size)
     return n > 0 && (size_t)n < size ? n : 0;
 }
 
+/* Included here: the Windows patch series pins the line numbers above. */
 static DWORD WINAPI nv2a_ack_thread(LPVOID param)
 {
     volatile uint32_t *regs = (volatile uint32_t *)param;
@@ -1511,6 +1516,9 @@ static DWORD WINAPI nv2a_ack_thread(LPVOID param)
     }
 #endif
     while (!InterlockedCompareExchange(&g_nv2a_ack_stop, 0, 0)) {
+        /* Sample before servicing any work. A job, frame, or command arriving
+         * from here until the idle check cancels this pass's wait. */
+        const uint32_t ticket = pc_commands_ticket();
         nv2a_executor_jobs_service(); /* executor-owned outer boundary, including idle */
         for (size_t i = 0; i < sizeof(NV2A_ACK) / sizeof(NV2A_ACK[0]); i++) {
             volatile uint32_t *r =
@@ -1542,7 +1550,7 @@ static DWORD WINAPI nv2a_ack_thread(LPVOID param)
             extern uint32_t nv2a_pb_run(uint32_t, uint32_t, int *);
             extern int kernel_nv2a_swm_busy(void);
             int lineage_initial = !s_run_pos ? vpli_ack_begin_hook() : 0;
-            uint32_t p = *put & 0x0FFFFFFFu;
+            uint32_t p = pc_commands_position(put) & 0x0FFFFFFFu;
 
             /* Run the push buffer from where the executor stopped, unless it
              * stopped at a software method the title has not handled yet.
@@ -1707,7 +1715,7 @@ static DWORD WINAPI nv2a_ack_thread(LPVOID param)
              * on one of them for ever (31 frames into Battle's match type). */
             if (s_run_pos == p)
                 xbox_Nv2aReleasePump(1);
-            uint32_t published_get=s_run_pos ? s_run_pos : *put;
+            uint32_t published_get=s_run_pos ? s_run_pos : pc_commands_position(put);
             int get_changed=*get!=published_get;
             if (get_changed)*get=published_get;
             s_get_written = *get & 0x0FFFFFFFu;
@@ -1817,7 +1825,7 @@ static DWORD WINAPI nv2a_ack_thread(LPVOID param)
             static DWORD  last_put_ms;
             static uint32_t last_put;
             DWORD now_ms = GetTickCount();
-            uint32_t put = *(volatile uint32_t *)((char *)regs + NV2A_USER_DMA_PUT);
+            uint32_t put = pc_commands_position(s_put_reg);
             if (put != last_put || (now_ms - last_put_ms) > 2000) {
                 /* Survey the segment the title just submitted, once. */
                 {
@@ -1845,10 +1853,6 @@ static DWORD WINAPI nv2a_ack_thread(LPVOID param)
                     /* Periodic, because what the title submits at init is not
                      * what it submits once it is drawing a menu, and the
                      * question the survey answers is about the latter. */
-                    /* RECOMP_PB_REPORT_MS shortens it: the report is also
-                     * when RECOMP_FB_DUMP writes a frame, and stepping a
-                     * scripted pad through a menu needs a picture per
-                     * press rather than one every ten seconds. */
                     static long report_ms = -1;
                     if (report_ms < 0) {
                         const char *e = getenv("RECOMP_PB_REPORT_MS");
@@ -1957,24 +1961,29 @@ static DWORD WINAPI nv2a_ack_thread(LPVOID param)
             }
         }
 
-        /* Advance KeTickCount. It was written once at init and left frozen,
-         * which silently breaks every timeout that polls it: Halo's DHCP setup
-         * waits on a tick deadline that never arrives and spins forever bringing
-         * up XNet. A live clock is also just the truth -- KeTickCount ticks on
-         * hardware whether or not anyone is asleep. Milliseconds since the
-         * guest's boot, not the host's (kernel_hal.c). */
-        *(volatile uint32_t *)((uintptr_t)(XBOX_KERNEL_DATA_BASE + KDATA_TICK_COUNT)
-                               + g_memory_offset) = (uint32_t)xbox_GuestUptimeMs();
+        /* Advance KeTickCount only if the dedicated thread is unavailable. */
+        if (s_ack_ticks)
+            *(volatile uint32_t *)((uintptr_t)(XBOX_KERNEL_DATA_BASE + KDATA_TICK_COUNT)
+                                   + g_memory_offset) = (uint32_t)xbox_GuestUptimeMs();
 
         /* All original parser, releases and hardware housekeeping above ran
          * once. Extra host visual work is bounded/nonblocking and only starts
          * when a fresh physical PUT read still equals the executor cursor. */
         if (nv2a_visual_enabled()) {
-            uint32_t visual_put = *s_put_reg & 0x0FFFFFFFu;
+            uint32_t visual_put = pc_commands_position(s_put_reg) & 0x0FFFFFFFu;
             nv2a_visual_poll(s_run_pos && s_run_pos == visual_put && !s_probe_waiting);
         }
 
-        Sleep(0);  /* yield; the waiter is spinning on another core */
+        /* Boot movies can be the only producer. Give a queued frame first
+         * chance to consume the picture before presenting it on idle. */
+        const int drained = !s_probe_waiting &&
+            s_run_pos == (pc_commands_position(s_put_reg) & 0x0fffffffu);
+        if (drained) nv2a_executor_service_run();
+        /* A software method in flight, legacy sample counters and the optional
+         * independent visual clock all require continuous service. */
+        if (!drained || s_ack_ticks || (g_mcpx_regs && !g_apu_mmio_trapped) ||
+                nv2a_visual_enabled() || !pc_commands_wait(ticket))
+            Sleep(0);
     }
     nv2a_visual_stop();
     nv2a_executor_jobs_stop();
@@ -2021,6 +2030,7 @@ static void tick_thread_start(void)
 static void xbox_Nv2aAckStart(void)
 {
     tick_thread_start();
+    s_ack_ticks = !g_tick_thread;
     dsp_ack_init();
     poke_init();
     g_nv2a_ack_stop = 0;
@@ -2936,14 +2946,6 @@ BOOL xbox_MemoryLayoutInit(const void *xbe_data, size_t xbe_size)
         DWORD sect_headers_va = *(const DWORD *)(xbe + XBE_SECTION_HEADERS_OFFSET);
         DWORD sect_headers_off = sect_headers_va - base_addr;
         int sections_loaded = 0;
-        /* The certificate's title name (UTF-16, 40 chars at +0x0C), for
-         * the framebuffer window's title bar. */
-        DWORD cert_off = *(const DWORD *)(xbe + 0x118) - base_addr;
-        if (cert_off + 0x0C + 80 <= xbe_size) {
-            extern void xbox_FramebufferWindowSetTitle(const uint16_t *, int);
-            xbox_FramebufferWindowSetTitle(
-                (const uint16_t *)(xbe + cert_off + 0x0C), 40);
-        }
         int sections_short = 0;
         size_t total_bytes = 0;
 
@@ -3697,20 +3699,21 @@ void xbox_MemoryLayoutShutdown(void)
     /* The tick thread writes into guest memory: stop it before anything is unmapped. */
     if (g_tick_thread) {
         InterlockedExchange(&g_tick_stop, 1);
-        WaitForSingleObject(g_tick_thread, 1000);
+        if (WaitForSingleObject(g_tick_thread, 1000) != WAIT_OBJECT_0) return;
         CloseHandle(g_tick_thread);
         g_tick_thread = NULL;
-    }
-    if (g_kernel_memory) {
-        VirtualFree(g_kernel_memory, 0, MEM_RELEASE);
-        g_kernel_memory = NULL;
     }
     if (g_nv2a_ack_thread) {
         nv2a_executor_jobs_stop(); /* abort admission/waiters; running job owns data */
         InterlockedExchange(&g_nv2a_ack_stop, 1);
-        WaitForSingleObject(g_nv2a_ack_thread, 1000);
+        pc_commands_stop();
+        if (WaitForSingleObject(g_nv2a_ack_thread, 1000) != WAIT_OBJECT_0) return;
         CloseHandle(g_nv2a_ack_thread);
         g_nv2a_ack_thread = NULL;
+    }
+    if (g_kernel_memory) {
+        VirtualFree(g_kernel_memory, 0, MEM_RELEASE);
+        g_kernel_memory = NULL;
     }
     if (g_nv2a_memory) {
         VirtualFree(g_nv2a_memory, 0, MEM_RELEASE);
@@ -4543,7 +4546,7 @@ int xbox_Nv2aDrainSnapshot(XboxNv2aDrainState*out){
   * idle instead; never change pointers or clear the historical stall. */
  extern int kernel_nv2a_swm_busy(void);
  if(kernel_nv2a_swm_busy())return 0;
- uint32_t put=*s_put_reg,get=s_run_pos,put_after=*s_put_reg;
+ uint32_t put=pc_commands_position(s_put_reg),get=s_run_pos,put_after=pc_commands_position(s_put_reg);
  if(!put||put!=put_after||put!=get)return 0;
  *out=(XboxNv2aDrainState){get,put};return 1;
 }

@@ -1,5 +1,13 @@
 # Max Spin project instructions
 
+## Native port development
+
+Start each porting session with [the native-port audit](docs/native-port/AUDIT.md),
+[current progress](docs/native-port/PROGRESS.md) and the [roadmap](docs/native-port/ROADMAP.md).
+Work on one subsystem at a time. Update the audit, inventory, roadmap and
+validation evidence as its execution paths change. Record Windows and Linux
+results separately before marking a migration complete.
+
 ## Feature parity
 
 Linux and Windows must offer the same user-facing features in every new release.
@@ -15,6 +23,14 @@ revisions and records the matching capabilities in both release manifests.
 Exercise actual platform behavior with appropriate CPU/integration tests. The
 declaration is a release gate, not a substitute for functional tests. The user
 performs gameplay tests; do not launch, control or close their game sessions.
+
+## Graphics hardware
+
+Render every frame on a Vulkan discrete or integrated GPU, including in tests.
+Verify and record the adapter used by each rendering process. If a test has
+no hardware GPU, record the missing coverage and run it on a suitable machine.
+Do not enable a software renderer or use a software display server as a
+substitute for presentation tests. CPU-only metadata tests must never draw.
 
 ## Attribution and releases
 

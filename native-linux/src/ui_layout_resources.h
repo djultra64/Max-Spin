@@ -6,7 +6,7 @@ static const struct TopspinUILayoutResource {const char *path,*original,*patched
  {"Media/MenuPart/Rui/Base.rui","5d63545eaa3e74f555c1f19743d592211234c45595a4e15ca387adccf28a3d8d","46bd8714cb85b383935af353a75cf65beffbe919f386e14f8a17d29f18baa359"},
  {"Media/MenuPart/Rui/MainMenu.rui","7158cb8dd9eca45bd12a89d540bdd57d2e1d05b03edac9adc055bb8c5334da8f","48e6194e59bb6e044edeb7267d787a04b6745e342f456266871afaf9817d459c"},
  {"Media/MenuPart/Rui/SportMenu.rui","ed8457365841f760da9f24728ed4a6f2985bc9ae9e5a92d0e2d66e6d0c3fb294","a4961aedcf290c7b0510cd097532ae3e1c29bcab42efda7794428ebf5aa23707"},
- {"Media/PlayerCreatorMenuPart/Rui/Base.rui","8a0a36e2a5b5c1318f88870f7c8776f3b5682a905e489584389da5a065746ed7","7c64cf2c449596c40cb38a7aab68e55bf73c064a0032bea271c480e61e623995"},
+ {"Media/PlayerCreatorMenuPart/Rui/Base.rui","8a0a36e2a5b5c1318f88870f7c8776f3b5682a905e489584389da5a065746ed7","8794ce18dac2f23baca3bf8cb7baaf7fb0d2ca8dba4658adbd563f4e182a47f8"},
  {"Media/PlayerCreatorMenuPart/Rui/PlayerCreatorMenu.rui","4d2bb8d4a89613ecef20c837f6e838ea9b78f7b34e5cc120336de7c7a61d38cf","142f65e2088248e417f48b668bb5f58b5ebfe042ec3cf1fea65e373fc9ab9bac"},
  {"Media/PlayerCreatorMenuPart/Rui/SportMenu.rui","2c52dc5bb170268c34a8f0ce44c5953b70516d13110d2e04c8157e95c681da02","57083dac970fff0b0bdc1151e93fea468dd08ff681a50f15f399829e252b0ff0"},
  {"Media/Rui/Base.rui","c6ae666e5ff15a0b07a6b787504606f8ab2266bb0a45bdbf357f55a4ee5d5bf1","8f08143980484b8e2855d3e4d5e9d6a9a49347ecc54e3cb0f401f614f045e15a"},

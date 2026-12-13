@@ -186,19 +186,19 @@ static int bridge_restore_launch_page(void)
     return 1;
 }
 
-static void bridge_capture_launch_page(uint32_t routine)
+static int bridge_capture_launch_page(uint32_t routine)
 {
     uint32_t page;
     uint8_t snapshot[4096];
     if (!bridge_firmware_return_callback)
-        return;
+        return 0;
     page = BRIDGE_MEM32(XBOX_KERNEL_DATA_BASE + KDATA_LAUNCH_DATA_PAGE);
     if (!page || !bridge_va_mapped(page, sizeof(snapshot))) {
-        bridge_firmware_return_callback(routine, NULL, 0);
-        return;
+        /* An ordinary exit need not have an outgoing launch page. */
+        return bridge_firmware_return_callback(routine, NULL, 0);
     }
     memcpy(snapshot, XBOX_TO_NATIVE(page), sizeof(snapshot));
-    bridge_firmware_return_callback(routine, snapshot, sizeof(snapshot));
+    return bridge_firmware_return_callback(routine, snapshot, sizeof(snapshot));
 }
 
 /* ── Synthetic VA range (for function exports) ─────────── */
@@ -471,7 +471,8 @@ static long kernel_log_budget(void)
 
     if (budget < 0) {
         const char *env = getenv("RECOMP_KERNEL_LOG_BUDGET");
-        budget = env ? strtol(env, NULL, 0) : 200;
+        const char *quiet = getenv("RECOMP_RUNTIME_QUIET");
+        budget = env ? strtol(env, NULL, 0) : (quiet && !strcmp(quiet, "1") ? 0 : 200);
         if (budget < 0)
             budget = 0;
     }
@@ -1447,7 +1448,7 @@ static void bridge_HalReturnToFirmware(void)
 {
     uint32_t routine = STACK_ARG(0);
 
-    bridge_capture_launch_page(routine);
+    int handoff_status = bridge_capture_launch_page(routine);
 
     /* Routine 2 is a quick reboot, which on Xbox is how a title hands off to
      * another image: XLaunchNewImage fills the launch data page and reboots.
@@ -1533,7 +1534,8 @@ static void bridge_HalReturnToFirmware(void)
                     waited);
     }
 
-    xbox_HalReturnToFirmware(routine);
+    if (handoff_status) ExitProcess((DWORD)handoff_status);
+    else xbox_HalReturnToFirmware(routine);
 }
 
 static void bridge_ExAllocatePool(void)
@@ -1660,9 +1662,11 @@ static void bridge_NtCreateEvent(void)
         bridge_write_handle(handle_ptr, local_handle);
     }
 
-    fprintf(stderr, "  [BRIDGE] NtCreateEvent: handle_ptr=0x%08X type=%u init=%u → status=0x%08X handle=0x%08X\n",
-            handle_ptr, event_type, initial_state, (uint32_t)status,
-            (uint32_t)(uintptr_t)local_handle);
+    if (status || KERNEL_LOG_ON()) {
+        fprintf(stderr, "  [BRIDGE] NtCreateEvent: handle_ptr=0x%08X type=%u init=%u → status=0x%08X handle=0x%08X\n",
+                handle_ptr, event_type, initial_state, (uint32_t)status,
+                (uint32_t)(uintptr_t)local_handle);
+    }
 
     g_eax = (uint32_t)status;
 }
@@ -1688,34 +1692,32 @@ static uint32_t ke_trace_va(void)
 }
 
 /* ── KeSetEvent (ordinal 145) ────────────────────────────── */
-static void bridge_KeSetEvent(void)
+static uint32_t kernel_set_event(uint32_t guest_va)
 {
-    uint32_t guest_va = STACK_ARG(0);
-    uint32_t increment = STACK_ARG(1);
-    uint32_t wait = STACK_ARG(2);
     HANDLE h;
-
-    (void)increment;
-    (void)wait;
+    uint32_t result;
 
     {   /* An event the title built itself (see ke_guest_event). */
         int type;
         HANDLE ge = ke_guest_event(guest_va, &type);
         if (ge) {
-            g_eax = BRIDGE_MEM32(guest_va + 4) != 0;   /* previous state */
+            result = BRIDGE_MEM32(guest_va + 4) != 0;   /* previous state */
             BRIDGE_MEM32(guest_va + 4) = 1;
             SetEvent(ge);
-            return;
+            return result;
         }
     }
     h = ke_object_resolve(guest_va);
-    if (h)
-        g_eax = (uint32_t)SetEvent(h);
-    else
-        g_eax = 0;
+    result = h ? (uint32_t)SetEvent(h) : 0;
     if (guest_va && guest_va == ke_trace_va())
         fprintf(stderr, "  [KE] KeSetEvent 0x%08X host=%p -> %u (thread %lu)\n",
-                guest_va, h, g_eax, GetCurrentThreadId());
+                guest_va, h, result, GetCurrentThreadId());
+    return result;
+}
+
+static void bridge_KeSetEvent(void)
+{
+    g_eax = kernel_set_event(STACK_ARG(0));
 }
 
 /* Header-backed events use guest SignalState as the source of truth. Both
@@ -2066,34 +2068,10 @@ static void bridge_AvSetDisplayMode(void)
     fflush(stderr);
 
     {
-        /* Point the framebuffer window at whatever the title just set, and
-         * start it on the first display mode -- before that there is nothing
-         * to show and no pitch to interpret it with. */
-        extern void xbox_FramebufferWindowSet(uint32_t, uint32_t);
-        extern void xbox_FramebufferWindowStart(void);
+        /* Keep the CPU address for diagnostics. Vulkan owns scanout. */
         uint32_t fb_va = fb;
-
-        /* AvSetDisplayMode reports the scanout address the way the CRTC wants
-         * it -- a physical address. The window has to read it the way the CPU
-         * sees it. Where the title allocated says which: a framebuffer from
-         * MmAllocateContiguousMemory lives in the window at XBOX_CONTIG_BASE,
-         * so physical P is visible at XBOX_CONTIG_BASE + P. Reading P
-         * directly lands in the loaded image instead, which is why the window
-         * showed black while the executor was clearing and rasterising
-         * correctly a few megabytes away. */
         if (fb_va && fb_va < XBOX_CONTIG_SIZE)
             fb_va = XBOX_CONTIG_BASE + fb_va;
-
-        xbox_FramebufferWindowSet(fb_va, pitch);
-        xbox_FramebufferWindowStart();
-
-        /* Record the resolved address, not the physical one the title passed.
-         * Every reader of this wants to read guest memory with it, and the
-         * physical form lands in the loaded image -- so the checksum probe
-         * reported an unchanging zero while the title was drawing correctly a
-         * few megabytes away, and so did every dump that asked for "the"
-         * framebuffer. Resolving once here is the fix; resolving in each
-         * caller is how there came to be two of them disagreeing. */
         xbox_SetDisplayFramebuffer(fb_va, pitch);
     }
     xbox_AvSetDisplayMode(XBOX_TO_NATIVE(addr), step, mode, format, pitch, fb);
@@ -2556,23 +2534,15 @@ static void nv2a_latch(uint32_t off, uint32_t bits)
     nv2a_wr(off, nv2a_rd(off) | bits);
 }
 
-/* The vertical blank: latched 60 times a second.
- *
- * On the performance counter, with each deadline one period after the last
- * rather than after "now". It was GetTickCount64() + 16: that clock moves in
- * 15.6 ms steps, so the gaps came out as 16 or 31 ms and the rate drifted
- * with the host's timer resolution (44 Hz at the default), where a title
- * that counts vblanks expects 60. A tick that falls far behind (a stalled
- * timer thread) skips ahead rather than delivering a burst.
- * RECOMP_VBLANK_HZ overrides the rate. (patch 0067)
- *
- * ponytail: no field or interlace handling, and nothing tied to the
- * display mode. */
-static LONGLONG g_vblank_wait_deadline; /* same original absolute schedule */
+/* The game consumes 60 events per second regardless of desktop refresh.
+ * Schedule them with a monotonic host clock. The original interrupt remains
+ * the event adapter until the last guest display callback is migrated. */
+#include "pc_frame_clock.h"
+static LONGLONG g_vblank_wait_deadline;
 static void kernel_vblank_tick(void)
 {
     static int enabled = -1;
-    static LONGLONG period;
+    static PcFrameClock clock;
     static unsigned long long count, last_count;
     static LONGLONG last_report;
     LARGE_INTEGER q;
@@ -2581,25 +2551,20 @@ static void kernel_vblank_tick(void)
         LARGE_INTEGER f;
         const char *hz = getenv("RECOMP_VBLANK_HZ");
         double rate = hz ? atof(hz) : 60.0;
-        enabled = getenv("RECOMP_VBLANK") != NULL;
-        QueryPerformanceFrequency(&f);
-        if (rate < 1.0)
-            rate = 60.0;
-        period = (LONGLONG)((double)f.QuadPart / rate);
-        if (period <= 0)
-            enabled = 0;
+        enabled = getenv("RECOMP_VBLANK") != NULL &&
+            QueryPerformanceFrequency(&f) && f.QuadPart > 0 &&
+            pc_frame_clock_init(&clock, (uint64_t)f.QuadPart, rate);
     }
-    if (!enabled)
+    if (!enabled || !QueryPerformanceCounter(&q) || q.QuadPart < 0)
         return;
-    QueryPerformanceCounter(&q);
     if (!g_vblank_wait_deadline)
         g_vblank_wait_deadline = q.QuadPart;
-    w32_sched_observer_vblank((uint64_t)q.QuadPart,(uint64_t)g_vblank_wait_deadline,(uint64_t)period,q.QuadPart>=g_vblank_wait_deadline);
+    w32_sched_observer_vblank((uint64_t)q.QuadPart, (uint64_t)g_vblank_wait_deadline,
+                              clock.period, q.QuadPart >= g_vblank_wait_deadline);
     if (q.QuadPart < g_vblank_wait_deadline)
         return;
-    g_vblank_wait_deadline += period;
-    if (q.QuadPart - g_vblank_wait_deadline > 4 * period)
-        g_vblank_wait_deadline = q.QuadPart + period;
+    g_vblank_wait_deadline = (LONGLONG)pc_frame_clock_next(
+        &clock, (uint64_t)q.QuadPart, (uint64_t)g_vblank_wait_deadline);
     count++;
     {
         /* Every 10 s with RECOMP_PTIMER_TRACE: the rate actually delivered. */
@@ -2799,6 +2764,8 @@ static void kernel_ptimer_tick(void)
  * before those commands run, as on hardware.
  */
 #define PGRAPH_SWM_QUEUE 256
+#include <stdatomic.h>
+static int pc_submit_queued_frame(uint32_t data);
 
 /* Set while the GPU interrupt is being delivered and the deferred routines it
  * queued are run (kernel_nv2a_deliver). Direct3D's service routine clears the
@@ -2809,7 +2776,9 @@ static void kernel_ptimer_tick(void)
  * it, and the walk lost the stream. */
 static volatile LONG g_gpu_servicing;
 
-static volatile LONG g_swm_head, g_swm_tail;
+/* One executor publishes commands. Only the clock owner consumes them.
+ * A slot is outstanding until the receiver has taken ownership. */
+static _Atomic LONG g_swm_head, g_swm_tail;
 /* Wakes the interrupt thread the moment the executor stops at a software
  * method, instead of on its next millisecond tick (which Windows rounds to
  * its timer resolution, often 15.6 ms). */
@@ -2828,8 +2797,7 @@ void kernel_nv2a_software_method(uint32_t subch, uint32_t method, uint32_t data)
     }
     g_swm_queue[tail].method = (subch << 13) | (method & 0x1FFC);
     g_swm_queue[tail].data = data;
-    MemoryBarrier();
-    g_swm_tail = next;
+    atomic_store_explicit(&g_swm_tail, next, memory_order_release);
     if (g_timer_wake)
         SetEvent(g_timer_wake);
 }
@@ -2853,13 +2821,21 @@ static int kernel_pgraph_present(void)
                     held);
         return 0;
     }
-    method = g_swm_queue[g_swm_head].method;
-    data = g_swm_queue[g_swm_head].data;
-    g_swm_head = (g_swm_head + 1) % PGRAPH_SWM_QUEUE;
+    const LONG head = g_swm_head, next = (head + 1) % PGRAPH_SWM_QUEUE;
+    method = g_swm_queue[head].method;
+    data = g_swm_queue[head].data;
+    if (method == 0x100 && (data & 31u) == 1 && pc_submit_queued_frame(data)) {
+        atomic_store_explicit(&g_swm_head, next, memory_order_release);
+        xbox_Nv2aProgressNotify();
+        return 1;
+    }
     nv2a_wr(NV2A_PGRAPH_TRAPPED_ADDR, method);
     nv2a_wr(NV2A_PGRAPH_TRAPPED_DATA, data);
     nv2a_wr(NV2A_PGRAPH_NSOURCE, NV2A_PGRAPH_NSOURCE_NOTIFICATION);
     nv2a_latch(NV2A_PGRAPH_INTR, NV2A_PGRAPH_INTR_ERROR);
+    /* The executor must never see an empty queue AND a clear interrupt
+     * between taking the slot and making its deferred work visible. */
+    atomic_store_explicit(&g_swm_head, next, memory_order_release);
     if (n++ < 10 || (n % 500) == 0 || (getenv("RECOMP_PGRAPH_SWM_TRACE") && data < 0x100))
         fprintf(stderr, "  [PGRAPH] software method 0x%04X(0x%X) presented (#%u)\n",
                 method, data, n);
@@ -2889,13 +2865,16 @@ int kernel_nv2a_swm_busy(void)
 /* For the hitch probe (xbox_nv2a_probe_json). */
 void kernel_nv2a_swm_state(int *queued, uint32_t *intr, int *servicing, uint32_t *fifo)
 {
-    *queued = (int)(g_swm_head - g_swm_tail);
+    *queued = (int)((g_swm_tail - g_swm_head + PGRAPH_SWM_QUEUE) % PGRAPH_SWM_QUEUE);
     *intr = nv2a_rd(NV2A_PGRAPH_INTR);
     *servicing = (int)g_gpu_servicing;
     *fifo = nv2a_rd(0x00400720u);              /* NV_PGRAPH_FIFO */
 }
 
-/* Raise the GPU interrupt if the line is up. Returns 1 if it did.
+#include "pc_display_service.inc"
+#include "pc_frame_dispatch.inc"
+
+/* Service the GPU when a source is ready. Returns 1 on success.
  *
  * Level-triggered: the service routine masks PMC_INTR_EN_0 and the deferred
  * routine, drained here, restores it, so a source still latched afterwards is
@@ -2925,7 +2904,8 @@ static int kernel_nv2a_deliver(void)
     }
     before_tail = (uint32_t)g_dpc_tail;
     InterlockedExchange(&g_gpu_servicing, 1);
-    claimed = kernel_raise_interrupt(NV2A_VECTOR);
+    const int direct_display = summary == NV2A_PMC_INTR_PCRTC && pc_display_deliver();
+    claimed = direct_display ? 1 : kernel_raise_interrupt(NV2A_VECTOR);
     kernel_drain_dpcs();
     InterlockedExchange(&g_gpu_servicing, 0);
     /* A unit nobody models cannot be acknowledged; do it for the title. */
@@ -2940,7 +2920,11 @@ static int kernel_nv2a_deliver(void)
     n++;
     if (claimed <= 0)
         declined++;
-    if (n <= 5 || (n % 5000) == 0)
+    if (direct_display) {
+        static unsigned displays;
+        if (++displays == 1 || displays % 3600 == 0)
+            fprintf(stderr, "  [DISPLAY] PC clock delivered %u ticks directly\n", displays);
+    } else if (n <= 5 || (n % 5000) == 0)
         fprintf(stderr, "  [NV2A] interrupt 0x%08X -> ISR %s, %s (#%u, %u declined)\n",
                 summary, claimed < 0 ? "not callable" : claimed ? "claimed it" : "declined it",
                 (uint32_t)g_dpc_tail != before_tail ? "queued work" : "queued nothing",
@@ -3226,7 +3210,7 @@ static DWORD kernel_timer_wait(HANDLE event)
     return result == WAIT_FAILED ? WaitForSingleObject(event, 1) : result;
 }
 #else
-#define kernel_timer_wait(event) WaitForSingleObject((event), 1)
+#include "pc_deadline_wait.h"
 #endif
 
 static DWORD WINAPI kernel_timer_thread(LPVOID unused)
@@ -7115,16 +7099,22 @@ static void bridge_RtlCaptureStackBackTrace(void)
 typedef struct { uint32_t guest_va; HANDLE host_handle; uint32_t in_use; } KE_SHADOW_SLOT;
 static KE_SHADOW_SLOT g_ke_shadow[KE_SHADOW_SIZE];
 static CRITICAL_SECTION g_ke_shadow_cs;
-static int g_ke_shadow_init;
+static INIT_ONCE g_ke_shadow_once = INIT_ONCE_STATIC_INIT;
+static int g_ke_header_events;
+
+static BOOL CALLBACK ke_shadow_begin(PINIT_ONCE once, PVOID param, PVOID *context)
+{
+    (void)once; (void)param; (void)context;
+    const char *option = getenv("RECOMP_TITLE_KEVENTS");
+    g_ke_header_events = option && *option == '1';
+    /* Static storage starts empty. Never clear handles another thread has bound. */
+    InitializeCriticalSection(&g_ke_shadow_cs);
+    return TRUE;
+}
 
 static void ke_shadow_init(void)
 {
-    if (g_ke_shadow_init)
-        return;
-    InitializeCriticalSection(&g_ke_shadow_cs);
-    /* Wipe any stale pointers from a prior lifecycle (defensive). */
-    memset(g_ke_shadow, 0, sizeof(g_ke_shadow));
-    g_ke_shadow_init = 1;
+    InitOnceExecuteOnce(&g_ke_shadow_once, ke_shadow_begin, NULL, NULL);
 }
 
 /* Insert a mapping guest_va -> host HANDLE. Replaces any prior mapping for
@@ -7312,15 +7302,11 @@ static void ke_shadow_remove(uint32_t guest_va)
  * hang. Turn it on for a title that waits on events it built itself. */
 static HANDLE ke_guest_event(uint32_t guest_va, int *type)
 {
-    static int enabled = -1;
     uint32_t hdr, i;
     HANDLE h = NULL;
 
-    if (enabled < 0) {
-        const char *e = getenv("RECOMP_TITLE_KEVENTS");
-        enabled = e && *e == '1';
-    }
-    if (!enabled)
+    ke_shadow_init();
+    if (!g_ke_header_events)
         return NULL;
     if (guest_va < 0x10000u || (guest_va & 3u))
         return NULL;
@@ -7331,7 +7317,6 @@ static HANDLE ke_guest_event(uint32_t guest_va, int *type)
         return NULL;
     *type = (int)(hdr & 0xFFu);
 
-    ke_shadow_init();
     EnterCriticalSection(&g_ke_shadow_cs);
     for (i = 0; i < KE_SHADOW_SIZE; i++) {
         if (g_ke_shadow[i].in_use && g_ke_shadow[i].guest_va == guest_va) {
@@ -7353,8 +7338,8 @@ static HANDLE ke_guest_event(uint32_t guest_va, int *type)
     }
     LeaveCriticalSection(&g_ke_shadow_cs);
     if (h) {
-        static int shown;
-        if (shown++ < 16)
+        static LONG shown;
+        if (InterlockedIncrement(&shown) <= 16)
             fprintf(stderr, "  [KERNEL] event 0x%08X built by the title: host event created "
                             "(%s)\n", guest_va, *type ? "synchronization" : "notification");
     }

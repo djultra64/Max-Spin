@@ -14,6 +14,8 @@
  *     and wheel events in; nothing here reads the keyboard itself.
  *   - Nothing is read while the game window lacks the focus: a pad in a
  *     background application does not play the game, and keys cannot stick.
+ *     A pad button already down when reading starts or resumes reads as up
+ *     until it is let go.
  *   - Rumble goes the other way, to the pad in the slot the title vibrated.
  *
  * The devices are read on a thread of this layer's own (SDL wants one thread to
@@ -51,11 +53,16 @@ typedef struct InputHostConfig {
     int  rumble_min_ms;         /* a pulse is held at least this long, however briefly the title asks for it */
     int  rumble_on_connect;     /* buzz a pad for a moment when it takes a player, to show it works */
     int  ignore_focus;          /* test only: read devices without the window's focus */
+    int  start_unfocused;       /* read nothing until xbox_HostInputFocus(1) reports the focus */
+    int  default_family;        /* INPUT_FAMILY_XBOX, _PLAYSTATION or _NINTENDO: the prompts to show before
+                                 * any input when player 1 has no pad of a known kind */
     int  no_pads;               /* test only: open no physical pad, whatever is plugged in */
     int  virtual_pads;          /* test only: attach this many SDL virtual gamepads (0-4) */
     int  virtual_late_ms;       /* test only: attach one more virtual gamepad this long after start */
     int  virtual_chord_ms;      /* test only: this long after start virtual pad 1 holds both stick clicks for 1.8 s,
                                  * then presses B once (opens and closes a host menu) */
+    uint16_t virtual_vendor[4], virtual_product[4]; /* test only: USB ids of the virtual pads, which is
+                                 * how SDL types them; 0 is a plain pad, read as an Xbox one */
     InputPadMap   padmap;
     InputBindings keys;
 } InputHostConfig;
@@ -69,9 +76,8 @@ void xbox_HostInputDefaults(InputHostConfig *cfg);
  * of pads opened. Call once, before the title starts polling. */
 int xbox_HostInputStart(const InputHostConfig *cfg);
 
-/* Called with the number of controllers a slot needs (slot + 1) whenever a pad
- * takes a slot, so the host program can plug one more into the emulated hub for a
- * pad that arrives while the game runs. Called from the reader thread. */
+/* Compatibility callback for the highest occupied slot at registration,
+ * then for new assignments on the reader thread. Must not call the reader. */
 void xbox_HostInputOnPadSlot(void (*need_players)(int count));
 
 /* Stop the reader, close the devices, stop any rumble. */
@@ -80,6 +86,8 @@ void xbox_HostInputStop(void);
 /* Start has run and not been stopped. When this is false the toolkit's old
  * XInput path answers instead. */
 int xbox_HostInputActive(void);
+/* The started reader has an SDL3 backend. It may currently have no pad. */
+int xbox_HostInputUsesSdl(void);
 
 /* Change the pad map, bindings, rumble strength and focus rule while running.
  * The keyboard's slot and the player count are fixed at start. */
@@ -128,13 +136,18 @@ int xbox_HostInputRawPad(int slot, InputRaw *raw);
 /* The state the title polls. ERROR_DEVICE_NOT_CONNECTED when no device is in
  * the slot. While the window is unfocused a device reads as at rest. */
 DWORD xbox_HostInputGetState(int slot, XBOX_INPUT_STATE *state);
+/* One consumer per player. Includes presses since the previous frame without
+ * extending them by a fixed timer. Status and prompt queries do not consume. */
+DWORD xbox_HostInputConsumeFrame(int slot, XBOX_INPUT_STATE *state);
 
 /* Vibrate the pad in `slot` (0 stops it). Quietly succeeds with no pad. */
 DWORD xbox_HostInputRumble(int slot, WORD low, WORD high);
 
 /* Last meaningful physical input, independent of merged guest slots. Scripts
  * and test virtual pads do not select a physical family. Snapshot under lock.
- * Returns zero before any activity; the output is still initialized. */
+ * Returns zero before any activity; the output is then kind NONE, with the
+ * family prompts should show: the override, else player 1's pad, else
+ * InputHostConfig.default_family, else unknown. */
 int xbox_HostInputLastDevice(InputDeviceIdentity *identity);
 /* AUTO uses detected labels; a family override affects prompts only. */
 int xbox_HostInputSetPromptFamily(int family);
@@ -142,6 +155,8 @@ int xbox_HostInputSetPromptFamily(int family);
 /* What is in a slot: 0 empty, 1 a pad, 2 the keyboard, 3 both (merged). Copies
  * a short description into `name` if given. */
 int xbox_HostInputSlotInfo(int slot, char *name, int size);
+/* Presence and per-port removal generations sampled in one critical section. */
+unsigned xbox_HostInputPortSnapshot(uint32_t revisions[4]);
 
 #ifdef __cplusplus
 }

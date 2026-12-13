@@ -1,17 +1,21 @@
 /* Native guest raster preferences. Own work: djultra64. */
 #include "render_config.h"
+#include "canvas_limits.h"
 #include "sprite_ui_admission.h"
 #include "d3d/d3d8_sprite_xbr.h"
 #include "d3d/d3d8_present.h"
 #include "d3d/d3d8_vk_rt.h"
+#include "d3d/pc_vulkan.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 static unsigned output_width=1280,output_height=720;
+static unsigned active_height=720;
+static unsigned available_modes=~0u;
 static TopspinGraphicsAA running_aa=TOPSPIN_AA_GUEST;
 static int known_height(const char *text,unsigned *height)
 {
- static const unsigned heights[]={720,900,1080,1440,1800,2160};
+ static const unsigned heights[]={TOPSPIN_RESOLUTION_HEIGHTS};
  if(!text)return 0;
  for(unsigned i=0;i<sizeof heights/sizeof heights[0];i++){
   char value[16];snprintf(value,sizeof value,"%u",heights[i]);
@@ -29,8 +33,29 @@ int topspin_render_graphics_ready(const TopspinGraphicsSettings *s,void *unused)
  if(s->filter2d!=TOPSPIN_FILTER_ORIGINAL&&(!sxui_available()||!d3d8_vk_sprite_filter_supported()))return 0;
  /* Include the menu's guest AA1 horizontal backing in the size contract.
   * This does not promise all scene targets fit the separate RT byte budget. */
- return (uint64_t)topspin_graphics_resolution_width(s->resolution_height)*2u*(s->aa==TOPSPIN_AA_SSAA2X2?2u:1u)<=w
-     && (uint64_t)s->resolution_height*(s->aa==TOPSPIN_AA_SSAA2X2?2u:1u)<=h;
+ unsigned factor=s->aa==TOPSPIN_AA_SSAA2X2?2u:1u;
+ return topspin_canvas_supported(w,h,s->resolution_height,factor)
+     && (available_modes&topspin_canvas_bit(s->resolution_height))
+     && (available_modes&topspin_canvas_bit(s->resolution_height*factor));
+}
+unsigned topspin_render_active_height(void){return active_height;}
+int topspin_render_fit(const PcVkRasterCaps *caps,uint32_t *width,uint32_t *height)
+{
+ uint32_t mw=caps->max_width,mh=caps->max_height;
+ unsigned long long mib=(unsigned long long)(caps->target_budget>>20);
+ unsigned requested_aa=running_aa==TOPSPIN_AA_SSAA2X2?2u:1u;
+ unsigned factor=requested_aa;
+ available_modes=topspin_canvas_modes(caps);
+ if(!topspin_canvas_fit(available_modes,output_height,&factor,width,height)){
+  fprintf(stderr,"[RENDER-CONFIG] Device limit %ux%u, %llu MiB. Cannot fit the 720p render targets including 2560x720 attachments.\n",mw,mh,mib);
+  return 0;
+ }
+ active_height=*height/factor;
+ running_aa=factor==2?TOPSPIN_AA_SSAA2X2:TOPSPIN_AA_GUEST;
+ if(active_height!=output_height||factor!=requested_aa)
+  fprintf(stderr,"[RENDER-CONFIG] Device limit %ux%u, %llu MiB for render targets. Requested %up x%u, using %up x%u. Output remains %ux%u.\n",
+          mw,mh,mib,output_height,requested_aa,active_height,factor,output_width,output_height);
+ return 1;
 }
 TopspinGraphicsAA topspin_render_antialiasing(void){return running_aa;}
 void topspin_render_output_size(unsigned *width,unsigned *height)
@@ -47,10 +72,8 @@ int topspin_configure_render_scale(void)
  TopspinGraphicsSettings saved;topspin_graphics_settings_defaults(&saved);
  if(ini&&*ini){
   char error[256]={0};TopspinGraphicsSettings loaded;
-  if(topspin_graphics_settings_load(ini,&loaded,error,sizeof error)
-     && (loaded.aa==TOPSPIN_AA_GUEST||loaded.aa==TOPSPIN_AA_SSAA2X2)
-     && loaded.filter2d<TOPSPIN_FILTER_COUNT&&loaded.frame_cap==60){saved=loaded;loaded_preferences=1;}
-  else fprintf(stderr,"[RENDER-CONFIG] graphics.ini unavailable/unsupported; using720p (%s)\n",error[0]?error:"unimplemented preference");
+  if(topspin_graphics_settings_load(ini,&loaded,error,sizeof error)){saved=loaded;loaded_preferences=1;}
+  else fprintf(stderr,"[RENDER-CONFIG] graphics.ini unavailable or invalid. Using 720p (%s)\n",error);
  }
  height=saved.resolution_height;
 
@@ -71,12 +94,25 @@ int topspin_configure_render_scale(void)
   scale=(unsigned)(legacy[0]-'0');old_host_only=1;
  }
  saved.resolution_height=height;
- if(!implemented(&saved)){
-  fputs("[RENDER-CONFIG] SSAA2x2 requires nominal720p,900p or1080p; requested combination unsupported\n",stderr);return 0;
+ /* An older preference or a pinned session height can make a valid pair
+  * impractical. Resolve once at startup without editing the user's INI or
+  * advertising the unsupported pair in the graphics menu. */
+ if(saved.frame_cap!=60){
+  fprintf(stderr,"[RENDER-CONFIG] Unsupported frame cap %u. Using 60 FPS for this session.\n",saved.frame_cap);
+  saved.frame_cap=60;
  }
+ if(saved.aa!=TOPSPIN_AA_GUEST && (saved.aa!=TOPSPIN_AA_SSAA2X2 || height>1080)){
+  fprintf(stderr,"[RENDER-CONFIG] Unsupported antialiasing at %up. Using the game's AA for this session.\n",height);
+  saved.aa=TOPSPIN_AA_GUEST;
+ }
+ if(!implemented(&saved))return 0;
  if(!d3d8_vk_set_sprite_filter(saved.filter2d==TOPSPIN_FILTER_SUPERXBR4X?4:saved.filter2d==TOPSPIN_FILTER_SUPERXBR2X?2:1))return 0;
  unsigned multiplier=saved.aa==TOPSPIN_AA_SSAA2X2?2u:1u;
- if(!old_host_only && !d3d8_vk_set_guest_raster_scale(height*multiplier,720)){
+ /* Game also selects a 640x480 two-sample pass (5120 bytes per row).
+  * It needs the same final line count as the main scene, even when the
+  * first allocation is inferred from just part of the camera's clip. */
+ if(!old_host_only && !pc_vk_set_raster(topspin_graphics_resolution_width(height)*multiplier,
+                                        height*multiplier,640,480)){
   fputs("[RENDER-CONFIG] raster configuration rejected; device must not exist yet\n",stderr);return 0;
  }
  if(setenv("RECOMP_VIDEO_WIDESCREEN","1",1)||setenv("RECOMP_VIDEO_MODE","720p",1)){
@@ -90,8 +126,10 @@ int topspin_configure_render_scale(void)
  }
  output_width=old_host_only?1280u*scale:height/9u*16u;
  output_height=old_host_only?720u*scale:height;
+ active_height=output_height;
+ available_modes=~0u;
  running_aa=saved.aa;
- fprintf(stderr,"[RENDER-CONFIG] AA=%s; actual scene raster %ux%u before presentation resolve\n",running_aa==TOPSPIN_AA_SSAA2X2?"SSAA2x2":"guest",output_width*multiplier,output_height*multiplier);
+ fprintf(stderr,"[RENDER-CONFIG] AA=%s; configured canvas raster %ux%u before presentation resolve\n",running_aa==TOPSPIN_AA_SSAA2X2?"SSAA2x2":"guest",output_width*multiplier,output_height*multiplier);
  fprintf(stderr,"[RENDER-CONFIG] title720p widescreen; requested internal/output %ux%u; %s; requires process restart\n",output_width,output_height,old_host_only?"legacy host-only scale, guest RT unchanged":"real guest RGBA raster density");
  return 1;
 }

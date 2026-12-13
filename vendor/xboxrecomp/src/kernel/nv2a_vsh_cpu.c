@@ -67,6 +67,7 @@ typedef struct {
 static VshIns   s_dec[VSH_SLOTS];
 static int      s_dec_valid;       /* s_dec matches s_prog */
 static uint32_t s_inputs_start = 0xFFFFFFFFu, s_inputs_mask, s_const_writes;
+static uint32_t s_inputs_hash;
 /* A field of a 128-bit instruction: dword `w`, bit `pos`, `n` bits. */
 #define F(ins, w, pos, n) (((ins)[w] >> (pos)) & ((1u << (n)) - 1u))
 
@@ -161,9 +162,12 @@ uint32_t nv2a_vsh_inputs_used(int *writes_consts)
     if (s_inputs_start != s_prog_start) {
         s_inputs_mask = 0;
         s_const_writes = 0;
+        s_inputs_hash = 2166136261u ^ s_prog_start;
         for (pc = s_prog_start; pc < VSH_SLOTS; pc++) {
             const VshIns *d = &s_dec[pc];
             int k;
+            for (k = 1; k < 4; k++)
+                s_inputs_hash = (s_inputs_hash ^ s_prog[pc][k]) * 16777619u;
             for (k = 0; k < 3; k++)
                 if ((d->need >> k) & 1 && d->src[k].mux == MUX_V)
                     s_inputs_mask |= 1u << d->src[k].reg;
@@ -179,6 +183,7 @@ uint32_t nv2a_vsh_inputs_used(int *writes_consts)
     return s_inputs_mask;
 }
 
+#ifndef MAXSPIN_OFFLINE_SHADERS
 /* Proof is cached per upload revision/start, never per vertex. Caller owns
  * the packed copy; guest arrays and CPU/fixed fallback inputs stay untouched. */
 int nv2a_vsh_rebase_rhw_batch(float *vertices, uint32_t count, uint32_t used,
@@ -215,6 +220,8 @@ int nv2a_vsh_run_ready(const float in[16][4], NvVshOutput *out)
     out->fog = full.fog[0];
     return 1;
 }
+
+#endif
 
 /* ---- The same programs as HLSL, for the GPU (M4e) ----------------------
  *
@@ -437,15 +444,8 @@ int nv2a_vsh_emit_hlsl(char *out, int size, uint32_t *inputs_used)
  * instruction, and the start itself: the GPU path's cache key. */
 uint32_t nv2a_vsh_program_hash(void)
 {
-    uint32_t h, pc;
-    int k;
-    ensure_decoded();
-    h = 2166136261u ^ s_prog_start;
-    for (pc = s_prog_start; pc < VSH_SLOTS; pc++) {
-        for (k = 1; k < 4; k++)
-            h = (h ^ s_prog[pc][k]) * 16777619u;
-        if (F(s_prog[pc], 3, 0, 1))
-            break;
-    }
-    return h;
+    /* Decode, input analysis and program identity have the same lifetime.
+     * A constant change does not invalidate any of them. */
+    (void)nv2a_vsh_inputs_used(NULL);
+    return s_inputs_hash;
 }

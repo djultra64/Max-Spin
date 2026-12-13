@@ -13,13 +13,75 @@
 #ifdef _WIN32
 #include <direct.h>
 #include <process.h>
-#define vkc_mkdir(p)  _mkdir(p)
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h>
 #define vkc_getpid()  _getpid()
+static int wide(const char *path,wchar_t out[1200])
+{
+    return MultiByteToWideChar(CP_UTF8,MB_ERR_INVALID_CHARS,path,-1,out,1200)>0;
+}
+static int vkc_is_dir(const char *path)
+{
+    wchar_t w[1200];
+    if(!wide(path,w)) return 0;
+    DWORD attrs=GetFileAttributesW(w);
+    return attrs!=INVALID_FILE_ATTRIBUTES && (attrs&FILE_ATTRIBUTE_DIRECTORY);
+}
+static int vkc_mkdir(const char *path)
+{
+    wchar_t w[1200];
+    if(!wide(path,w)) {errno=EINVAL;return -1;}
+    return _wmkdir(w);
+}
+static FILE *vkc_file(const char *path,int writing)
+{
+    wchar_t w[1200];
+    return wide(path,w)?_wfopen(w,writing?L"wbx":L"rb"):NULL;
+}
+static int vkc_commit(int ok,const char *temp,const char *path)
+{
+    wchar_t a[1200],b[1200];
+    if(!wide(temp,a)) return 0;
+    if(ok && wide(path,b) && MoveFileExW(a,b,MOVEFILE_REPLACE_EXISTING)) return 1;
+    DeleteFileW(a);
+    return 0;
+}
 #else
 #include <unistd.h>
 #define vkc_mkdir(p)  mkdir((p), 0755)
 #define vkc_getpid()  getpid()
+static int vkc_is_dir(const char *path)
+{
+    struct stat st;
+    return stat(path,&st)==0 && S_ISDIR(st.st_mode);
+}
+static FILE *vkc_file(const char *path,int writing)
+{
+    return fopen(path,writing?"wbx":"rb");
+}
+static int vkc_commit(int ok,const char *temp,const char *path)
+{
+    if(ok && rename(temp,path)==0) return 1;
+    remove(temp);
+    return 0;
+}
 #endif
+
+const char *vkc_environment_dir(void)
+{
+#ifdef _WIN32
+    static char result[1024];
+    wchar_t dir[1024];
+    SetLastError(ERROR_SUCCESS);
+    DWORD n=GetEnvironmentVariableW(L"RECOMP_SHADER_CACHE",dir,1024);
+    if(!n) return GetLastError()==ERROR_ENVVAR_NOT_FOUND?NULL:"";
+    if(n>=1024 || !WideCharToMultiByte(CP_UTF8,WC_ERR_INVALID_CHARS,dir,-1,
+                                        result,sizeof result,NULL,NULL)) return "";
+    return result;
+#else
+    return getenv("RECOMP_SHADER_CACHE");
+#endif
+}
 
 #define SPV_MAGIC   "XRSPIRV1"
 #define PIPE_MAGIC  "XRPIPEC1"
@@ -66,10 +128,9 @@ static int make_dirs(const char *path)
 {
     char buf[1024];
     size_t i, n = strlen(path);
-    struct stat st;
-
     if (n == 0 || n >= sizeof buf)
         return 0;
+    if(vkc_is_dir(path)) return 1;
     memcpy(buf, path, n + 1);
     for (i = 1; i <= n; i++) {
         if (buf[i] == '/' || buf[i] == '\\' || buf[i] == 0) {
@@ -77,13 +138,13 @@ static int make_dirs(const char *path)
             buf[i] = 0;
             if (vkc_mkdir(buf) != 0 && errno != EEXIST) {
                 /* A drive ("C:") or a part we may not create but can enter. */
-                if (stat(buf, &st) != 0)
+                if (!vkc_is_dir(buf))
                     return 0;
             }
             buf[i] = c;
         }
     }
-    return stat(path, &st) == 0 && (st.st_mode & S_IFDIR);
+    return vkc_is_dir(path);
 }
 
 int vkc_open(const char *dir, uint64_t seed)
@@ -108,7 +169,7 @@ int vkc_enabled(void) { return s.on; }
 /* The whole file, or NULL. */
 static void *read_file(const char *path, size_t max, size_t *size)
 {
-    FILE *f = fopen(path, "rb");
+    FILE *f = vkc_file(path,0);
     long n;
     void *p = NULL;
 
@@ -136,20 +197,12 @@ static int write_file(const char *path, const void *head, size_t hn, const void 
     int ok;
 
     snprintf(tmp, sizeof tmp, "%s.%d.tmp", path, (int)vkc_getpid());
-    f = fopen(tmp, "wb");
+    f = vkc_file(tmp,1);
     if (!f)
         return 0;
     ok = fwrite(head, 1, hn, f) == hn && fwrite(body, 1, bn, f) == bn;
     ok = (fclose(f) == 0) && ok;
-#ifdef _WIN32
-    if (ok)
-        remove(path);       /* rename does not replace there */
-#endif
-    if (!ok || rename(tmp, path) != 0) {
-        remove(tmp);
-        return 0;
-    }
-    return 1;
+    return vkc_commit(ok,tmp,path);
 }
 
 static uint64_t spv_key(const char *src, size_t len, int stage)

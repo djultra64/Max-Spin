@@ -53,10 +53,12 @@ typedef struct VkcDevice {
  * Returns 1 when the folder can be used; 0 leaves the cache off, which every
  * call below then answers as a miss. NULL or "" turns it off. */
 int  vkc_open(const char *dir, uint64_t seed);
+/* Read the wide Win32 environment as UTF-8. NULL means no override. */
+const char *vkc_environment_dir(void);
 void vkc_close(void);
 int  vkc_enabled(void);
 
-/* SPIR-V for `len` bytes of HLSL text `src`; stage 1 vertex, 0 pixel. Returns
+/* SPIR-V for `len` bytes of HLSL or a tagged binary key; 1 vertex, 0 pixel. Returns
  * the words (free() them) and their size in bytes, or NULL on a miss or an
  * entry that does not check out. */
 uint32_t *vkc_spirv_load(const char *src, size_t len, int stage, size_t *bytes);

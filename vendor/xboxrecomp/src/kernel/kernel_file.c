@@ -187,8 +187,8 @@ NTSTATUS __stdcall xbox_NtCreateFile(
             xbox_share_to_win32(ShareAccess), NULL, OPEN_EXISTING,
             FILE_FLAG_BACKUP_SEMANTICS, NULL);
     } else {
-        if (CreateOptions & XBOX_FILE_NO_INTERMEDIATE_BUFFERING)
-            flags_and_attrs |= FILE_FLAG_NO_BUFFERING;
+        /* Cache regular PC files. Xbox audio reads in 2 KiB units and save
+         * probes use 512 bytes, both valid on hosts with 4 KiB sectors. */
         if (FileAttributes & XBOX_FILE_ATTRIBUTE_READONLY)
             flags_and_attrs |= FILE_ATTRIBUTE_READONLY;
         h = CreateFileW(win_path, xbox_access_to_win32(DesiredAccess),
@@ -217,7 +217,7 @@ NTSTATUS __stdcall xbox_NtCreateFile(
             case ERROR_FILE_NOT_FOUND: return STATUS_OBJECT_NAME_NOT_FOUND;
             case ERROR_PATH_NOT_FOUND: return STATUS_OBJECT_PATH_NOT_FOUND;
             case ERROR_ACCESS_DENIED:  return STATUS_ACCESS_DENIED;
-            case ERROR_ALREADY_EXISTS: return STATUS_OBJECT_NAME_COLLISION;
+            case ERROR_FILE_EXISTS: /* CREATE_NEW */ case ERROR_ALREADY_EXISTS: return STATUS_OBJECT_NAME_COLLISION;
             default:                   return STATUS_UNSUCCESSFUL;
         }
     }
@@ -264,8 +264,8 @@ NTSTATUS __stdcall xbox_NtReadFile(
         return STATUS_SUCCESS;
     }
 
-    XBOX_TRACE(XBOX_LOG_FILE, "NtReadFile(handle=%p, len=%u) failed err=%u",
-               FileHandle, Length, GetLastError());
+    fprintf(stderr, "[PC-IO] read failed win32=%lu offset=%lld wanted=%lu file=%p\n",
+            (unsigned long)GetLastError(), ByteOffset ? (long long)ByteOffset->QuadPart : -1LL, (unsigned long)Length, FileHandle);
     IoStatusBlock->Status = STATUS_UNSUCCESSFUL;
     IoStatusBlock->Information = 0;
     return STATUS_UNSUCCESSFUL;
@@ -677,11 +677,19 @@ static NTSTATUS query_directory(
         WCHAR* clean_path = dir_path;
         if (wcsncmp(clean_path, L"\\\\?\\", 4) == 0)
             clean_path += 4;
-        if (FileName && FileName->Buffer) {
+        /* The XDK normalizes "*.*" to a counted empty string without
+         * clearing Buffer. It means all entries, as on the POSIX path.
+         * A trailing backslash alone makes FindFirstFileW report an empty
+         * directory, preventing Career from building Pack.wad. */
+        if (FileName && FileName->Buffer && FileName->Length) {
             WCHAR pattern_wide[MAX_PATH];
-            MultiByteToWideChar(CP_ACP, 0, FileName->Buffer, FileName->Length,
-                                pattern_wide, MAX_PATH);
-            pattern_wide[FileName->Length] = L'\0';
+            int units = MultiByteToWideChar(CP_ACP, 0, FileName->Buffer, FileName->Length,
+                                            pattern_wide, MAX_PATH - 1);
+            if (!units || wcslen(clean_path) + 1 + (size_t)units >= MAX_PATH) {
+                IoStatusBlock->Status = STATUS_INVALID_PARAMETER;
+                return STATUS_INVALID_PARAMETER;
+            }
+            pattern_wide[units] = L'\0';
             swprintf_s(search_path, MAX_PATH, L"%s\\%s", clean_path, pattern_wide);
         } else {
             swprintf_s(search_path, MAX_PATH, L"%s\\*", clean_path);
@@ -784,22 +792,48 @@ NTSTATUS __stdcall xbox_NtQueryDirectoryFile(
 #else /* !_WIN32 */
 /* ====================  POSIX backend  =================================== */
 /* ======================================================================== */
+#include "kernel_save_posix.h"
 
-/* Optional native private Save transaction; absent callbacks preserve SDK ABI.
- * Own work: djultra64. No policy applies to ordinary title sessions. */
+/* Optional native private Save transaction. Own work: djultra64. */
 int xbox_SaveTransactionIOVersion(void) { return 2; }
 extern int xbox_save_path_transaction(char *, size_t) __attribute__((weak));
 extern int xbox_save_mutation_transaction(int, const char *) __attribute__((weak));
 static int save_mutation(int fd, const char *path)
-{ return !xbox_save_mutation_transaction || xbox_save_mutation_transaction(fd,path); }
+{
+    if (path) {
+        char current[MAX_PATH];
+        struct stat opened, named;
+        memcpy(current, path, strlen(path) + 1);
+        if (!xbox_posix_save_map(current, sizeof current) ||
+            (fd >= 0 && xbox_posix_save_is_generation(path) &&
+             (fstat(fd, &opened) || lstat(current, &named) ||
+                         opened.st_dev != named.st_dev || opened.st_ino != named.st_ino))) {
+            if (xbox_save_mutation_transaction)
+                xbox_save_mutation_transaction(-1, NULL);
+            return 0;
+        }
+    }
+    return !xbox_save_mutation_transaction || xbox_save_mutation_transaction(fd,path);
+}
 static void save_io_failed(void)
 { if (xbox_save_mutation_transaction) xbox_save_mutation_transaction(-1,NULL); }
+static int resolve_save_path(char path[MAX_PATH])
+{
+    return xbox_posix_save_map(path, MAX_PATH) &&
+           (!xbox_save_path_transaction || xbox_save_path_transaction(path, MAX_PATH));
+}
+
 static NTSTATUS save_path(char host[MAX_PATH],char operation[MAX_PATH],int *root)
 {
-    if (!xbox_save_path_transaction) return STATUS_SUCCESS;
     char original[MAX_PATH]; memcpy(original,host,strlen(host)+1);
-    if (!xbox_save_path_transaction(host,MAX_PATH)) return STATUS_ACCESS_DENIED;
-    if (strcmp(host,original)) { memcpy(operation,host,strlen(host)+1); *root=AT_FDCWD; }
+    if (!resolve_save_path(host))
+        return STATUS_ACCESS_DENIED;
+    /* A title-relative handle can predate an atomic directory exchange.
+     * Resolve child paths against the published namespace even in exact case. */
+    if (strcmp(host,original) || xbox_posix_save_is_generation(host)) {
+        memcpy(operation,host,strlen(host)+1);
+        *root=AT_FDCWD;
+    }
     return STATUS_SUCCESS;
 }
 
@@ -1029,7 +1063,7 @@ NTSTATUS __stdcall xbox_NtWriteFile(
     int fd = w32_handle_fd(FileHandle);
     if (fd < 0) { save_io_failed(); return posix_io_complete(IoStatusBlock, STATUS_INVALID_HANDLE, 0); }
 
-    if (!save_mutation(fd,NULL))
+    if (!save_mutation(fd,w32_handle_path(FileHandle)))
         return posix_io_complete(IoStatusBlock,STATUS_ACCESS_DENIED,0);
     if (ByteOffset && ByteOffset->QuadPart >= 0 &&
             lseek(fd, (off_t)ByteOffset->QuadPart, SEEK_SET) < 0) {
@@ -1160,7 +1194,7 @@ NTSTATUS __stdcall xbox_NtSetInformationFile(
         return posix_io_complete(IoStatusBlock, STATUS_INVALID_HANDLE, 0);}
 
 
-    if (FileInformationClass != XboxFilePositionInformation && !save_mutation(fd,NULL))
+    if (FileInformationClass != XboxFilePositionInformation && !save_mutation(fd,w32_handle_path(FileHandle)))
         return posix_io_complete(IoStatusBlock,STATUS_ACCESS_DENIED,0);
     switch (FileInformationClass) {
         case XboxFilePositionInformation: {
@@ -1385,6 +1419,23 @@ void xbox_dir_context_drop(HANDLE FileHandle)
     LeaveCriticalSection(&s_dir_cs);
 }
 
+static int dir_context_add(DIR_CONTEXT *ctx, int *capacity, const char *name)
+{
+    if (ctx->count == *capacity) {
+        int next = *capacity ? *capacity * 2 : 32;
+        char **grown = realloc(ctx->names, (size_t)next * sizeof *grown);
+        if (!grown)
+            return 0;
+        ctx->names = grown;
+        *capacity = next;
+    }
+    char *copy = strdup(name);
+    if (!copy)
+        return 0;
+    ctx->names[ctx->count++] = copy;
+    return 1;
+}
+
 static NTSTATUS query_directory(
     HANDLE FileHandle, HANDLE Event, PIO_APC_ROUTINE ApcRoutine, PVOID ApcContext,
     PXBOX_IO_STATUS_BLOCK IoStatusBlock, PVOID FileInformation, ULONG Length,
@@ -1421,7 +1472,13 @@ static NTSTATUS query_directory(
         }
         dir_context_clear(ctx);
         if (!dpath) { LeaveCriticalSection(&s_dir_cs); return STATUS_UNSUCCESSFUL; }
-        dir = opendir(dpath);
+        char current[MAX_PATH];
+        memcpy(current, dpath, strlen(dpath) + 1);
+        if (!resolve_save_path(current)) {
+            LeaveCriticalSection(&s_dir_cs);
+            return posix_io_complete(IoStatusBlock, STATUS_ACCESS_DENIED, 0);
+        }
+        dir = opendir(current);
         if (!dir) {
             LeaveCriticalSection(&s_dir_cs);
             IoStatusBlock->Status = STATUS_NO_MORE_FILES;
@@ -1435,20 +1492,25 @@ static NTSTATUS query_directory(
         } else {
             strcpy(pattern, "*");
         }
+        int userdata = xbox_posix_save_is_user_data(dpath);
+        if (userdata && fnmatch(pattern, XBOX_POSIX_SAVE_TITLE, FNM_CASEFOLD) == 0) {
+            char logical[MAX_PATH];
+            int n = snprintf(logical, sizeof logical, "%s/%s", dpath, XBOX_POSIX_SAVE_TITLE);
+            if (n < 0 || n >= (int)sizeof logical || !xbox_posix_save_map(logical, sizeof logical) ||
+                !dir_context_add(ctx, &cap, XBOX_POSIX_SAVE_TITLE)) {
+                closedir(dir);
+                LeaveCriticalSection(&s_dir_cs);
+                return posix_io_complete(IoStatusBlock, STATUS_ACCESS_DENIED, 0);
+            }
+        }
         while ((de = readdir(dir)) != NULL) {
             /* FATX has no dot entries, and none of the host's own either (a
              * file manager's .DS_Store is not a saved game). */
-            if (de->d_name[0] == '.' || fnmatch(pattern, de->d_name, FNM_CASEFOLD) != 0)
+            if (de->d_name[0] == '.' || fnmatch(pattern, de->d_name, FNM_CASEFOLD) != 0 ||
+                (userdata && !strcasecmp(de->d_name, XBOX_POSIX_SAVE_TITLE)))
                 continue;
-            if (ctx->count == cap) {
-                char **grown = realloc(ctx->names, (size_t)(cap ? cap * 2 : 32) * sizeof *grown);
-                if (!grown)
-                    break;
-                ctx->names = grown;
-                cap = cap ? cap * 2 : 32;
-            }
-            if ((ctx->names[ctx->count] = strdup(de->d_name)) != NULL)
-                ctx->count++;
+            if (!dir_context_add(ctx, &cap, de->d_name))
+                break;
         }
         closedir(dir);
         if (ctx->count)
@@ -1467,7 +1529,11 @@ static NTSTATUS query_directory(
     struct stat st;
 
     char full[MAX_PATH];
-    snprintf(full, sizeof(full), "%s/%s", dpath ? dpath : ".", found);
+    int n = snprintf(full, sizeof full, "%s/%s", dpath ? dpath : ".", found);
+    if (n < 0 || n >= (int)sizeof full || !resolve_save_path(full)) {
+        LeaveCriticalSection(&s_dir_cs);
+        return posix_io_complete(IoStatusBlock, STATUS_ACCESS_DENIED, 0);
+    }
     if (stat(full, &st) != 0)
         memset(&st, 0, sizeof(st));
     LeaveCriticalSection(&s_dir_cs);

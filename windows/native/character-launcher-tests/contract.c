@@ -34,6 +34,18 @@ static int write_file(const wchar_t*p,const char*s)
  HANDLE f=CreateFileW(p,GENERIC_WRITE,0,NULL,CREATE_NEW,0,NULL);if(f==INVALID_HANDLE_VALUE)return 0;
  DWORD n=0;int ok=WriteFile(f,s,(DWORD)strlen(s),&n,NULL)&&n==strlen(s);CloseHandle(f);return ok;
 }
+/* Both the preflight process and its detached setup fixture may still be
+ * mapped briefly after the report becomes readable. Only touch our copies. */
+static int remove_fixture_program(const wchar_t *path)
+{
+ for(unsigned attempt=0;attempt<500;attempt++){
+  if(DeleteFileW(path))return 1;
+  DWORD error=GetLastError();
+  if(error!=ERROR_ACCESS_DENIED&&error!=ERROR_SHARING_VIOLATION)return 0;
+  Sleep(10);
+ }
+ return 0;
+}
 int main(void)
 {
  wchar_t temporary[32768],root[32768],assets[32768],packages[32768],session[32768],p[32768],q[32768],message[2048],value[32768];
@@ -83,9 +95,9 @@ int main(void)
  CHECK(!strcmp(setup_report,"setup without XBE or Python prompts"));CHECK(DeleteFileW(report));
   if(broken_install){wchar_t broken_marker[32768];join(broken_marker,root,L"portable-install.json");CHECK(DeleteFileW(broken_marker));}
  }
- int removed=0;for(unsigned attempt=0;attempt<500&&!removed;attempt++){removed=DeleteFileW(q)!=0;if(!removed)Sleep(10);}CHECK(removed);
+ CHECK(remove_fixture_program(q));
  SetEnvironmentVariableW(L"MAX_SPIN_FIXTURE_REPORT",NULL);SetEnvironmentVariableW(L"MAX_SPIN_PORTABLE_ROOT",NULL);
- join(q,root,L"portable-runtime/MaxSpin-Setup.exe");CHECK(DeleteFileW(q));join(q,root,L"portable-runtime");CHECK(RemoveDirectoryW(q));
+ join(q,root,L"portable-runtime/MaxSpin-Setup.exe");CHECK(remove_fixture_program(q));join(q,root,L"portable-runtime");CHECK(RemoveDirectoryW(q));
  CHECK(DeleteFileW(p));join(p,root,L"native-linux/tools");CHECK(RemoveDirectoryW(p));join(p,root,L"native-linux");CHECK(RemoveDirectoryW(p));join(p,packages,L"9/manifest.json");CHECK(DeleteFileW(p));join(p,packages,L"9");CHECK(RemoveDirectoryW(p));CHECK(RemoveDirectoryW(packages));CHECK(RemoveDirectoryW(assets));CHECK(RemoveDirectoryW(session));CHECK(RemoveDirectoryW(root));
  puts("PASS native launcher/helper: empty defaults, stale environment, portable path confinement, bundled runtime, Unicode/spaces, setup handoff, validated activation and owned cleanup");return 0;
 }

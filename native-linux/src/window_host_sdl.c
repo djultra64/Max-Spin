@@ -2,6 +2,7 @@
  * The title children present directly into this same native window. djultra64. */
 #include "window_host.h"
 #include "graphics_settings.h"
+#include "window_geometry.h"
 #include <SDL3/SDL.h>
 #include <dlfcn.h>
 #include <stdint.h>
@@ -31,14 +32,7 @@ static int initial_window_size(int*w,int*h)
  * Keep a small frame margin; never upscale, resize or refocus at handoff. */
 static int fit_initial_window_size(int requested_w,int requested_h,const SDL_Rect *usable,int *w,int *h)
 {
- if(!usable||!w||!h||requested_w<=0||requested_h<=0
-    ||usable->w<352||usable->h<244)return 0;
- int units=requested_w/16;
- if(units>requested_h/9)units=requested_h/9;
- if(units>(usable->w-32)/16)units=(usable->w-32)/16;
- if(units>(usable->h-64)/9)units=(usable->h-64)/9;
- if(units<20)return 0; /* smallest usable client320x180 */
- *w=units*16;*h=units*9;return 1;
+ return usable && topspin_fit_window(requested_w,requested_h,usable->w,usable->h,0,0,w,h);
 }
 static int start(void*u,TopspinWindowInfo*i)
 {
@@ -66,7 +60,9 @@ static int start(void*u,TopspinWindowInfo*i)
  o->window=SDL_CreateWindow("Max Spin",client_width,client_height,flags);
  if(!o->window){fprintf(stderr,"[WINDOW-OWNER] Create: %s\n",SDL_GetError());return 0;}
  if(fullscreen){
-  if(!SDL_SyncWindow(o->window)){fprintf(stderr,"[WINDOW-OWNER] Fullscreen sync: %s\n",SDL_GetError());return 0;}
+  /* Gamescope/XWayland can leave the request pending beyond SDL's wait.
+   * Validate the native handle, display and pixel size below in either case. */
+  if(!SDL_SyncWindow(o->window))fputs("[WINDOW-OWNER] Fullscreen confirmation timed out; checking the native window\n",stderr);
  }else SDL_SetWindowAspectRatio(o->window,16.f/9.f,16.f/9.f);
  fprintf(stderr,"[WINDOW-OWNER] window mode=%s; one owner for every image\n",fullscreen?"fullscreen":"windowed");
  SDL_PropertiesID p=SDL_GetWindowProperties(o->window);

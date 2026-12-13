@@ -36,14 +36,24 @@ int d3d8_vk_raster_limits(uint32_t *width,uint32_t *height);
  * policy unchanged. Caller must never silently draw unsupported offscreen
  * work into the main target. No guest target is selected by default. */
 int d3d8_vk_rt_select(const D3D8VkTarget *target);
-/* 1 alias bound, 0 not an existing target, -1 invalid/feedback loop.
+/* 1 alias bound, 0 not an existing target, -1 invalid/unsupported.
  * Call before uploading CPU bytes; a GPU-produced target owns its contents.
  * D16/LIN_D16 resolves by zeta address and binds the live depth-only sampled
  * view; sampling the currently active zeta is rejected as feedback.
+ * The active color target binds as a copy taken before the draws that sample
+ * it, so a draw reads what earlier draws wrote, not its own output.
+ * A target whose guest memory was reused by a later allocation answers 0,
+ * unless that memory now serves as a depth buffer (-1).
  * RGBA aliases support LIN_A8R8G8B8 texel coordinates and normalized
  * A8R8G8B8 through independent stable metadata views of the same image.
- * Caller still supplies the guest's texture addressing/filter state. */
+ * Caller still supplies the guest's texture addressing/filter state.
+ * Targets are kept within a budget (a quarter of device memory, 256..1536 MiB;
+ * RECOMP_RT_BUDGET_MB overrides) by reclaiming ones no longer in use. */
 int d3d8_vk_rt_bind(unsigned stage,uint32_t color,uint32_t width,uint32_t height,uint32_t texture_format);
+/* The guest pitch also identifies a single-level linear view of the active
+ * fixed-point AA0 Z24S8 surface. Pass zero when the layout is unavailable. */
+int d3d8_vk_rt_bind_pitched(unsigned stage,uint32_t color,uint32_t width,uint32_t height,
+                           uint32_t texture_format,uint32_t texture_pitch);
 /* Diagnostic synchronous RGBA8 readback in guest storage/alias dimensions;
  * added density is downsampled, preserving callers' existing buffer size.
  * not used for normal texture binds. */

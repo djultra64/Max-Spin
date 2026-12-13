@@ -1,0 +1,268 @@
+# Auditoría de Max Spin
+
+**Candidata 0.2.0.** Se priorizan la instalación de la ISO USA, la
+entrada desde el menú, el reinicio, la persistencia de Carrera y el
+acceso a Exhibición. [Pruebas en juego de la base R26](PC-2026-12.md).
+La prueba del saque de riesgo cubre el impacto y la estela en ambas GPU.
+Se conserva como incidencia la corrupción geométrica observada en la
+integrada Raphael de Linux. Falta validar una temporada y el modo en línea.
+
+**R26 · Partidas.** En Windows, crear un perfil solo acredita una
+partida utilizable cuando la recarga desde un proceso nuevo recupera
+Pack.wad, Sizing.pam y los datos del mapa. Las pruebas de almacenamiento
+20–21 ejercitan la enumeración sin filtro y las rutas Unicode largas. El
+turno de CPU se comprueba con competencia entre dos hilos y suspensión.
+Los controles de publicación, permisos y conservación siguen activos.
+
+**Transiciones de carga USA.** Carrera puede presentar un JPG de consejo de
+640 × 480 con la pelota inscrita en la imagen y un indicador animado
+posicionado sobre el lienzo panorámico. El fondo conserva las dimensiones
+del respaldo de textura y ambas pelotas quedan a distinta escala. Carrera,
+Training, Shop, Online y Boot pasan por el mismo tipo de dibujo. El puente
+acota la corrección al JPG identificado, al destino lógico de 1280 × 720
+y al abanico original. Boot comprueba dos retornos porque su cargador
+comparte unidad de compilación con el paso intermedio.
+
+**R25 · Fondo de carga de PlayerCreator.** El cargador USA prepara los dos
+búferes con un abanico cuyo tamaño procedía de la textura. Con un respaldo
+de 1024 × 512, solo los primeros 640 × 480 contienen el JPG. El adaptador
+usa el lienzo lógico de 1280 × 720 y limita las UV al contenido del JPG.
+La animación Progress conserva su posición normalizada. La confirmación
+visual de la transición de ADN está pendiente en ambos sistemas.
+
+**Almacenamiento y reinicio.** Al abrir la raíz TDATA, el montaje anterior
+creaba una carpeta en la vista de lectura. El siguiente arranque Linux fallaba
+al cotejar el inventario, incluso si se mantenía la resolución original.
+Las dos rutas de archivos usan ahora los mismos límites de componente.
+
+**G08 · Selección de GPU.** Antes de R24, el dispositivo de Vulkan podía
+ser un adaptador por software. Una segunda ruta de diagnóstico podía
+escribir directamente en memoria y abrir una ventana de GDI. Se retiraron
+el rasterizador de CPU, el evaluador de color por píxel y la ventana
+adicional. Los tres puntos de creación de dispositivo comparten el selector
+`pc_gpu.h`. Las pruebas conservan el registro de la GPU y de su controlador.
+Los vértices con escrituras de constantes y la recuperación tras un fallo
+al crear el pipeline aún pueden necesitar transformación en CPU antes del
+dibujo Vulkan. Ese límite se sigue en G04.
+
+El renderizador ajusta la orientación de la imagen mediante una altura
+negativa en [VkViewport](https://docs.vulkan.org/refpages/latest/refpages/source/VkViewport.html).
+No habilita las extensiones para Vulkan 1.0. La selección exige por ello
+Vulkan 1.1 en el adaptador, incluso si el cargador anuncia una versión más
+moderna. Una GPU discreta antigua se descarta antes de evaluar el resto.
+
+**R23 · Entrada tras el arranque.** R22 en Bazzite registró un mando SDL
+y una entrega al título con foco. La escena permaneció en `start`, incluso
+al alternar entre el aviso inicial y el vídeo. El adaptador anunciaba los
+puertos ya conectados durante la enumeración y consumía el cambio. En la
+edición USA, el menú inicia el estado lógico en 1 y omite al jugador
+mientras siga activo ese bit. Un identificador válido y una lectura con
+éxito son insuficientes. La primera consulta de cambios ahora entrega la
+inserción a la lógica del título. Sigue pendiente la confirmación jugable.
+
+**G01 y G06.** Las escrituras consecutivas de texturas de los cuatro
+canales se convierten por lote en vistas de PC. Se conservan los metadatos
+de inspección y la ruta de referencia para comandos no compatibles.
+Las órdenes de origen aún tienen el formato de consola.
+
+**I01 e I02, R22.** Con un receptor XInput que SDL presenta como
+`standard`, la revisión anterior perdía la familia aunque el mapa diera
+las cuatro etiquetas. Si una pulsación completa cabía en un ciclo de SDL
+tampoco llegaba al estado consultado cada 2 ms. Ambas rutas fallan de
+forma independiente en el ensayo de Windows. Una tercera ruta, el
+intento de apertura antes de que el dispositivo esté listo, podía quedar
+sin reintentos. El registro de la prueba R19 sí muestra un puerto abierto.
+
+**G02, R22.** El orden de publicación dejaba un intervalo con la cola vacía
+y el estado de interrupción aún a cero. Se podía leer el siguiente tramo
+de comandos antes de aplicar su corrección. La prueba detiene al receptor
+antes de cada escritura y consulta las condiciones que observan los dos
+hilos. El consumidor publica el espacio libre al final.
+
+El método de presentación de la edición USA selecciona una de dos entradas
+y calcula un número de pulso objetivo. El reloj de PC recibe directamente
+las peticiones sin otros eventos pendientes. Se mantienen el cálculo con
+vuelta del contador, el modo de presentación inmediata y la actualización
+de la curva. Quedan el resto de notificaciones, el reflejo de la dirección
+de imagen y los lectores de registros de la consola.
+
+**A04, R21.** En siete modos, el lector USA copiaba los bancos de música al
+disco de la consola y mantenía una firma por copia. La instalación de PC ya
+contiene los mismos archivos. La ruta nueva lee los bancos instalados,
+incluso si hay una copia temporal truncada. El informe 3 documenta un
+fallo después de la copia en Menú. Falta comprobar la reproducción de
+audio y el cambio de modo en el equipo afectado. La apertura y la mezcla
+todavía dependen de las interfaces de audio originales.
+
+**G05, R20.** Antes de dibujar por primera vez un material ya conocido,
+el motor seguía generando el programa de fragmento aunque pudiera leer el
+resultado compilado del disco. Las nueve configuraciones identificadas
+disponen de programas incluidos en el ejecutable. Las texturas se validan
+al enlazar, ya que pueden cambiar entre dos llamadas con el mismo material.
+Los cálculos de color, transparencia e iluminación se comparan con la
+ruta anterior en una imagen de prueba. La selección contempla solamente
+las operaciones vistas y verificadas. Las demás conservan el traductor.
+
+**G01 y G04, R19.** Para procesar 164 palabras de geometría en 17
+paquetes el ejecutor recorría la lógica general 164 veces. Además, el
+consumidor secundario copiaba los vértices en línea a un búfer que no
+se usa en el dibujo normal. La ruta de PC acepta los cuatro formatos
+de geometría por tramos y las cargas consecutivas de programas y
+constantes. La captura individual de argumentos conserva sus llamadas.
+
+Se comprobó la imagen con un corte en cada posición de los vértices y
+con una instrucción de programa repartida entre dos envíos. Los índices
+empaquetados admiten una última entrada suelta. La lectura de cabeceras,
+los saltos, las órdenes de estado y las interrupciones siguen vinculados
+al formato original del título.
+
+**G07 y G08, R18.** Con un límite de 4096 columnas, Vulkan permitía
+crear el lienzo de 3840 × 2160 y rechazaba después el menú de doble
+ancho. Con el límite de 128 MiB aplicado solo al conjunto de superficies
+fallaban selecciones posteriores. Los mismos ensayos en Windows pasan
+al negociar el tamaño antes de reservar memoria. Las medidas incluyen
+el formato de profundidad que eligió el dispositivo.
+
+Se reprodujo otra diferencia entre terminar de grabar una orden y recibir
+confirmación de su ejecución. Tras agotar el plazo de la cola se podían
+destruir la imagen de un pase o un búfer de captura. Al fallar el reinicio
+de la cola se seguían emitiendo barreras. La prueba ahora impide las tres
+operaciones. Son fallos inducidos. Se desconoce si se dieron en la RTX 4070
+del informe o si dependían de la configuración gráfica.
+
+**G01 y S03, R17.** La barrera de escrituras de CPU y el envío del cursor
+funcionan en PC en las tres rutinas revisadas de cada modo. Dos de ellas
+publican comandos. Se conserva una sola escritura bajo el observador de
+escenas. La secuencia de avisos se toma antes de comprobar las colas para
+que un pedido de trabajo simultáneo impida bloquearse. Se probó la
+publicación con dos hilos, datos conocidos y ambas opciones de espera.
+
+El consumidor aún lee paquetes de la GPU original y sigue atendiendo
+señales de los dispositivos virtuales. El cambio de productor no acredita
+ejecución nativa de esos paquetes. Al simular una interrupción entre el
+muestreo y la escritura del reloj se observó que el hilo gráfico podía
+sobrescribir 102 ms con 100 ms. El nuevo escritor único y la retención de
+memoria si tarda en salir un hilo pasan en Windows. No se ha confirmado
+que el cierre de la memoria del SDK intervenga en el fallo del issue 3.
+
+**S02, S03 y G02, R16.** Dos hilos que usaban por primera vez el mismo
+evento podían obtener objetos distintos. Se reprodujo en Windows al
+intercalar el registro de un segundo hilo y el borrado inicial de la
+tabla. La inicialización única conserva el objeto registrado. También se
+reprodujo una lectura del contador entre la publicación de la frecuencia
+y la del origen. La nueva inicialización los publica juntos.
+
+El informe de arranque del menú muestra la fuente de pantalla sola con
+la misma dirección de ejecución aplazada que identifica el perfil USA.
+Las nueve imágenes comparten las instrucciones del servicio salvo sus
+direcciones. El reloj de PC puede prescindir de ambas llamadas en este
+caso. Permanecen el aviso de actividad, la dirección observada por
+lectores de compatibilidad y la conversión de tiempo para la simulación.
+
+**G02 y G08, R15.** Las dos llamadas por imagen al consumidor de pantalla
+coinciden en las nueve XBE USA verificadas. El adaptador usa el contador de
+lectura directamente y entrega la curva al dueño del dispositivo. Mantiene
+la dirección PCRTC para lectores antiguos. El productor, las interrupciones
+y otras esperas aún dependen del estado de la consola. La prueba diferencial
+cubre la cola, los registros de salida y la curva en datos sintéticos.
+
+**E05, R15.** Al devolver cero, cinco caminos de prueba dejaban la pelota
+activa tras intentar leer un torneo guardado. La llamada de Menú en
+`0x0008AD40` tiene cinco sitios de uso. Se conserva el resultado, se
+desactiva la animación antes de seguir leyendo y se deja al diálogo su
+propio ciclo de vida. La causa de los avisos superpuestos sigue abierta.
+
+**E05, R14.** En el paquete USA el panel LoadSaveCareer es independiente
+de las páginas de opciones. Solo OnShowLoadSaveCareer escribe sus canales
+de visibilidad y opacidad. Las cuatro acciones de inicio preparadas fijan
+el extremo oculto. Las acciones de apertura y cierre conservan su secuencia.
+Esta comprobación estática deja pendiente el comportamiento de los demás
+avisos en ejecución.
+
+**G10 y E07, R13.** Reproducida la espera sin fin del segundo clip con las
+funciones de Boot en una prueba de memoria sintética. El adaptador directo
+lee superficies y rectángulos y conserva las marcas del reproductor. El
+decodificador XMV y las texturas de Menu siguen en la ruta anterior. Las
+162 pantallas de carga localizadas son JPEG y no pasan por el compositor.
+
+**G04, R13.** La preparación encuentra cinco programas adicionales en la
+copia USA verificada. La caché local cubre los 47 identificadores observados
+en los registros disponibles. Estos registros muestrean las compilaciones.
+Falta comprobar con una sesión real las traducciones dinámicas restantes.
+
+**G04, 13 de diciembre.** El compilador de la instalación reutiliza el
+emisor de vértices del motor. El renderizador omite la generación de HLSL
+en las coincidencias exactas de la caché local. Siguen pendientes las
+variantes creadas en ejecución y los programas que escriben constantes.
+Las [mediciones de desarrollo](PC-2026-12.md) distinguen el corpus de la
+edición USA de las familias observadas en una partida.
+
+**Actualización del 13 de diciembre de 2026.** La [matriz de diciembre](PC-2026-12.md) recoge la integración de RecompLauncher y las comprobaciones de las rutas de PC. La auditoría de noviembre se conserva como referencia del punto de partida. Las nueve imágenes siguen dependiendo de servicios de compatibilidad. No se ha certificado la versión 1.0.
+
+La entrega de G08 y el reloj de S03 se revisaron de nuevo en R10. Se reprodujo la reutilización de una imagen pendiente después de dos errores seguidos de la ventana. Se corrigió también un éxito falso al perder el dispositivo durante la apertura. El recuento de fotogramas aceptados por Vulkan sigue separado del de imágenes visibles.
+
+Documentación del proyecto por djultra64. Las dependencias y el juego original conservan sus respectivos créditos.
+
+**Top Spin, Xbox original → PC x86-64.** El juego tiene nueve módulos recompilados por adelantado y distribuidos tanto para Windows como para Linux. El port sigue incompleto. Para sacar a pista un partido cada módulo inicia un mapa de memoria Xbox, servicios de kernel y dispositivos virtuales. Vulkan dibuja la imagen final y hay salida de audio de PC, pero el juego todavía entrega trabajo en los formatos de la consola.
+
+Esta primera revisión corresponde al árbol público `29df597a5f9f0848096a0c32668759a6a8d35a4e`. La etiqueta local v0.1.4 apunta a `1557ab7`. La diferencia hasta el árbol revisado afecta a tres archivos de documentación. Se inspeccionaron el contenido de los dos paquetes v0.1.4 conservados, la fuente, C local generado y referencias históricas. En este directorio, «histórico» siempre indica una revisión anterior con su alcance original.
+
+| Pregunta | Dónde continuar |
+| --- | --- |
+| ¿Qué hace cada componente y cómo se probará su reemplazo? | [Inventario y fichas por subsistema](SUBSYSTEMS.md) |
+| ¿Qué pasa desde que se pulsa Jugar y qué cambia en el motor final? | [Diagramas actual y objetivo](ARCHITECTURE.md) |
+| ¿En qué orden se trabaja y cuál es el primer cambio? | [Roadmap por dependencias](ROADMAP.md) |
+| ¿Qué se comprobó, en qué equipo y qué queda abierto? | [Registro y métricas](PROGRESS.md) · [Matriz de validación](VALIDATION.md) |
+
+## Procedencia y reproducción
+
+| Árbol revisado | Función y límite de la evidencia |
+| --- | --- |
+| Raíz pública, `native-linux/`, `windows/native/`, `vendor/xboxrecomp/` | El nombre `native-linux` incluye gran parte del motor que enlaza Windows. En Windows, `prepare_sdk.py` prepara una copia del SDK con cuatro parches ordenados (Vulkan, runtime, guardado, host) antes de añadir el mismo proyecto CMake. La revisión de una sola rama de preprocesador daría una imagen incompleta. |
+| `portable/`, `tools/`, `characters/`, `FEATURES.json` | Instalador compartido, preparación de recursos, dos supervisores, contrato de 11 prestaciones y empaquetado/relink. La comprobación de revisiones de prestaciones se ejecuta dentro de `pack_release.py::package`. La instalación usa la ISO del usuario. |
+| Generados locales `native-linux/src/recomp/<imagen>/`, análisis, `build/`, `reports/native-*-recomp.log` | Se contrastaron entradas del generador, salida y enlace. El C derivado de la copia del juego, las cachés preparadas y los binarios tienen otra procedencia que la fuente redistribuible. |
+| Workspace privado, rutas relativas a `xbox-recomp/` | `docs/`, `native-linux/` y `reports/` conservan evidencia experimental y copias de revisiones anteriores. El CMake de su raíz también define un traductor C++ con Zydis/toml++ y un diagnóstico opcional. La compilación pública usa el pipeline Python/C descrito abajo. La adaptación histórica del juego de PC es otra línea. |
+| Entregas y excepciones locales | `reports/portable-installer-20261031/` contiene archivos y acta de v0.1.4. `reports/htpc-fullscreen-startup-20261028/STATUS.md` y rama `63b6446` documentan una corrección local de ventana X11 sobre v0.1.3. Conviene reproducir su contrato antes de modificar el propietario de ventana. |
+
+## CPU, compilación y distribución
+
+La entrada es código x86 de 32 bits, little-endian. El catálogo y las identidades de las nueve imágenes admitidas están en `native-linux/config/images.json` y `original-images.json`. En `native-linux/pipeline.py::main`, pyxbe 1.0.4, Capstone 5.0.9 y herramientas de xboxrecomp leen el XBE, desensamblan, identifican funciones, analizan la ABI y emiten C en grupos de 250 funciones. Las semillas recuperan destinos conocidos. Hay envoltorios manuales específicos de cada imagen. CMake compila y enlaza el C a código x86-64. El punto de partida del SDK incorporado figura en `vendor/xboxrecomp/SOURCE_REVISION` (`32aab4d`), con modificaciones del proyecto. [Compilación Linux](../build.md) · [Compilación Windows](../windows.md) · [Créditos y licencias](../../THIRD_PARTY.md)
+
+| Imagen | Funciones emitidas / detectadas | Destinos sin resolver según el log | Instrucciones marcadas por el traductor |
+| --- | ---: | ---: | ---: |
+| Boot | 5 725 / 5 725 | 16 | 1 113 |
+| Menu | 13 573 / 13 573 | 35 | 68 |
+| Game | 14 979 / 14 979 | 66 | 681 |
+| Career | 13 171 / 13 171 | 46 | 79 |
+| Training | 15 466 / 15 466 | 69 | 641 |
+| PlayerCreator | 13 762 / 13 762 | 32 | 76 |
+| Shop | 12 884 / 12 884 | 41 | 62 |
+| Online | 22 002 / 22 004 | 71 | 221 |
+| Stop | 4 544 / 4 544 | 24 | 574 |
+
+Los recuentos proceden de los nueve registros de generación `reports/native-<imagen>-recomp.log`. La alcanzabilidad en una revisión concreta se prueba aparte. El C generado muestra llamadas directas, despacho de direcciones originales a funciones compiladas, pila y registros representados en software. Aunque el registro histórico dice «no-op comments», el C generado de Game contiene `RECOMP_UNIMPL`. En `native-linux/src/main.c`, una instrucción emitida por esa vía y sin tratamiento específico termina el proceso con código 125. Un destino indirecto no resuelto puede terminarlo con 126. Una instrucción marcada puede ser datos mal clasificados, una ruta inactiva o un defecto alcanzable. Elegir entre esas causas exige examinar la entrada y una traza.
+
+Se leyeron directamente las cabeceras de los nueve trabajadores y del propietario de ventana de cada paquete. Los diez de Linux son ELF64, máquina 62 (x86-64). Los diez de Windows son PE32+, máquina 0x8664 (AMD64). El manifiesto de Linux incluye SDL3, Vulkan, shaderc y SPIRV-Tools, entre otras bibliotecas. El de Windows incluye SDL3, Vulkan, shaderc, winpthreads e iconv. La tabla dinámica de una copia local de `build/topspin_game` identifica SDL3, Vulkan, shaderc, libm y libc. En su tabla de símbolos coexisten `xbe_entry_point`, `nv2a_vsh_run`, `mcpx_apu_init_standalone` y `xbox_OhciInit`. El motor de compatibilidad está enlazado también de forma estática. El archivo de formato correcto demuestra arquitectura y destino, no un partido completado.
+
+## Dependencias que aún ejecuta o puede ejecutar el juego
+
+| Dependencia | Evidencia y consecuencia para la migración |
+| --- | --- |
+| ABI, memoria y excepciones de Xbox | `run_guest` vuelve a leer el XBE como datos, crea el mapa virtual y llama a `xbe_entry_point`. El C usa registros invitados, punteros de 32 bits y despacho por VA. Las páginas protegidas permiten encaminar accesos a dispositivos. Hace falta extraer contratos tipados antes de retirar esas páginas. |
+| Kernel, temporización, servicios y modos | El puente de importaciones, objetos, esperas e interrupciones, VBlank, rutas de volumen, archivos y página de lanzamiento de 4096 bytes sostienen cambios de modo y guardados. Windows introduce además puntos de cesión en el C generado. Faltan garantías sobre integridad y servicios online. |
+| Gráficos | La ruta portátil habilita `RECOMP_PB_EXEC` y `RECOMP_VBLANK`. Se decodifican comandos NV2A, registros y memoria, formatos de texturas, transformaciones y combinadores. Hay traducción de shaders y un intérprete de microcódigo de vértices alcanzable como alternativa. El siguiente nivel de abstracción son mallas, materiales y pases Vulkan. |
+| Audio | Se inicializan el procesador de voces MCPX y AC’97. GP/EP tienen procesamiento parcial y bypass de efectos. El monitor acumula los períodos PCM de 256 tramas en bloques del tamaño que consume la salida de PC. Los bancos reales aún necesitan identificación de efectos, formatos y sincronía por escena. |
+| Entrada | SDL3 entrega mandos y teclado al sistema de acciones. Cada módulo usa tres lecturas directas y dos solicitudes de vibración con identidad, puerto y destino verificados. El hilo principal recibe los eventos de ventana y el de mandos concilia dispositivos después de cada cambio. Las nueve imágenes verificadas pueden iniciar los mandos, enumerarlos, abrirlos y consultar sus capacidades sin ejecutar el controlador OHCI. La ruta de compatibilidad sigue disponible con `TOPSPIN_NATIVE_PORTS=0`. |
+| Motor, interfaz y contenido | Los nueve modos tienen código recompilado. Jugabilidad, IA, colisiones y cámara siguen teniendo límites de cobertura. Las rutas de scripts/UI y del decodificador XMV requieren tratar por separado el lenguaje del juego, los formatos de datos y los dispositivos. La interpretación de scripts de aplicación no implica interpretación de la CPU x86. |
+| Formatos y herramientas | XDVDFS, WAD, paquetes de tenis o texturas pueden procesarse durante la instalación. La dependencia que hay que retirar es la que obliga al consumidor en ejecución a reproducir estructuras o hardware Xbox. Conservar los originales, las partidas, el esquema de paquetes y los avisos de terceros en toda conversión. |
+
+## Evidencia funcional y límites
+
+**Guardados importados en Linux.** El SDK POSIX resuelve el marcador Windows de UserData para todos los trabajadores. El intercambio del creador publica en el directorio referenciado y conserva la generación anterior. Los contratos CPU de S04 y S05 usan archivos sintéticos. [Evidencia de guardados](PROGRESS.md#guardados-importados-en-linux--12-de-diciembre-de-2026)
+
+**Seguimiento de entrada.** Se comprueba el destino de los 27 puntos de lectura en los binarios y se ensayan eventos sintéticos por modo. Quedan pendientes la matriz física de familias y puertos, la vibración real y la prueba de los relevos de sesión en el escritorio del jugador.
+
+- **Windows.** Se documentó Menú → Exhibición → partido → saque en una revisión anterior. v0.1.4 verificó el instalador, reubicación y herramientas. Siguen abiertos partido completo, Carrera, audio y mandos físicos sobre el mismo binario. [Estado de Windows](../windows.md) · [Validación del instalador](../portable-installer-validation.md)
+- **Linux.** Hubo revisión previa de repeticiones, carga de una Carrera existente y evidencia privada de un partido con raster 3840 × 2160 en la ROG Ally. La pantalla local podía presentar una salida menor. “4K” requiere anotar por separado raster interno, texturas y salida. El límite normal es 60 FPS. La captura experimental de escenas rindió 14,75 FPS frente a 59,69 y 59,65 sin captura en una ventana concreta a 720p. Faltan movimientos nuevos a 120, paridad en Windows y cobertura de modos. [Gráficos](../graphics.md) · [Medición y alcance](../performance-20261025.md)
+- **Hipótesis de trabajo.** La frontera más pequeña donde se puede retirar un dispositivo es la entrada de un jugador en el menú. Existe un productor SDL y un modelo de acciones. Todavía hay que identificar el consumidor exacto del juego antes de diseñar el adaptador. [Primer corte y prueba de salida](ROADMAP.md)
+- **Desconocido.** Alcanzabilidad de todos los destinos sin resolver, fidelidad completa de scripts/IA/efectos, progreso de Carrera de principio a fin, cobertura de controladores físicos y servicios de red. Los hallazgos históricos sobre el aspecto de los tenistas y selección de atletas femeninas requieren repetirse por versión. [.recomp.json](../../.recomp.json) · [Paquetes de tenistas](../../characters/AUTHORING.md)

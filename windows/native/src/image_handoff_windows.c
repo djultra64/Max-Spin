@@ -36,13 +36,13 @@ static int environment_path(const wchar_t *name,wchar_t **out)
 }
 static int absent_error(DWORD error)
 {return error==ERROR_FILE_NOT_FOUND || error==ERROR_PATH_NOT_FOUND;}
-static void capture_page(uint32_t routine,const void *page,size_t size)
+static int capture_page(uint32_t routine,const void *page,size_t size)
 {
     topspin_host_input_shutdown();
-    if(!handoff_output || routine!=2 || !page || size!=4096)return;
+    if(!handoff_output || routine!=2 || !page || size!=4096)return 0;
     size_t capacity=wcslen(handoff_output)+64;
     wchar_t *temporary=calloc(capacity,sizeof *temporary);
-    if(!temporary){fputs("[HANDOFF] cannot allocate output filename\n",stderr);return;}
+    if(!temporary){fputs("[HANDOFF] cannot allocate output filename\n",stderr);return TOPSPIN_HANDOFF_IO_ERROR;}
     HANDLE file=INVALID_HANDLE_VALUE;
     DWORD error=ERROR_SUCCESS;
     int ok=0;
@@ -74,6 +74,7 @@ static void capture_page(uint32_t routine,const void *page,size_t size)
     if(ok)fputs("[HANDOFF] saved exact 4096-byte launch page\n",stderr);
     else fprintf(stderr,"[HANDOFF] failed to publish launch page: Win32 %lu\n",(unsigned long)error);
     free(temporary);
+    return ok ? 0 : TOPSPIN_HANDOFF_IO_ERROR;
 }
 int topspin_image_handoff_init(void)
 {

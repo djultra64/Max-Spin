@@ -3,6 +3,7 @@ from pathlib import Path
 import json,os,subprocess,sys,tempfile,unittest
 NATIVE=Path(__file__).resolve().parents[1]
 class CharacterLaunchTests(unittest.TestCase):
+ @unittest.skipUnless(sys.platform.startswith("linux"), "POSIX launch.py handoff, Windows uses MaxSpin.exe in check_native_mode_supervisor.py")
  def test_missing_slot_directory_keeps_default_assets_across_handoffs(self):
   with tempfile.TemporaryDirectory() as d:
    root=Path(d);build=root/'build';assets=root/'assets';saves=root/'saves'

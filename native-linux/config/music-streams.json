@@ -1,0 +1,37 @@
+{
+  "menu": {
+    "copy": "00097E30",
+    "caller": "000FAD50",
+    "site": "000FAEDF"
+  },
+  "game": {
+    "copy": "0008ACC0",
+    "caller": "000C4F10",
+    "site": "000C509F"
+  },
+  "career": {
+    "copy": "00061970",
+    "caller": "0010E440",
+    "site": "0010E5CF"
+  },
+  "training": {
+    "copy": "0005F220",
+    "caller": "000A2000",
+    "site": "000A218F"
+  },
+  "playercreator": {
+    "copy": "000BCA40",
+    "caller": "0011CD90",
+    "site": "0011CF1F"
+  },
+  "shop": {
+    "copy": "000CB860",
+    "caller": "0010C5A0",
+    "site": "0010C72F"
+  },
+  "online": {
+    "copy": "00072030",
+    "caller": "0018F870",
+    "site": "0018F9FF"
+  }
+}

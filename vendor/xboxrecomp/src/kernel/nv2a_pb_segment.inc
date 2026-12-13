@@ -11,6 +11,16 @@ static uint32_t PB_SEGMENT_NAME(uint32_t va, uint32_t end_va, uint32_t *jump_va)
         if (va != s_pend.va) {
             s_pend.count = 0;                   /* the walk moved elsewhere */
         } else {
+#ifdef PB_BLOCK
+            if (s_pend.noninc || (s_pend.method&~0xffu)==0xb00 || (s_pend.method&~0xffu)==0x1b00
+                    || pc_material_state_group(s_pend.method)<PC_MATERIAL_STATE_GROUPS) {
+                uint32_t n=PB_BLOCK(va,end_va,s_pend.subch,s_pend.method,s_pend.count,s_pend.noninc);
+                if (!s_pend.noninc) s_pend.method+=4u*n;
+                s_pend.count-=n;
+                va+=n*4u;
+                words+=n;
+            }
+#endif
             while (s_pend.count && va != end_va) {
                 note(s_pend.subch, s_pend.method);
                 if (s_exec_enabled)
@@ -96,8 +106,16 @@ static uint32_t PB_SEGMENT_NAME(uint32_t va, uint32_t end_va, uint32_t *jump_va)
             uint32_t method =  w & 0x1FFCu;
             int noninc = (w & 0xE0000000u) == 0x40000000u;
 
-            uint32_t i;
-            for (i = 0; i < count && va != end_va; i++) {
+            uint32_t i=0;
+#ifdef PB_BLOCK
+            if (noninc || (method&~0xffu)==0xb00 || (method&~0xffu)==0x1b00
+                    || pc_material_state_group(method)<PC_MATERIAL_STATE_GROUPS) {
+                i=PB_BLOCK(va,end_va,subch,method,count,noninc);
+                va+=i*4u;
+                words+=i;
+            }
+#endif
+            for (; i < count && va != end_va; i++) {
                 uint32_t m = noninc ? method : method + i * 4;
                 note(subch, m);
                 /* Same walk, two consumers: the survey counts, the executor

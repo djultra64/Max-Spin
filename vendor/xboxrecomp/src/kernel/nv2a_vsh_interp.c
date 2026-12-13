@@ -101,6 +101,33 @@ void nv2a_vsh_program_word(uint32_t word)
     }
 }
 
+static int write_span(void *storage,uint32_t rows,uint32_t *row,uint32_t *component,
+                      const uint32_t *data,uint32_t words)
+{
+    if (!data || !words || *row>=rows || words>(rows-*row)*4u-*component) return 0;
+    const uint32_t first=*row*4u+*component;
+    memcpy((uint8_t *)storage+(size_t)first*4u,data,(size_t)words*4u);
+    *row=(first+words)/4u;
+    *component=(first+words)%4u;
+    return 1;
+}
+
+int pc_vsh_write_program(const uint32_t *data,uint32_t words)
+{
+    if (!write_span(s_program,NV2A_VSH_SLOTS,&s_load_slot,&s_load_word,data,words)) return 0;
+    s_program_revision+=words;
+    s_loaded=1;
+    return 1;
+}
+
+int pc_vsh_write_constants(const uint32_t *data,uint32_t words)
+{
+    if (s_constant_observer_enabled ||
+        !write_span(s_const,NV2A_VSH_CONSTANTS,&s_const_load,&s_const_word,data,words)) return 0;
+    s_constant_version+=words;
+    return 1;
+}
+
 void nv2a_vsh_set_start_slot(uint32_t slot)
 {
     if (s_start_slot != slot) {

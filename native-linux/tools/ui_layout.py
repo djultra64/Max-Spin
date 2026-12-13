@@ -4,8 +4,11 @@ import argparse,hashlib,json,os,shutil,struct,tempfile,zipfile,zlib
 from pathlib import Path
 from rui_scene_inventory import decode
 from menu_pc_scene import encode
+from player_save_prompt import (ARCHIVE as SAVE_PROMPT_ARCHIVE, TABLES as SAVE_PROMPT_TABLES,
+                                TEXT_ID as SAVE_PROMPT_ID, patch_table as patch_save_prompt)
 
 NATIVE=Path(__file__).resolve().parents[1]
+VERSION=2
 FOOTER_NAMES=('Left_TextBox','Right_TextBox')
 FOOTER_DY=-16.
 INTRO_SHA='fe610251857a553600d494607910d1ba8a87c9bf3d0e13af1be0797d8b83a94b'
@@ -95,7 +98,7 @@ def prepare(assets,output,asset_view=None):
  if asset_view is None:asset_view=os.name!='nt'
  if output.exists()or output.is_symlink():raise ValueError('UI output already exists; preserve it and use a new directory')
  output.parent.mkdir(parents=True,exist_ok=True)
- temporary=Path(tempfile.mkdtemp(prefix='.ui-layout-',dir=output.parent));changed={};footer_nodes=0;intro_fixed=False;unsupported=[]
+ temporary=Path(tempfile.mkdtemp(prefix='.ui-layout-',dir=output.parent));changed={};footer_nodes=0;intro_fixed=False;unsupported=[];save_tables=[]
  try:
   known=json.loads((NATIVE/'config/ui_layout_sources.json').read_text())
   for relative,expected in known.items():
@@ -115,6 +118,11 @@ def prepare(assets,output,asset_view=None):
       if records:
        changes.append({'member':info.filename,'original_sha256':sha(data),'patched_sha256':sha(new),'changes':records})
        footer_nodes+=sum('node'in row for row in records);intro_fixed|=is_intro
+     if relative == SAVE_PROMPT_ARCHIVE and info.filename in SAVE_PROMPT_TABLES:
+      new = patch_save_prompt(data, SAVE_PROMPT_TABLES[info.filename])
+      changes.append({'member':info.filename,'original_sha256':sha(data),'patched_sha256':sha(new),
+                      'changes':[{'text_id':SAVE_PROMPT_ID}]})
+      save_tables.append(info.filename)
      entries.append((info,new))
    if not changes:continue
    target=temporary/'patches'/relative;target.parent.mkdir(parents=True,exist_ok=True)
@@ -122,6 +130,8 @@ def prepare(assets,output,asset_view=None):
     for info,data in entries:archive.writestr(info,data)
    changed[relative]={'original_sha256':expected,'patched_sha256':sha(target.read_bytes()),'members':changes}
   if not changed or not intro_fixed:raise ValueError('Required UI changes not prepared')
+  if sorted(save_tables) != sorted(SAVE_PROMPT_TABLES):
+   raise ValueError('Missing or duplicate PlayerCreator save status tables')
   # Expand just paths to patched leaves; unchanged directories/files link to
   # the user's read-only originals. Never copy or modify saves or originals.
   view=temporary/'view'
@@ -136,7 +146,7 @@ def prepare(assets,output,asset_view=None):
      link_tree(item,target,relative)
     else:os.symlink(str(item),target)
   if asset_view:link_tree(assets,view)
-  report={'version':1,'author':'djultra64','source':str(assets),'footer_delta':FOOTER_DY,'footer_nodes':footer_nodes,'intro_fixed':intro_fixed,'archives':changed,'unsupported':unsupported}
+  report={'version':VERSION,'author':'djultra64','source':str(assets),'footer_delta':FOOTER_DY,'footer_nodes':footer_nodes,'intro_fixed':intro_fixed,'archives':changed,'unsupported':unsupported}
   (temporary/'manifest.json').write_text(json.dumps(report,indent=2)+'\n')
   seal_tree(temporary)
   temporary.rename(output)
@@ -154,9 +164,10 @@ def select_assets(assets,cache):
  if not cache.exists()and not cache.is_symlink():return assets
  if cache.is_symlink()or not cache.is_dir():raise ValueError('UI cache must be a plain directory')
  report=json.loads((cache/'manifest.json').read_text())
- if report.get('version')!=1 or source_directory(cache,report)!=assets or report.get('footer_delta')!=FOOTER_DY or not report.get('intro_fixed'):raise ValueError('UI cache does not match this installation; prepare a new copy')
+ if report.get('version')!=VERSION or source_directory(cache,report)!=assets or report.get('footer_delta')!=FOOTER_DY or not report.get('intro_fixed'):raise ValueError('UI cache does not match this installation; prepare a new copy')
  known=json.loads((NATIVE/'config/ui_layout_sources.json').read_text())
- if 'Media/Rui/MatchIntro.rui'not in report['archives']or report.get('footer_nodes',0)<12:raise ValueError('UI layout cache is incomplete')
+ if (not {'Media/Rui/MatchIntro.rui', SAVE_PROMPT_ARCHIVE} <= report['archives'].keys()
+     or report.get('footer_nodes',0)<12):raise ValueError('UI layout cache is incomplete')
  for relative,record in report['archives'].items():
   if known.get(relative)!=record['original_sha256']:raise ValueError('Unknown UI override')
   patched=cache/'patches'/relative
@@ -167,7 +178,22 @@ def select_assets(assets,cache):
  changed=set(report['archives'])
  def validate(source,view,prefix=''):
   if view.is_symlink()or not view.is_dir():raise ValueError('UI view directory changed')
-  if {p.name for p in source.iterdir()}!={p.name for p in view.iterdir()}:raise ValueError('UI view inventory changed')
+  inventory={p.name for p in source.iterdir()}
+  actual={p.name for p in view.iterdir()}
+  # R24 and earlier could create an empty hard-disk mount at the root
+  # of this generated view during boot. Repair only that precise delta.
+  # rmdir cannot follow a link or discard files. Never touch the source.
+  if (os.name=='posix' and not prefix and cache.name=='ui-layout-v1'
+      and 'TDATA' not in inventory and actual==inventory|{'TDATA'}):
+   try:
+    fd=os.open(view,os.O_DIRECTORY|os.O_NOFOLLOW|os.O_RDONLY)
+    try:
+     try:os.rmdir('TDATA',dir_fd=fd)
+     except FileNotFoundError:pass  # concurrent restart finished first
+    finally:os.close(fd)
+   except OSError as error:raise ValueError('UI view inventory changed: unexpected TDATA')from error
+   actual={p.name for p in view.iterdir()}
+  if inventory!=actual:raise ValueError('UI view inventory changed')
   for item in source.iterdir():
    relative=(prefix+'/'+item.name).lstrip('/');leaf=view/item.name
    if relative in changed:expected=cache/'patches'/relative

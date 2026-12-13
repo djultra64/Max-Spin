@@ -12,8 +12,10 @@
 #include <errno.h>
 #include <stdarg.h>
 #include <aclapi.h>
+#undef getenv /* the forced include maps it; this file needs the CRT one */
 extern void guest_turn_set_code(const void*,size_t);
 static HWND drawable;
+static HWND presentation_view;
 static wchar_t *wide(const char *s) {
  if(!s)return NULL;int n=MultiByteToWideChar(CP_UTF8,MB_ERR_INVALID_CHARS,s,-1,NULL,0);
  if(!n)return NULL;wchar_t *w=malloc((size_t)n*sizeof*w);if(w&&!MultiByteToWideChar(CP_UTF8,MB_ERR_INVALID_CHARS,s,-1,w,n)){free(w);w=NULL;}return w;
@@ -22,6 +24,44 @@ FILE *topspin_windows_fopen(const char *p,const char *m) {
  wchar_t *path=wide(p),*mode=wide(m);FILE *f=path&&mode?_wfopen(path,mode):NULL;free(path);free(mode);return f;
 }
 int topspin_windows_setenv(const char*n,const char*v,int overwrite) {if(!overwrite&&getenv(n))return 0;return _putenv_s(n,v);}
+/* MaxSpin.exe passes the workers their paths as UTF-16. The CRT's getenv answers
+ * in the ANSI code page, but argv, the path wrappers and wide() expect UTF-8, so
+ * an install folder outside ASCII stopped the title at startup. Intern each
+ * distinct value for the life of this worker. Other threads can hold pointers
+ * across subsequent reads and changes to the small set of startup options. */
+char *topspin_windows_getenv(const char *name) {
+    struct entry { struct entry *next; char value[]; };
+    static SRWLOCK lock = SRWLOCK_INIT;
+    static struct entry *values;
+    if (!getenv(name)) return NULL;
+    wchar_t *key = wide(name), *current = NULL;
+    size_t units = 0;
+    if (!key) return NULL;
+    int error = _wdupenv_s(&current, &units, key);
+    free(key);
+    if (error || !current) return NULL;
+
+    int bytes = WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, current, -1, NULL, 0, NULL, NULL);
+    struct entry *fresh = bytes ? malloc(sizeof *fresh + (size_t)bytes) : NULL;
+    if (!fresh || !WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, current, -1,
+                                       fresh->value, bytes, NULL, NULL)) {
+        free(current);
+        free(fresh);
+        return NULL;
+    }
+    free(current);
+    AcquireSRWLockExclusive(&lock);
+    struct entry *entry = values;
+    while (entry && strcmp(entry->value, fresh->value)) entry = entry->next;
+    if (!entry) {
+        fresh->next = values;
+        values = entry = fresh;
+        fresh = NULL;
+    }
+    ReleaseSRWLockExclusive(&lock);
+    free(fresh);
+    return entry->value;
+}
 void topspin_windows_backtrace(void) {void *frames[24];USHORT count=CaptureStackBackTrace(0,24,frames,NULL);for(USHORT i=0;i<count;i++)fprintf(stderr,"[STACK] %p\n",frames[i]);}
 int topspin_windows_register_guest_code(void) {
  const unsigned char *base=(const unsigned char*)GetModuleHandleW(NULL);
@@ -39,13 +79,66 @@ int topspin_windows_register_guest_code(void) {
  fputs("[HOST] Missing executable PE sections\n",stderr);return 0;
 }
 uintptr_t topspin_windows_parent_window(void) {const char *s=getenv("MAX_SPIN_PARENT_HWND");if(!s)return 0;char *end;unsigned long long value=strtoull(s,&end,0);if(!*s||*end||!value||!IsWindow((HWND)(uintptr_t)value)){fputs("[HOST] Invalid parent HWND\n",stderr);exit(2);}return (uintptr_t)value;}
-int topspin_windows_attach_drawable(uintptr_t hwnd,int*w,int*h) {RECT r;drawable=(HWND)hwnd;if(!GetClientRect(drawable,&r)||r.right<=0||r.bottom<=0)return 0;*w=r.right;*h=r.bottom;return 1;}
+/* Keep one foreground window in the supervisor. Each renderer needs a native
+ * target owned by its own process. In particular, FIFO can consistently fail
+ * with VK_ERROR_NATIVE_WINDOW_IN_USE_KHR on another process's HWND. */
+static LRESULT CALLBACK view_proc(HWND view, UINT message, WPARAM w, LPARAM l)
+{
+ if(message==WM_ERASEBKGND)return 1;
+ if(message==WM_NCHITTEST)return HTTRANSPARENT;
+ return DefWindowProcW(view,message,w,l);
+}
+
+int topspin_windows_attach_drawable(uintptr_t hwnd,int*w,int*h)
+{
+ drawable=(HWND)hwnd;
+ RECT rect;
+ if(!IsWindow(drawable)||!GetClientRect(drawable,&rect))return 0;
+ *w=rect.right>0?rect.right:1;
+ *h=rect.bottom>0?rect.bottom:1;
+ HINSTANCE module=GetModuleHandleW(NULL);
+ WNDCLASSW klass={.lpfnWndProc=view_proc,.hInstance=module,.lpszClassName=L"MaxSpinRenderView"};
+ if(!RegisterClassW(&klass)&&GetLastError()!=ERROR_CLASS_ALREADY_EXISTS)return 0;
+ presentation_view=CreateWindowExW(WS_EX_NOACTIVATE|WS_EX_NOPARENTNOTIFY,
+     klass.lpszClassName,L"",WS_CHILD|WS_VISIBLE|WS_DISABLED,0,0,*w,*h,drawable,NULL,module,NULL);
+ if(!presentation_view){
+  fprintf(stderr,"[WINDOW] Cannot create a local presentation view, Win32 %lu\n",GetLastError());
+  return 0;
+ }
+ return 1;
+}
+
+/* Main-thread only. Resizing the child automatically invalidates the swap
+ * chain. Never change the owner's size, focus or z-order on a handoff. */
+int topspin_windows_sync_drawable(void)
+{
+ if(!drawable||!IsWindow(drawable))return 0;
+ if(!presentation_view)return 1;
+ MSG message;
+ while(PeekMessageW(&message,presentation_view,0,0,PM_REMOVE))
+  DispatchMessageW(&message);
+ RECT parent,client;
+ if(!GetClientRect(drawable,&parent)||!GetClientRect(presentation_view,&client))return 0;
+ if(parent.right>0&&parent.bottom>0&&
+    (parent.right!=client.right||parent.bottom!=client.bottom))
+  return SetWindowPos(presentation_view,NULL,0,0,parent.right,parent.bottom,
+                      SWP_NOZORDER|SWP_NOACTIVATE|SWP_NOMOVE);
+ return 1;
+}
 static int create_surface(void *instance,void *surface,void *unused) {
- (void)unused;VkWin32SurfaceCreateInfoKHR info={.sType=VK_STRUCTURE_TYPE_WIN32_SURFACE_CREATE_INFO_KHR,.hinstance=GetModuleHandleW(NULL),.hwnd=drawable};
+ (void)unused;VkWin32SurfaceCreateInfoKHR info={.sType=VK_STRUCTURE_TYPE_WIN32_SURFACE_CREATE_INFO_KHR,.hinstance=GetModuleHandleW(NULL),.hwnd=presentation_view?presentation_view:drawable};
  PFN_vkCreateWin32SurfaceKHR create=(PFN_vkCreateWin32SurfaceKHR)vkGetInstanceProcAddr((VkInstance)instance,"vkCreateWin32SurfaceKHR");
  return create&&create((VkInstance)instance,&info,NULL,(VkSurfaceKHR*)surface)==VK_SUCCESS;
 }
-static void size(int*w,int*h,void*unused) {(void)unused;RECT r={0};GetClientRect(drawable,&r);*w=r.right>0?r.right:1;*h=r.bottom>0?r.bottom:1;}
+static void size(int*w,int*h,void*unused)
+{
+ (void)unused;
+ RECT r={0};
+ /* A minimized owner leaves the child drawable at its previous size. */
+ if(drawable&&!IsIconic(drawable))
+  GetClientRect(presentation_view?presentation_view:drawable,&r);
+ *w=r.right;*h=r.bottom;
+}
 void topspin_windows_vulkan_host(D3D8VkHost*host,uintptr_t hwnd) {static const char*extensions[]={"VK_KHR_surface","VK_KHR_win32_surface"};drawable=(HWND)hwnd;memset(host,0,sizeof*host);host->instance_extensions=extensions;host->instance_extension_count=2;host->create_surface=create_surface;host->drawable_size=size;}
 
 int topspin_windows_open(const char*p,int flags,...) {
@@ -72,12 +165,19 @@ int topspin_windows_poll_input(void){
  if(trace<0){const char*value=getenv("TOPSPIN_GUEST_TURN_TRACE");trace=value&&!strcmp(value,"1");}
  if(trace){ULONGLONG now=GetTickCount64();if(now-last>=1000){uint64_t handoffs,sleeps;char holder[256];guest_turn_counts(&handoffs,&sleeps);guest_turn_probe(holder,sizeof holder,NULL,0);fprintf(stderr,"[GUEST-TURN] elapsed_ms=%llu handoffs=%llu delta_handoffs=%llu cv_sleeps=%llu delta_cv_sleeps=%llu longest_wait_ms=%ld holder=%s\n",(unsigned long long)(now-last),(unsigned long long)handoffs,(unsigned long long)(handoffs-previous_handoffs),(unsigned long long)sleeps,(unsigned long long)(sleeps-previous_sleeps),guest_turn_longest_wait_ms(),holder);last=now;previous_handoffs=handoffs;previous_sleeps=sleeps;}}
 #endif
- static HANDLE quit;static int initialized;static unsigned char before[256];
+ static HANDLE quit;static int initialized,was_focused;static unsigned char before[256],held[256];
  if(!initialized){wchar_t name[128];if(GetEnvironmentVariableW(L"MAX_SPIN_QUIT_EVENT",name,128))quit=OpenEventW(SYNCHRONIZE,FALSE,name);initialized=1;}
  if(quit&&WaitForSingleObject(quit,0)==WAIT_OBJECT_0)return 1;
- if(!drawable||!IsWindow(drawable))return 1;
+ if(!topspin_windows_sync_drawable())return 1;
  int focus=GetForegroundWindow()==drawable;xbox_HostInputFocus(focus);
- for(int key=8;key<256;key++){unsigned char down=focus&&((GetAsyncKeyState(key)&0x8000)!=0);if(down!=before[key]){xbox_HostInputKey(key,down);before[key]=down;}}
+ /* A key held across a new image or Alt+Tab is not a new menu action. */
+ for(int key=8;key<256;key++){
+  unsigned char down=focus&&((GetAsyncKeyState(key)&0x8000)!=0);
+  if(!was_focused||!down)held[key]=down;
+  if(held[key])down=0;
+  if(down!=before[key]){xbox_HostInputKey(key,down);before[key]=down;}
+ }
+ was_focused=focus;
  return 0;
 }
 

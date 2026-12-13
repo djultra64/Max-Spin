@@ -44,6 +44,11 @@ void nv2a_vsh_set_constant_load(uint32_t index);      /* _CONSTANT_LOAD     */
 void nv2a_vsh_constant_word(uint32_t word);           /* _CONSTANT(i)       */
 void nv2a_vsh_set_cxt_write(uint32_t enable);         /* _CXT_WRITE_EN      */
 
+/* Sequential PC uploads. Decline the complete span if a word needs
+ * individual observation or the upload would cross the backing array. */
+int pc_vsh_write_program(const uint32_t *data,uint32_t words);
+int pc_vsh_write_constants(const uint32_t *data,uint32_t words);
+
 /* Read-only upload view and revisions shared with the HLSL adapter. */
 typedef uint32_t Nv2aVshInstruction[4];
 const Nv2aVshInstruction *nv2a_vsh_program_data(uint32_t *revision, uint32_t *start);

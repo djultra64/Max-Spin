@@ -1,6 +1,6 @@
 --- a/src/kernel/kernel_bridge.c
 +++ b/src/kernel/kernel_bridge.c
-@@ -868,8 +868,14 @@
+@@ -869,8 +869,14 @@
      if (raw_handle && raw_handle != 0xDEAD0001u && raw_handle != 0xBEEF0010u) {
          HANDLE h = bridge_take_handle(raw_handle);
          if (h && h != INVALID_HANDLE_VALUE) {
@@ -17,21 +17,22 @@
      g_eax = 0; /* STATUS_SUCCESS */
 --- a/src/kernel/kernel_file.c
 +++ b/src/kernel/kernel_file.c
-@@ -70,9 +70,72 @@
- }
- 
+@@ -72,3 +72,69 @@
  #if defined(_WIN32)
 +#include "material_save_transaction_windows.h"
 +int xbox_SaveTransactionIOVersion(void){return 3;}
  /* ====================  Win32 backend  =================================== */
  /* ======================================================================== */
- 
++
 +/* Native equivalent of the shared FATX geometry contract. A directory open
 + * of a partition image retains the image identity instead of querying the host
 + * filesystem's default cluster size. Own Windows integration: djultra64. */
++/* Keep the device path and the expanded install path distinct. An optional
++ * face texture plus a managed install digest can exceed MAX_PATH. */
++#define XBOX_HOST_IO_CHARS 1024
 +#define NATIVE_VOLUME_HANDLES 64
 +static SRWLOCK native_volume_lock=SRWLOCK_INIT;
-+static struct {HANDLE handle;WCHAR image[MAX_PATH];} native_volumes[NATIVE_VOLUME_HANDLES];
++static struct {HANDLE handle;WCHAR image[XBOX_HOST_IO_CHARS];} native_volumes[NATIVE_VOLUME_HANDLES];
 +static int native_fatx_image_name(const WCHAR *path){
 +    const WCHAR *name=wcsrchr(path,L'\\');name=name?name+1:path;
 +    return wcslen(name)==14&&!_wcsnicmp(name,L"Partition",9)&&name[9]>=L'1'&&name[9]<=L'5'&&!_wcsicmp(name+10,L".img");
@@ -49,23 +50,23 @@
 +    for(unsigned i=0;i<NATIVE_VOLUME_HANDLES;i++)if(native_volumes[i].handle==handle){native_volumes[i].handle=NULL;break;}
 +    ReleaseSRWLockExclusive(&native_volume_lock);
 +}
-+static int native_volume_image(HANDLE handle,WCHAR image[MAX_PATH]){
++static int native_volume_image(HANDLE handle,WCHAR image[XBOX_HOST_IO_CHARS]){
 +    int found=0;AcquireSRWLockShared(&native_volume_lock);
 +    for(unsigned i=0;i<NATIVE_VOLUME_HANDLES;i++)if(native_volumes[i].handle==handle){wcscpy(image,native_volumes[i].image);found=1;break;}
 +    ReleaseSRWLockShared(&native_volume_lock);return found;
 +}
 +static BOOL native_volume_space(HANDLE handle,PULARGE_INTEGER free_bytes,PULARGE_INTEGER total_bytes,PULARGE_INTEGER total_free){
-+    WCHAR path[MAX_PATH];const WCHAR *directory=NULL;BY_HANDLE_FILE_INFORMATION info;
-+    DWORD n=GetFinalPathNameByHandleW(handle,path,MAX_PATH,FILE_NAME_NORMALIZED|VOLUME_NAME_DOS);
-+    if(n&&n<MAX_PATH&&GetFileInformationByHandle(handle,&info)){
++    WCHAR path[XBOX_HOST_IO_CHARS];const WCHAR *directory=NULL;BY_HANDLE_FILE_INFORMATION info;
++    DWORD n=GetFinalPathNameByHandleW(handle,path,XBOX_HOST_IO_CHARS,FILE_NAME_NORMALIZED|VOLUME_NAME_DOS);
++    if(n&&n<XBOX_HOST_IO_CHARS&&GetFileInformationByHandle(handle,&info)){
 +        if(!(info.dwFileAttributes&FILE_ATTRIBUTE_DIRECTORY)){WCHAR *slash=wcsrchr(path,L'\\');if(slash)*slash=0;else path[0]=0;}
 +        if(path[0])directory=path;
 +    }
 +    return GetDiskFreeSpaceExW(directory,free_bytes,total_bytes,total_free);
 +}
 +static int native_fatx_geometry(HANDLE handle,unsigned *sectors,uint64_t *bytes){
-+    WCHAR image[MAX_PATH];int separate=native_volume_image(handle,image);
-+    if(!separate){DWORD n=GetFinalPathNameByHandleW(handle,image,MAX_PATH,FILE_NAME_NORMALIZED|VOLUME_NAME_DOS);if(!n||n>=MAX_PATH)return 0;}
++    WCHAR image[XBOX_HOST_IO_CHARS];int separate=native_volume_image(handle,image);
++    if(!separate){DWORD n=GetFinalPathNameByHandleW(handle,image,XBOX_HOST_IO_CHARS,FILE_NAME_NORMALIZED|VOLUME_NAME_DOS);if(!n||n>=XBOX_HOST_IO_CHARS)return 0;}
 +    if(!native_fatx_image_name(image))return 0;
 +    HANDLE input=handle;
 +    if(separate){input=CreateFileW(image,GENERIC_READ,FILE_SHARE_READ|FILE_SHARE_WRITE|FILE_SHARE_DELETE,NULL,OPEN_EXISTING,FILE_FLAG_OPEN_REPARSE_POINT,NULL);if(input==INVALID_HANDLE_VALUE)return 0;}
@@ -86,43 +87,42 @@
 +    }
 +    if(header)VirtualFree(header,0,MEM_RELEASE);if(separate)CloseHandle(input);return ok;
 +}
-+
- /* Convert Xbox create disposition to Win32 */
- static DWORD xbox_disposition_to_win32(ULONG Disposition)
- {
-@@ -132,9 +195,9 @@
+@@ -132,9 +198,9 @@
          if (win_path[used - 1] != L'\\') win_path[used++] = L'\\';
          int count = MultiByteToWideChar(CP_ACP, 0, xbox_path, -1,
              win_path + used, (int)(buf_size - used));
 -        return count != 0;
-+        return count != 0 && xbox_save_path_transaction_windows(win_path,buf_size);
-     }
+-    }
 -    return xbox_translate_path(xbox_path, win_path, buf_size);
++        return count != 0 && xbox_save_path_transaction_windows(win_path,buf_size);
++    }
 +    return xbox_translate_path(xbox_path, win_path, buf_size) && xbox_save_path_transaction_windows(win_path,buf_size);
  }
  
  NTSTATUS __stdcall xbox_NtCreateFile(
-@@ -144,6 +207,7 @@
+@@ -143,7 +209,8 @@
+     PLARGE_INTEGER AllocationSize, ULONG FileAttributes, ULONG ShareAccess,
      ULONG CreateDisposition, ULONG CreateOptions)
  {
-     WCHAR win_path[MAX_PATH];
-+    WCHAR volume_image[MAX_PATH]={0};
+-    WCHAR win_path[MAX_PATH];
++    WCHAR win_path[XBOX_HOST_IO_CHARS];
++    WCHAR volume_image[XBOX_HOST_IO_CHARS]={0};
      HANDLE h;
      DWORD flags_and_attrs = FILE_ATTRIBUTE_NORMAL;
      (void)AllocationSize;
-@@ -156,6 +220,11 @@
+@@ -154,4 +221,10 @@
+-    if (!translate_obj_path(ObjectAttributes, win_path, MAX_PATH)) {
++    if (!translate_obj_path(ObjectAttributes, win_path, XBOX_HOST_IO_CHARS)) {
+         xbox_log(XBOX_LOG_ERROR, XBOX_LOG_FILE, "NtCreateFile: path translation failed");
          return STATUS_OBJECT_PATH_NOT_FOUND;
      }
- 
-+    DWORD native_access=xbox_access_to_win32(DesiredAccess);
-+    int mutation=(native_access&(GENERIC_WRITE|GENERIC_ALL|FILE_WRITE_DATA|FILE_APPEND_DATA|FILE_WRITE_ATTRIBUTES|DELETE)) ||
-+        CreateDisposition!=XBOX_FILE_OPEN;
-+    if(mutation&&!xbox_save_mutation_transaction_windows(NULL,win_path))return STATUS_ACCESS_DENIED;
 +
-     /* A partition device opened as a directory.
-      *
-      * The path layer maps \Device\Harddisk0\PartitionN to a PartitionN.img
-@@ -171,6 +240,7 @@
++    DWORD native_access=xbox_access_to_win32(DesiredAccess);
++    int writes=(native_access&(GENERIC_WRITE|GENERIC_ALL|FILE_WRITE_DATA|FILE_APPEND_DATA)) ||
++        CreateDisposition!=XBOX_FILE_OPEN;
++    int mutation=writes||(native_access&(FILE_WRITE_ATTRIBUTES|DELETE));
++    if(mutation&&!xbox_save_mutation_transaction_windows(NULL,win_path))return STATUS_ACCESS_DENIED;
+@@ -171,6 +244,7 @@
      if ((CreateOptions & XBOX_FILE_DIRECTORY_FILE) &&
          GetFileAttributesW(win_path) != INVALID_FILE_ATTRIBUTES &&
          !(GetFileAttributesW(win_path) & FILE_ATTRIBUTE_DIRECTORY)) {
@@ -130,15 +130,19 @@
          WCHAR *slash = wcsrchr(win_path, L'\\');
          if (slash && slash != win_path) {
              *slash = 0;
-@@ -213,6 +283,7 @@
+@@ -213,6 +287,11 @@
              IoStatusBlock->Status = STATUS_OBJECT_NAME_NOT_FOUND;
              IoStatusBlock->Information = 0;
          }
-+        if(mutation)xbox_save_failed_transaction_windows();
++        /* DeleteFile and RemoveDirectory probe names that need not exist. A
++         * non-writing FILE_OPEN of an absent target changes nothing, so it must
++         * not reject the Save; every other failed mutation request still does. */
++        if(mutation&&(writes||(err!=ERROR_FILE_NOT_FOUND&&err!=ERROR_PATH_NOT_FOUND)))
++            xbox_save_failed_transaction_windows();
          switch (err) {
              case ERROR_FILE_NOT_FOUND: return STATUS_OBJECT_NAME_NOT_FOUND;
              case ERROR_PATH_NOT_FOUND: return STATUS_OBJECT_PATH_NOT_FOUND;
-@@ -222,6 +293,8 @@
+@@ -222,6 +301,8 @@
          }
      }
  
@@ -147,7 +151,7 @@
      *FileHandle = h;
      if (IoStatusBlock) {
          IoStatusBlock->Status = STATUS_SUCCESS;
-@@ -284,6 +357,7 @@
+@@ -284,6 +365,7 @@
      if (!IoStatusBlock)
          return STATUS_INVALID_PARAMETER;
  
@@ -155,7 +159,7 @@
      if (ByteOffset && ByteOffset->QuadPart >= 0) {
          memset(&ov, 0, sizeof(ov));
          ov.Offset = ByteOffset->LowPart;
-@@ -293,13 +367,14 @@
+@@ -293,13 +375,14 @@
          result = WriteFile(FileHandle, Buffer, Length, &bytes_written, NULL);
      }
  
@@ -171,7 +175,7 @@
      XBOX_TRACE(XBOX_LOG_FILE, "NtWriteFile(handle=%p, len=%u) failed err=%u",
                 FileHandle, Length, GetLastError());
      IoStatusBlock->Status = STATUS_UNSUCCESSFUL;
-@@ -312,7 +387,9 @@
+@@ -312,7 +395,9 @@
      XBOX_TRACE(XBOX_LOG_FILE, "NtClose(handle=%p)", Handle);
      if (Handle && Handle != INVALID_HANDLE_VALUE) {
          xbox_dir_context_drop(Handle);
@@ -182,8 +186,13 @@
          return STATUS_SUCCESS;
      }
      return STATUS_INVALID_HANDLE;
-@@ -324,8 +401,10 @@
-     if (!translate_obj_path(ObjectAttributes, win_path, MAX_PATH))
+@@ -321,10 +406,12 @@
+ NTSTATUS __stdcall xbox_NtDeleteFile(PXBOX_OBJECT_ATTRIBUTES ObjectAttributes)
+ {
+-    WCHAR win_path[MAX_PATH];
+-    if (!translate_obj_path(ObjectAttributes, win_path, MAX_PATH))
++    WCHAR win_path[XBOX_HOST_IO_CHARS];
++    if (!translate_obj_path(ObjectAttributes, win_path, XBOX_HOST_IO_CHARS))
          return STATUS_OBJECT_PATH_NOT_FOUND;
      XBOX_TRACE(XBOX_LOG_FILE, "NtDeleteFile: %S", win_path);
 +    if(!xbox_save_mutation_transaction_windows(NULL,win_path))return STATUS_ACCESS_DENIED;
@@ -192,8 +201,7 @@
 +    xbox_save_failed_transaction_windows();
      return STATUS_OBJECT_NAME_NOT_FOUND;
  }
- 
-@@ -415,6 +494,9 @@
+@@ -415,6 +502,9 @@
      if (!IoStatusBlock || !FileInformation)
          return STATUS_INVALID_PARAMETER;
  
@@ -203,7 +211,7 @@
      switch (FileInformationClass) {
          case XboxFilePositionInformation: {
              PXBOX_FILE_POSITION_INFORMATION info = (PXBOX_FILE_POSITION_INFORMATION)FileInformation;
-@@ -422,6 +504,7 @@
+@@ -422,6 +512,7 @@
                  xbox_log(XBOX_LOG_WARN, XBOX_LOG_FILE,
                      "SetFilePosition failed: offset=%lld err=%u",
                      (long long)info->CurrentByteOffset.QuadPart, GetLastError());
@@ -211,7 +219,7 @@
                  return STATUS_UNSUCCESSFUL;
              }
              IoStatusBlock->Status = STATUS_SUCCESS;
-@@ -430,17 +513,16 @@
+@@ -430,17 +521,16 @@
          case XboxFileEndOfFileInformation: {
              PXBOX_FILE_END_OF_FILE_INFORMATION info = (PXBOX_FILE_END_OF_FILE_INFORMATION)FileInformation;
              LARGE_INTEGER cur, zero = {0};
@@ -232,7 +240,7 @@
              IoStatusBlock->Status = STATUS_SUCCESS;
              return STATUS_SUCCESS;
          }
-@@ -461,10 +543,8 @@
+@@ -461,10 +551,8 @@
              if (!SetFileInformationByHandle(FileHandle, FileAllocationInfo,
                                              &fai, sizeof(fai))) {
                  LARGE_INTEGER cur, zero = {0};
@@ -245,7 +253,7 @@
              }
              IoStatusBlock->Status = STATUS_SUCCESS;
              return STATUS_SUCCESS;
-@@ -473,9 +553,7 @@
+@@ -473,9 +561,7 @@
              PXBOX_FILE_DISPOSITION_INFORMATION info = (PXBOX_FILE_DISPOSITION_INFORMATION)FileInformation;
              FILE_DISPOSITION_INFO fdi;
              fdi.DeleteFile = info->DeleteFile;
@@ -256,7 +264,7 @@
              IoStatusBlock->Status = STATUS_SUCCESS;
              return STATUS_SUCCESS;
          }
-@@ -488,7 +566,7 @@
+@@ -488,7 +574,7 @@
              at.dwHighDateTime = info->LastAccessTime.HighPart;
              wt.dwLowDateTime = info->LastWriteTime.LowPart;
              wt.dwHighDateTime = info->LastWriteTime.HighPart;
@@ -265,7 +273,7 @@
              IoStatusBlock->Status = STATUS_SUCCESS;
              return STATUS_SUCCESS;
          }
-@@ -501,6 +579,7 @@
+@@ -501,6 +587,7 @@
              fprintf(stderr, "  [FILE] NtSetInformationFile: unhandled class %d\n",
                      (int)FileInformationClass);
              fflush(stderr);
@@ -273,7 +281,7 @@
              return STATUS_NOT_IMPLEMENTED;
      }
  }
-@@ -509,15 +588,16 @@
+@@ -509,15 +596,16 @@
      HANDLE FileHandle, PXBOX_IO_STATUS_BLOCK IoStatusBlock,
      PVOID FsInformation, ULONG Length, XBOX_FS_INFORMATION_CLASS FsInformationClass)
  {
@@ -293,7 +301,7 @@
                  info->BytesPerSector = XBOX_BYTES_PER_SECTOR;
                  info->SectorsPerAllocationUnit = XBOX_SECTORS_PER_CLUSTER;
                  ULONGLONG cs = (ULONGLONG)info->BytesPerSector * info->SectorsPerAllocationUnit;
-@@ -529,6 +609,14 @@
+@@ -529,6 +617,14 @@
                  info->TotalAllocationUnits.QuadPart = 1048576;
                  info->AvailableAllocationUnits.QuadPart = 524288;
              }
@@ -308,7 +316,7 @@
              IoStatusBlock->Status = STATUS_SUCCESS;
              IoStatusBlock->Information = sizeof(XBOX_FILE_FS_SIZE_INFORMATION);
              return STATUS_SUCCESS;
-@@ -542,7 +630,7 @@
+@@ -542,7 +638,7 @@
  
  NTSTATUS __stdcall xbox_NtFlushBuffersFile(HANDLE FileHandle, PXBOX_IO_STATUS_BLOCK IoStatusBlock)
  {
@@ -317,3 +325,63 @@
      if (IoStatusBlock) {
          IoStatusBlock->Status = STATUS_SUCCESS;
          IoStatusBlock->Information = 0;
+@@ -554,5 +650,5 @@
+     PXBOX_OBJECT_ATTRIBUTES ObjectAttributes,
+     PXBOX_FILE_NETWORK_OPEN_INFORMATION FileInformation)
+ {
+-    WCHAR win_path[MAX_PATH];
++    WCHAR win_path[XBOX_HOST_IO_CHARS];
+     WIN32_FILE_ATTRIBUTE_DATA fad;
+@@ -560,4 +656,4 @@
+     if (!FileInformation)
+         return STATUS_INVALID_PARAMETER;
+-    if (!translate_obj_path(ObjectAttributes, win_path, MAX_PATH))
++    if (!translate_obj_path(ObjectAttributes, win_path, XBOX_HOST_IO_CHARS))
+         return STATUS_OBJECT_PATH_NOT_FOUND;
+@@ -666,17 +762,21 @@
+             FindClose(ctx->find_handle);
+             ctx->find_handle = NULL;
+         }
+-        WCHAR search_path[MAX_PATH];
+-        WCHAR dir_path[MAX_PATH];
+-        DWORD path_len = GetFinalPathNameByHandleW(FileHandle, dir_path, MAX_PATH,
++        WCHAR search_path[XBOX_HOST_IO_CHARS];
++        WCHAR dir_path[XBOX_HOST_IO_CHARS];
++        DWORD path_len = GetFinalPathNameByHandleW(FileHandle, dir_path, XBOX_HOST_IO_CHARS,
+                                                    FILE_NAME_NORMALIZED);
+-        if (path_len == 0 || path_len >= MAX_PATH) {
++        if (path_len == 0 || path_len >= XBOX_HOST_IO_CHARS) {
+             IoStatusBlock->Status = STATUS_UNSUCCESSFUL;
+             return STATUS_UNSUCCESSFUL;
+         }
+-        WCHAR* clean_path = dir_path;
+-        if (wcsncmp(clean_path, L"\\\\?\\", 4) == 0)
+-            clean_path += 4;
++        /* Keep the extended drive prefix returned by the kernel. It also
++         * makes directory enumeration work when the path itself is long. */
++        const WCHAR* clean_path = dir_path;
++        if (path_len + 2 >= XBOX_HOST_IO_CHARS) {
++            IoStatusBlock->Status = STATUS_INVALID_PARAMETER;
++            return STATUS_INVALID_PARAMETER;
++        }
+         /* The XDK normalizes "*.*" to a counted empty string without
+          * clearing Buffer. It means all entries, as on the POSIX path.
+          * A trailing backslash alone makes FindFirstFileW report an empty
+@@ -685,14 +785,14 @@
+             WCHAR pattern_wide[MAX_PATH];
+             int units = MultiByteToWideChar(CP_ACP, 0, FileName->Buffer, FileName->Length,
+                                             pattern_wide, MAX_PATH - 1);
+-            if (!units || wcslen(clean_path) + 1 + (size_t)units >= MAX_PATH) {
++            if (!units || wcslen(clean_path) + 1 + (size_t)units >= XBOX_HOST_IO_CHARS) {
+                 IoStatusBlock->Status = STATUS_INVALID_PARAMETER;
+                 return STATUS_INVALID_PARAMETER;
+             }
+             pattern_wide[units] = L'\0';
+-            swprintf_s(search_path, MAX_PATH, L"%s\\%s", clean_path, pattern_wide);
++            swprintf_s(search_path, XBOX_HOST_IO_CHARS, L"%s\\%s", clean_path, pattern_wide);
+         } else {
+-            swprintf_s(search_path, MAX_PATH, L"%s\\*", clean_path);
++            swprintf_s(search_path, XBOX_HOST_IO_CHARS, L"%s\\*", clean_path);
+         }
+         ctx->find_handle = FindFirstFileW(search_path, &ctx->find_data);
+         if (ctx->find_handle == INVALID_HANDLE_VALUE) {

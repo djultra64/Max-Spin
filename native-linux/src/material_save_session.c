@@ -1,4 +1,4 @@
-/* Proposed Creator-only, bounded HOST snapshot session. djultra64. */
+/* Creator-only, bounded preflight and fresh encoder reads. djultra64. */
 #include "material_save_session.h"
 #include "material_save_transaction.h"
 #include "material_save_operation.h"
@@ -23,10 +23,10 @@
 #include <fenv.h>
 #include "material_guest_cpu.h"
 #define SAVE_TEXTURES (MC_SAVE_RESOURCES*10u)
-/* Normal randomized appearances plus Save-generated textures exceed16MiB.
- * Retained RGBA+Morton copies remain explicitly bounded, including auxiliaries. */
-#define SAVE_BYTES (32u*1024u*1024u)
-typedef struct {McLock texture;McOwnedSnapshot snapshot;unsigned char*swizzled;} Entry;
+/* Preflight checks each view before the first write. The actual encoder must
+ * prove its current producer again, even when the address is unchanged. Keep
+ * only metadata for final identity checks and diagnostics between views. */
+typedef struct {McLock texture;McSnapshot proof;int kind;} Entry;
 typedef struct {Entry entries[SAVE_TEXTURES];McSaveSources inventory;unsigned count,depth;size_t bytes;int unexpected;uint32_t capture_caller;int synchronize;} Session;
 extern int xbox_nv2a_probe_json(char*,size_t) __attribute__((weak));
 static _Thread_local Session*session;
@@ -45,7 +45,7 @@ extern int topspin_creator_material_producer_capture(const McLock*,McSnapshot*,u
 static int span(uint32_t a,size_t n){return a>=0x10000u&&(uint64_t)a+n<=0x4000000u;}
 static int rd(void*u,uint32_t a,uint32_t*v){(void)u;if(!span(a,4))return 0;memcpy(v,(void*)XBOX_PTR(a),4);return 1;}
 static uint32_t word(uint32_t a){uint32_t v=0;rd(NULL,a,&v);return v;}
-static void release(Session*s){if(s){for(unsigned i=0;i<s->count;i++){mc_bridge_snapshot_release(&s->entries[i].snapshot);free(s->entries[i].swizzled);}free(s);}}
+static void release(Session*s){free(s);}
 static int stable_parent(const uint32_t*a,const uint32_t*b){return((a[0]^b[0])&~0x0078ffffu)==0&&a[1]==b[1]&&a[3]==b[3]&&a[4]==b[4];}
 typedef struct {uint32_t bits,bytes;uint64_t epoch;} CpuRgbSource;
 static int cpu_rgb_work(const void*in,uint32_t ins,void*out,uint32_t outs){
@@ -83,24 +83,32 @@ static int capture_view(void*user,uint32_t parent,const McOriginalProbe*p){
   * is later matched to the actual original encoder's separately proved tuple. */
  uint32_t base,size;if(!xbox_ContiguousEpoch(l->bits,view.bytes,&base,&size,&l->memory_epoch))return save_fail(MCS_EPOCH);
  if(diagnostic_enabled)current_diagnostic.epoch=l->memory_epoch;
- if((size_t)view.bytes*2>SAVE_BYTES-s->bytes)return save_fail(MCS_PIXEL_BUDGET);
- int kind=mc_bridge_snapshot(l,&e->snapshot);if(diagnostic_enabled)current_diagnostic.snapshot_kind=kind;if(kind!=1&&kind!=2)return save_fail(MCS_GPU_SNAPSHOT);
- McLock observed;if(!current_lock(l,&observed)){mc_bridge_snapshot_release(&e->snapshot);return save_fail(MCS_FINAL_IDENTITY);}
- s->count++;if(kind==1){
-  s->bytes+=(size_t)view.bytes*2;
-  if(l->format==6){e->swizzled=malloc(view.bytes);if(!e->swizzled||!mc_encode_rgba_morton(e->snapshot.proof.rgba,view.width,view.height,e->swizzled,view.bytes))return save_fail(MCS_SWIZZLE);}
-  if(s->synchronize){
-   /* The authentic temporary Surface is still locked here. Revalidate after
-    * the owner job, before the original CPU resize can consume this parent. */
+ McOwnedSnapshot snapshot={0};
+ int kind=mc_bridge_snapshot(l,&snapshot);
+ if(diagnostic_enabled)current_diagnostic.snapshot_kind=kind;
+ McLock observed;
+ unsigned error=0;
+ if(kind!=1&&kind!=2)error=MCS_GPU_SNAPSHOT;
+ else if(!current_lock(l,&observed))error=MCS_FINAL_IDENTITY;
+ else if(kind==1){
+  if(!snapshot.proof.rgba||snapshot.proof.bytes!=view.bytes)error=MCS_GPU_SNAPSHOT;
+  else if(s->synchronize){
+   /* The temporary Surface is still locked. Only the linear auxiliary
+    * consumer needs the bytes now, before the original CPU resize. */
    McLock current=*l;memcpy(current.header,(void*)XBOX_PTR(l->resource),sizeof current.header);
    memcpy(current.parent_header,(void*)XBOX_PTR(parent),sizeof current.parent_header);
-   uint32_t b,z;uint64_t epoch;
-   if(!xbox_ContiguousEpoch(l->bits,view.bytes,&b,&z,&epoch))return save_fail(MCS_EPOCH);
-   current.memory_epoch=epoch;
-   if(!mc_commit(l,&current,&e->snapshot.proof,(void*)XBOX_PTR(l->bits),view.bytes))return save_fail(MCS_FINAL_IDENTITY);
+   uint32_t b,z;
+   if(!xbox_ContiguousEpoch(l->bits,view.bytes,&b,&z,&current.memory_epoch))error=MCS_EPOCH;
+   else if(!mc_commit(l,&current,&snapshot.proof,(void*)XBOX_PTR(l->bits),view.bytes))error=MCS_FINAL_IDENTITY;
   }
  }
- return 1;
+ if(!error){
+  e->kind=kind;e->proof=snapshot.proof;e->proof.rgba=NULL;
+  if(kind==1)s->bytes+=view.bytes;
+  s->count++;
+ }
+ mc_bridge_snapshot_release(&snapshot);
+ return error?save_fail(error):1;
 }
 static int add_texture(Session*s,uint32_t texture){
  if(diagnostic_enabled){current_diagnostic.texture=texture;current_diagnostic.parent=0;current_diagnostic.surface=0;current_diagnostic.level=0;current_diagnostic.snapshot_kind=0;current_diagnostic.epoch=0;}
@@ -241,7 +249,7 @@ int mc_save_source_copy(const McLock*l,void*destination,size_t capacity){
   mc_bridge_snapshot_release(&fresh);if(result)return result;
  }
  if(diagnostic_enabled&&!atomic_exchange_explicit(&copy_diagnostic_state,1,memory_order_acq_rel)){fprintf(stderr,"[CREATOR-MATERIAL-COPY-MISS] parent=%08x mip=%u bits=%08x data=%08x width=%u height=%u pitch=%u epoch=%llu entries=%u\n",parent,l->level,l->bits,l->data,l->width,l->height,l->pitch,(unsigned long long)l->memory_epoch,session->count);
-  for(unsigned i=0;i<session->count;i++){Entry*e=&session->entries[i];if(e->texture.header[5]!=parent||e->texture.level!=l->level)continue;McLock*t=&e->texture;McSnapshot*p=&e->snapshot.proof;fprintf(stderr,"[CREATOR-MATERIAL-COPY-ENTRY] data=%08x bits=%08x epoch=%llu width=%u height=%u pitch=%u kind=%d swizzled=%d parent_equal=%d bytes=%zu layout=%u flags=%u allocation=%llu observed_allocation=%llu contents=%llu observed_contents=%llu generation=%llu observed_generation=%llu producer=%llu completed=%llu capacity=%zu\n",t->data,t->bits,(unsigned long long)t->memory_epoch,t->width,t->height,t->pitch,e->snapshot.kind,e->swizzled!=NULL,stable_parent(l->parent_header,t->parent_header),p->bytes,p->layout,p->flags,(unsigned long long)p->allocation,(unsigned long long)p->observed_allocation,(unsigned long long)p->contents,(unsigned long long)p->observed_contents,(unsigned long long)p->guest_generation,(unsigned long long)p->observed_guest_generation,(unsigned long long)p->producer_serial,(unsigned long long)p->completed_serial,capacity);break;}
+  for(unsigned i=0;i<session->count;i++){Entry*e=&session->entries[i];if(e->texture.header[5]!=parent||e->texture.level!=l->level)continue;McLock*t=&e->texture;McSnapshot*p=&e->proof;fprintf(stderr,"[CREATOR-MATERIAL-COPY-ENTRY] data=%08x bits=%08x epoch=%llu width=%u height=%u pitch=%u kind=%d parent_equal=%d bytes=%zu layout=%u flags=%u allocation=%llu observed_allocation=%llu contents=%llu observed_contents=%llu generation=%llu observed_generation=%llu producer=%llu completed=%llu capacity=%zu\n",t->data,t->bits,(unsigned long long)t->memory_epoch,t->width,t->height,t->pitch,e->kind,stable_parent(l->parent_header,t->parent_header),p->bytes,p->layout,p->flags,(unsigned long long)p->allocation,(unsigned long long)p->observed_allocation,(unsigned long long)p->contents,(unsigned long long)p->observed_contents,(unsigned long long)p->guest_generation,(unsigned long long)p->observed_guest_generation,(unsigned long long)p->producer_serial,(unsigned long long)p->completed_serial,capacity);break;}
  }
  session->unexpected=1;return -1;
 }

@@ -20,12 +20,22 @@
 #include <execinfo.h>
 #else
 #include "host_windows.h"
+#include "display_dpi.h"
 #endif
 #include <unistd.h>
 #include "host.h"
 #include "host_shutdown.h"
 #include "foreign_window.h"
+#if TOPSPIN_FRAMEWORK_VIDEO_PROFILE == 2
+#include "xdk_overlay_plane.h"
+#endif
+#include "window_canvas.h"
+#include "pc_frame_queue.h"
+#include "pc_music.h"
+#include "menu_pc_sha256.h"
+#include "window_geometry.h"
 static int foreign_window;
+static const char *video_driver;
 static volatile sig_atomic_t parent_quit_requested;
 static void request_parent_quit(int signal_number) {
     (void)signal_number;parent_quit_requested=1;
@@ -41,10 +51,14 @@ static void request_parent_quit(int signal_number) {
 #include "timing_trace.h"
 #include "scheduler_lateness_trace.h"
 #include "game_frame_wait.h"
+#include "host_timing.h"
 #include "present_timing_csv.h"
 #include "physics_trace.h"
 #include "render_trace.h"
 #include "career_trace.h"
+#ifndef _WIN32
+#include "kernel_save_posix.h"
+#endif
 #ifdef TOPSPIN_PRIVATE_APPEARANCE_OBSERVER
 #include "creator_appearance_import.h"
 #include "creator_input_observer.h"
@@ -54,10 +68,19 @@ static void request_parent_quit(int signal_number) {
 #ifdef TOPSPIN_REPLAY_SAMPLER_OBSERVER
 #include "replay_sample_capture.h"
 #endif
+#ifdef TOPSPIN_NATIVE_INPUT
+#include "menu_input_actions.h"
+#include "rumble_host.h"
+#include "usb/usb_gamepad.h"
+#endif
+#ifdef TOPSPIN_NATIVE_PORTS_ADAPTER
+#include "port_host.h"
+#endif
 #ifdef TOPSPIN_MENU_INPUT_OBSERVER
 #include "menu_input_trace.h"
 #endif
 #ifdef TOPSPIN_MENU_HOST
+#include "menu_disk_trace.h"
 #include "menu_pc_entries.h"
 #include "sprite_ui_graphics.h"
 #include "menu_movie_capture.h"
@@ -74,8 +97,13 @@ static int menu_pc_enabled;
 #include "kernel/kernel.h"
 #include "kernel/xbox_memory_layout.h"
 #include "kernel/nv2a_flip.h"
+#include "kernel/pc_commands.h"
+#include "kernel/pc_geometry.h"
+#include "kernel/pc_texture_bindings.h"
+#include "kernel/pc_material_state.h"
 #include "d3d8_xbox.h"
 #include "d3d8_vk.h"
+#include "pc_vulkan.h"
 #include "d3d8_vk_rt.h"
 #include "d3d8_combiners.h"
 #include "nv2a_pgraph_d3d11.h"
@@ -98,12 +126,22 @@ extern bool apu_hook_handle_mmio(void *, uintptr_t, uint32_t, int);
 extern void ac97_bm_init(ptrdiff_t);
 extern int ac97_bm_owns_address(uint32_t), ac97_bm_handle_mmio(void *, uint32_t);
 extern void nv2a_regs_init(ptrdiff_t);
+static int host_timer_ready;
 extern int nv2a_regs_owns_address(uint32_t), nv2a_regs_handle_mmio(void *, uint32_t);
 
 static SDL_Window *window;
-static atomic_int drawable_w = 1280, drawable_h = 720, game_done;
+/* 0 while the worker is running. Pass errors to the owning thread so it
+ * can stop input and close the current traces before exiting. */
+static atomic_int worker_error;
+static _Atomic uint64_t drawable_extent;
+static void publish_drawable(int w,int h) {
+    /* The renderer must never see a width and a height from different events. */
+    uint64_t pixels = w>0 && h>0 ? ((uint64_t)w << 32) | (uint32_t)h : 0;
+    atomic_store(&drawable_extent,pixels);
+}
 static const char *game_dir, *xbe_path, *save_dir;
 static atomic_uint_fast64_t frames;
+static atomic_uint_fast64_t queued_frames, skipped_frames;
 static atomic_int host_window_presented;
 static uint32_t surface_event;
 static FILE *frame_csv;
@@ -193,7 +231,9 @@ static int create_surface(void *instance, void *surface, void *unused) {
     return request.result;
 }
 static void drawable_size(int *w,int *h,void *unused) {
-    (void)unused; *w=atomic_load(&drawable_w); *h=atomic_load(&drawable_h);
+    (void)unused;
+    uint64_t pixels=atomic_load(&drawable_extent);
+    *w=(int)(pixels>>32); *h=(int)(uint32_t)pixels;
 }
 static int select_render_surface(const PgraphRenderSurface *surface) {
     if(!surface) return d3d8_vk_rt_select(NULL);
@@ -204,8 +244,8 @@ static int select_render_surface(const PgraphRenderSurface *surface) {
     return d3d8_vk_rt_select(&target);
 }
 static int bind_texture_alias(unsigned stage,uint32_t guest_addr,uint32_t width,
-                              uint32_t height,uint32_t format) {
-    return d3d8_vk_rt_bind(stage,guest_addr,width,height,format);
+                              uint32_t height,uint32_t format,uint32_t pitch) {
+    return d3d8_vk_rt_bind_pitched(stage,guest_addr,width,height,format,pitch);
 }
 static void set_polygon_offset(int enabled,float factor,float units) {
     d3d8_vk_set_polygon_offset(enabled,factor,units);
@@ -231,9 +271,14 @@ static void set_texture_control(unsigned stage,uint32_t control,uint32_t key,int
     d3d8_combiners_set_texture_control(stage,control,key,key_known);
 }
 static void select_present_surface(uint32_t color) {
-    int selected=d3d8_vk_rt_present(color);
-    if(selected<0) fprintf(stderr,"[PRESENT] invalid guest display allocation %08x\n",color);
-    if(selected<=0) d3d8_vk_rt_present(0);
+    static unsigned misses;
+    int selected=pc_vk_select_display(color);
+    if(selected<=0) {
+        if(++misses<=4 || misses%300==0)
+            fprintf(stderr,"[PRESENT] display allocation %08x unavailable (result=%d count=%u), using main canvas\n",
+                    color,selected,misses);
+        pc_vk_select_display(0);
+    }
 }
 static uint32_t guest_swap_count(void) {
     if(strcmp(TOPSPIN_XBE_NAME,"TopSpin(Game).xbe")) return 0;
@@ -262,28 +307,39 @@ static void trace_miniport(uint64_t total_frames) {
         xbox_Nv2aRegRead(0xfd000140u));
 }
 static void present(void) {
+    uint8_t rgb[768];
+    if (topspin_take_display_curve(rgb)) pc_vk_set_display_curve(rgb);
+#if TOPSPIN_FRAMEWORK_VIDEO_PROFILE == 2
+    topspin_overlay_before_present();
+#endif
     /* Execute the runtime dump request on its GPU executor, not in the signal
      * handler or SDL thread. A reference dump changes this one frame's cost. */
     if(atomic_exchange_explicit(&dump_requested,0,memory_order_relaxed))
         nv2a_pb_request_dump_next();
-    IDirect3DDevice8 *device=xbox_GetD3DDevice();
-    if(device) {
-        HRESULT result=device->lpVtbl->Present(device,NULL,NULL,NULL,NULL);
-        if(result < 0) fprintf(stderr,"[PRESENT] failed %08x\n",(unsigned)result);
-        else {
-            uint64_t now=SDL_GetTicksNS();
-            uint64_t frame=atomic_fetch_add(&frames,1)+1;
-            if(frame_csv) topspin_present_csv_row(frame_csv,frame,now,
-                previous_present_ns?now-previous_present_ns:0,guest_swap_count(),guest_present_interval());
-            previous_present_ns=now;
-            topspin_timing_trace_present(now,frame,guest_swap_count(),UINT64_MAX);
-            topspin_frame_capture_after_present(device,now,frame);
-            if(topspin_black_frame_watch_after_present(device,now,frame)) {
-                extern void nv2a_pb_dump_present_history(uint64_t,uint64_t);
-                nv2a_pb_dump_present_history(frame,now);
-                nv2a_pb_request_dump_next();
-            }
-        }
+    PcVkFrame canvas;
+    PcVkResult result=pc_vk_present(&canvas);
+    if(result==PC_VK_FAILED){fputs("[PRESENT] Vulkan frame failed\n",stderr);return;}
+    uint64_t now=SDL_GetTicksNS();
+    uint64_t frame=atomic_fetch_add(&frames,1)+1;
+    if(result==PC_VK_QUEUED){
+        atomic_fetch_add(&queued_frames,1);
+        atomic_store(&host_window_presented,1);
+    }else if(result==PC_VK_SKIPPED){
+        atomic_fetch_add(&skipped_frames,1);
+    }
+    /* Frame IDs retain their simulation order. A gap in the window CSV
+     * represents a missed image, never an extra successful presentation. */
+    if(frame_csv && (result==PC_VK_QUEUED || result==PC_VK_OFFSCREEN)){
+        topspin_present_csv_row(frame_csv,frame,now,previous_present_ns?now-previous_present_ns:0,
+                                guest_swap_count(),guest_present_interval());
+        previous_present_ns=now;
+    }
+    topspin_timing_trace_present(now,frame,guest_swap_count(),UINT64_MAX);
+    topspin_frame_capture_after_present(&canvas,now,frame);
+    if(topspin_black_frame_watch_after_present(&canvas,now,frame)){
+        extern void nv2a_pb_dump_present_history(uint64_t,uint64_t);
+        nv2a_pb_dump_present_history(frame,now);
+        nv2a_pb_request_dump_next();
     }
 }
 
@@ -308,15 +364,31 @@ static const ImageProfile *image_profile(void) {
     return NULL;
 }
 
+static void device_failure(const char *operation,int32_t result,void *user) {
+    (void)user;
+    /* The render thread can hold runtime locks. Avoid re-entering the device
+     * or publishing a partially completed save after a terminal GPU failure. */
+    fprintf(stderr,"[HOST] Vulkan stopped in %s (result %d), image %s\n",
+            operation,(int)result,TOPSPIN_XBE_NAME);
+    fflush(stderr);
+    _exit(124);
+}
+
+static void start_compatibility_hub(void) {
+    xbox_HostInputOnPadSlot(xbox_UsbSetPadCount);
+    xbox_UsbSetPadCount(xbox_HostInputPlayerCount());
+    xbox_OhciInit();
+}
+
 static void *run_guest(void *unused) {
     (void)unused;
     FILE *file=fopen(xbe_path,"rb");
-    if(!file) { perror(xbe_path); atomic_store(&game_done,1); return NULL; }
+    if(!file) { perror(xbe_path); atomic_store(&worker_error,2); return NULL; }
     fseek(file,0,SEEK_END); long length=ftell(file); rewind(file);
     void *bytes=length>0?malloc((size_t)length):NULL;
     if(!bytes || fread(bytes,1,(size_t)length,file)!=(size_t)length) {
         host_fatal("Cannot read the complete XBE"); fclose(file); free(bytes);
-        atomic_store(&game_done,1); return NULL;
+        atomic_store(&worker_error,2); return NULL;
     }
     fclose(file);
     fprintf(stderr,"[HOST] Loading %s (%ld bytes)\n",xbe_path,length);
@@ -333,8 +405,34 @@ static void *run_guest(void *unused) {
     }
     if(!xbox_MemoryLayoutInit(bytes,(size_t)length)) {
         host_fatal("Guest memory initialization failed"); free(bytes);
-        atomic_store(&game_done,1); return NULL;
+        atomic_store(&worker_error,2); return NULL;
     }
+#ifdef TOPSPIN_NATIVE_INPUT
+    const int pc_input = topspin_native_input_init(bytes,(size_t)length);
+    /* The direct reader already verified this image. Verify independently
+     * when no controller transport is active or input diagnostics are on. */
+    const int pc_image = profile &&
+        (pc_input || menu_pc_sha_is(bytes,(size_t)length,TOPSPIN_INPUT_SHA256));
+#ifdef TOPSPIN_MUSIC_WRAPPER
+    pc_music_init(pc_image);
+#endif
+    const int pc_queue = topspin_frame_queue_init(pc_image && nv2a_flip_enabled());
+    const int pc_tick = pc_queue && topspin_display_init(profile->device);
+    fprintf(stderr,"[DISPLAY] %s queue=%s clock=%s\n", TOPSPIN_XBE_NAME,
+            pc_queue ? "PC" : "compatibility", pc_tick ? "PC" : "compatibility");
+    usb_gamepad_set_native_reads(pc_input);
+    const int pc_rumble = topspin_native_rumble_init(pc_input);
+    fprintf(stderr, "[INPUT] %s vibration=%s\n", TOPSPIN_XBE_NAME, pc_rumble ? "PC" : "compatibility");
+    fprintf(stderr, "[INPUT] %s reader=%s\n", TOPSPIN_XBE_NAME, pc_input ? "PC" : "compatibility");
+#ifdef TOPSPIN_NATIVE_PORTS_ADAPTER
+    const int pc_ports = topspin_native_ports_init(bytes,(size_t)length,pc_input,pc_rumble);
+    fprintf(stderr, "[INPUT] %s ports=%s\n", TOPSPIN_XBE_NAME, pc_ports ? "PC" : "compatibility");
+#endif
+#endif
+#ifdef TOPSPIN_MENU_HOST
+    topspin_menu_disk_trace_init(bytes,(size_t)length);
+    topspin_career_trace_menu_init(bytes, (size_t)length);
+#endif
     free(bytes);
     g_xbox_mem_offset=xbox_GetMemoryOffset();
     fprintf(stderr,"[CPU] Validated D3DX ID/MMX probe bridge at %08x: %s\n",
@@ -342,40 +440,59 @@ static void *run_guest(void *unused) {
                 (uint8_t*)g_xbox_mem_offset,profile?profile->probe:0)?
                 "enabled":"unrecognized; disabled");
     g_apu_state=mcpx_apu_init_standalone((uint8_t*)g_xbox_mem_offset);
-    xbox_OhciInit();
+#ifdef TOPSPIN_NATIVE_PORTS_ADAPTER
+    topspin_controller_transport(start_compatibility_hub);
+#else
+    start_compatibility_hub();
+#endif
     xbox_SetAc97PageOwner(ac97_bm_owns_address);
     ac97_bm_init(g_xbox_mem_offset);
     nv2a_regs_init(g_xbox_mem_offset);
-    IDirect3D8 *factory=xbox_Direct3DCreate8(0);
-    IDirect3DDevice8 *device=NULL;
-    D3DPRESENT_PARAMETERS pp={0};
-    pp.BackBufferWidth=1280; pp.BackBufferHeight=720; pp.BackBufferFormat=D3DFMT_A8R8G8B8;
-    pp.BackBufferCount=1; pp.SwapEffect=D3DSWAPEFFECT_DISCARD; pp.Windowed=TRUE;
-    if(!factory || factory->lpVtbl->CreateDevice(factory,0,1,NULL,0x40,&pp,&device)<0 || !device) {
-        host_fatal("Vulkan device initialization failed"); atomic_store(&game_done,1); return NULL;
+#if defined(TOPSPIN_NATIVE_INPUT) && defined(TOPSPIN_PC_COMMANDS)
+    const int pc_submit = pc_image && nv2a_regs_owns_address(0xfd100410u) &&
+        pc_commands_start(xbox_Nv2aRegRead, host_timer_ready);
+    fprintf(stderr, "[DISPLAY] %s command submission=%s\n", TOPSPIN_XBE_NAME,
+            pc_submit ? "PC" : "compatibility");
+    if (pc_image && pc_geometry_install(pc_geometry_execute))
+        fprintf(stderr, "[DISPLAY] %s PC geometry spans available\n", TOPSPIN_XBE_NAME);
+    if (pc_image && pc_textures_install(pc_textures_execute))
+        fprintf(stderr, "[DISPLAY] %s PC texture bindings available\n", TOPSPIN_XBE_NAME);
+    if (pc_image && pc_material_state_install(pc_material_state_execute))
+        fprintf(stderr, "[DISPLAY] %s PC material state available\n", TOPSPIN_XBE_NAME);
+#endif
+    /* Layout coordinates stay fixed. The configured raster and output
+     * dimensions are resolved independently by the PC renderer. */
+    PcVkResult startup=pc_vk_set_raster_fit(topspin_render_fit)
+        ? topspin_open_window_canvas(foreign_window,video_driver) : PC_VK_FAILED;
+    if(startup==PC_VK_FAILED) {
+        host_fatal("Vulkan canvas initialization failed.");
+        atomic_store(&worker_error,TOPSPIN_VULKAN_STARTUP_ERROR);
+        return NULL;
     }
-    /* Wayland maps the Vulkan window on its first presentation. Show the
-     * empty host surface now; this is excluded from the game frame counter. */
-    if(device->lpVtbl->Present(device,NULL,NULL,NULL,NULL)>=0)
+    if(startup==PC_VK_QUEUED)
         atomic_store(&host_window_presented,1);
     pgraph_d3d11_init(); pgraph_d3d11_set_frame_end_callback(present);
+#if TOPSPIN_FRAMEWORK_VIDEO_PROFILE == 2
+    if (!topspin_overlay_start(present))
+        fputs("[VIDEO] video composition unavailable, continuing without the intro plane\n",stderr);
+#endif
     xbox_kernel_init(); xbox_path_init(game_dir,save_dir);
     if(!topspin_image_handoff_init()) {
         host_fatal("Invalid image handoff configuration");
-        atomic_store(&game_done,1); return NULL;
+        atomic_store(&worker_error,2); return NULL;
     }
     xbox_kernel_bridge_init();
     g_esp=XBOX_STACK_TOP;
     if(!recomp_dispatch_init()) host_fatal("Flat dispatch unavailable; using generated fallback");
     xbox_WatchdogStart(); xbox_PinToGuestCore();
-    fprintf(stderr,"[HOST] Entering %s; host 1280x720, title mode requires verification, timing unpatched\n",TOPSPIN_XBE_NAME);
+    fprintf(stderr,"[HOST] Entering %s with a 1280x720 logical canvas\n",TOPSPIN_XBE_NAME);
     xbe_entry_point();
-    host_fatal("Guest entry point returned"); atomic_store(&game_done,1); return NULL;
+    host_fatal("Guest entry point returned"); atomic_store(&worker_error,2); return NULL;
 }
 
-/* Host quit only: reuse the normal window-close shutdown/trace flush path.
- * No fabricated guest firmware call and no live Vulkan destruction. */
-static void host_quit(void) {
+/* Flush diagnostic output on both a user quit and a failed worker. The
+ * supervisor must receive the failure before it can start another image. */
+static void host_stop(int status) {
     topspin_host_input_shutdown();
     uint64_t elapsed=SDL_GetTicksNS();
     topspin_timing_trace_poll(elapsed,1);
@@ -392,11 +509,15 @@ static void host_quit(void) {
 #ifdef TOPSPIN_REPLAY_SAMPLER_OBSERVER
     topspin_replay_sample_capture_poll(elapsed,1);
 #endif
-    _exit(0);
+    if(frame_csv) fflush(frame_csv);
+    fflush(stderr);
+    _exit(status);
 }
+static void host_quit(void) { host_stop(0); }
 
 #ifdef _WIN32
 int wmain(int argc,wchar_t **wide_argv) {
+    maxspin_display_dpi();
     char **argv=topspin_windows_utf8_argv(argc,wide_argv);if(!argv)return 2;
 #else
 int main(int argc,char **argv) {
@@ -421,6 +542,10 @@ int main(int argc,char **argv) {
     }
     setvbuf(stdout,NULL,_IOLBF,0); setvbuf(stderr,NULL,_IOLBF,0);
 #ifndef _WIN32
+    if(!xbox_posix_save_configure(save_dir)) {
+        host_fatal("Cannot select Max Spin saves. Check UserData/.4d530035.current and its generation.");
+        return 2;
+    }
     TopspinForeignWindow parent_window={0};char parent_error[192];
     if(!topspin_foreign_window_parse(getenv("TOPSPIN_PARENT_X11_WINDOW"),getenv("SDL_VIDEODRIVER"),
                                    getenv("SDL_VIDEO_DRIVER"),&parent_window,parent_error,sizeof parent_error)) {
@@ -455,7 +580,7 @@ int main(int argc,char **argv) {
 #else
     guest_turn_set_code(__start_guest_code,(size_t)(__stop_guest_code-__start_guest_code));
 #endif
-    const char *defaults[]={"RECOMP_PB_EXEC","RECOMP_PB_D3D11","RECOMP_VBLANK","RECOMP_USB","RECOMP_AC97_READY","RECOMP_RGBA_TARGETS","RECOMP_GUEST_AA1"
+    const char *defaults[]={"RECOMP_PB_EXEC","RECOMP_VBLANK","RECOMP_USB","RECOMP_AC97_READY","RECOMP_RGBA_TARGETS","RECOMP_GUEST_AA1"
 #ifdef _WIN32
         ,"RECOMP_TITLE_KEVENTS","RECOMP_CONTIG_RECLAIM","RECOMP_GUEST_TARGETS",
         "RECOMP_NO_FENCE_CATCHUP","RECOMP_NO_FENCE_FOLLOW","RECOMP_PAD_HOST"
@@ -481,6 +606,8 @@ int main(int argc,char **argv) {
 #endif
     if(!topspin_configure_render_scale()) return 2;
     if(!topspin_configure_game_frame_wait(TOPSPIN_XBE_NAME)) return 2;
+    host_timer_ready = topspin_configure_host_timing();
+    if(!host_timer_ready) fputs("[HOST] 1 ms timer resolution unavailable; pacing waits may be coarse\n",stderr);
     if(!topspin_timing_trace_init()) return 2;
     if(getenv("TOPSPIN_SCHEDULER_TRACE")&&!topspin_scheduler_lateness_init(SDL_GetTicksNS())) return 2;
     if(!topspin_physics_trace_init()) return 2;
@@ -545,11 +672,11 @@ int main(int argc,char **argv) {
     }
 #endif
     if(!SDL_Init(SDL_INIT_VIDEO|SDL_INIT_EVENTS|SDL_INIT_GAMEPAD)) { host_fatal(SDL_GetError()); return 1; }
-    int window_w=1280,window_h=720;
+    video_driver=SDL_GetCurrentVideoDriver();
+    int window_w,window_h;
     if(foreign_window) {
 #ifndef _WIN32
-        const char *driver=SDL_GetCurrentVideoDriver();
-        if(!driver||strcmp(driver,"x11")) {host_fatal("Parent window attach requires the active SDL x11 driver");SDL_Quit();return 1;}
+        if(!video_driver||strcmp(video_driver,"x11")) {host_fatal("Parent window attach requires the active SDL x11 driver");SDL_Quit();return 1;}
         SDL_PropertiesID properties=SDL_CreateProperties();
         if(!properties) {host_fatal(SDL_GetError());SDL_Quit();return 1;}
         int properties_ok=SDL_SetNumberProperty(properties,SDL_PROP_WINDOW_CREATE_X11_WINDOW_NUMBER,(Sint64)parent_window.xid)
@@ -557,6 +684,10 @@ int main(int argc,char **argv) {
         if(properties_ok) window=SDL_CreateWindowWithProperties(properties);
         SDL_DestroyProperties(properties);
         if(!window) {host_fatal(SDL_GetError());SDL_Quit();return 1;}
+        /* SDL asks for the focus before its event selection reaches the server.
+         * A focus change before the first flush would never be reported, and SDL
+         * drops pad buttons while it believes the window is unfocused. */
+        (void)SDL_SyncWindow(window);
         if(!(SDL_GetWindowFlags(window)&SDL_WINDOW_EXTERNAL)
            ||SDL_GetNumberProperty(SDL_GetWindowProperties(window),SDL_PROP_WINDOW_X11_WINDOW_NUMBER,0)!=(Sint64)parent_window.xid
            ||!SDL_GetWindowSizeInPixels(window,&window_w,&window_h)||window_w<=0||window_h<=0) {
@@ -568,27 +699,32 @@ int main(int argc,char **argv) {
         /* Parent owns HWND lifetime; never let SDL subclass it across processes. */
 #endif
     } else {
+        unsigned requested_w,requested_h;
+        topspin_render_output_size(&requested_w,&requested_h);
+        window_w=(int)requested_w;
+        window_h=(int)requested_h;
+        int fullscreen=topspin_graphics_session_window_mode()==TOPSPIN_WINDOW_FULLSCREEN;
         SDL_Rect usable;
-        if(SDL_GetDisplayUsableBounds(SDL_GetPrimaryDisplay(),&usable)) {
-            if(window_w>usable.w) {window_w=usable.w;window_h=window_w*9/16;}
-            if(window_h>usable.h) {window_h=usable.h;window_w=window_h*16/9;}
-        }
-        window=SDL_CreateWindow("Max Spin",window_w,window_h,
-                                SDL_WINDOW_VULKAN|SDL_WINDOW_RESIZABLE);
+        if(!fullscreen && SDL_GetDisplayUsableBounds(SDL_GetPrimaryDisplay(),&usable))
+            topspin_fit_window(window_w,window_h,usable.w,usable.h,0,0,&window_w,&window_h);
+        SDL_WindowFlags flags=SDL_WINDOW_VULKAN|SDL_WINDOW_RESIZABLE;
+        if(fullscreen) flags|=SDL_WINDOW_FULLSCREEN;
+        window=SDL_CreateWindow("Max Spin",window_w,window_h,flags);
         if(!window) {host_fatal(SDL_GetError());SDL_Quit();return 1;}
-        if(!SDL_SetWindowAspectRatio(window,16.0f/9.0f,16.0f/9.0f))
+        if(!fullscreen && !SDL_SetWindowAspectRatio(window,16.0f/9.0f,16.0f/9.0f))
             fprintf(stderr,"[WINDOW] aspect constraint unavailable: %s\n",SDL_GetError());
         if(SDL_GetWindowSizeInPixels(window,&window_w,&window_h))
-            fprintf(stderr,"[WINDOW] drawable %dx%d; render target 1280x720\n",window_w,window_h);
-        SDL_RaiseWindow(window);
+            fprintf(stderr,"[WINDOW] drawable %dx%d; configured output %ux%u\n",
+                    window_w,window_h,requested_w,requested_h);
+        if(!video_driver || strcmp(video_driver,"wayland")) SDL_RaiseWindow(window);
     }
-    atomic_store(&drawable_w,window_w);atomic_store(&drawable_h,window_h);
+    publish_drawable(window_w,window_h);
     surface_event=SDL_RegisterEvents(1);
     if(surface_event==(uint32_t)-1) { host_fatal(SDL_GetError()); SDL_Quit(); return 1; }
 #ifndef _WIN32
     uint32_t count=0;
     const char *const *extensions=SDL_Vulkan_GetInstanceExtensions(&count);
-    if(!extensions) { host_fatal(SDL_GetError()); SDL_Quit(); return 1; }
+    if(!extensions) { host_fatal(SDL_GetError()); SDL_Quit(); return TOPSPIN_VULKAN_STARTUP_ERROR; }
     D3D8VkHost host={0}; host.instance_extensions=extensions; host.instance_extension_count=count;
     host.create_surface=create_surface; host.drawable_size=drawable_size;
 #else
@@ -598,6 +734,7 @@ int main(int argc,char **argv) {
         topspin_windows_vulkan_host(&host,(uintptr_t)hwnd);
     }
 #endif
+    host.device_error=device_failure;
     d3d8_vk_set_host(&host);
     pgraph_d3d11_set_surface_callback(select_render_surface);
     pgraph_d3d11_set_texture_alias_callback(bind_texture_alias);
@@ -605,6 +742,7 @@ int main(int argc,char **argv) {
     pgraph_d3d11_set_shadow_func_callback(set_shadow_func);
     pgraph_d3d11_set_texture_shader_control_callback(set_texture_shader_control);
     pgraph_d3d11_set_texture_control_callback(set_texture_control);
+    pgraph_d3d11_set_stage_surface_callback(pc_vk_stage_display);
     pgraph_d3d11_set_present_surface_callback(select_present_surface);
     pgraph_d3d11_set_diagnostic_readback_callback(d3d8_vk_rt_readback);
     if(sxui_available()&&!topspin_sprite_ui_register_backend()){host_fatal("Cannot configure executor-owned sprite filtering");return 2;}
@@ -613,9 +751,11 @@ int main(int argc,char **argv) {
     pthread_t guest;
     if(pthread_create(&guest,&attr,run_guest,NULL)) { host_fatal("Cannot start guest thread"); return 1; }
     pthread_attr_destroy(&attr);
-    uint64_t last=SDL_GetTicks(),previous=0;
+    uint64_t last=SDL_GetTicks(),previous=0,previous_queued=0,previous_skipped=0;
     int raised=0;
     for(;;) {
+        int error=atomic_load(&worker_error);
+        if(error) host_stop(error);
 #ifdef _WIN32
         if(topspin_windows_poll_input())host_quit();
 #else
@@ -627,10 +767,7 @@ int main(int argc,char **argv) {
                 host_quit();
             }
             /* Original game UI owns all navigation, including Graphics Options. */
-            if(event.type==SDL_EVENT_KEY_DOWN || event.type==SDL_EVENT_KEY_UP)
-                topspin_controls_key(event.key.key,event.type==SDL_EVENT_KEY_DOWN);
-            if(event.type==SDL_EVENT_WINDOW_FOCUS_GAINED) xbox_HostInputFocus(1);
-            if(event.type==SDL_EVENT_WINDOW_FOCUS_LOST) xbox_HostInputFocus(0);
+            topspin_controls_event(&event);
             if(event.type==surface_event) {
                 SurfaceRequest *request=event.user.data1;
                 pthread_mutex_lock(&request->mutex);
@@ -639,10 +776,16 @@ int main(int argc,char **argv) {
                 request->done=1; pthread_cond_signal(&request->condition);
                 pthread_mutex_unlock(&request->mutex);
             }
-            if(event.type==SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED) {
-                atomic_store(&drawable_w,event.window.data1); atomic_store(&drawable_h,event.window.data2);
+            if(window && (event.type==SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED ||
+                          event.type==SDL_EVENT_WINDOW_MINIMIZED ||
+                          event.type==SDL_EVENT_WINDOW_RESTORED ||
+                          event.type==SDL_EVENT_WINDOW_MAXIMIZED)) {
+                if(SDL_GetWindowFlags(window)&SDL_WINDOW_MINIMIZED) publish_drawable(0,0);
+                else if(SDL_GetWindowSizeInPixels(window,&window_w,&window_h))
+                    publish_drawable(window_w,window_h);
             }
         }
+        topspin_controls_finish_events();
 #ifdef TOPSPIN_MENU_HOST
         if(menu_pc_enabled) {
             TopspinMenuPcRequest request=topspin_menu_pc_take_host_request();
@@ -664,16 +807,19 @@ int main(int argc,char **argv) {
 #ifdef TOPSPIN_REPLAY_SAMPLER_OBSERVER
         topspin_replay_sample_capture_poll(SDL_GetTicksNS(),0);
 #endif
-        if(!foreign_window&&!raised && atomic_load(&host_window_presented)) { SDL_RaiseWindow(window); raised=1; }
+        if(!foreign_window&&!raised && video_driver && !strcmp(video_driver,"wayland")
+           && atomic_load(&host_window_presented)) { SDL_RaiseWindow(window); raised=1; }
         if(now-last>=2000) {
             if(frame_csv) fflush(frame_csv);
             uint64_t total=atomic_load(&frames);
             trace_miniport(total);
-            fprintf(stderr,"[PRESENT] %.2f presents/s; this is NOT a gameplay benchmark until a match is verified\n",
-                    (total-previous)*1000.0/(now-last));
+            uint64_t queued=atomic_load(&queued_frames),skipped=atomic_load(&skipped_frames);
+            fprintf(stderr,"[PRESENT] %.2f presents/s queued, %.2f rendered/s, %llu skipped\n",
+                    (queued-previous_queued)*1000.0/(now-last),(total-previous)*1000.0/(now-last),
+                    (unsigned long long)(skipped-previous_skipped));
+            previous_queued=queued;previous_skipped=skipped;
             previous=total; last=now;
         }
-        if(!foreign_window&&atomic_load(&game_done)) SDL_SetWindowTitle(window,"Max Spin has stopped");
         SDL_Delay(5);
     }
 }

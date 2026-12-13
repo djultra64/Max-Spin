@@ -1,0 +1,56 @@
+{
+  "boot": {
+    "flush": "00058720",
+    "submit": "00058780",
+    "drain": "00058830",
+    "sha256": "95c7d949c85fbffc56adb292491d424e414b85a897921307eee029eac8bb4579"
+  },
+  "menu": {
+    "flush": "00156B60",
+    "submit": "00156B90",
+    "drain": "00156C40",
+    "sha256": "a918d2cb180502dcded59b94e49ded51511f271ec3ccf00821eabfbaf20b86fa"
+  },
+  "game": {
+    "flush": "001AA110",
+    "submit": "001AA170",
+    "drain": "001AA220",
+    "sha256": "8c3c757416c53efb533fe08a4fe062010739ba097350ec50eed4c36513fcd163"
+  },
+  "career": {
+    "flush": "00148360",
+    "submit": "00148390",
+    "drain": "00148440",
+    "sha256": "cb1a66c1bde792890336de7b7c42bcb748bf57c106eb66957b626d7e87ea0e58"
+  },
+  "training": {
+    "flush": "001B9660",
+    "submit": "001B96C0",
+    "drain": "001B9770",
+    "sha256": "88c06f371121dd6762bf0c579867f077ef7dad40c673cad712966a12bf94f08c"
+  },
+  "playercreator": {
+    "flush": "00159980",
+    "submit": "001599B0",
+    "drain": "00159A60",
+    "sha256": "4e613d4c1c30d92edbc89d7d8863e972c473eef8afb74b9dff83a736c20aa80d"
+  },
+  "shop": {
+    "flush": "00144820",
+    "submit": "00144850",
+    "drain": "00144900",
+    "sha256": "40a7af92cf2e273c302d69610964d5da1814cf0008cfb0d82c46b28ebad987e3"
+  },
+  "online": {
+    "flush": "002606F0",
+    "submit": "00260750",
+    "drain": "00260800",
+    "sha256": "31c9717ef1a6a5b05832151b1aa23a0cad33bb33162044ca3f7d471c228b5e98"
+  },
+  "stop": {
+    "flush": "00051A20",
+    "submit": "00051A50",
+    "drain": "00051B00",
+    "sha256": "674e87515b660fdc5837e804ce2631f8bdf0c2f36eaec04176c3138fde04b59c"
+  }
+}

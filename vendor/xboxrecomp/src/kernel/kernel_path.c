@@ -61,8 +61,9 @@ static const path_rule s_rules[] = {
      * TitleImage.xbx there, and the first save a title made would have been
      * written into the dump. The dashboard copies a title's UDATA files from
      * the disc to the disk on first run; xbox_PathInit does the same. */
-    { "\\Device\\Harddisk0\\Partition1\\TDATA\\", 1, "\\TitleData", "/TitleData" },
-    { "\\Device\\Harddisk0\\Partition1\\UDATA\\", 1, "\\UserData",  "/UserData"  },
+    /* Boot and Menu create the roots before opening a title ID. Both
+     * spellings must stay in Saves, never in the immutable disc view. */
+    { "\\Device\\Harddisk0\\Partition1\\TDATA",     1, "\\TitleData", "/TitleData" },
     { "\\Device\\Harddisk0\\Partition1\\UDATA",     1, "\\UserData",  "/UserData"  },
     { "\\Device\\Harddisk0\\Partition1\\",    0, NULL,         NULL          },
     /* The rest of the disk. Partition 0 is the whole raw device, 2 holds
@@ -101,6 +102,16 @@ static const path_rule s_rules[] = {
     { "\\??\\T:\\",                           1, "\\TitleData","/TitleData"  },
 };
 #define PATH_RULE_COUNT ((int)(sizeof(s_rules) / sizeof(s_rules[0])))
+
+/* Match a whole device or folder component. A root without a final slash
+ * may end here or be followed by a separator, never by part of another
+ * name such as TDATA.old or UDATA2. Own work: djultra64. */
+static int match_rule(const char *path, const path_rule *rule)
+{
+    int n = match_prefix(path, rule->prefix);
+    if (!n || rule->prefix[n - 1] == '\\' || !path[n]) return n;
+    return path[n] == '\\' || path[n] == '/' ? n + 1 : 0;
+}
 
 /*
  * Rewrite a path through a drive letter the title mapped for itself.
@@ -167,7 +178,7 @@ static int resolve_symlink(const char* xbox_path, char* out, size_t out_size)
     out[tlen + rlen] = '\0';
 
     for (i = 0; i < PATH_RULE_COUNT; i++) {
-        if (match_prefix(out, s_rules[i].prefix))
+        if (match_rule(out, &s_rules[i]))
             return 1;           /* the target is somewhere we can place */
     }
     return 0;
@@ -470,7 +481,7 @@ BOOL xbox_translate_path(const char* xbox_path, xbox_host_char* host_path_buf, D
     }
 
     for (int i = 0; i < PATH_RULE_COUNT; i++) {
-        skip = match_prefix(xbox_path, s_rules[i].prefix);
+        skip = match_rule(xbox_path, &s_rules[i]);
         if (skip) {
             remainder = xbox_path + skip;
             base_dir  = s_rules[i].to_save ? s_save_dir : s_game_dir;
@@ -480,8 +491,7 @@ BOOL xbox_translate_path(const char* xbox_path, xbox_host_char* host_path_buf, D
     }
 
     xbox_log(XBOX_LOG_WARN, XBOX_LOG_PATH, "Unrecognized Xbox path: %s", xbox_path);
-    MultiByteToWideChar(CP_ACP, 0, xbox_path, -1, host_path_buf, buf_size);
-    return TRUE;
+    return MultiByteToWideChar(CP_ACP, 0, xbox_path, -1, host_path_buf, buf_size) != 0;
 
 translate:
     if (g_xbox_path_hook)
@@ -491,8 +501,10 @@ translate:
     xbox_KernelTrail(8);
     fflush(stderr);
     {
-        WCHAR remainder_wide[MAX_PATH];
-        MultiByteToWideChar(CP_ACP, 0, remainder, -1, remainder_wide, MAX_PATH);
+        WCHAR remainder_wide[1024];
+        host_path_buf[0] = L'\0';
+        if (!MultiByteToWideChar(CP_ACP, 0, remainder, -1, remainder_wide, 1024))
+            return FALSE;
 
         for (WCHAR* p = remainder_wide; *p; p++) {
             if (*p == L'/') *p = L'\\';
@@ -500,15 +512,25 @@ translate:
 
         if (sub_dir) {
             WCHAR sub_wide[MAX_PATH];
-            MultiByteToWideChar(CP_ACP, 0, sub_dir, -1, sub_wide, MAX_PATH);
-            swprintf_s(host_path_buf, buf_size, L"%s%s\\%s", base_dir, sub_wide, remainder_wide);
+            if (!MultiByteToWideChar(CP_ACP, 0, sub_dir, -1, sub_wide, MAX_PATH))
+                return FALSE;
+            const size_t dir_len = wcslen(base_dir) + wcslen(sub_wide);
+            if (dir_len >= MAX_PATH || dir_len + 1 + wcslen(remainder_wide) >= buf_size)
+                return FALSE;
+            if (swprintf_s(host_path_buf, buf_size, L"%s%s\\%s", base_dir, sub_wide, remainder_wide) < 0)
+                return FALSE;
 
             WCHAR dir_path[MAX_PATH];
-            swprintf_s(dir_path, MAX_PATH, L"%s%s", base_dir, sub_wide);
+            if (swprintf_s(dir_path, MAX_PATH, L"%s%s", base_dir, sub_wide) < 0)
+                return FALSE;
             CreateDirectoryW(s_save_dir, NULL);
             CreateDirectoryW(dir_path, NULL);
         } else {
-            swprintf_s(host_path_buf, buf_size, L"%s\\%s", base_dir, remainder_wide);
+            /* A managed game directory includes its content digest. Never hand
+             * a truncated or cleared CRT output to the save transaction. */
+            if (wcslen(base_dir) + 1 + wcslen(remainder_wide) >= buf_size ||
+                swprintf_s(host_path_buf, buf_size, L"%s\\%s", base_dir, remainder_wide) < 0)
+                return FALSE;
         }
 
         /* An empty remainder means the title opened the device itself, so
@@ -532,6 +554,8 @@ translate:
 #else /* !_WIN32  -- POSIX / Linux */
 /* ======================================================================== */
 
+#include "kernel_save_posix.h"
+#include <limits.h>
 #include <unistd.h>
 #include <stdlib.h>
 #include <sys/stat.h>
@@ -544,6 +568,277 @@ translate:
 static char s_game_dir[MAX_PATH];
 static char s_save_dir[MAX_PATH];
 static BOOL s_initialized = FALSE;
+
+/* Max Spin uses a Windows generation in place when an imported marker is
+ * present. The marker and the plain Linux title are left intact. */
+#define SAVE_MARKER "." XBOX_POSIX_SAVE_TITLE ".current"
+#define SAVE_GENERATION "." XBOX_POSIX_SAVE_TITLE ".g-"
+#define SAVE_MAGIC "MAXSPIN1\n"
+enum {
+    SAVE_NAME_LENGTH = sizeof SAVE_GENERATION - 1 + 32,
+    SAVE_MARKER_LENGTH = sizeof SAVE_MAGIC - 1 + SAVE_NAME_LENGTH + 1,
+};
+
+static struct {
+    int configured;
+    char userdata[MAX_PATH];
+    size_t root_length;
+    char generation[SAVE_NAME_LENGTH + 1];
+    struct stat marker;
+} save_generation;
+
+static const char *save_child(const char *path, const char *parent)
+{
+    size_t n = strlen(parent);
+    if (strncmp(path, parent, n) || (path[n] && path[n] != '/'))
+        return NULL;
+    path += n;
+    while (*path == '/')
+        path++;
+    return path;
+}
+
+static int owned(const struct stat *st)
+{
+    return st->st_uid == getuid() && !(st->st_mode & 022);
+}
+
+static int same_marker(const struct stat *a, const struct stat *b)
+{
+    return a->st_dev == b->st_dev && a->st_ino == b->st_ino &&
+           a->st_size == b->st_size && a->st_mode == b->st_mode &&
+           a->st_mtim.tv_sec == b->st_mtim.tv_sec && a->st_mtim.tv_nsec == b->st_mtim.tv_nsec &&
+           a->st_ctim.tv_sec == b->st_ctim.tv_sec && a->st_ctim.tv_nsec == b->st_ctim.tv_nsec;
+}
+
+static int read_generation(const char *userdata, char name[SAVE_NAME_LENGTH + 1],
+                           struct stat *marker)
+{
+    int parent = open(userdata, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+    name[0] = '\0';
+    if (parent < 0)
+        return errno == ENOENT;
+    int fd = openat(parent, SAVE_MARKER, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC);
+    if (fd < 0) {
+        int missing = errno == ENOENT;
+        close(parent);
+        return missing;
+    }
+
+    char data[SAVE_MARKER_LENGTH + 1], canonical[PATH_MAX];
+    struct stat dir, after, generation;
+    int ok = 0;
+    if (fstat(parent, &dir) || !owned(&dir) ||
+        !realpath(userdata, canonical) || strcmp(userdata, canonical) ||
+        stat(canonical, &after) || dir.st_dev != after.st_dev || dir.st_ino != after.st_ino ||
+        fstat(fd, marker) || !S_ISREG(marker->st_mode) || !owned(marker) ||
+        marker->st_nlink != 1 || marker->st_size != SAVE_MARKER_LENGTH)
+        goto done;
+    size_t used = 0;
+    while (used < sizeof data) {
+        ssize_t n = read(fd, data + used, sizeof data - used);
+        if (n < 0 && errno == EINTR)
+            continue;
+        if (n < 0)
+            goto done;
+        if (!n)
+            break;
+        used += (size_t)n;
+    }
+    if (used != SAVE_MARKER_LENGTH || data[used - 1] != '\n' ||
+        memcmp(data, SAVE_MAGIC SAVE_GENERATION, sizeof(SAVE_MAGIC SAVE_GENERATION) - 1))
+        goto done;
+    for (const char *hex = data + sizeof(SAVE_MAGIC SAVE_GENERATION) - 1;
+         hex < data + used - 1; hex++)
+        if (!((*hex >= '0' && *hex <= '9') || (*hex >= 'a' && *hex <= 'f')))
+            goto done;
+    memcpy(name, data + sizeof SAVE_MAGIC - 1, SAVE_NAME_LENGTH);
+    name[SAVE_NAME_LENGTH] = '\0';
+    ok = !fstatat(parent, name, &generation, AT_SYMLINK_NOFOLLOW) &&
+         S_ISDIR(generation.st_mode) && owned(&generation) &&
+         !fstatat(parent, SAVE_MARKER, &after, AT_SYMLINK_NOFOLLOW) && same_marker(marker, &after);
+done:
+    close(fd);
+    close(parent);
+    return ok;
+}
+
+static int save_userdata(const char *save_dir, char path[MAX_PATH])
+{
+    int n = snprintf(path, MAX_PATH, "%s%sUserData", save_dir,
+                     save_dir[0] && save_dir[strlen(save_dir) - 1] == '/' ? "" : "/");
+    return n > 0 && n < MAX_PATH;
+}
+
+static int generation_unchanged(void)
+{
+    char name[SAVE_NAME_LENGTH + 1];
+    struct stat marker;
+    return read_generation(save_generation.userdata, name, &marker) &&
+           !strcmp(name, save_generation.generation) &&
+           (!name[0] || same_marker(&marker, &save_generation.marker));
+}
+
+int xbox_posix_save_configure(const char *save_dir)
+{
+    char userdata[MAX_PATH];
+    if (!save_dir || !save_userdata(save_dir, userdata))
+        return 0;
+    if (save_generation.configured)
+        return !strcmp(userdata, save_generation.userdata) && generation_unchanged();
+    if (!read_generation(userdata, save_generation.generation, &save_generation.marker))
+        return 0;
+    strcpy(save_generation.userdata, userdata);
+    save_generation.root_length = strlen(userdata) - sizeof("/UserData") + 1;
+    save_generation.configured = 1;
+    return 1;
+}
+
+int xbox_posix_save_title(const char *save_dir, char *path, size_t capacity)
+{
+    if (!xbox_posix_save_configure(save_dir))
+        return 0;
+    const char *name = save_generation.generation[0] ? save_generation.generation : XBOX_POSIX_SAVE_TITLE;
+    int n = snprintf(path, capacity, "%s/%s", save_generation.userdata, name);
+    return n > 0 && (size_t)n < capacity;
+}
+
+int xbox_posix_save_is_user_data(const char *path)
+{
+    return save_generation.configured && save_generation.generation[0] &&
+           !strcmp(path, save_generation.userdata);
+}
+
+int xbox_posix_save_is_generation(const char *path)
+{
+    if (!save_generation.configured || !save_generation.generation[0])
+        return 0;
+    const char *name = save_child(path, save_generation.userdata);
+    return name && save_child(name, save_generation.generation);
+}
+
+/* Resolve spelling below the mapped title or private stage. Reject ambiguous
+ * case aliases, links and special files before any file operation. Missing
+ * components retain their spelling so normal FATX creation still works. */
+int xbox_posix_save_match(char *path, size_t root_length)
+{
+    char *component = path + root_length;
+    char separator_at_root = *component;
+    struct stat root;
+    *component = '\0';
+    int real_directory = !lstat(path, &root) && S_ISDIR(root.st_mode) && owned(&root);
+    *component = separator_at_root;
+    if (!real_directory)
+        return 0;
+    while (*component) {
+        char *separator = component++;
+        char *end = strchr(component, '/');
+        if (end)
+            *end = '\0';
+        struct stat st;
+        if (lstat(path, &st)) {
+            if (errno != ENOENT)
+                return 0;
+            *separator = '\0';
+            DIR *dir = opendir(path);
+            *separator = '/';
+            if (!dir)
+                return 0;
+            unsigned matches = 0;
+            struct dirent *entry;
+            errno = 0;
+            while ((entry = readdir(dir))) {
+                if (!strcasecmp(entry->d_name, component)) {
+                    memcpy(component, entry->d_name, strlen(component));
+                    matches++;
+                }
+            }
+            int error = errno;
+            closedir(dir);
+            if (error || matches > 1)
+                return 0;
+            if (!matches) {
+                if (end)
+                    *end = '/';
+                return 1;
+            }
+            if (lstat(path, &st))
+                return 0;
+        }
+        if (!owned(&st) || !(S_ISDIR(st.st_mode) || (!end && S_ISREG(st.st_mode) && st.st_nlink == 1)))
+            return 0;
+        if (!end)
+            return 1;
+        *end = '/';
+        component = end;
+    }
+    return 1;
+}
+
+static int save_dot_components(const char *path)
+{
+    if (strncmp(path, save_generation.userdata, save_generation.root_length) ||
+        path[save_generation.root_length] != '/')
+        return 0;
+    path += save_generation.root_length;
+    while (*path) {
+        if (*path++ == '/' && path[0] == '.') {
+            size_t bytes = strcspn(path, "/");
+            if (bytes == 1 || (bytes == 2 && path[1] == '.'))
+                return 1;
+        }
+    }
+    return 0;
+}
+
+/* Drop repeated separators and map both absolute requests and requests
+ * relative to a handle in the selected generation. */
+int xbox_posix_save_map(char *path, size_t capacity)
+{
+    if (!save_generation.configured)
+        return 1;
+    if (save_generation.generation[0] && save_dot_components(path))
+        return 0;
+    const char *name = save_child(path, save_generation.userdata);
+    if (!name || !*name)
+        return 1;
+    size_t length = strcspn(name, "/");
+    int logical = length == sizeof XBOX_POSIX_SAVE_TITLE - 1 &&
+                  !strncasecmp(name, XBOX_POSIX_SAVE_TITLE, length);
+    if (!save_generation.generation[0])
+        return !logical || generation_unchanged();
+    int selected = length == SAVE_NAME_LENGTH && !strncmp(name, save_generation.generation, length);
+    if (!logical && !selected)
+        return strncmp(name, SAVE_GENERATION, sizeof SAVE_GENERATION - 1) &&
+               strncmp(name, SAVE_MARKER, sizeof SAVE_MARKER - 1);
+
+    if (!generation_unchanged())
+        return 0;
+    char mapped[MAX_PATH];
+    int n = snprintf(mapped, sizeof mapped, "%s/%s", save_generation.userdata, save_generation.generation);
+    if (n < 0 || n >= (int)sizeof mapped)
+        return 0;
+    size_t root_length = n, used = n;
+    const char *part = name + length;
+    while (*part) {
+        while (*part == '/')
+            part++;
+        if (!*part)
+            break;
+        size_t bytes = strcspn(part, "/");
+        if (used + bytes + 1 >= sizeof mapped)
+            return 0;
+        mapped[used++] = '/';
+        memcpy(mapped + used, part, bytes);
+        used += bytes;
+        part += bytes;
+    }
+    mapped[used] = '\0';
+    if (used >= capacity || !xbox_posix_save_match(mapped, root_length))
+        return 0;
+    memcpy(path, mapped, used + 1);
+    return 1;
+}
 
 /* Strip a single trailing '/' (but never the root '/'). */
 static void strip_trailing_slash(char* s)
@@ -706,7 +1001,8 @@ static void posix_first_run_udata(void)
     if (!titles)
         return;
     while ((t = readdir(titles)) != NULL) {
-        if (t->d_name[0] == '.')
+        if (t->d_name[0] == '.' ||
+            (save_generation.generation[0] && !strcasecmp(t->d_name, XBOX_POSIX_SAVE_TITLE)))
             continue;
         snprintf(src, sizeof(src), "%s/%s", root, t->d_name);
         files = opendir(src);
@@ -833,7 +1129,7 @@ BOOL xbox_translate_path(const char* xbox_path, xbox_host_char* host_path_buf, D
     }
 
     for (int i = 0; i < PATH_RULE_COUNT; i++) {
-        skip = match_prefix(xbox_path, s_rules[i].prefix);
+        skip = match_rule(xbox_path, &s_rules[i]);
         if (skip) {
             remainder = xbox_path + skip;
             base_dir  = s_rules[i].to_save ? s_save_dir : s_game_dir;
@@ -857,22 +1153,26 @@ translate:
     fflush(stderr);
     {
         char remainder_posix[MAX_PATH];
-        snprintf(remainder_posix, sizeof(remainder_posix), "%s", remainder);
+        if (snprintf(remainder_posix, sizeof(remainder_posix), "%s", remainder)
+                >= (int)sizeof remainder_posix)
+            return FALSE;
 
         /* Xbox paths use backslashes -> POSIX slashes. */
         for (char* p = remainder_posix; *p; p++)
             if (*p == '\\') *p = '/';
 
         if (sub_dir) {
-            snprintf(host_path_buf, buf_size, "%s%s/%s",
-                     base_dir, sub_dir, remainder_posix);
+            if (snprintf(host_path_buf, buf_size, "%s%s/%s", base_dir, sub_dir, remainder_posix)
+                    >= (int)buf_size)
+                return FALSE;
 
             /* Ensure the save directory tree exists. */
             char dir_path[MAX_PATH];
             snprintf(dir_path, sizeof(dir_path), "%s%s", base_dir, sub_dir);
             mkdir_p(dir_path);
         } else {
-            snprintf(host_path_buf, buf_size, "%s/%s", base_dir, remainder_posix);
+            if (snprintf(host_path_buf, buf_size, "%s/%s", base_dir, remainder_posix) >= (int)buf_size)
+                return FALSE;
         }
 
         {
@@ -880,8 +1180,12 @@ translate:
             while (n > 1 && host_path_buf[n - 1] == '/')
                 host_path_buf[--n] = '\0';
         }
-        match_case_below(host_path_buf,
-                         strlen(base_dir) + (sub_dir ? strlen(sub_dir) : 0));
+        const char *userdata = save_generation.generation[0]
+            ? save_child(host_path_buf, save_generation.userdata) : NULL;
+        if (!userdata || (strncasecmp(userdata, XBOX_POSIX_SAVE_TITLE, sizeof XBOX_POSIX_SAVE_TITLE - 1)
+                          && userdata[0] != '.'))
+            match_case_below(host_path_buf,
+                             strlen(base_dir) + (sub_dir ? strlen(sub_dir) : 0));
 
         XBOX_TRACE(XBOX_LOG_PATH, "%s -> %s", xbox_path, host_path_buf);
         return TRUE;

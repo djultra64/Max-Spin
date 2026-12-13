@@ -30,5 +30,5 @@ if(NOT "XBOXRECOMP_HAVE_VULKAN=1" IN_LIST backend OR NOT "d3d8_vk.c" IN_LIST sou
 endif()
 add_custom_target(topspin_windows_renderer_compile DEPENDS xbox_d3d8 xbox_nv2a)
 message(STATUS "Renderer compilation gate only: no Top Spin executable or native host acceptance.")
-add_executable(topspin_windows_renderer_smoke renderer_smoke.c)
+add_executable(topspin_windows_renderer_smoke ../../../native-linux/tests/vulkan_smoke.c)
 target_link_libraries(topspin_windows_renderer_smoke PRIVATE xbox_d3d8)

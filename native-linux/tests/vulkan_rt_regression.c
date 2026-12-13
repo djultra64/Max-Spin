@@ -1,0 +1,722 @@
+/* Render-target, ring and aliasing regressions for the shared Vulkan D3D8
+ * backend (Linux and Windows). Headless: the real backend on a real GPU, no
+ * game, window or assets; only the kernel services are stubbed here. Every
+ * case runs in its own process, so a crash counts as that case failing.
+ *
+ *   vulkan_rt_regression          run every case
+ *   vulkan_rt_regression <case>   run one case
+ *
+ * Linux: sh native-linux/tests/run_vulkan_rt_regression.sh
+ * Own work: djultra64. */
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include "d3d8_xbox.h"
+#include "d3d8_combiners.h"
+#include "d3d8_vk.h"
+#include "d3d8_vk_rt.h"
+#include "pc_vulkan.h"
+#include "pc_fixed_shaders.h"
+#include "kernel/resource_provenance.h"
+#include "kernel/resource_epoch_api.h"
+#include "kernel/nv2a_executor_job.h"
+
+#ifndef D3D_OK
+#define D3D_OK ((HRESULT)0)
+#endif
+
+/* ── Kernel services ───────────────────────────────────────────────────── */
+
+/* Contiguous allocations as xbox_ContiguousEpoch reports them. With no block
+ * registered an address is untracked, as with heap reclaim switched off. */
+static struct { uint32_t base, size; uint64_t epoch; int live; } g_block[64];
+static unsigned g_blocks;
+
+static void block_set(uint32_t base, uint32_t size, uint64_t epoch, int live)
+{
+    unsigned i;
+    for (i = 0; i < g_blocks && g_block[i].base != base; i++) { }
+    if (i == g_blocks) {
+        if (g_blocks == sizeof g_block / sizeof g_block[0]) exit(3);
+        g_blocks++;
+    }
+    g_block[i].base = base; g_block[i].size = size;
+    g_block[i].epoch = epoch; g_block[i].live = live;
+}
+
+int xbox_ContiguousEpoch(uint32_t address, uint32_t bytes, uint32_t *base,
+                         uint32_t *size, uint64_t *epoch)
+{
+    for (unsigned i = 0; i < g_blocks; i++)
+        if (g_block[i].live && address >= g_block[i].base
+            && (uint64_t)address + bytes <= (uint64_t)g_block[i].base + g_block[i].size) {
+            *base = g_block[i].base; *size = g_block[i].size; *epoch = g_block[i].epoch;
+            return 1;
+        }
+    return 0;
+}
+int xbox_Nv2aDrainSnapshot(XboxNv2aDrainState *out) { (void)out; return 0; }
+int nv2a_executor_is_owner(void) { return 0; }
+int rjp_configure(int (*owner)(void)) { (void)owner; return 0; }
+int rjp_enabled(void) { return 0; }
+int rjp_coverage_begin(void) { return 0; }
+void rjp_coverage_unknown(void) { }
+void rjp_gpu_written(uint32_t a, uint32_t b, uint64_t e) { (void)a; (void)b; (void)e; }
+int rjp_cpu_classify(uint32_t a, uint32_t b, uint64_t e) { (void)a; (void)b; (void)e; return 0; }
+int rjp_write_native_rgba(uint32_t color, uint64_t epoch, uint64_t allocation, uint64_t contents,
+                          uint32_t width, uint32_t height, uint32_t pitch)
+{ (void)color; (void)epoch; (void)allocation; (void)contents; (void)width; (void)height; (void)pitch; return 0; }
+int rjp_query(const RjpQuery *q, RjpProof *p) { (void)q; (void)p; return 0; }
+int rjp_forget_allocation(uint64_t identity) { (void)identity; return 0; }
+int rjp_query_diagnostic(const RjpQuery *q, RjpQueryDiagnostic *d) { (void)q; (void)d; return 0; }
+
+/* ── Helpers ───────────────────────────────────────────────────────────── */
+
+typedef struct { float x, y, z, rhw; uint32_t color; float u, v; } Vtx;
+static IDirect3DDevice8 *g_dev;
+static int g_failed;
+
+#define CHECK(cond, ...) do { if (!(cond)) { printf("  FAIL: "); printf(__VA_ARGS__); \
+    printf("\n"); g_failed = 1; } } while (0)
+
+static void set_env(const char *name, const char *value)
+{
+#ifdef _WIN32
+    _putenv_s(name, value);
+#else
+    setenv(name, value, 1);
+#endif
+}
+
+/* num/den raster density, as render_config.c requests it for 720p * num/den. */
+static int device(unsigned num, unsigned den)
+{
+    D3DPRESENT_PARAMETERS pp;
+    IDirect3D8 *d3d;
+    set_env("RECOMP_SHADER_CACHE", "0");
+    set_env("RECOMP_GUEST_AA1", "1");
+    if (num != den && !d3d8_vk_set_guest_raster_scale(num, den)) return 0;
+    d3d = xbox_Direct3DCreate8(0);
+    memset(&pp, 0, sizeof pp);
+    pp.BackBufferWidth = 1280; pp.BackBufferHeight = 720;
+    if (!d3d || FAILED(d3d->lpVtbl->CreateDevice(d3d, 0, 0, NULL, 0, &pp, &g_dev))) return 0;
+    g_dev->lpVtbl->SetRenderState(g_dev, D3DRS_CULLMODE, D3DCULL_NONE);
+    g_dev->lpVtbl->SetRenderState(g_dev, D3DRS_ZENABLE, 0);
+    g_dev->lpVtbl->SetRenderState(g_dev, D3DRS_COLORWRITEENABLE, 0xF);
+    return 1;
+}
+
+/* A surface as route_guest_surface passes it: pitches in bytes, a full clip. */
+static D3D8VkTarget surface(uint32_t color, uint32_t zeta, uint32_t w, uint32_t h, uint32_t format)
+{
+    D3D8VkTarget t;
+    uint32_t backing = w * ((format & 0xffffu) == 0x1128u ? 2u : 1u);
+    memset(&t, 0, sizeof t);
+    t.color = color; t.zeta = zeta; t.width = w; t.height = h;
+    t.color_pitch = backing * 4u; t.zeta_pitch = zeta ? backing * 4u : 0;
+    t.format = format; t.clip_width = w; t.clip_height = h;
+    return t;
+}
+
+static int select_surface(D3D8VkTarget t) { return d3d8_vk_rt_select(&t); }
+
+static HRESULT quad(float x0, float y0, float x1, float y1, float z, uint32_t c,
+                    float u0, float v0, float u1, float v1)
+{
+    Vtx q[6] = {
+        { x0, y0, z, 1, c, u0, v0 }, { x1, y0, z, 1, c, u1, v0 }, { x0, y1, z, 1, c, u0, v1 },
+        { x1, y0, z, 1, c, u1, v0 }, { x1, y1, z, 1, c, u1, v1 }, { x0, y1, z, 1, c, u0, v1 },
+    };
+    return g_dev->lpVtbl->DrawPrimitiveUP(g_dev, D3DPT_TRIANGLELIST, 2, q, sizeof q[0]);
+}
+
+static void clear(uint32_t argb)
+{
+    g_dev->lpVtbl->Clear(g_dev, 0, NULL, D3DCLEAR_TARGET, argb, 1.0f, 0);
+}
+
+static void present(void) { g_dev->lpVtbl->Present(g_dev, NULL, NULL, NULL, NULL); }
+
+static uint8_t *read_surface(uint32_t color, uint32_t w, uint32_t h)
+{
+    uint8_t *p = calloc((size_t)w * h, 4);
+    if (!p || d3d8_vk_rt_readback(color, p, w * 4u) != 1) { free(p); return NULL; }
+    return p;
+}
+
+static uint32_t rgb_at(const uint8_t *p, uint32_t w, uint32_t x, uint32_t y)
+{
+    const uint8_t *q = p + ((size_t)y * w + x) * 4u;
+    return (uint32_t)q[0] << 16 | (uint32_t)q[1] << 8 | q[2];
+}
+
+#define CHECK_PIXEL(p, w, x, y, want) do { uint32_t got_ = rgb_at(p, w, x, y); \
+    CHECK(got_ == (want), "pixel %u,%u is %06X, expected %06X", (unsigned)(x), (unsigned)(y), \
+          (unsigned)got_, (unsigned)(want)); } while (0)
+
+/* Final combiner D = one register, G = its alpha; stage 2 optionally samples. */
+static void combiner(unsigned reg, int stage2)
+{
+    DWORD zero[8] = { 0 };
+    d3d8_combiners_set_nv2a(zero, zero, zero, zero, zero, zero, 1,
+                            reg, (0x10u | reg) << 8, 0, 0, stage2 ? 1u << 10 : 0);
+}
+
+/* ── Cases ─────────────────────────────────────────────────────────────── */
+
+static void basic_surface_and_alias(void)
+{
+    uint8_t *p;
+    if (!device(1, 1)) { CHECK(0, "no Vulkan device"); return; }
+    CHECK(select_surface(surface(0x80100000u, 0x80400000u, 256, 256, 0x128)) == 1, "select");
+    clear(0xFFFF0000u);
+    CHECK(quad(0, 0, 128, 256, 0, 0xFF00FF00u, 0, 0, 1, 1) == D3D_OK, "draw");
+    CHECK(select_surface(surface(0x80800000u, 0x80C00000u, 256, 256, 0x128)) == 1, "second select");
+    CHECK(d3d8_vk_rt_bind(0, 0x80100000u, 256, 256, D3DFMT_LIN_A8R8G8B8) == 1, "alias bind");
+    p = read_surface(0x80100000u, 256, 256);
+    CHECK(p != NULL, "readback");
+    if (p) { CHECK_PIXEL(p, 256, 10, 10, 0x00FF00u); CHECK_PIXEL(p, 256, 200, 10, 0xFF0000u); }
+    free(p);
+}
+
+/* The surfaces the game logs name, at 2160p internal (3x). */
+static void budget_observed_surfaces_2160p(void)
+{
+    D3D8VkTarget set[] = {
+        surface(0x80104000u, 0x80B90000u, 1280, 720, 0x1128),
+        surface(0x8080C000u, 0,           1280, 720, 0x128),
+        surface(0x80104000u, 0x80488000u,  640, 480, 0x1128),
+        surface(0x806E4000u, 0x80104000u, 1280, 720, 0x128),
+        surface(0x80A68000u, 0x80104000u, 1280, 720, 0x128),
+    };
+    if (!device(2160, 720)) { CHECK(0, "no Vulkan device"); return; }
+    for (unsigned i = 0; i < sizeof set / sizeof set[0]; i++) {
+        set[i].extent_is_minimum = 1;
+        int r = d3d8_vk_rt_select(&set[i]);
+        CHECK(r == 1, "surface %u (color %08X) returned %d", i, set[i].color, r);
+    }
+}
+
+/* Many distinct targets over frames: superseded ones must be reclaimed, the
+ * presented one must survive. */
+static void budget_reclaims_old_targets(void)
+{
+    uint8_t *p;
+    set_env("RECOMP_RT_BUDGET_MB", "32");
+    if (!device(1, 1)) { CHECK(0, "no Vulkan device"); return; }
+    CHECK(select_surface(surface(0x80100000u, 0x80500000u, 1280, 720, 0x128)) == 1, "first select");
+    clear(0xFFFF0000u);
+    CHECK(d3d8_vk_rt_present(0x80100000u) == 1, "present select");
+    present();
+    for (unsigned i = 0; i < 40; i++) {
+        int r = select_surface(surface(0x81000000u + i * 0x00800000u,
+                                       0xA0000000u + i * 0x00400000u, 1280, 720, 0x128));
+        CHECK(r == 1, "target %u returned %d", i, r);
+        if (r != 1) break;
+        clear(0xFF00FF00u);
+        present();
+    }
+    p = read_surface(0x80100000u, 1280, 720);
+    CHECK(p != NULL, "presented surface lost");
+    if (p) CHECK_PIXEL(p, 1280, 640, 360, 0xFF0000u);
+    free(p);
+}
+
+/* Targets whose guest memory was freed are reclaimable at once. */
+static void budget_reclaims_freed_targets(void)
+{
+    set_env("RECOMP_RT_BUDGET_MB", "32");
+    if (!device(1, 1)) { CHECK(0, "no Vulkan device"); return; }
+    for (unsigned i = 0; i < 40; i++) {
+        uint32_t color = 0x81000000u + i * 0x00800000u;
+        block_set(color, 0x00800000u, i + 1, 1);
+        int r = select_surface(surface(color, color + 0x00400000u, 1280, 720, 0x128));
+        CHECK(r == 1, "target %u returned %d", i, r);
+        if (r != 1) break;
+        clear(0xFF00FF00u);
+        CHECK(d3d8_vk_rt_select(NULL) == 1, "back to main");
+        block_set(color, 0x00800000u, i + 1, 0);
+    }
+}
+
+/* A surface first used through a small clip and then through a larger one is
+ * one guest surface: its pixels and depth carry over. */
+static void growth_keeps_color_and_depth(void)
+{
+    uint8_t *p;
+    D3D8VkTarget small = surface(0x80100000u, 0x80500000u, 640, 480, 0x128), large = small;
+    small.width = 320; small.height = 240; small.clip_width = 320; small.clip_height = 240;
+    small.extent_is_minimum = large.extent_is_minimum = 1;
+    if (!device(1440, 720)) { CHECK(0, "no Vulkan device"); return; }
+    CHECK(d3d8_vk_rt_select(&small) == 1, "small select");
+    g_dev->lpVtbl->Clear(g_dev, 0, NULL, D3DCLEAR_TARGET | D3DCLEAR_ZBUFFER, 0xFFFF0000u, 0.5f, 0);
+    CHECK(d3d8_vk_rt_select(&large) == 1, "grown select");
+    g_dev->lpVtbl->SetRenderState(g_dev, D3DRS_ZENABLE, 1);
+    g_dev->lpVtbl->SetRenderState(g_dev, D3DRS_ZWRITEENABLE, 1);
+    g_dev->lpVtbl->SetRenderState(g_dev, D3DRS_ZFUNC, D3DCMP_LESSEQUAL);
+    quad(0, 0, 320, 240, 0.75f, 0xFF00FF00u, 0, 0, 1, 1); /* behind: rejected */
+    quad(0, 0, 50, 50, 0.25f, 0xFF0000FFu, 0, 0, 1, 1);   /* in front */
+    p = read_surface(0x80100000u, 640, 480);
+    CHECK(p != NULL, "readback");
+    if (p) {
+        CHECK_PIXEL(p, 640, 100, 100, 0xFF0000u);
+        CHECK_PIXEL(p, 640, 10, 10, 0x0000FFu);
+        CHECK_PIXEL(p, 640, 500, 400, 0x000000u);
+    }
+    free(p);
+}
+
+/* Growing back into an existing larger generation: it takes the smaller one's
+ * newer pixels, and keeps its own when the smaller one was never drawn. */
+static void growth_reuses_older_generation(void)
+{
+    uint8_t *p;
+    D3D8VkTarget big = surface(0x80100000u, 0x80500000u, 640, 480, 0x128);
+    D3D8VkTarget small = big, grown = big;
+    small.width = small.clip_width = 320;
+    small.height = small.clip_height = 240;
+    grown.extent_is_minimum = 1;
+    if (!device(1, 1)) { CHECK(0, "no Vulkan device"); return; }
+    CHECK(select_surface(big) == 1, "big select");
+    clear(0xFFFF0000u);
+    CHECK(select_surface(small) == 1, "small select");
+    CHECK(select_surface(grown) == 1, "grown select");
+    p = read_surface(0x80100000u, 640, 480);
+    CHECK(p != NULL, "readback");
+    if (p) CHECK_PIXEL(p, 640, 10, 10, 0xFF0000u); /* untouched source */
+    free(p);
+    CHECK(select_surface(small) == 1, "small again");
+    clear(0xFF00FF00u);
+    CHECK(select_surface(grown) == 1, "grown again");
+    p = read_surface(0x80100000u, 640, 480);
+    CHECK(p != NULL, "second readback");
+    if (p) {
+        CHECK_PIXEL(p, 640, 10, 10, 0x00FF00u);
+        CHECK_PIXEL(p, 640, 500, 400, 0xFF0000u);
+    }
+    free(p);
+}
+
+/* Reused guest memory must not keep answering with the old render target.
+ * Freed but not yet reused, it still holds what was drawn there. */
+static void freed_memory_is_not_an_alias(void)
+{
+    D3D8VkTarget depth;
+    if (!device(1, 1)) { CHECK(0, "no Vulkan device"); return; }
+    block_set(0x80400000u, 0x00200000u, 1, 1);
+    CHECK(select_surface(surface(0x80400000u, 0x80800000u, 640, 480, 0x128)) == 1, "select");
+    memset(&depth, 0, sizeof depth);
+    block_set(0x80900000u, 0x00200000u, 2, 1);
+    depth.zeta = 0x80900000u; depth.width = depth.height = 256; depth.zeta_pitch = 512;
+    depth.color_pitch = 512; depth.format = 0x0113; depth.clip_width = depth.clip_height = 256;
+    CHECK(d3d8_vk_rt_select(&depth) == 1, "depth-only select");
+    CHECK(d3d8_vk_rt_select(NULL) == 1, "back to main");
+    CHECK(d3d8_vk_rt_bind(0, 0x80400000u, 640, 480, D3DFMT_LIN_A8R8G8B8) == 1, "live color alias");
+    CHECK(d3d8_vk_rt_bind(1, 0x80900000u, 256, 256, D3DFMT_LIN_D16) == 1, "live depth alias");
+
+    block_set(0x80900000u, 0x00200000u, 2, 0); /* freed */
+    CHECK(d3d8_vk_rt_bind(1, 0x80900000u, 256, 256, D3DFMT_LIN_D16) == 1,
+          "freed depth lost before its memory was reused");
+    block_set(0x80400000u, 0x00200000u, 3, 1); /* freed and allocated again */
+    block_set(0x80900000u, 0x00200000u, 4, 1);
+    CHECK(d3d8_vk_rt_bind(0, 0x80400000u, 640, 480, D3DFMT_LIN_A8R8G8B8) == 0,
+          "stale color target still bound over reused memory");
+    CHECK(d3d8_vk_rt_bind(0, 0x80400000u, 256, 256, D3DFMT_A8R8G8B8) == 0,
+          "stale color target still drops a texture of another size");
+    CHECK(d3d8_vk_rt_bind(1, 0x80900000u, 256, 256, D3DFMT_LIN_D16) == 0,
+          "stale depth target still bound over reused memory");
+    CHECK(select_surface(surface(0x80400000u, 0x80800000u, 640, 480, 0x128)) == 1, "reselect");
+    CHECK(d3d8_vk_rt_select(NULL) == 1, "back to main");
+    CHECK(d3d8_vk_rt_bind(0, 0x80400000u, 640, 480, D3DFMT_LIN_A8R8G8B8) == 1, "new target alias");
+}
+
+/* Memory that is now a depth buffer holds GPU data: neither the old color
+ * target nor an upload of the CPU bytes stands for it. */
+static void reused_as_depth_is_not_uploaded(void)
+{
+    if (!device(1, 1)) { CHECK(0, "no Vulkan device"); return; }
+    block_set(0x80100000u, 0x00400000u, 1, 1);
+    CHECK(select_surface(surface(0x80100000u, 0x80600000u, 640, 480, 0x128)) == 1, "color use");
+    CHECK(d3d8_vk_rt_select(NULL) == 1, "main");
+    block_set(0x80100000u, 0x00400000u, 2, 1);
+    CHECK(select_surface(surface(0x80A00000u, 0x80100000u, 1280, 720, 0x128)) == 1, "depth use");
+    CHECK(d3d8_vk_rt_select(NULL) == 1, "main");
+    CHECK(d3d8_vk_rt_bind(0, 0x80100000u, 1280, 720, D3DFMT_LIN_A8B8G8R8) == -1, "depth read as ABGR");
+    CHECK(d3d8_vk_rt_bind(0, 0x80100000u, 640, 480, D3DFMT_LIN_A8R8G8B8) == -1, "stale color over depth");
+}
+
+/* Game's stage-0 feedback view reads the packed bytes of the active zeta
+ * buffer, including stencil, at the current raster density. djultra64. */
+static void active_zeta_abgr_feedback(unsigned density)
+{
+    enum { W = 1280, H = 720, PITCH = W * 4 };
+    const uint32_t zeta=0x80104000u, color=0x80A68000u;
+    const D3DRECT top={0,0,W,H/2};
+    const D3DRECT bottom={0,H/2,W,H};
+    if(!device(density,1)) { CHECK(0,"no Vulkan device"); return; }
+
+    block_set(zeta,0x00400000u,1,1);
+    CHECK(select_surface(surface(zeta,0x80488000u,640,480,0x1128))==1,"earlier AA1 color");
+    clear(0xffff00ffu);
+    block_set(zeta,0x00400000u,2,1);
+    CHECK(select_surface(surface(0x806E4000u,zeta,W,H,0x128))==1,"first AA0 target");
+    CHECK(select_surface(surface(color,zeta,W,H,0x128))==1,"second AA0 target");
+    unsigned both = D3DCLEAR_ZBUFFER | D3DCLEAR_STENCIL;
+    g_dev->lpVtbl->Clear(g_dev,0,NULL,both,0,0x962d63u/16777215.0f,0x79);
+    g_dev->lpVtbl->Clear(g_dev,1,&top,both,0,0x1ac570u/16777215.0f,0x3e);
+    CHECK(d3d8_vk_rt_bind_pitched(0,zeta,W,H,D3DFMT_LIN_A8B8G8R8,PITCH-4)==-1,"pitch mismatch");
+    CHECK(d3d8_vk_rt_bind_pitched(0,zeta,W,H-1,D3DFMT_LIN_A8B8G8R8,PITCH)==-1,"height mismatch");
+    CHECK(d3d8_vk_rt_bind_pitched(0,zeta,W,H,D3DFMT_LIN_A8B8G8R8,0)==-1,"unknown pitch");
+    CHECK(d3d8_vk_rt_bind_pitched(0,zeta,W,H,D3DFMT_LIN_A8B8G8R8,PITCH)==1,"active packed bind");
+    CHECK(quad(0,0,W,H,0,0xffffffffu,0,0,1,1)==D3D_OK,"feedback draw");
+
+    /* Clear only stencil and bind again while the same depth image stays
+     * active. Queued draws keep their original input and zeta is restored. */
+    g_dev->lpVtbl->Clear(g_dev,1,&bottom,D3DCLEAR_STENCIL,0,1.0f,0xaa);
+    CHECK(d3d8_vk_rt_bind_pitched(0,zeta,W,H,D3DFMT_LIN_A8B8G8R8,PITCH)==1,"packed bind after stencil clear");
+    CHECK(quad(0,H/2,W,H,0,0xffffffffu,0,0.5f,1,1)==D3D_OK,"refreshed feedback draw");
+    g_dev->lpVtbl->SetTexture(g_dev,0,NULL);
+    uint8_t *pixels=read_surface(color,W,H);
+    CHECK(pixels!=NULL,"RGBA readback");
+    if(pixels) {
+        const uint8_t *a=pixels+((size_t)(H/4)*W+W/2)*4;
+        const uint8_t *b=pixels+((size_t)(H*3/4)*W+W/2)*4;
+        const uint8_t want_a[]={0x3e,0x70,0xc5,0x1a};
+        const uint8_t want_b[]={0xaa,0x63,0x2d,0x96};
+        CHECK(!memcmp(a,want_a,4),"top RGBA %02x%02x%02x%02x, expected 3e70c51a",a[0],a[1],a[2],a[3]);
+        CHECK(!memcmp(b,want_b,4),"bottom RGBA %02x%02x%02x%02x, expected aa632d96",b[0],b[1],b[2],b[3]);
+    }
+    free(pixels);
+
+    g_dev->lpVtbl->SetRenderState(g_dev,D3DRS_ZENABLE,1);
+    g_dev->lpVtbl->SetRenderState(g_dev,D3DRS_ZWRITEENABLE,0);
+    g_dev->lpVtbl->SetRenderState(g_dev,D3DRS_ZFUNC,D3DCMP_LESSEQUAL);
+    CHECK(quad(0,0,W,H,0.3f,0xff00ff00u,0,0,1,1)==D3D_OK,"depth test after feedback");
+    pixels=read_surface(color,W,H);
+    CHECK(pixels!=NULL,"depth comparison readback");
+    if(pixels) {
+        CHECK_PIXEL(pixels,W,W/2,H/4,0x3e70c5u);
+        CHECK_PIXEL(pixels,W,W/2,H*3/4,0x00ff00u);
+    }
+    free(pixels);
+}
+static void active_zeta_abgr_feedback_1x(void) { active_zeta_abgr_feedback(1); }
+static void active_zeta_abgr_feedback_2x(void) { active_zeta_abgr_feedback(2); }
+
+/* A batch that samples the surface it draws into reads a copy of it. */
+static void feedback_reads_current_target(void)
+{
+    uint8_t *p;
+    if (!device(1440, 720)) { CHECK(0, "no Vulkan device"); return; }
+    CHECK(select_surface(surface(0x80100000u, 0x80500000u, 256, 256, 0x128)) == 1, "select");
+    clear(0xFF000000u);
+    quad(0, 0, 128, 256, 0, 0xFFFF0000u, 0, 0, 1, 1);
+    CHECK(d3d8_vk_rt_bind(0, 0x80100000u, 256, 256, D3DFMT_LIN_A8R8G8B8) == 1, "feedback bind");
+    CHECK(quad(128, 0, 256, 256, 0, 0xFFFFFFFFu, 0, 0, 0.5f, 1) == D3D_OK, "feedback draw");
+    g_dev->lpVtbl->SetTexture(g_dev, 0, NULL);
+    p = read_surface(0x80100000u, 256, 256);
+    CHECK(p != NULL, "readback");
+    if (p) CHECK_PIXEL(p, 256, 192, 128, 0xFF0000u);
+    free(p);
+    quad(0, 0, 128, 256, 0, 0xFF0000FFu, 0, 0, 1, 1);
+    CHECK(d3d8_vk_rt_bind(0, 0x80100000u, 256, 256, D3DFMT_LIN_A8R8G8B8) == 1, "second bind");
+    quad(128, 0, 256, 256, 0, 0xFFFFFFFFu, 0, 0, 0.5f, 1);
+    p = read_surface(0x80100000u, 256, 256);
+    CHECK(p != NULL, "second readback");
+    if (p) CHECK_PIXEL(p, 256, 192, 128, 0x0000FFu);
+    free(p);
+}
+
+/* Same through register combiners, stage 2 as the logs show it, plus a stage
+ * that stays bound but is not sampled. */
+static void feedback_stage2_combiner(void)
+{
+    uint8_t *p;
+    if (!device(1, 1)) { CHECK(0, "no Vulkan device"); return; }
+    CHECK(select_surface(surface(0x806E4000u, 0x80104000u, 256, 256, 0x128)) == 1, "select");
+    combiner(NV2A_REG_V0, 0);
+    clear(0xFFFF0000u);
+    CHECK(d3d8_vk_rt_bind(2, 0x806E4000u, 256, 256, D3DFMT_LIN_A8R8G8B8) == 1, "feedback bind");
+    /* Stage 2 has no coordinates here and reads texel 0,0 alone. */
+    g_dev->lpVtbl->SetTextureStageState(g_dev, 2, D3DTSS_ADDRESSU, D3DTADDRESS_CLAMP);
+    g_dev->lpVtbl->SetTextureStageState(g_dev, 2, D3DTSS_ADDRESSV, D3DTADDRESS_CLAMP);
+    g_dev->lpVtbl->SetTextureStageState(g_dev, 2, D3DTSS_MAGFILTER, D3DTEXF_POINT);
+    g_dev->lpVtbl->SetTextureStageState(g_dev, 2, D3DTSS_MINFILTER, D3DTEXF_POINT);
+    combiner(NV2A_REG_T2, 1);
+    quad(128, 0, 256, 256, 0, 0xFF808080u, 0, 0, 1, 1);
+    combiner(NV2A_REG_V0, 0);
+    CHECK(quad(0, 0, 64, 64, 0, 0xFF0000FFu, 0, 0, 1, 1) == D3D_OK, "draw with stage left bound");
+    combiner(NV2A_REG_T2, 1);
+    quad(64, 64, 128, 128, 0, 0xFF808080u, 0, 0, 1, 1);
+    p = read_surface(0x806E4000u, 256, 256);
+    CHECK(p != NULL, "readback");
+    if (p) {
+        CHECK_PIXEL(p, 256, 200, 10, 0xFF0000u);
+        CHECK_PIXEL(p, 256, 100, 100, 0x0000FFu); /* texel 0,0 had turned blue */
+    }
+    free(p);
+}
+
+/* A normal map displaces the two sample coordinates independently. The
+ * signed variant is used by the power-shot wake. The color pass should see
+ * the court behind it, never the blue normal texture. Own work: djultra64. */
+static void signed_scene_distortion(void)
+{
+    static const char vs[] =
+        VS_OUT_DECL
+        "VS_OUT main(float4 pos : ATTR0) {\n"
+        "    VS_OUT o = (VS_OUT)0; o.pos = pos; o.diffuse = 1;\n"
+        "    o.tex0 = float4(0.5, 0.5, 0, 1);\n"
+        "    o.tex1 = float4(96, 0, 128.5, 1);\n"
+        "    o.tex2 = float4(0, 254, 127.75, 1);\n"
+        "    return o;\n}";
+    static const float coords[] = {-1,-1,0,1, 3,-1,0,1, -1,3,0,1};
+    static const uint16_t indices[] = {0,1,2};
+    static const float constants[192 * 4] = {0};
+    static const PcVkMesh mesh = {PC_VK_TRIANGLES, 0xA5510001, 1, vs, constants, 1, 1, {1,1},
+                                  coords, 3, indices, 3};
+    static const struct { unsigned mapping, expected; } cases[] = {
+        {0x00, 0xFFFF00}, {0x11, 0x00FF00}, {0x01, 0x0000FF}, {0x10, 0xFF0000}, {0x11, 0x00FF00}
+    };
+    DWORD zero[8] = {0};
+    if (!device(1, 1)) { CHECK(0, "no Vulkan device"); return; }
+    /* RGB (1,128,255) maps to (-1,0,1). The green channel must index row
+     * 127. A symmetric 2*x-1 approximation would instead read row 128. */
+    CHECK(select_surface(surface(0x80100000u, 0, 64, 64, 0x128)) == 1, "normal map");
+    clear(0xFF0180FFu);
+    CHECK(select_surface(surface(0x806E4000u, 0, 256, 256, 0x128)) == 1, "scene");
+    combiner(NV2A_REG_V0, 0);
+    clear(0xFF00FF00u);
+    CHECK(quad(64,0,256,128,0,0xFFFF0000u,0,0,1,1)==D3D_OK, "top right");
+    CHECK(quad(0,128,64,256,0,0xFF0000FFu,0,0,1,1)==D3D_OK, "bottom left");
+    CHECK(quad(64,128,256,256,0,0xFFFFFF00u,0,0,1,1)==D3D_OK, "bottom right");
+    CHECK(select_surface(surface(0x80900000u, 0, 64, 64, 0x128)) == 1, "output");
+    CHECK(d3d8_vk_rt_bind(0,0x80100000u,64,64,D3DFMT_LIN_A8R8G8B8) == 1, "bind normal");
+    CHECK(d3d8_vk_rt_bind(2,0x806E4000u,256,256,D3DFMT_LIN_A8R8G8B8) == 1, "bind scene");
+    g_dev->lpVtbl->SetTextureStageState(g_dev, 2, D3DTSS_MAGFILTER, D3DTEXF_POINT);
+    g_dev->lpVtbl->SetTextureStageState(g_dev, 2, D3DTSS_MINFILTER, D3DTEXF_POINT);
+    for (unsigned i = 0; i < sizeof cases / sizeof cases[0]; ++i) {
+        d3d8_combiners_set_texture_shader_control(cases[i].mapping, 0);
+        d3d8_combiners_set_nv2a(zero,zero,zero,zero,zero,zero,1,NV2A_REG_T2,0x1A00,0,0,0x2621);
+        clear(0xFF000000u);
+        CHECK(pc_vk_draw_mesh(&mesh)==PC_VK_MESH_DRAWN, "scene lookup %02x", cases[i].mapping);
+        uint8_t *p = read_surface(0x80900000u, 64, 64);
+        CHECK(p != NULL, "scene readback");
+        if (p) CHECK_PIXEL(p,64,32,32,cases[i].expected);
+        free(p);
+    }
+}
+
+/* A ring that fills between one draw's allocations must not let later draws
+ * overwrite that draw's vertices. */
+static void ring_flush_keeps_queued_draws(void)
+{
+    enum { W = 512, H = 256, DRAWS = 90000, BIG = 66667 };
+    uint8_t *p;
+    Vtx *zero = calloc((size_t)BIG * 3, sizeof *zero);
+    unsigned missing = 0, first = 0;
+    if (!zero || !device(1, 1)) { CHECK(0, "no Vulkan device"); free(zero); return; }
+    CHECK(select_surface(surface(0x80100000u, 0x80500000u, W, H, 0x128)) == 1, "select");
+    clear(0xFF000000u);
+    for (unsigned i = 0; i < DRAWS; i++) {
+        float x = (float)(i % W), y = (float)(i / W);
+        Vtx t[3] = { { x + 0.05f, y + 0.05f, 0, 1, 0xFFFF0000u, 0, 0 },
+                     { x + 1.3f,  y + 0.05f, 0, 1, 0xFFFF0000u, 0, 0 },
+                     { x + 0.05f, y + 1.3f,  0, 1, 0xFFFF0000u, 0, 0 } };
+        g_dev->lpVtbl->DrawPrimitiveUP(g_dev, D3DPT_TRIANGLELIST, 1, t, sizeof t[0]);
+    }
+    /* Degenerate triangles: they paint nothing, but occupy the vertex ring. */
+    g_dev->lpVtbl->DrawPrimitiveUP(g_dev, D3DPT_TRIANGLELIST, BIG, zero, sizeof *zero);
+    free(zero);
+    p = read_surface(0x80100000u, W, H);
+    CHECK(p != NULL, "readback");
+    if (!p) return;
+    for (unsigned i = 0; i < DRAWS; i++)
+        if (rgb_at(p, W, i % W, i / W) != 0xFF0000u) { if (!missing) first = i; missing++; }
+    CHECK(missing == 0, "%u of %u draws lost their vertices (first %u)", missing, (unsigned)DRAWS, first);
+    free(p);
+}
+
+/* More texture changes in one frame than the descriptor pool holds. */
+static void many_texture_changes_keep_drawing(void)
+{
+    enum { W = 128, H = 128, DRAWS = 9000 };
+    IDirect3DTexture8 *t[2] = { NULL, NULL };
+    uint8_t *p;
+    unsigned missing = 0;
+    if (!device(1, 1)) { CHECK(0, "no Vulkan device"); return; }
+    for (unsigned i = 0; i < 2; i++) {
+        D3DLOCKED_RECT r;
+        CHECK(SUCCEEDED(g_dev->lpVtbl->CreateTexture(g_dev, 1, 1, 1, 0, D3DFMT_LIN_A8R8G8B8, 0, &t[i])),
+              "texture %u", i);
+        if (!t[i] || FAILED(t[i]->lpVtbl->LockRect(t[i], 0, &r, NULL, 0))) return;
+        *(uint32_t *)r.pBits = 0xFFFFFFFFu;
+        t[i]->lpVtbl->UnlockRect(t[i], 0);
+    }
+    CHECK(select_surface(surface(0x80100000u, 0x80500000u, W, H, 0x128)) == 1, "select");
+    clear(0xFF000000u);
+    for (unsigned i = 0; i < DRAWS; i++) {
+        float x = (float)(i % W), y = (float)(i / W);
+        Vtx v[3] = { { x + 0.05f, y + 0.05f, 0, 1, 0xFFFF0000u, 0, 0 },
+                     { x + 1.3f,  y + 0.05f, 0, 1, 0xFFFF0000u, 0, 0 },
+                     { x + 0.05f, y + 1.3f,  0, 1, 0xFFFF0000u, 0, 0 } };
+        g_dev->lpVtbl->SetTexture(g_dev, 0, (IDirect3DBaseTexture8 *)t[i & 1]);
+        g_dev->lpVtbl->DrawPrimitiveUP(g_dev, D3DPT_TRIANGLELIST, 1, v, sizeof v[0]);
+    }
+    p = read_surface(0x80100000u, W, H);
+    CHECK(p != NULL, "readback");
+    if (!p) return;
+    for (unsigned i = 0; i < DRAWS; i++)
+        missing += rgb_at(p, W, i % W, i / W) != 0xFF0000u;
+    CHECK(missing == 0, "%u of %u draws were dropped", missing, (unsigned)DRAWS);
+    free(p);
+}
+
+/* A draw larger than the whole ring is refused, not written past its end. */
+static void oversize_draw_is_refused(void)
+{
+    enum { PRIMS = 600000 };
+    Vtx *v = calloc((size_t)PRIMS * 3, sizeof *v);
+    uint8_t *p;
+    if (!v || !device(1, 1)) { CHECK(0, "no Vulkan device"); free(v); return; }
+    CHECK(select_surface(surface(0x80100000u, 0x80500000u, 256, 256, 0x128)) == 1, "select");
+    CHECK(FAILED(g_dev->lpVtbl->DrawPrimitiveUP(g_dev, D3DPT_TRIANGLELIST, PRIMS, v, sizeof *v)),
+          "oversize draw accepted");
+    free(v);
+    clear(0xFF000000u);
+    CHECK(quad(0, 0, 256, 256, 0, 0xFF00FF00u, 0, 0, 1, 1) == D3D_OK, "draw after refusal");
+    p = read_surface(0x80100000u, 256, 256);
+    CHECK(p != NULL, "readback");
+    if (p) CHECK_PIXEL(p, 256, 128, 128, 0x00FF00u);
+    free(p);
+}
+
+/* A new owner at the same address must not inherit a previous loading card,
+ * even when it starts with a partial draw and the descriptor is identical.
+ * Merely freeing and revisiting the completed image preserves the picture. */
+static void reused_color(int gap)
+{
+    D3D8VkTarget target = surface(0x80100000u, 0x80500000u, 640, 480, 0x128);
+    if (!device(2, 1)) { CHECK(0, "no Vulkan device"); return; }
+    block_set(target.color, 0x00200000u, 1, 1);
+    block_set(target.zeta, 0x00200000u, 2, 1);
+    CHECK(select_surface(target) == 1, "initial target");
+    g_dev->lpVtbl->Clear(g_dev, 0, NULL, D3DCLEAR_TARGET | D3DCLEAR_ZBUFFER, 0xFFFF0000u, 0.5f, 0);
+    if (gap) {
+        block_set(target.color, 0x00200000u, 1, 0);
+        CHECK(select_surface(target) == 1, "freed target");
+        uint8_t *old = read_surface(target.color, 640, 480);
+        CHECK(old != NULL, "read completed picture");
+        if (old) CHECK_PIXEL(old, 640, 400, 220, 0xFF0000u);
+        free(old);
+        CHECK(d3d8_vk_rt_select(NULL) == 1, "main");
+    }
+    block_set(target.color, 0x00200000u, 3, 1);
+    CHECK(select_surface(target) == 1, "same descriptor, new color");
+    g_dev->lpVtbl->SetRenderState(g_dev, D3DRS_ZENABLE, 1);
+    g_dev->lpVtbl->SetRenderState(g_dev, D3DRS_ZFUNC, D3DCMP_LESSEQUAL);
+    quad(0, 0, 320, 480, 0.25f, 0xFF00FF00u, 0, 0, 1, 1);
+    quad(320, 0, 640, 240, 0.75f, 0xFF0000FFu, 0, 0, 1, 1);
+    uint8_t *p = read_surface(target.color, 640, 480);
+    CHECK(p != NULL, "read new color");
+    if (p) {
+        CHECK_PIXEL(p, 640, 100, 100, 0x00FF00u);
+        CHECK_PIXEL(p, 640, 400, 100, 0); /* unchanged depth still rejects this draw */
+        CHECK_PIXEL(p, 640, 400, 400, 0); /* previous card gone outside new content */
+    }
+    free(p);
+}
+static void active_color_owner_changed(void) { reused_color(0); }
+static void parked_color_owner_changed(void) { reused_color(1); }
+
+static void replaced_depth(int grow)
+{
+    D3D8VkTarget full = surface(0x80100000u, 0x80500000u, 640, 480, 0x128), target = full;
+    if (grow) {
+        target.width = target.clip_width = 320;
+        target.height = target.clip_height = 240;
+        target.extent_is_minimum = full.extent_is_minimum = 1;
+    }
+    if (!device(1, 1)) { CHECK(0, "no Vulkan device"); return; }
+    block_set(target.color, 0x00200000u, 1, 1);
+    block_set(target.zeta, 0x00200000u, 2, 1);
+    CHECK(d3d8_vk_rt_select(&target) == 1, "first depth");
+    g_dev->lpVtbl->Clear(g_dev, 0, NULL, D3DCLEAR_TARGET | D3DCLEAR_ZBUFFER, 0xFFFF0000u, 0.25f, 0);
+    block_set(target.zeta, 0x00200000u, 3, 1);
+    CHECK(d3d8_vk_rt_select(&full) == 1, "new depth");
+    g_dev->lpVtbl->SetRenderState(g_dev, D3DRS_ZENABLE, 1);
+    g_dev->lpVtbl->SetRenderState(g_dev, D3DRS_ZFUNC, D3DCMP_LESSEQUAL);
+    quad(0, 0, 160, 240, 0.75f, 0xFF00FF00u, 0, 0, 1, 1);
+    uint8_t *p = read_surface(target.color, 640, 480);
+    CHECK(p != NULL, "read new depth");
+    if (p) {
+        CHECK_PIXEL(p, 640, 100, 100, 0x00FF00u); /* the new depth starts at 1 */
+        CHECK_PIXEL(p, 640, 220, 100, 0xFF0000u); /* unchanged color */
+    }
+    free(p);
+}
+static void active_depth_owner_changed(void) { replaced_depth(0); }
+static void grown_depth_owner_changed(void) { replaced_depth(1); }
+
+/* Presentation of the last GPU picture is unchanged when its memory is freed. */
+static void present_survives_free(void)
+{
+    if (!device(1, 1)) { CHECK(0, "no Vulkan device"); return; }
+    block_set(0x80100000u, 0x00400000u, 1, 1);
+    CHECK(select_surface(surface(0x80100000u, 0x80600000u, 640, 480, 0x128)) == 1, "select");
+    clear(0xFF00FF00u);
+    CHECK(d3d8_vk_rt_present(0x80100000u) == 1, "present select");
+    block_set(0x80100000u, 0x00400000u, 1, 0);
+    CHECK(d3d8_vk_rt_present(0x80100000u) == 1, "present after free");
+    present();
+}
+
+static const struct { const char *name; void (*run)(void); } g_cases[] = {
+#define CASE(x) { #x, x }
+    CASE(basic_surface_and_alias),
+    CASE(budget_observed_surfaces_2160p),
+    CASE(budget_reclaims_old_targets),
+    CASE(budget_reclaims_freed_targets),
+    CASE(growth_keeps_color_and_depth),
+    CASE(growth_reuses_older_generation),
+    CASE(freed_memory_is_not_an_alias),
+    CASE(reused_as_depth_is_not_uploaded),
+    CASE(active_zeta_abgr_feedback_1x),
+    CASE(active_zeta_abgr_feedback_2x),
+    CASE(feedback_reads_current_target),
+    CASE(feedback_stage2_combiner),
+    CASE(signed_scene_distortion),
+    CASE(ring_flush_keeps_queued_draws),
+    CASE(many_texture_changes_keep_drawing),
+    CASE(oversize_draw_is_refused),
+    CASE(present_survives_free),
+    CASE(active_color_owner_changed),
+    CASE(parked_color_owner_changed),
+    CASE(active_depth_owner_changed),
+    CASE(grown_depth_owner_changed),
+};
+
+int main(int argc, char **argv)
+{
+    unsigned n = sizeof g_cases / sizeof g_cases[0], failed = 0;
+    setvbuf(stdout, NULL, _IONBF, 0);
+    if (argc > 1) {
+        for (unsigned i = 0; i < n; i++)
+            if (!strcmp(argv[1], g_cases[i].name)) { g_cases[i].run(); return g_failed; }
+        fprintf(stderr, "unknown case %s\n", argv[1]);
+        return 2;
+    }
+    for (unsigned i = 0; i < n; i++) {
+        char command[1024];
+        int status;
+        snprintf(command, sizeof command, "\"%s\" %s", argv[0], g_cases[i].name);
+        status = system(command);
+        printf("%s %s", status ? "FAIL" : "PASS", g_cases[i].name);
+        if (status) printf(" (status %d)", status);
+        printf("\n");
+        failed += status != 0;
+    }
+    printf("%u of %u cases failed\n", failed, n);
+    return failed != 0;
+}

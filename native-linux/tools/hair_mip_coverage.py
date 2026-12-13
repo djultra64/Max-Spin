@@ -64,7 +64,7 @@ def _correct_payload(raw, width, height, mips):
         changed = False
         # Keep healthy authored alpha; never create coverage in an invisible map.
         if level and coverage and (not before or target-before > max(1, w*h*.05)):
-            alpha = list(image.resize((w, h), Image.Resampling.LANCZOS).getdata())
+            alpha = list(image.resize((w, h), Image.Resampling.LANCZOS).tobytes())
             best, low, high = None, 0., 8.
             for scale in [1., 0., 8.]+[None]*20:
                 if scale is None:

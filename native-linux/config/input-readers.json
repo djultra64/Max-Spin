@@ -1,0 +1,11 @@
+{
+  "boot": {"reader": "000CED1D", "init": "00019DE8", "reconnect": "00019F90", "update": "0001A0B4", "state": "0018FDD8"},
+  "menu": {"reader": "001DD18C", "init": "0009E258", "reconnect": "0009E400", "update": "0009E524", "state": "0032E6D8"},
+  "game": {"reader": "0021B94C", "init": "000C8818", "reconnect": "000C89C0", "update": "000C8AE4", "state": "00412D28"},
+  "career": {"reader": "001C5E82", "init": "00031698", "reconnect": "00031840", "update": "00031964", "state": "002A3BF0"},
+  "playercreator": {"reader": "001D74A2", "init": "000B94C8", "reconnect": "000B9670", "update": "000B9794", "state": "002B8B78"},
+  "training": {"reader": "00227AC2", "init": "00012968", "reconnect": "00012B10", "update": "00012C34", "state": "00312250"},
+  "shop": {"reader": "001C2342", "init": "00019EA8", "reconnect": "0001A050", "update": "0001A174", "state": "0029E990"},
+  "online": {"reader": "0031D34C", "init": "000D40F8", "reconnect": "000D42A0", "update": "000D43C4", "state": "00532200"},
+  "stop": {"reader": "0007FD92", "init": "00016C48", "reconnect": "00016DF0", "update": "00016F14", "state": "0013DF50"}
+}

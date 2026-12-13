@@ -11,6 +11,12 @@ baseline/result file hashes and patch hashes.
 
 ## Guest execution and GPU progress
 
+The current holder can use up to one millisecond of ordinary CPU time
+before handing off at an eligible checkpoint. The limit uses the performance
+counter. An urgent waiter, an explicit yield or a suspend request bypasses
+the ordinary slice. The checkpoint hint only avoids unnecessary contention.
+The locked queue still determines ownership.
+
 `guest_turn_windows.c` uses Win32 SRW locks, condition variables and FLS cleanup
 for one guest CPU, FIFO turns and priority for time-critical guest threads.
 `guest_turn_interrupts_disable/enable` implement idempotent virtual CLI/STI.
@@ -51,6 +57,13 @@ existing `XBOX_THREAD_LOCAL` contract. `_WIN32` alone does not imply support for
 `__declspec(thread)` in a Clang/MinGW build.
 
 ## Whole-title Save publication
+
+Directory enumeration treats a counted string with zero length as an
+omitted pattern, even with a non-null buffer. The player packer depends
+on that behavior. Keep metadata, wildcard searches and file opens on the
+same validated Unicode path. Test cases 20 and 21 cover the empty pattern
+and a long installation root. Verify the resulting archive by closing
+the writer and loading the profile in a separate process.
 
 `material_save_transaction_windows.c` preserves the existing transaction API.
 The Windows kernel uses wide-path and native `HANDLE` hooks rather than

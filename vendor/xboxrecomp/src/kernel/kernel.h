@@ -337,10 +337,10 @@ typedef struct _XBOX_LAUNCH_DATA_PAGE {
  * Initial page is copied, exactly 4096 bytes. NULL/0 clears it. Return 1 on
  * accepted input, 0 on invalid size/pointer. No header/payload is fabricated.
  * Callback snapshot is valid only during the call; NULL/0 means no valid page.
- * Firmware still exits through the normal path after the callback returns. */
+ * Return zero to exit normally, or the worker exit code if publication failed. */
 #define XBOX_LAUNCH_PAGE_HANDOFF 1
 int xbox_SetInitialLaunchDataPage(const void *page, size_t size);
-typedef void (*XboxFirmwareReturnCallback)(uint32_t routine,
+typedef int (*XboxFirmwareReturnCallback)(uint32_t routine,
                                          const void *page, size_t size);
 void xbox_SetFirmwareReturnCallback(XboxFirmwareReturnCallback callback);
 
@@ -833,6 +833,7 @@ int     xbox_IrqlRaisedCount(void);
 int     xbox_IrqlEnterInterrupt(int level);     /* around host-run ISRs and DPCs */
 void    xbox_IrqlLeaveInterrupt(int saved);
 int     xbox_DispatchLockEnter(void);
+int     xbox_DispatchLockTry(void);
 void    xbox_DispatchLockLeave(void);
 void    xbox_IrqlInterruptThread(void);
 int     xbox_IrqlPreemptible(void);

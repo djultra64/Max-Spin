@@ -14,6 +14,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'native-linux/tools'))
 from character_formats import namespace_textures, payloads, sha, unpack_zlb
 import character_packages
+from test_character_packages import platform_view
 
 
 def original_model_assembler(character, assets, research, repo):
@@ -29,6 +30,47 @@ def original_model_assembler(character, assets, research, repo):
     return models, packs, {'kind': 'native model assembly fixture'}
 
 
+def portrait_fixtures(root):
+    portraits, hashes = {}, {}
+    for character in ('nadal', 'djokovic', 'agassi'):
+        portraits[character], hashes[character] = {}, {}
+        for role, color, box in (('card', 'red', (110, 20, 400, 500)), ('face', 'blue', (60, 40, 450, 450))):
+            path = root / f'{character}-{role}.png'
+            image = Image.new('RGBA', (512, 512))
+            ImageDraw.Draw(image).ellipse(box, fill=color)
+            image.save(path)
+            portraits[character][role] = path
+            hashes[character][role] = sha(path.read_bytes())
+    return portraits, hashes
+
+
+def make_slot_nine(assets, destination):
+    """Build a fourth valid package when the private extra slot is absent."""
+    from character_formats import pack_zlb, rebuild_pam
+    destination.mkdir()
+    models, packs, _ = original_model_assembler('federer', assets, None, ROOT)
+    figure = 'Media/Wads/GamePart.wad'
+    files, base = {}, {figure: sha((assets / figure).read_bytes())}
+    for index in (0, 1):
+        archive = f'Media/Wads/Players/TukurXX{index:02d}.wad'
+        original = (assets / archive).read_bytes()
+        base[archive] = sha(original)
+        members = payloads(original)
+        prefix = f'media/gamepart/players/tukurxx{index:02d}/'
+        replacements = {prefix + f'playerlod{lod:02d}.ooo': models[index, lod] for lod in (0, 1)}
+        replacements[prefix + 'textures/tex.pak'] = packs[index]
+        candidate = rebuild_pam(original, {name: pack_zlb(blob, members[name])
+                                           for name, blob in replacements.items()})
+        path = destination / f'outfit{index}.wad'
+        path.write_bytes(candidate)
+        files[archive] = {'path': path.name, 'sha256': sha(candidate)}
+    manifest = {'schema': 'maxspin-character-v1', 'slot': 9, 'target': 'TukurXX',
+                'name': 'Test athlete', 'author': 'djultra64', 'base_files': base, 'files': files,
+                'compatibility': {'platform': 'xbox', 'validated': True,
+                                  'evidence': 'synthetic composition fixture'}}
+    (destination / 'manifest.json').write_text(json.dumps(manifest))
+
+
 class ApprovedPackageTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -42,8 +84,13 @@ class ApprovedPackageTests(unittest.TestCase):
         cls.research = ROOT.parent / 'character-research/legacy'
         cls.output = cls.root / 'candidates'
         if cls.module is not None and (cls.assets / 'Media/Wads/GamePart.wad').exists():
+            if cls.module.PORTRAITS.exists():
+                cls.portrait_options = {'legacy_portraits': True}
+            else:
+                portraits, hashes = portrait_fixtures(cls.root)
+                cls.portrait_options = {'portraits': portraits, 'portrait_hashes': hashes}
             cls.report = cls.module.prepare(cls.assets, cls.research, cls.output,
-                                           assembler=original_model_assembler, legacy_portraits=True)
+                                            assembler=original_model_assembler, **cls.portrait_options)
 
     @classmethod
     def tearDownClass(cls):
@@ -91,9 +138,13 @@ class ApprovedPackageTests(unittest.TestCase):
     def test_all_four_packages_compose_and_missing_or_corrupt_slot_preserves_defaults(self):
         packages = self.root / 'composition'
         shutil.copytree(self.output, packages)
-        shutil.copytree(ROOT / 'characters/9', packages / '9')
+        extra = ROOT / 'characters/9'
+        if extra.exists() and any(p.name != '.gitkeep' for p in extra.iterdir()):
+            shutil.copytree(extra, packages / '9')
+        else:
+            make_slot_nine(self.assets, packages / '9')
         with contextlib.redirect_stderr(io.StringIO()) as warnings:
-            with character_packages.asset_session(self.assets, packages) as selected:
+            with platform_view(self, self.assets, packages, self.root, include=()) as selected:
                 self.assertNotEqual(selected, self.assets)
                 for target in ('TukurXX', 'Houston', 'WangXXX', 'KoenigX'):
                     self.assertNotEqual((selected / f'Media/Wads/Players/{target}00.wad').read_bytes(),
@@ -102,7 +153,8 @@ class ApprovedPackageTests(unittest.TestCase):
         (packages / '10/native/Houston00.wad').write_bytes(b'invalid')
         shutil.rmtree(packages / '11')
         with contextlib.redirect_stderr(io.StringIO()) as warnings:
-            with character_packages.asset_session(self.assets, packages) as selected:
+            untouched = ('Media/Wads/Players/Houston00.wad', 'Media/Wads/Players/WangXXX00.wad')
+            with platform_view(self, self.assets, packages, self.root, include=untouched) as selected:
                 for target in ('Houston', 'WangXXX'):
                     relative = f'Media/Wads/Players/{target}00.wad'
                     self.assertEqual((selected / relative).read_bytes(), (self.assets / relative).read_bytes())
@@ -141,7 +193,7 @@ class ApprovedPackageTests(unittest.TestCase):
                 self.assertEqual(digest, sha(before[member]))
                 self.assertIn(target.lower(), member)
         with contextlib.redirect_stderr(io.StringIO()) as warnings:
-            with character_packages.asset_session(self.assets, output) as selected:
+            with platform_view(self, self.assets, output, self.root, include=('Media/Wads/GameIni.wad',)) as selected:
                 after = payloads((selected/'Media/Wads/GameIni.wad').read_bytes())
                 for key in before:
                     if key.endswith(('/vignette1.dds', '/vignettevisage.dds')):
@@ -153,21 +205,12 @@ class ApprovedPackageTests(unittest.TestCase):
         def incomplete(character, assets, research, repo):
             return {(0, 0): b'incomplete'}, {0: b'incomplete'}, {}
         with self.assertRaisesRegex(ValueError, 'both outfits and both LODs'):
-            self.module.prepare(self.assets, self.research, output, assembler=incomplete, legacy_portraits=True)
+            self.module.prepare(self.assets, self.research, output, assembler=incomplete, **self.portrait_options)
         self.assertFalse(output.exists())
         self.assertEqual(list(self.root.glob('.approved-roster-*')), [])
 
     def test_independent_portrait_roles_are_bound_and_routed_to_their_native_member(self):
-        portraits, hashes = {}, {}
-        for character in ('nadal', 'djokovic', 'agassi'):
-            portraits[character], hashes[character] = {}, {}
-            for role, color, box in (('card', 'red', (110, 20, 400, 500)), ('face', 'blue', (60, 40, 450, 450))):
-                path = self.root / f'{character}-{role}.png'
-                image = Image.new('RGBA', (512, 512))
-                ImageDraw.Draw(image).ellipse(box, fill=color)
-                image.save(path)
-                portraits[character][role] = path
-                hashes[character][role] = sha(path.read_bytes())
+        portraits, hashes = portrait_fixtures(self.root)
         output = self.root / 'independent-roles'
         cloth = 'Media/Wads/PlayerCreatorMaleCloth.wad'
         source_hash = sha((self.assets/cloth).read_bytes())

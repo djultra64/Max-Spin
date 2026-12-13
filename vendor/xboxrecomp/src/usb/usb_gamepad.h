@@ -15,6 +15,9 @@
 
 #include <stdint.h>
 
+/* Configure before OHCI startup. Native title reads already retain edges. */
+void usb_gamepad_set_native_reads(int enabled);
+
 /* USB setup packet, as it arrives in a SETUP transfer's buffer. */
 typedef struct {
     uint8_t  bmRequestType;

@@ -7,6 +7,7 @@
 #include <wchar.h>
 #include "character_launcher_platform.h"
 #include "character_command.h"
+#include "character_pin_windows.h"
 
 #define PATH_CAP 32768
 #define HELD_CAP 512
@@ -19,6 +20,7 @@ static void release(struct Held *held)
  * junction swapped in after inspection. Paths match the routing drive policy. */
 static HANDLE safe_open(const wchar_t *path,DWORD access,struct Held *held)
 {
+ unsigned remaining=TOPSPIN_CHARACTER_PIN_WAITS;
  wchar_t part[PATH_CAP];DWORD n=GetFullPathNameW(path,PATH_CAP,part,NULL);
  if(!n||n>=PATH_CAP||!((part[0]>=L'A'&&part[0]<=L'Z')||(part[0]>=L'a'&&part[0]<=L'z'))||part[1]!=L':'){SetLastError(ERROR_INVALID_NAME);return INVALID_HANDLE_VALUE;}
  for(DWORD i=0;i<n;i++)if(part[i]==L'\\')part[i]=L'/';
@@ -27,8 +29,7 @@ static HANDLE safe_open(const wchar_t *path,DWORD access,struct Held *held)
  for(DWORD i=3;i<=n;i++)if(!part[i]||part[i]==L'/'){
   if(held->count==HELD_CAP){SetLastError(ERROR_NOT_ENOUGH_MEMORY);return INVALID_HANDLE_VALUE;}
   wchar_t saved=part[i];part[i]=0;
-  HANDLE file=CreateFileW(part,GENERIC_READ|(i==n?access:0),FILE_SHARE_READ,NULL,OPEN_EXISTING,
-   FILE_FLAG_OPEN_REPARSE_POINT|FILE_FLAG_BACKUP_SEMANTICS,NULL);
+  HANDLE file=topspin_character_pin(part,i==n?access:0,&remaining);
   part[i]=saved;if(file==INVALID_HANDLE_VALUE)return file;
   BY_HANDLE_FILE_INFORMATION info;
   int ok=GetFileType(file)==FILE_TYPE_DISK&&GetFileInformationByHandle(file,&info)&&

@@ -64,34 +64,45 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--source', type=Path, required=True)
     parser.add_argument('--destination', type=Path, required=True)
+    parser.add_argument('--managed', action='store_true',
+                        help='Print the selected SDK path. Keep previous build inputs alongside it.')
     args = parser.parse_args()
     source, destination = args.source.resolve(), args.destination.resolve()
     if destination == source or source in destination.parents:
         parser.error('Destination must be outside the original SDK')
-    files = sorted(p for p in source.rglob('*') if p.is_file())
-    digest = hashlib.sha256()
+    files = sorted(p for p in source.rglob('*') if p.is_file()
+                   and '__pycache__' not in p.parts and p.suffix != '.pyc')
+    digest = hashlib.sha256(Path(__file__).read_bytes())
     for path in files:
-        digest.update(path.relative_to(source).as_posix().encode())
-        digest.update(path.read_bytes())
+        digest.update(path.relative_to(source).as_posix().encode() + b'\0')
+        digest.update(hashlib.sha256(path.read_bytes()).digest())
     for patch in PATCHES:
-        digest.update(patch.read_bytes())
+        digest.update(hashlib.sha256(patch.read_bytes()).digest())
     identity = digest.hexdigest()
-    stamp = destination / '.max-spin-native-sdk.json'
-    if stamp.is_file() and json.loads(stamp.read_text(encoding="utf-8")).get('source_and_patches_sha256') == identity:
-        print('Native SDK already prepared')
+    def matches(directory):
+        stamp = directory / '.max-spin-native-sdk.json'
+        try:
+            record = json.loads(stamp.read_bytes())
+        except (OSError, ValueError):
+            return False
+        return isinstance(record, dict) and record.get('source_and_patches_sha256') == identity
+    if args.managed and destination.exists() and not matches(destination):
+        destination = destination.with_name(destination.name + '-' + identity[:16])
+    if matches(destination):
+        print(destination.as_posix() if args.managed else 'Native SDK already prepared')
         return
     if destination.exists():
         parser.error('Destination exists with a different SDK; choose a fresh build directory')
     destination.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix='.max-spin-sdk-', dir=destination.parent) as temporary:
         stage = Path(temporary) / 'sdk'
-        shutil.copytree(source, stage)
+        shutil.copytree(source, stage, ignore=shutil.ignore_patterns('__pycache__', '*.pyc'))
         for patch in PATCHES:
             apply_patch(stage, patch)
         (stage / '.max-spin-native-sdk.json').write_text(json.dumps(
             {'author': 'djultra64', 'source_and_patches_sha256': identity}, indent=2) + '\n')
         stage.rename(destination)
-    print('Native Windows SDK prepared')
+    print(destination.as_posix() if args.managed else 'Native Windows SDK prepared')
 
 
 if __name__ == '__main__':

@@ -3,12 +3,12 @@
   "patches": [
     {
       "path": "windows-runtime.patch",
-      "sha256": "57b7291c35ecebb6a57d97457976d17fff9c76d048564c2a47eda6bc32cce69b",
+      "sha256": "5ad45bb211f808ac90c43c79a4c16ae6f8c92da6ebcf188eec1011d0e4c5ade7",
       "files": [
         {
           "path": "src/kernel/kernel_bridge.c",
-          "baseline_sha256": "a603d542401f746699bf6f8c30a2080002f02a66dea9cdc7ceda6f1702b89489",
-          "result_sha256": "c7ccc061da4b9fe2b2954ca8b7bd21364eaea9df896cdfee1e38a5a6626f71f5"
+          "baseline_sha256": "a20fc18f46ccc8f38d0f72fde988e920f2b1d20a9bafb34ef22c96b19ddafe65",
+          "result_sha256": "dbdf535024a6e1fb6239c9d68461555ff1028f78c2c28fbb4d8600de725647b4"
         },
         {
           "path": "src/kernel/kernel_rtl.c",
@@ -22,18 +22,18 @@
         },
         {
           "path": "src/kernel/nv2a_executor_job.c",
-          "baseline_sha256": "49c3da5ced32dcc8d352b619401a936d9e4dcb1c7a522002d8e23b9ebe75c8b7",
-          "result_sha256": "929a159e225de873a815a31a20e0612e32a12147cc2cdc815c71cf421ec6f0fb"
+          "baseline_sha256": "e8966e71bb547aa9e40ebd4d0c301cab59da1c4f965bc9f4bfbf1c212ed56938",
+          "result_sha256": "6982809452d29a870c73aa329e0a3d2c4f7972546d16866c1631158d3523d989"
         },
         {
           "path": "src/kernel/nv2a_pb_exec.c",
-          "baseline_sha256": "aa50eecd562313c3a99bc02154987ea14713aed1474d1376b61158fa9b23d290",
-          "result_sha256": "922e75e16ba1eeaf7ce046481a1bb98b0f4e6fbdf196ae4197d372335e3e3f48"
+          "baseline_sha256": "bc96725c07e7162cc09eaaff4bf908a2c39930b20516b02ad19f848b10162369",
+          "result_sha256": "346c54b807a4eaf89499dca4189f90497572acb4b1cc9983c18e8e9fe8a7f02b"
         },
         {
           "path": "src/kernel/xbox_memory_layout.c",
-          "baseline_sha256": "ea75e089ddf50412d7cd475d4f8eb7b943a72ee2f47e57d2a636fd67fed8e92b",
-          "result_sha256": "71c0b5d9afd6716572ed38f856bed66380ba245f71773232cceb06ebf6a15ff4"
+          "baseline_sha256": "b6f9136e9d858c87944a7a1af26532597ad95880bac241d23221881c1550809e",
+          "result_sha256": "b4d6c311102afa799b397a4f41c9ffba61d2be7ea83081f8fb6e2537c8fff2fd"
         },
         {
           "path": "src/platform/CMakeLists.txt",
@@ -49,17 +49,17 @@
     },
     {
       "path": "windows-save-runtime.patch",
-      "sha256": "2c46d2d68892f2c3a0453d7151e40fbf244599d223dc2f405c1d01a4c3948f03",
+      "sha256": "037181631c879fdf38fb6ad1072b5606962268f6cf7aa192b875d6428cbcc23c",
       "files": [
         {
           "path": "src/kernel/kernel_bridge.c",
-          "baseline_sha256": "c7ccc061da4b9fe2b2954ca8b7bd21364eaea9df896cdfee1e38a5a6626f71f5",
-          "result_sha256": "f415f163cb8f9f92d0afd464c8d183d938ae6a751404470561e6dc06965e3dc0"
+          "baseline_sha256": "dbdf535024a6e1fb6239c9d68461555ff1028f78c2c28fbb4d8600de725647b4",
+          "result_sha256": "5a56ef3ee6c8b372f281970ac3b1a584813287864b0509ba47782e17756ccce3"
         },
         {
           "path": "src/kernel/kernel_file.c",
-          "baseline_sha256": "19b0af02084ae01668ebd143249426c7cab7bd1266090d2219fae1e570a39f11",
-          "result_sha256": "f6eb0f588cbb8a9a8e9423f313a15fecda779acf1b07e5f53e59097311841c51"
+          "baseline_sha256": "8e5c149778a95a2e53a0821d78a0565cfcbf967c630ed8a1b3d0293b6b0fefa5",
+          "result_sha256": "2b15129b4ba5f8afa49ef91be87f58308a29a02e20dd8a4061109ecc3c36c0c5"
         }
       ]
     }
@@ -71,7 +71,7 @@
     },
     {
       "path": "guest_turn_windows.c",
-      "sha256": "f160154238aeb4a573d552155bfbdfee43935c750dbbcee265cbea5ade66270c"
+      "sha256": "d97abbef8a31d7da90b92f5c9369b415c737e929e0ebc1044b2f2a358c789ad2"
     },
     {
       "path": "guest_turn_windows.h",
@@ -79,7 +79,7 @@
     },
     {
       "path": "material_save_transaction_windows.c",
-      "sha256": "ea1a47a8fcbee219c05e2aec8438c8b40572e668ab3ac94ae6898232bb7d8c72"
+      "sha256": "632999285d14ee2f18b7d1eaa784ccf49a67d30377c750920de1320157896ebd"
     },
     {
       "path": "material_save_transaction_windows.h",

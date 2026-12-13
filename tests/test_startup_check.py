@@ -24,11 +24,14 @@ with tempfile.TemporaryDirectory(prefix='max spin startup ')as temporary:
  (build/'manifest.json').write_text(json.dumps({'ui_cache_version':4,'controller_cache_version':4,'ui_layout_cache_version':1}))
  assert module.check(root,build),'new layout build accepted without its local resources'
  layout=native/'cache/ui-layout-v1';(layout/'view').mkdir(parents=True);(layout/'manifest.json').write_text('{}')
+ assert module.check(root,build),'R26 layout accepted without regeneration'
+ (build/'manifest.json').write_text(json.dumps({'ui_cache_version':4,'controller_cache_version':4,'ui_layout_cache_version':2}))
  assert not module.check(root,build)
  run=subprocess.run([sys.executable,str(path),'--root',str(root),'--build-dir',str(build)],capture_output=True,text=True)
  assert run.returncode==0 and not run.stdout and not run.stderr
  (assets/'menu.xbe').unlink()
  run=subprocess.run([sys.executable,str(path),'--root',str(root),'--build-dir',str(build)],capture_output=True,text=True)
- assert run.returncode==2 and 'ISO' in run.stdout and 'docs/install.md' in run.stdout
- (build/'topspin_game').chmod(0o600);assert any('compilada' in x for x in module.check(root,build))
+ assert run.returncode==2 and 'ISO' in run.stdout and str(Path('docs/install.md')) in run.stdout
+ if sys.platform != 'win32':  # Windows chmod only supports the read-only flag.
+  (build/'topspin_game').chmod(0o600);assert any('compilada' in x for x in module.check(root,build))
 print('PASS first-start: ISO/originals missing, source not built/incomplete/unexecutable, setup missing/malformed, ready and CLI status; read-only, no title/SDL')

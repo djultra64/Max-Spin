@@ -42,7 +42,9 @@ unsigned failed,site;
             for runtime,want in ((0xdeadbeef,ordinal+1),(ARMS[2],3)):
                 checks.append(setup+f'MEM32(0x{TABLE+ordinal*4:X})=0x{runtime:X}u;'
                     +f'eax=ecx={incoming}u;esp=0x1000;failed=0;switch_{tag}();'
-                    +f'if(eax!={want}||failed||esp!=0x1004)return 1;')
+                    +f'if(eax!={want}||failed||esp!=0x1004){{'
+                    +f'printf("{tag} slot {index}, runtime 0x{runtime:X}: expected {want}, got %u, '
+                    +'fails %u, stack %x\\n",eax,failed,esp);return 1;}')
         # Outside the proven ordinal set must retain the tail diagnostic path.
         outside=3 if tag in ('normal', 'last') else 0
         checks.append(setup+f'eax=ecx={outside};esp=0x1000;failed=0;switch_{tag}();'

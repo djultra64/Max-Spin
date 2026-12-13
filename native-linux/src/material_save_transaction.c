@@ -4,6 +4,7 @@
 #define _GNU_SOURCE
 #endif
 #include "material_save_transaction.h"
+#include "kernel_save_posix.h"
 #include <sys/stat.h>
 #include <sys/syscall.h>
 #include <linux/fs.h>
@@ -22,7 +23,7 @@ extern int xbox_SaveTransactionIOVersion(void);
 #define MAX_ENTRIES 4096u
 #define MAX_BYTES (128u*1024u*1024u)
 #define MAX_TRANSACTIONS 16u
-static struct {pthread_mutex_t mutex;int configured,active,failed,normal;unsigned attempts;char root[PATH_MAX],stage[PATH_MAX],temporary[PATH_MAX],workspace[PATH_MAX],runtime[PATH_MAX],runtime_workspace[PATH_MAX];uint64_t before;} tx={.mutex=PTHREAD_MUTEX_INITIALIZER};
+static struct {pthread_mutex_t mutex;int configured,active,failed,normal,imported;unsigned attempts;char saves[PATH_MAX],root[PATH_MAX],stage[PATH_MAX],temporary[PATH_MAX],workspace[PATH_MAX],runtime[PATH_MAX],runtime_workspace[PATH_MAX];uint64_t before;} tx={.mutex=PTHREAD_MUTEX_INITIALIZER};
 static int child(const char *p,const char *root){size_t n=strlen(root);return !strncmp(p,root,n)&&(!p[n]||p[n]=='/');}
 static int canonical(const char *p){if(!p||p[0]!='/')return 0;for(const char*s=p+1;*s;){const char*e=strchr(s,'/');size_t n=e?(size_t)(e-s):strlen(s);if(!n||(n==1&&s[0]=='.')||(n==2&&s[0]=='.'&&s[1]=='.'))return 0;if(!e)break;s=e+1;if(!*s)return 0;}return 1;}
 /* Xbox partition translation can emit Cache//TmpStorage. Collapse separators
@@ -102,44 +103,141 @@ int mc_save_transaction_configure(const char*root){
   if(!strstr(root,"/reports/"))return 0;
   char parent[PATH_MAX];snprintf(parent,sizeof parent,"%s",root);char*slash=strrchr(parent,'/');if(!slash||strcmp(slash,"/saves"))return 0;*slash=0;if(lstat(parent,&st)||!S_ISDIR(st.st_mode)||st.st_uid!=getuid()||(st.st_mode&0777)!=0700)return 0;
  }
- if(!join(userdata,root,"UserData")||!owned_directory(userdata,normal)||!join(title,userdata,"4d530035")||!owned_directory(title,normal))return 0;
+ if(!xbox_posix_save_title(root,title,sizeof title)||!join(userdata,root,"UserData")||
+    !owned_directory(userdata,normal))return 0;
+ int imported=xbox_posix_save_is_generation(title);
+ if(!owned_directory(title,normal&&!imported))return 0;
+ if(imported&&normal){
+  char backup[PATH_MAX];
+  if(!join(backup,root,"Imported")||!owned_directory(backup,1))return 0;
+ }
  if(!join(tx.temporary,root,"Cache/TmpStorage")||!join(tx.runtime,root,"Cache/Media/PlayerCreatorPart/RunTimeParams"))return 0;
- strcpy(tx.root,title);tx.normal=normal;tx.configured=1;return 1;
+ strcpy(tx.saves,root);strcpy(tx.root,title);tx.imported=imported;tx.normal=normal;tx.configured=1;return 1;
 }
-int mc_save_transaction_begin(void){pthread_mutex_lock(&tx.mutex);int ok=0;
- if(!tx.configured||tx.active||(!tx.normal&&tx.attempts>=MAX_TRANSACTIONS))goto done;
+static int selected_title_unchanged(void){
+ char title[PATH_MAX];
+ return xbox_posix_save_title(tx.saves,title,sizeof title)&&!strcmp(title,tx.root);
+}
+static int scratch_path(char *path,const char *purpose){
+ if(!tx.imported){
+  int n=snprintf(path,PATH_MAX,"%s.material-%s-XXXXXX",tx.root,purpose);
+  return n>0&&n<PATH_MAX;
+ }
+ /* Never collide with the Windows cleanup/budget namespace .4d530035.g-*. */
+ int parent_length=(int)(strrchr(tx.root,'/')-tx.root);
+ int n=snprintf(path,PATH_MAX,"%.*s/." XBOX_POSIX_SAVE_TITLE ".linux-%s-XXXXXX",
+                parent_length,tx.root,purpose);
+ return n>0&&n<PATH_MAX;
+}
+static int import_paths(char directory[PATH_MAX],char backup[PATH_MAX]){
+ const char *name=strrchr(tx.root,'/')+1;
+ return join(directory,tx.saves,"Imported")&&join(backup,directory,name);
+}
+static int absent_or_owned_directory(const char *path){
+ struct stat st;
+ if(lstat(path,&st))return errno==ENOENT;
+ return owned_directory(path,0);
+}
+/* Refuse to publish if the existing snapshot destination cannot be reused. */
+static int import_destination_ready(void){
+ if(!tx.imported||!tx.normal)return 1;
+ char directory[PATH_MAX],backup[PATH_MAX];
+ if(import_paths(directory,backup)&&absent_or_owned_directory(directory)&&
+    absent_or_owned_directory(backup))return 1;
+ fputs("[CREATOR-MATERIAL] Imported snapshot destination is invalid; check ownership, links and permissions\n",stderr);
+ return 0;
+}
+/* Keep the first imported version per generation. Do not grow the cloud
+ * backup by another full copy on every save in a long-running Career. */
+static void retain_import(void){
+ char directory[PATH_MAX],backup[PATH_MAX];
+ if(import_paths(directory,backup)&&owned_directory(directory,1)){
+  if(!syscall(SYS_renameat2,AT_FDCWD,tx.stage,AT_FDCWD,backup,RENAME_NOREPLACE)){
+   fprintf(stderr,"[CREATOR-MATERIAL] retained original imported generation at %s\n",backup);
+   return;
+  }
+  if(errno==EEXIST&&owned_directory(backup,0)){
+   /* Same as a normal Linux commit after the initial snapshot. */
+   discard_scratch(tx.stage);
+   return;
+  }
+ }
+ fprintf(stderr,"[CREATOR-MATERIAL] could not move imported snapshot; preserved at %s\n",tx.stage);
+}
+int mc_save_transaction_begin(void){pthread_mutex_lock(&tx.mutex);int ok=0,created=0;
+ if(!tx.configured||tx.active||(!tx.normal&&tx.attempts>=MAX_TRANSACTIONS)||
+    !selected_title_unchanged()||!import_destination_ready())goto done;
  unsigned copied_entries=0;size_t copied_bytes=0;
- if(tx.attempts<UINT_MAX)tx.attempts++;int n=snprintf(tx.stage,sizeof tx.stage,"%s.material-save-XXXXXX",tx.root);if(n<0||n>=PATH_MAX||!mkdtemp(tx.stage))goto done;
+ if(tx.attempts<UINT_MAX)tx.attempts++;
+ if(!scratch_path(tx.stage,"save")||!mkdtemp(tx.stage))goto done;
+ created=1;
  if(!inspect_budget(tx.root,tx.stage,&tx.before,&copied_entries,&copied_bytes))goto done;
  /* Original11A2D0 moves source files to Z:\\TmpStorage BEFORE writing Pack.
   * A distinct empty workspace supplies that exact temporary namespace without
   * modifying the original cache or packing temporary files into UserData. */
- n=snprintf(tx.workspace,sizeof tx.workspace,"%s.material-work-XXXXXX",tx.root);if(n<0||n>=PATH_MAX||!mkdtemp(tx.workspace))goto done;
+ if(!scratch_path(tx.workspace,"work")||!mkdtemp(tx.workspace))goto done;
+ created=2;
  /* Original C5480 writes the runtime ADN, and C63F0 reads it back during
   * the SAME phase. Keep this namespace independent from Pack scratch and
   * seed it from the current cache without ever changing that cache. */
- n=snprintf(tx.runtime_workspace,sizeof tx.runtime_workspace,"%s.material-runtime-XXXXXX",tx.root);if(n<0||n>=PATH_MAX||!mkdtemp(tx.runtime_workspace))goto done;
+ if(!scratch_path(tx.runtime_workspace,"runtime")||!mkdtemp(tx.runtime_workspace))goto done;
+ created=3;
  struct stat runtime_stat;
  if(!lstat(tx.runtime,&runtime_stat)){
   char actual[PATH_MAX];uint64_t ignored;
   if(!S_ISDIR(runtime_stat.st_mode)||!realpath(tx.runtime,actual)||strcmp(actual,tx.runtime)||
      !inspect_budget(tx.runtime,tx.runtime_workspace,&ignored,&copied_entries,&copied_bytes))goto done;
  }else if(errno!=ENOENT)goto done;
+ if(!selected_title_unchanged())goto done;
  tx.failed=0;tx.active=1;ok=1;
- done:pthread_mutex_unlock(&tx.mutex);return ok;
+ done:
+ if(!ok&&tx.normal){
+  if(created>=3)discard_scratch(tx.runtime_workspace);
+  if(created>=2)discard_scratch(tx.workspace);
+  if(created>=1)discard_scratch(tx.stage);
+ }
+ pthread_mutex_unlock(&tx.mutex);return ok;
 }
-int xbox_save_path_transaction(char*path,size_t capacity){pthread_mutex_lock(&tx.mutex);int ok=1;if(tx.active){char clean[PATH_MAX],mapped[PATH_MAX];if(!normalize(path,capacity,clean)){tx.failed=1;ok=0;}else{const char*base=NULL,*suffix=NULL;if(child(clean,tx.root)){base=tx.stage;suffix=clean+strlen(tx.root);}else if(temporary_path(clean)){base=tx.workspace;suffix=clean+strlen(tx.temporary);}else if(runtime_path(clean)){base=tx.runtime_workspace;suffix=clean+strlen(tx.runtime);}int n=base?snprintf(mapped,sizeof mapped,"%s%s",base,suffix):snprintf(mapped,sizeof mapped,"%s",clean);if(n<0||(size_t)n>=sizeof mapped||(size_t)n>=capacity){tx.failed=1;ok=0;}else memcpy(path,mapped,(size_t)n+1);}}pthread_mutex_unlock(&tx.mutex);return ok;}
+int xbox_save_path_transaction(char*path,size_t capacity){
+ pthread_mutex_lock(&tx.mutex);
+ int ok=1;
+ if(tx.active){
+  char clean[PATH_MAX],mapped[PATH_MAX];
+  if(!normalize(path,capacity,clean))ok=0;
+  else{
+   const char *base=NULL,*suffix=NULL;
+   if(child(clean,tx.root)){base=tx.stage;suffix=clean+strlen(tx.root);}
+   else if(temporary_path(clean)){base=tx.workspace;suffix=clean+strlen(tx.temporary);}
+   else if(runtime_path(clean)){base=tx.runtime_workspace;suffix=clean+strlen(tx.runtime);}
+   else if(tx.imported&&child(clean,tx.stage)){base=tx.stage;suffix=clean+strlen(tx.stage);}
+   int n=base?snprintf(mapped,sizeof mapped,"%s%s",base,suffix):snprintf(mapped,sizeof mapped,"%s",clean);
+   ok=n>=0&&(size_t)n<sizeof mapped&&(size_t)n<capacity;
+   if(ok&&tx.imported&&base)
+    ok=xbox_posix_save_match(mapped,strlen(base));
+   if(ok)memcpy(path,mapped,(size_t)n+1);
+  }
+  if(!ok)tx.failed=1;
+ }
+ pthread_mutex_unlock(&tx.mutex);
+ return ok;
+}
 int xbox_save_mutation_transaction(int fd,const char*path){pthread_mutex_lock(&tx.mutex);int ok=1;if(tx.active){char actual[PATH_MAX];if(fd>=0){char link[64];snprintf(link,sizeof link,"/proc/self/fd/%d",fd);ssize_t n=readlink(link,actual,sizeof actual-1);if(n<0||n>=(ssize_t)sizeof actual-1){ok=0;}else{actual[n]=0;path=actual;}}if(ok&&(!path||!canonical(path)||(!child(path,tx.stage)&&!child(path,tx.workspace)&&!child(path,tx.runtime_workspace))))ok=0;if(!ok)tx.failed=1;}pthread_mutex_unlock(&tx.mutex);return ok;}
 static int open_stage_handles(void){DIR*d=opendir("/proc/self/fd");if(!d)return 1;struct dirent*e;int found=0;while((e=readdir(d))){char p[PATH_MAX],link[PATH_MAX];int n=snprintf(link,sizeof link,"/proc/self/fd/%s",e->d_name);if(n<0||n>=PATH_MAX){found=1;break;}ssize_t size=readlink(link,p,sizeof p-1);if(size<0)continue;p[size]=0;if(child(p,tx.stage)||child(p,tx.workspace)||child(p,tx.runtime_workspace)){found=1;break;}}closedir(d);return found;}
 int mc_save_transaction_failed(void){pthread_mutex_lock(&tx.mutex);int failed=tx.failed;pthread_mutex_unlock(&tx.mutex);return failed;}
 int mc_save_transaction_end(int success){pthread_mutex_lock(&tx.mutex);int ok=0;if(!tx.active)goto done;
- unsigned final_entries=0;size_t final_bytes=0;uint64_t now,stage_digest,runtime_digest;if(success&&!tx.failed&&!open_stage_handles()&&inspect(tx.root,NULL,&now)&&now==tx.before&&inspect_budget(tx.stage,"",&stage_digest,&final_entries,&final_bytes)&&inspect_budget(tx.runtime_workspace,"",&runtime_digest,&final_entries,&final_bytes)){
+ unsigned final_entries=0;size_t final_bytes=0;uint64_t now,stage_digest,runtime_digest;
+ if(success&&!tx.failed&&!open_stage_handles()&&
+    inspect_budget(tx.stage,"",&stage_digest,&final_entries,&final_bytes)&&
+    inspect_budget(tx.runtime_workspace,"",&runtime_digest,&final_entries,&final_bytes)&&
+    inspect(tx.root,NULL,&now)&&now==tx.before){
   /* Linux exchange is the single commit point. No remove-then-rename gap, no
    * per-file partial publication, no fallback that could discard the old save. */
   char parent[PATH_MAX];strcpy(parent,tx.root);char*slash=strrchr(parent,'/');*slash=0;
   int directory=open(parent,O_RDONLY|O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC);
   if(directory>=0){
-   if(!fsync(directory)&&!syscall(SYS_renameat2,AT_FDCWD,tx.root,AT_FDCWD,tx.stage,RENAME_EXCHANGE)){
+   const char *live_name=strrchr(tx.root,'/')+1,*stage_name=strrchr(tx.stage,'/')+1;
+   if(!fsync(directory)&&selected_title_unchanged()&&import_destination_ready()&&
+      !syscall(SYS_renameat2,directory,live_name,directory,stage_name,RENAME_EXCHANGE)){
     ok=1;/* Publication already occurred. Never report a rollback after commit. */
     if(fsync(directory))fputs("[CREATOR-MATERIAL] committed Save; parent durability sync failed\n",stderr);
    }
@@ -149,7 +247,9 @@ int mc_save_transaction_end(int success){pthread_mutex_lock(&tx.mutex);int ok=0;
  tx.active=0;tx.failed=!ok;
  if(tx.normal){
   fprintf(stderr,"[CREATOR-MATERIAL] Save transaction %s; complete title publication=%d\n",ok?"committed":"rejected",ok);
-  discard_scratch(tx.workspace);discard_scratch(tx.runtime_workspace);discard_scratch(tx.stage);
+  discard_scratch(tx.workspace);discard_scratch(tx.runtime_workspace);
+  if(ok&&tx.imported)retain_import();
+  else discard_scratch(tx.stage);
  }else{
   fprintf(stderr,"[CREATOR-MATERIAL] private Save transaction %s; retained %s at %s\n",ok?"committed":"rejected",ok?"original backup":"unpublished stage",tx.stage);
   fprintf(stderr,"[CREATOR-MATERIAL] retained private Pack workspace at %s\n",tx.workspace);

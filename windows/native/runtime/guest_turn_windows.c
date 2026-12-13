@@ -8,6 +8,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <limits.h>
+#include <stdatomic.h>
 #if defined(_MSC_VER)
 #define GT_TLS __declspec(thread)
 #else
@@ -15,6 +16,7 @@
 #endif
 typedef struct Turn {
     int holding,queued,yielding;
+    LONGLONG slice_end; /* read only by the thread holding this turn */
     DWORD tid;
     HANDLE native;
     FILETIME created;
@@ -33,6 +35,12 @@ static DWORD turn_fls=FLS_OUT_OF_INDEXES;
 static Turn *holder,*all_threads,*queue_head,*queue_tail;
 static uint64_t handoffs,kicks;
 static int prioritize_urgent;
+static LONGLONG slice_ticks;
+/* Only the current holder reads this hint outside the lock. A new arrival,
+ * resume or suspension updates it under turn_lock. All eligibility decisions
+ * and changes to ownership still take the lock. */
+enum { TURN_IDLE, TURN_SLICE, TURN_NOW };
+static atomic_int checkpoint_hint;
 static ULONGLONG longest_wait;
 static uintptr_t code_start,code_end;
 static GT_TLS Turn *self;
@@ -46,6 +54,19 @@ static Turn *eligible(void) {
         if(prioritize_urgent&&!t->yielding&&GetThreadPriority(t->native)==THREAD_PRIORITY_TIME_CRITICAL)return t;
     }
     return first;
+}
+static void request_turn_locked(void) {
+    if(!holder)return;
+    Turn *next=eligible();
+    int urgent=next&&prioritize_urgent&&!next->yielding&&
+        GetThreadPriority(next->native)==THREAD_PRIORITY_TIME_CRITICAL;
+    int hint=holder->suspend_count||urgent?TURN_NOW:next?TURN_SLICE:TURN_IDLE;
+    atomic_store_explicit(&checkpoint_hint,hint,memory_order_relaxed);
+}
+static LONGLONG turn_counter(void) {
+    LARGE_INTEGER now;
+    QueryPerformanceCounter(&now);
+    return now.QuadPart;
 }
 static void unlink_queue(Turn *t) {
     Turn **link=&queue_head,*previous=NULL;
@@ -64,10 +85,13 @@ static void acquire_turn(Turn *t,int yielding) {
     AcquireSRWLockExclusive(&turn_lock);
     if(t->queued)abort();t->queued=1;t->yielding=yielding;t->queue_next=NULL;
     if(queue_tail)queue_tail->queue_next=t;else queue_head=t;queue_tail=t;
+    request_turn_locked();
     while(holder||t->suspend_count||eligible()!=t){
         kicks++;if(!SleepConditionVariableSRW(&turn_changed,&turn_lock,INFINITE,0))abort();
     }
     unlink_queue(t);holder=t;t->holding=1;
+    t->slice_end=turn_counter()+slice_ticks;
+    request_turn_locked();
     ULONGLONG elapsed=GetTickCount64()-began;if(elapsed>longest_wait)longest_wait=elapsed;
     ReleaseSRWLockExclusive(&turn_lock);
 }
@@ -75,7 +99,7 @@ static VOID CALLBACK thread_gone(PVOID pointer) {
     Turn *t=pointer;
     if(t->holding)release_turn(t);
     AcquireSRWLockExclusive(&turn_lock);
-    if(t->queued)unlink_queue(t);
+    if(t->queued){unlink_queue(t);request_turn_locked();}
     Turn **link=&all_threads;while(*link&&*link!=t)link=&(*link)->next;
     if(*link)*link=t->next;WakeAllConditionVariable(&turn_changed);
     ReleaseSRWLockExclusive(&turn_lock);
@@ -84,6 +108,10 @@ static VOID CALLBACK thread_gone(PVOID pointer) {
 static BOOL CALLBACK initialize_turn(PINIT_ONCE once,PVOID parameter,PVOID *context) {
     (void)once;(void)parameter;(void)context;
     const char *priority=getenv("RECOMP_GUEST_TURN_PRIO");prioritize_urgent=!(priority&&*priority=='0');
+    LARGE_INTEGER hz;
+    if(!QueryPerformanceFrequency(&hz)||hz.QuadPart<=0)return FALSE;
+    /* Match the 1 ms ordinary scheduling interval in the POSIX runtime. */
+    slice_ticks=(hz.QuadPart+999)/1000;
     turn_fls=FlsAlloc(thread_gone);return turn_fls!=FLS_OUT_OF_INDEXES;
 }
 static int identify(Turn *t,HANDLE thread) {
@@ -140,7 +168,7 @@ DWORD guest_turn_SuspendGuestThread(HANDLE thread) {
     if(!t){ReleaseSRWLockExclusive(&turn_lock);return SuspendThread(thread);}
     if(t->suspend_count==127||(t==self&&(interrupts_disabled||critical_depth))){ReleaseSRWLockExclusive(&turn_lock);SetLastError(ERROR_INVALID_PARAMETER);return (DWORD)-1;}
     DWORD previous=t->suspend_count++;int park=t==self&&t->holding;
-    WakeAllConditionVariable(&turn_changed);ReleaseSRWLockExclusive(&turn_lock);
+    request_turn_locked();WakeAllConditionVariable(&turn_changed);ReleaseSRWLockExclusive(&turn_lock);
     if(park)guest_turn_checkpoint();return previous;
 }
 DWORD guest_turn_ResumeGuestThread(HANDLE thread) {
@@ -148,18 +176,27 @@ DWORD guest_turn_ResumeGuestThread(HANDLE thread) {
     AcquireSRWLockExclusive(&turn_lock);Turn *t=find_turn(tid,&created);
     if(!t){ReleaseSRWLockExclusive(&turn_lock);return ResumeThread(thread);}
     DWORD previous=t->suspend_count;if(previous)t->suspend_count--;
-    WakeAllConditionVariable(&turn_changed);ReleaseSRWLockExclusive(&turn_lock);return previous;
+    request_turn_locked();WakeAllConditionVariable(&turn_changed);ReleaseSRWLockExclusive(&turn_lock);return previous;
 }
 void guest_turn_set_code(const void *start,size_t size) {
     AcquireSRWLockExclusive(&turn_lock);code_start=(uintptr_t)start;
     code_end=size>UINTPTR_MAX-code_start?UINTPTR_MAX:code_start+size;ReleaseSRWLockExclusive(&turn_lock);
 }
-void guest_turn_checkpoint(void) {
+static void checkpoint(int voluntary) {
     if(!self||!self->holding||interrupts_disabled||critical_depth)return;
-    AcquireSRWLockExclusive(&turn_lock);int waiting=self->suspend_count||eligible()!=NULL;
-    if(waiting)handoffs++;ReleaseSRWLockExclusive(&turn_lock);
+    int hint=atomic_load_explicit(&checkpoint_hint,memory_order_relaxed);
+    if(hint==TURN_IDLE)return;
+    /* Generated backedges can run millions of times while saving one player.
+     * Bound ordinary contention by time. Do not delay explicit yields, a
+     * suspended holder, or a newly runnable time-critical audio/timer thread. */
+    if(hint==TURN_SLICE&&!voluntary&&turn_counter()<self->slice_end)return;
+    AcquireSRWLockExclusive(&turn_lock);
+    int waiting=self->suspend_count||eligible()!=NULL;
+    if(waiting)handoffs++;
+    ReleaseSRWLockExclusive(&turn_lock);
     if(waiting){release_turn(self);acquire_turn(self,1);}
 }
+void guest_turn_checkpoint(void){checkpoint(0);}
 void guest_turn_interrupts_disable(void){interrupts_disabled=1;}
 void guest_turn_interrupts_enable(void){interrupts_disabled=0;}
 int guest_turn_interrupts_enabled(void){return !interrupts_disabled;}
@@ -183,9 +220,9 @@ DWORD guest_turn_WaitForSingleObjectEx(HANDLE h,DWORD ms,BOOL a){int left=ms?gue
 DWORD guest_turn_WaitForMultipleObjects(DWORD n,const HANDLE *h,BOOL all,DWORD ms){int left=ms?guest_turn_leave():0;DWORD r=WaitForMultipleObjects(n,h,all,ms);return return_wait(left,r);}
 DWORD guest_turn_WaitForMultipleObjectsEx(DWORD n,const HANDLE *h,BOOL all,DWORD ms,BOOL a){int left=ms?guest_turn_leave():0;DWORD r=WaitForMultipleObjectsEx(n,h,all,ms,a);return return_wait(left,r);}
 DWORD guest_turn_SignalObjectAndWait(HANDLE signal,HANDLE h,DWORD ms,BOOL a){int left=ms?guest_turn_leave():0;DWORD r=SignalObjectAndWait(signal,h,ms,a);return return_wait(left,r);}
-void guest_turn_Sleep(DWORD ms){if(!ms){guest_turn_checkpoint();Sleep(0);return;}int left=guest_turn_leave();Sleep(ms);guest_turn_return(left);}
+void guest_turn_Sleep(DWORD ms){if(!ms){checkpoint(1);Sleep(0);return;}int left=guest_turn_leave();Sleep(ms);guest_turn_return(left);}
 DWORD guest_turn_SleepEx(DWORD ms,BOOL a){int left=guest_turn_leave();DWORD r=SleepEx(ms,a);return return_wait(left,r);}
-BOOL guest_turn_SwitchToThread(void){guest_turn_checkpoint();return SwitchToThread();}
+BOOL guest_turn_SwitchToThread(void){checkpoint(1);return SwitchToThread();}
 void guest_turn_EnterCriticalSection(LPCRITICAL_SECTION lock) {
     /* Never return holding a host mutex while waiting for the guest token.
      * A contended acquisition only waits for availability, releases it, then

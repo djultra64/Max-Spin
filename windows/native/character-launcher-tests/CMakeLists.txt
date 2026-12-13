@@ -20,7 +20,7 @@ set_tests_properties(character_launcher_contract PROPERTIES TIMEOUT 60)
 
 # Exercise the actual native launcher only through its missing-assets preflight.
 # Stubs abort before any graphics, game, or athlete-session preparation.
-add_executable(portable_launcher_preflight WIN32 ../src/launcher_windows.c
+add_executable(portable_launcher_preflight WIN32 ../src/launcher_windows.c ../src/character_command.c
   ../../../native-linux/src/graphics_settings.c ../src/graphics_settings_windows.c preflight_stubs.c)
 target_include_directories(portable_launcher_preflight PRIVATE ../src ../../../native-linux/src)
 target_link_libraries(portable_launcher_preflight PRIVATE shell32 user32)

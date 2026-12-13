@@ -89,7 +89,7 @@
  
  /* ================================================================
   * Hashing
-@@ -935,7 +935,7 @@
+@@ -942,7 +942,7 @@
  
  #undef EMIT
  
@@ -98,7 +98,7 @@
  /* ================================================================
   * Shader Compilation & Cache
   * ================================================================ */
-@@ -1119,7 +1119,7 @@
+@@ -1126,7 +1126,7 @@
      fprintf(stderr, "NV2A combiners: Shut down\n");
  }
  
@@ -107,7 +107,7 @@
  
  /* ================================================================
   * Draw Integration
-@@ -1303,7 +1303,7 @@
+@@ -1362,7 +1362,7 @@
      return g_nv2a_mode ? &g_combiner_state : NULL;
  }
  
@@ -116,7 +116,7 @@
  BOOL d3d8_combiners_prepare_draw(void)
  {
      ID3D11DeviceContext *ctx;
-@@ -1383,7 +1383,7 @@
+@@ -1442,7 +1442,7 @@
  
      return TRUE;
  }
@@ -145,73 +145,6 @@
  /**
   * Get or create a compiled pixel shader for the given combiner state.
   *
---- a/src/nv2a/nv2a_pgraph_d3d11.c
-+++ b/src/nv2a/nv2a_pgraph_d3d11.c
-@@ -12,7 +12,7 @@
-  */
- 
- #include "nv2a_pgraph_d3d11.h"
--#if !defined(_WIN32) && defined(XBOXRECOMP_HAVE_VULKAN)
-+#if defined(XBOXRECOMP_HAVE_VULKAN)
- #include "d3d/d3d8_sprite_xbr.h"
- static PgraphUiTextureAdmissionCallback s_ui_texture_admission;
- void pgraph_d3d11_set_ui_texture_admission_callback(PgraphUiTextureAdmissionCallback callback){s_ui_texture_admission=callback;}
-@@ -241,7 +241,7 @@
-     float x, y, z, rhw;
-     uint32_t color;
-     float u, v;
--#ifndef _WIN32
-+#if !defined(_WIN32) || defined(XBOXRECOMP_HAVE_VULKAN)
-     float fog;
- #endif
- } OutputVertex;
-@@ -425,7 +425,7 @@
-     /* Convert inline vertices to OutputVertex (28 bytes) */
-     OutputVertex *out = (OutputVertex *)_alloca(out_vert_count * sizeof(OutputVertex));
-     memset(out,0,out_vert_count*sizeof *out);
--#ifndef _WIN32
-+#if !defined(_WIN32) || defined(XBOXRECOMP_HAVE_VULKAN)
-     /* This legacy opt-in 2D format has no fog coordinate. Preserve its
-      * previous unfogged result, rather than inventing a zero factor. */
-     for(uint32_t i=0;i<out_vert_count;i++)out[i].fog=1.f;
-@@ -1413,7 +1413,7 @@
-     }
- 
-     g_bound_mip_levels[g_bind_stage]=levels;
--#if !defined(_WIN32) && defined(XBOXRECOMP_HAVE_VULKAN)
-+#if defined(XBOXRECOMP_HAVE_VULKAN)
-     uint32_t ui_profile=levels==1&&s_ui_texture_admission?s_ui_texture_admission(guest_addr,nv2a_format,width,height,levels,data,bytes):0;
-     d3d8_vk_sprite_texture_admit(tex,ui_profile,ui_uploaded_now);
- #endif
-@@ -1866,7 +1866,7 @@
-                     o->z = v->z * zscale;
-                     o->z = o->z < 0.0f ? 0.0f : o->z > 1.0f ? 1.0f : o->z;
-                     o->color = v->color; o->u = v->u; o->v = v->v;
--#ifndef _WIN32
-+#if !defined(_WIN32) || defined(XBOXRECOMP_HAVE_VULKAN)
-                     o->fog = v->fog;
- #endif
-                 }
-@@ -1884,7 +1884,7 @@
-             out[i].z = out[i].z < 0.0f ? 0.0f : out[i].z > 1.0f ? 1.0f : out[i].z;
-             out[i].rhw = 1.0f;
-             out[i].color = verts[i].color;
--#ifndef _WIN32
-+#if !defined(_WIN32) || defined(XBOXRECOMP_HAVE_VULKAN)
-             out[i].fog = verts[i].fog;
- #endif
-             out[i].u = verts[i].u; out[i].v = verts[i].v;
---- a/src/nv2a/nv2a_pgraph_d3d11.h
-+++ b/src/nv2a/nv2a_pgraph_d3d11.h
-@@ -217,7 +217,7 @@
- 
- void pgraph_d3d11_set_fog(uint32_t enabled,uint32_t mode,uint32_t raw_abgr,float bias,float multiplier);
- 
--#if !defined(_WIN32) && defined(XBOXRECOMP_HAVE_VULKAN)
-+#if defined(XBOXRECOMP_HAVE_VULKAN)
- typedef uint32_t(*PgraphUiTextureAdmissionCallback)(uint32_t,uint32_t,uint32_t,uint32_t,uint32_t,const void*,size_t);
- void pgraph_d3d11_set_ui_texture_admission_callback(PgraphUiTextureAdmissionCallback);
- #endif
 --- a/src/d3d/d3d8_vk.c
 +++ b/src/d3d/d3d8_vk.c
 @@ -47,7 +47,7 @@
@@ -223,16 +156,3 @@
  
  #include <vulkan/vulkan.h>
  #include "sprite_xbr_vk.h"
-@@ -3984,10 +3984,10 @@
-         D3DFORMAT fmt, D3DPOOL pool, IDirect3DIndexBuffer8 **pp)
- { (void)s; (void)len; (void)usage; (void)fmt; (void)pool; if (pp) *pp = NULL; return D3DERR_INVALIDCALL; }
- static HRESULT __stdcall dev_CreateRenderTarget(IDirect3DDevice8 *s, UINT w, UINT h,
--        D3DFORMAT fmt, DWORD ms, BOOL lockable, IDirect3DSurface8 **pp)
-+        D3DFORMAT fmt, D3DMULTISAMPLE_TYPE ms, BOOL lockable, IDirect3DSurface8 **pp)
- { (void)s; (void)w; (void)h; (void)fmt; (void)ms; (void)lockable; if (pp) *pp = NULL; return D3DERR_INVALIDCALL; }
- static HRESULT __stdcall dev_CreateDepthStencilSurface(IDirect3DDevice8 *s, UINT w, UINT h,
--        D3DFORMAT fmt, DWORD ms, IDirect3DSurface8 **pp)
-+        D3DFORMAT fmt, D3DMULTISAMPLE_TYPE ms, IDirect3DSurface8 **pp)
- { (void)s; (void)w; (void)h; (void)fmt; (void)ms; if (pp) *pp = NULL; return D3DERR_INVALIDCALL; }
- static HRESULT __stdcall dev_SetRenderTarget(IDirect3DDevice8 *s, IDirect3DSurface8 *rt, IDirect3DSurface8 *ds)
- { (void)s; (void)rt; (void)ds; return D3D_OK; }

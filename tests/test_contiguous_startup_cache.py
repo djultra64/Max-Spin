@@ -2,7 +2,12 @@
 """Actual SDK epoch lookup and allocation with counted getenv calls. djultra64."""
 from pathlib import Path
 import subprocess
+import sys
 import tempfile
+
+if sys.platform == 'win32':
+    from unittest import SkipTest
+    raise SkipTest('The POSIX epoch fixture links win32_compat.c and libdl')
 
 root = Path(__file__).resolve().parents[1]
 sdk = root / 'vendor/xboxrecomp'

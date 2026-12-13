@@ -61,7 +61,11 @@ int d3d8_vk_present_timing_read(DptSnapshot*out){
  if(first!=atomic_load_explicit(&dpt_guard,memory_order_relaxed))return 0;
  memcpy(out,values,sizeof*out);return 1;
 }
-/* Same single-evaluation/error-log semantics as original VKC; observation does
- * not turn a successful wait into a GPU or display completion certificate. */
-#define DPT_VKC(op,call) do { VkResult r_=(call); if(r_!=VK_SUCCESS){ \
- LOG("%s failed (%d) at line %d",#call,(int)r_,__LINE__); } dpt_result((op),(int32_t)r_); }while(0)
+/* Preserve the timing record even when a rejected submission must stop. */
+static int device_ok(VkResult result, const char *operation);
+static int dpt_checked_result(unsigned op, VkResult result, const char *operation)
+{
+    dpt_result(op, (int32_t)result);
+    return device_ok(result, operation);
+}
+#define DPT_VKC(op,call) dpt_checked_result((op),(call),#call)

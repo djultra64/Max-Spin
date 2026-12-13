@@ -272,7 +272,7 @@ static struct {
 
 /* Ring of waveOut buffers for double-buffering */
 #define WAVEOUT_NUM_BUFS 4
-#define WAVEOUT_BUF_SAMPLES 2048  /* ~42.7ms at 48kHz, matches 8-frame delivery rate */
+#define WAVEOUT_BUF_SAMPLES APU_PCM_MAX_FRAMES  /* ~42.7ms at 48kHz */
 #define MIXER_FRAME_SAMPLES 256  /* Internal mixing frame size (matches frame_buf) */
 
 typedef struct {
@@ -289,6 +289,7 @@ static WaveOutState g_waveout = { 0 };
 void mcpx_apu_monitor_init(MCPXAPUState *d, Error **errp)
 {
     (void)errp;
+    d->monitor.output.used = 0;
     d->monitor.stream = NULL;
     d->monitor.queued_bytes_low = 1024;
     d->monitor.queued_bytes_high = 3072;
@@ -354,167 +355,121 @@ void mcpx_apu_monitor_finalize(MCPXAPUState *d)
 extern unsigned g_apu_trap_stalls, g_apu_trap_expired;
 extern int64_t  g_apu_trap_stall_us;
 
-void mcpx_apu_monitor_frame(MCPXAPUState *d)
+static void submit_monitor_pcm(void *opaque, const int16_t *pcm, size_t frames)
 {
-    if ((d->ep_frame_div + 1) % 8) {
-        return;
-    }
-
-    /* XAudio2 path.
-     *
-     * frame_buf holds the eight 32-sample slices the DSP stage wrote this
-     * period (mcpx_apu_dsp_frame): the title's own voices. This used to be
-     * zeroed here and only the test tone and the software mixer rendered into
-     * it, so everything the emulated APU produced was thrown away and a title
-     * that played sound through DirectSound was silent. It also submitted
-     * 1,024 samples for every 256 produced. Now each period's 256 samples, the
-     * software mixer added on top, go into an accumulator that is submitted
-     * when it holds one XAudio2 buffer.
-     *
-     * RECOMP_APU_LEVEL=1 prints the peak of each second of output, which tells
-     * "silent" from "not heard" without a listener. */
+    MCPXAPUState *d = opaque;
     if (xa2_is_active()) {
-        static int16_t acc[1024][2];      /* matches XA2_BUF_SAMPLES max */
-        static int acc_n;
-        static int level = -1;
-        static int peak, periods;
-        int buf_size = xa2_get_buffer_size();
-        int chunk = MIXER_FRAME_SAMPLES, i;
-
-        if (buf_size > 1024)
-            buf_size = 1024;
-        if (level < 0) {
-            extern int g_apu_route_on;
-            level = getenv("RECOMP_APU_LEVEL") != NULL;
-            g_apu_route_on = level;
+        /* Optional raw 48 kHz stereo 16-bit capture before device queuing. */
+        static FILE *capture;
+        static bool capture_checked;
+        if (!capture_checked) {
+            const char *path = getenv("RECOMP_APU_PCM");
+            capture_checked = true;
+            if (path && *path)
+                capture = fopen(path, "wb");
         }
-        if (g_audio_muted)
-            memset(d->monitor.frame_buf, 0, sizeof(d->monitor.frame_buf));
-        if (g_test_tone.active && !g_audio_muted) {
-            for (i = 0; i < chunk; i++) {
-                int16_t s = (int16_t)(sin(g_test_tone.phase) * g_test_tone.amplitude);
-                d->monitor.frame_buf[i][0] = s;
-                d->monitor.frame_buf[i][1] = s;
-                g_test_tone.phase += g_test_tone.phase_inc;
-                if (g_test_tone.phase >= 2.0 * M_PI)
-                    g_test_tone.phase -= 2.0 * M_PI;
-            }
-        }
-        if (!g_audio_muted)
-            mixer_render(d->monitor.frame_buf, chunk);
-
-        for (i = 0; i < chunk && acc_n < buf_size; i++, acc_n++) {
-            acc[acc_n][0] = d->monitor.frame_buf[i][0];
-            acc[acc_n][1] = d->monitor.frame_buf[i][1];
-            if (level) {
-                int a = abs(acc[acc_n][0]), b = abs(acc[acc_n][1]);
-                if (a > peak) peak = a;
-                if (b > peak) peak = b;
-            }
-        }
-        /* The next period's slices are written, not accumulated, by the DSP
-         * stage; clear so a period with the pipeline off plays silence. */
-        memset(d->monitor.frame_buf, 0, sizeof(d->monitor.frame_buf));
-
-        if (acc_n >= buf_size) {
-            /* RECOMP_APU_PCM=<file>: the same samples as raw 48 kHz stereo
-             * 16-bit PCM, for checking output without a listener (local only;
-             * never commit a capture). */
-            static FILE *pcm;
-            static int pcm_tried;
-            if (!pcm_tried) {
-                const char *path = getenv("RECOMP_APU_PCM");
-                pcm_tried = 1;
-                if (path && *path)
-                    pcm = fopen(path, "wb");
-            }
-            if (pcm)
-                fwrite(acc, sizeof acc[0], (size_t)buf_size, pcm);
-            xa2_submit_samples((const int16_t *)acc, buf_size);
-            acc_n = 0;
-        }
-        if (level && ++periods >= 48000 / MIXER_FRAME_SAMPLES) {
-            static int lines;
-            if (lines++ < 600)
-            {
-                extern int mcpx_apu_vp_count_voices(MCPXAPUState *d);
-                extern int g_xa2_dropped, g_xa2_starved;
-                fprintf(stderr, "[APU] output peak %d over the last second; %d voices,"
-                                " SECTL %08X FECTL %08X; buffers dropped %d, device ran dry %d\n",
-                        peak, mcpx_apu_vp_count_voices(d),
-                        d->regs[NV_PAPU_SECTL], d->regs[NV_PAPU_FECTL],
-                        g_xa2_dropped, g_xa2_starved);
-                if (lines % 10 == 0)
-                    fprintf(stderr, "[APU] front-end stops waited out: %u (%u outlasted"
-                                    " the wait), %lld ms in all\n",
-                            g_apu_trap_stalls, g_apu_trap_expired,
-                            (long long)(g_apu_trap_stall_us / 1000));
-                g_xa2_dropped = g_xa2_starved = 0;
-            }
-            if (lines % 5 == 1 && lines < 120) {
-                extern void mcpx_apu_vp_dump_voices(MCPXAPUState *d);
-                extern void mcpx_apu_vp_dump_routing(void);
-                mcpx_apu_vp_dump_voices(d);
-                mcpx_apu_vp_dump_routing();
-            }
-            peak = 0;
-            periods = 0;
-        }
+        if (capture)
+            fwrite(pcm, 2 * sizeof *pcm, frames, capture);
+        xa2_submit_samples(pcm, (int)frames);
         return;
     }
 
-    if (!g_waveout.initialized) return;
-
-    int idx = g_waveout.next_buf;
-    WAVEHDR *hdr = &g_waveout.hdrs[idx];
-
-    /* Wait if this buffer is still playing (with timeout) */
-    int wait_loops = 0;
-    while (!(hdr->dwFlags & WHDR_DONE) && (hdr->dwFlags & WHDR_INQUEUE)) {
+    if (!g_waveout.initialized)
+        return;
+    const int index = g_waveout.next_buf;
+    WAVEHDR *header = &g_waveout.hdrs[index];
+    /* Never replace PCM in a buffer the device still owns. */
+    for (int waited = 0; (header->dwFlags & WHDR_INQUEUE) &&
+                         !(header->dwFlags & WHDR_DONE); ++waited) {
+        if (waited == 50)
+            return;
         qemu_mutex_unlock(&d->lock);
         Sleep(1);
         qemu_mutex_lock(&d->lock);
-        if (++wait_loops > 50) break;
     }
 
-    /* Fill the large waveOut buffer by rendering multiple 256-sample frames */
-    int16_t *out = (int16_t *)g_waveout.bufs[idx];
-    int remaining = WAVEOUT_BUF_SAMPLES;
-    int out_offset = 0;
+    memcpy(g_waveout.bufs[index], pcm, frames * 2 * sizeof *pcm);
+    header->dwFlags &= ~WHDR_DONE;
+    if (waveOutWrite(g_waveout.hwo, header, sizeof *header) == MMSYSERR_NOERROR) {
+        g_waveout.next_buf = (index + 1) % WAVEOUT_NUM_BUFS;
+        g_waveout.frames_written++;
+    }
+}
 
-    while (remaining > 0) {
-        int chunk = (remaining < MIXER_FRAME_SAMPLES) ? remaining : MIXER_FRAME_SAMPLES;
+void mcpx_apu_monitor_frame(MCPXAPUState *d)
+{
+    if ((d->ep_frame_div + 1) % 8)
+        return;
 
-        memset(d->monitor.frame_buf, 0, sizeof(d->monitor.frame_buf));
+    const bool native_device = xa2_is_active();
+    if (!native_device && !g_waveout.initialized)
+        return;
 
-        /* Test tone (skip if muted) */
-        if (g_test_tone.active && !g_audio_muted) {
-            for (int i = 0; i < chunk; i++) {
-                int16_t s = (int16_t)(sin(g_test_tone.phase) * g_test_tone.amplitude);
-                d->monitor.frame_buf[i][0] = s;
-                d->monitor.frame_buf[i][1] = s;
+    static int level = -1;
+    static int peak, periods;
+    if (native_device && level < 0) {
+        extern int g_apu_route_on;
+        level = getenv("RECOMP_APU_LEVEL") != NULL;
+        g_apu_route_on = level;
+    }
+
+    /* One mixer period contributes exactly the 256 frames produced by
+     * eight DSP slices. Add software voices once before choosing a sink. */
+    if (g_audio_muted) {
+        memset(d->monitor.frame_buf, 0, sizeof d->monitor.frame_buf);
+    } else {
+        if (g_test_tone.active) {
+            for (int frame = 0; frame < MIXER_FRAME_SAMPLES; ++frame) {
+                const int16_t sample = (int16_t)(sin(g_test_tone.phase) * g_test_tone.amplitude);
+                d->monitor.frame_buf[frame][0] = sample;
+                d->monitor.frame_buf[frame][1] = sample;
                 g_test_tone.phase += g_test_tone.phase_inc;
                 if (g_test_tone.phase >= 2.0 * M_PI)
                     g_test_tone.phase -= 2.0 * M_PI;
             }
         }
-
-        /* Mix software voices (skip if muted) */
-        if (!g_audio_muted)
-            mixer_render(d->monitor.frame_buf, chunk);
-
-        /* Copy to waveOut buffer */
-        memcpy(out + out_offset * 2, d->monitor.frame_buf, chunk * 2 * sizeof(int16_t));
-        out_offset += chunk;
-        remaining -= chunk;
+        mixer_render(d->monitor.frame_buf, MIXER_FRAME_SAMPLES);
     }
 
-    /* Submit to waveOut */
-    hdr->dwFlags &= ~WHDR_DONE;
-    waveOutWrite(g_waveout.hwo, hdr, sizeof(WAVEHDR));
+    if (native_device && level) {
+        for (int frame = 0; frame < MIXER_FRAME_SAMPLES; ++frame) {
+            const int left = abs(d->monitor.frame_buf[frame][0]);
+            const int right = abs(d->monitor.frame_buf[frame][1]);
+            if (left > peak) peak = left;
+            if (right > peak) peak = right;
+        }
+    }
 
-    g_waveout.next_buf = (idx + 1) % WAVEOUT_NUM_BUFS;
-    g_waveout.frames_written++;
+    const size_t block_frames = native_device ? (size_t)xa2_get_buffer_size() : WAVEOUT_BUF_SAMPLES;
+    apu_pcm_batch_push(&d->monitor.output, block_frames, &d->monitor.frame_buf[0][0],
+                       MIXER_FRAME_SAMPLES, submit_monitor_pcm, d);
+    /* The next DSP period writes its own slices. */
+    memset(d->monitor.frame_buf, 0, sizeof d->monitor.frame_buf);
+
+    if (native_device && level && ++periods >= 48000 / MIXER_FRAME_SAMPLES) {
+        static int lines;
+        if (lines++ < 600) {
+            extern int mcpx_apu_vp_count_voices(MCPXAPUState *d);
+            const Xa2QueueStats audio_stats = xa2_take_queue_stats();
+            fprintf(stderr, "[APU] output peak %d over the last second; %d voices,"
+                            " SECTL %08X FECTL %08X; buffers dropped %u, device ran dry %u\n",
+                    peak, mcpx_apu_vp_count_voices(d), d->regs[NV_PAPU_SECTL], d->regs[NV_PAPU_FECTL],
+                    audio_stats.dropped_buffers, audio_stats.starvation_events);
+            if (lines % 10 == 0)
+                fprintf(stderr, "[APU] front-end stops waited out: %u (%u outlasted"
+                                " the wait), %lld ms in all\n",
+                        g_apu_trap_stalls, g_apu_trap_expired,
+                        (long long)(g_apu_trap_stall_us / 1000));
+        }
+        if (lines % 5 == 1 && lines < 120) {
+            extern void mcpx_apu_vp_dump_voices(MCPXAPUState *d);
+            extern void mcpx_apu_vp_dump_routing(void);
+            mcpx_apu_vp_dump_voices(d);
+            mcpx_apu_vp_dump_routing();
+        }
+        peak = 0;
+        periods = 0;
+    }
 }
 
 /* ============================================================

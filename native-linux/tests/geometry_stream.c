@@ -1,0 +1,163 @@
+/* Command boundaries and packed indices, isolated from the renderer.
+ * Exercise the production reader and its survey counters. Own work: djultra64. */
+#define XBOX_CONTIG_BASE 0x1000u
+#include "kernel/nv2a_pb_scan.c"
+#include <assert.h>
+
+#define COUNT(a) (sizeof(a)/sizeof((a)[0]))
+static uint32_t memory[16384];
+static uint32_t actual[32768], expected[32768], used, wanted;
+static unsigned bulk, individual, pumps, observed, refuse, visits;
+static uint32_t methods[]={0x1800,0x1808,0x1810,0x1818};
+static uint32_t seed=450983;
+static uint32_t random32(void)
+{
+    seed=1664525u*seed+1013904223u;
+    return seed;
+}
+ptrdiff_t xbox_GetMemoryOffset(void) { return (ptrdiff_t)memory; }
+void xbox_Nv2aReleasePump(int at_put) { assert(!at_put); ++pumps; }
+VpliBridge *vpli_enabled_bridge;
+uint32_t vpli_read_header_impl(uint32_t at,VpliRawRead read_word) { return read_word(at); }
+uint32_t vpli_read_argument_impl(uint32_t at,VpliRawRead read_word)
+{ ++observed; return read_word(at); }
+void nv2a_pb_exec_report(void) { abort(); }
+
+static void append_one(uint32_t *buffer,uint32_t *n,uint32_t method,uint32_t word)
+{
+    if (method==0x1800) {
+        buffer[(*n)++]=word&65535;
+        buffer[(*n)++]=word>>16;
+    } else if (method==0x1810) {
+        for (uint32_t i=0; i<=word>>24; ++i)
+            buffer[(*n)++]=(word&0xffffffu)+i;
+    } else buffer[(*n)++]=word;
+}
+
+void nv2a_pb_exec_method(uint32_t subch,uint32_t method,uint32_t word)
+{
+    ++individual;
+    if (method==0x100 && word) nv2a_pb_stall();
+    append_one(actual,&used,method,word);
+    (void)subch;
+}
+static int emit(PcGeometryKind kind,const uint32_t *words,uint32_t count)
+{
+    ++visits;
+    if (refuse) return 0;
+    assert(pc_geometry_append(kind,words,count,actual,COUNT(actual),&used));
+    bulk+=count;
+    return 1;
+}
+
+static uint32_t header(uint32_t method,uint32_t count)
+{ return 0x40000000u | count<<18 | method; }
+static void run(uint32_t at,uint32_t end,int stall,uint32_t stop)
+{
+    int halted=-1;
+    uint32_t position=nv2a_pb_run(at,end,&halted);
+    assert(position==stop && halted==stall);
+}
+static void bounds(void)
+{
+    uint32_t dst[8]={77,8,6,5,33,9,4,44}, before[8];
+    memcpy(before,dst,sizeof dst);
+    uint32_t n=2;
+    uint32_t values[8]={0x02000003,0x03000008,3,4,5,6,7,8};
+    assert(!pc_geometry_append(PC_GEOMETRY_RANGES,values,2,dst,8,&n));
+    assert(!pc_geometry_append(PC_GEOMETRY_PAIRS,values,4,dst,8,&n));
+    assert(!pc_geometry_append(PC_GEOMETRY_INDICES,values,7,dst,8,&n));
+    assert(!pc_geometry_append(PC_GEOMETRY_VERTICES,values,7,dst,8,&n));
+    assert(!pc_geometry_append((PcGeometryKind)99,values,1,dst,8,&n));
+    assert(!pc_geometry_append(PC_GEOMETRY_PAIRS,values,UINT32_MAX,dst,8,&n));
+    assert(n==2 && !memcmp(dst,before,sizeof dst));
+    assert(pc_geometry_append(PC_GEOMETRY_PAIRS,values,3,dst,8,&n));
+    assert(n==8 && dst[0]==77 && dst[1]==8 && dst[6]==3 && dst[7]==0);
+}
+static void partitions(void)
+{
+    VpliBridge observer={0};
+    uint32_t totals[4]={0};
+    uint32_t *p=memory+0x1000/4;
+    for(unsigned n=0;n<8192;++n) {
+        unsigned kind=n%4;
+        unsigned count=1u+(random32()%((kind==2)?96:2047));
+        uint32_t method=methods[kind];
+        uint32_t channel=(n%9==0)?1:0;
+        refuse=n%11==0;
+        vpli_enabled_bridge=n%13==0?&observer:NULL;
+        int native=!channel && !refuse && !vpli_enabled_bridge;
+        p[0]=header(method,count)|(channel<<13);
+        used=wanted=bulk=individual=observed=visits=0;
+        for(unsigned j=0;j<count;++j) {
+            p[j+1]=random32();
+            append_one(expected,&wanted,method,p[j+1]);
+        }
+        unsigned initial=s_tot_words;
+        uint32_t end=0x1004+count*4;
+        unsigned first=random32()%(count+1);
+        uint32_t a=0x1004+first*4,b=a+4*(random32()%(count-first+1));
+        run(0x1000,a,0,a);
+        assert(bulk+individual==first);
+        run(a,b,0,b);
+        assert(bulk+individual==(b-0x1004)/4);
+        run(b,end,0,end);
+        assert(!s_pend.count && s_tot_words-initial==count+1);
+        assert(used==wanted && !memcmp(actual,expected,used*4u));
+        assert(individual==(native?0:count) && bulk==(native?count:0));
+        assert(observed==(vpli_enabled_bridge?count:0));
+        if(channel || vpli_enabled_bridge) assert(!visits);
+        if(!channel) totals[kind]+=count;
+    }
+    for(unsigned k=0;k<4;++k) {
+        int found=0;
+        for(int i=0;i<s_seen_count;++i) {
+            if(s_seen[i].subch || s_seen[i].method!=methods[k]) continue;
+            assert(s_seen[i].count==totals[k]); ++found;
+        }
+        assert(found==(getenv("RECOMP_PB_SCAN")!=NULL));
+    }
+    if (!getenv("RECOMP_PB_SCAN")) assert(!s_seen_count);
+    assert(g_pb_words==8192 && pumps==32);
+    vpli_enabled_bridge=NULL;
+    refuse=0;
+}
+
+static void control_flow(void)
+{
+    /* New style wrap, CALL, RETURN, then a stalling method followed by a
+     * second draw. An incrementing packet must retain per-method dispatch. */
+    uint32_t *high=memory+0x1c00/4,*low=memory+0x1000/4,*sub=memory+0x1400/4;
+    high[0]=header(0x1800,2); high[1]=0x00010000; high[2]=0x00030002;
+    high[3]=0x1001;
+    low[0]=0x1402;
+    sub[0]=header(0x1808,2); sub[1]=4; sub[2]=5; sub[3]=0x20000;
+    low[1]=header(0x100,1); low[2]=6;
+    low[3]=header(0x1810,1); low[4]=0x02000007;
+    low[5]=(2u<<18)|0x1818; low[6]=10;low[7]=11;
+    used=bulk=individual=0;
+    run(0x1c00,0x1020,1,0x100c);
+    assert(used==7 && bulk==4 && individual==1 && !s_sub_active);
+    run(0x100c,0x1020,0,0x1020);
+    assert(used==12 && bulk==5 && individual==3);
+    for(unsigned i=0;i<used;++i) assert(actual[i]==i);
+
+    /* A jump to a different cursor cancels a suspended packet. */
+    low[0]=header(0x1818,7); low[1]=12;
+    run(0x1000,0x1008,0,0x1008);
+    assert(s_pend.count==6 && actual[12]==12);
+    high[0]=header(0x1808,1);high[1]=13;
+    run(0x1c00,0x1c08,0,0x1c08);
+    assert(!s_pend.count && used==14 && actual[13]==13);
+}
+int main(void)
+{
+    assert(!pc_geometry_install(NULL));
+    assert(pc_geometry_install(emit));
+    assert(!pc_geometry_install(emit));
+    bounds();
+    partitions();
+    control_flow();
+    puts("PASS 8192 split packets, wrap, call, return, stall, cursor reset, accounting and bounds");
+    return 0;
+}

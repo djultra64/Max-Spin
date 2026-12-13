@@ -53,6 +53,46 @@ class WindowsReaderTests(unittest.TestCase):
         self.assertEqual(data, b'bounded payload')
         self.assertEqual(actual, 'nested/payload.wad')
 
+    def test_brief_writer_releases_all_pins_then_reads_the_completed_version(self):
+        path = self.root / 'nested/payload.wad'
+        with path.open('r+b') as writer:
+            def finish(_):
+                if writer.closed:
+                    return
+                writer.write(b'updated payload')
+                writer.close()
+                # Every previous handle must have been dropped before waiting.
+                moved = self.root.with_name('during-retry')
+                self.root.rename(moved)
+                moved.rename(self.root)
+            with patch('time.sleep', side_effect=finish) as pause:
+                result = self.reader.read_bounded(self.root, 'nested/payload.wad', 15)
+            self.assertTrue(pause.called)
+            self.assertEqual(result, (b'updated payload', 'nested/payload.wad'))
+
+    def test_persistent_writer_is_rejected_and_read_limit_survives_new_lookup(self):
+        path = self.root / 'nested/payload.wad'
+        with path.open('r+b'), patch('time.sleep') as pause, self.assertRaises(OSError) as failure:
+            self.reader.read_bounded(self.root, 'nested/payload.wad', 15)
+        self.assertEqual(failure.exception.winerror, 32)
+        self.assertGreater(pause.call_count, 0)
+        self.assertLessEqual(pause.call_count, 12)
+        with path.open('ab') as writer:
+            def replace(_):
+                if not writer.closed:
+                    writer.write(b'!')
+                    writer.close()
+            with patch('time.sleep', side_effect=replace), self.assertRaisesRegex(ValueError, 'size limit'):
+                self.reader.read_bounded(self.root, 'nested/payload.wad', 15)
+
+    def test_denied_access_is_never_retried(self):
+        import ctypes
+        with patch.object(self.reader, '_open', side_effect=ctypes.WinError(5)), patch('time.sleep') as pause:
+            with self.assertRaises(OSError) as failure:
+                self.reader.read_bounded(self.root, 'nested/payload.wad', 15)
+            self.assertEqual(failure.exception.winerror, 5)
+            pause.assert_not_called()
+
     def test_refuses_oversized_files_and_directories(self):
         with self.assertRaises(ValueError):
             self.reader.read_bounded(self.root, 'nested/payload.wad', 14)

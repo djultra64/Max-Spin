@@ -75,6 +75,31 @@ static int junction(const wchar_t *link,const wchar_t *target){
  DWORD got;int ok=DeviceIoControl(f,FSCTL_SET_REPARSE_POINT,&data,data.data_length+8,NULL,0,&got,NULL)!=0;CloseHandle(f);return ok;
 }
 #endif
+#ifdef _WIN32
+static DWORD WINAPI finish_copy(void *writer) {
+ Sleep(80);
+ return CloseHandle((HANDLE)writer) ? 0 : 1;
+}
+static int delayed_reader(const wchar_t *path) {
+ char digest[65];
+ HANDLE writer=CreateFileW(path,GENERIC_WRITE,FILE_SHARE_READ|FILE_SHARE_WRITE,NULL,OPEN_EXISTING,0,NULL);
+ CHECK(writer!=INVALID_HANDLE_VALUE);
+ SetLastError(0);
+ int accepted=topspin_windows_character_session_validate(assets,session,digest);
+ CHECK(!accepted&&!digest[0]);
+ HANDLE thread=CreateThread(NULL,0,finish_copy,writer,0,NULL);
+ CHECK(thread);
+ accepted=topspin_windows_character_session_validate(assets,session,digest);
+ CHECK(WaitForSingleObject(thread,5000)==WAIT_OBJECT_0);
+ DWORD code=1;
+ CHECK(GetExitCodeThread(thread,&code)&&!code);
+ CloseHandle(thread);
+ CHECK(accepted&&digest[0]);
+ topspin_windows_character_session_close();
+ return 0;
+}
+#endif
+
 int main(void) {
  char p[2048],digest[65];wchar_t host[2048],expected[2048];
 #ifdef _WIN32
@@ -90,6 +115,10 @@ int main(void) {
  CHECK(write_bytes("assets/Media/Wads/Db.wad",original,sizeof original-1));CHECK(write_bytes("session/files/0000.wad",replacement,sizeof replacement-1));fresh("Media/Wads/Db.wad");CHECK(save());
  environment("MAX_SPIN_CHARACTER_SESSION",NULL);environment("MAX_SPIN_CHARACTER_ASSETS",NULL);environment("MAX_SPIN_CHARACTER_MANIFEST_SHA256",NULL);
  host_path(host,"Media/Wads/Db.wad");CHECK(topspin_windows_character_route("D:\\Media\\Wads\\Db.wad",host,2048)==0);
+#ifdef _WIN32
+ swprintf(expected,2048,L"%ls/files/0000.wad",session);
+ CHECK(delayed_reader(expected)==0);
+#endif
  CHECK(topspin_windows_character_session_validate(assets,session,digest));CHECK(!strcmp(digest,"e7d4938b7e820dc8d03460d8910ddac8bda68bc1b6f9551a0c0ce5bf7462d4d9"));
  swprintf(expected,2048,L"%ls/files/0000.wad",session);
 #if defined(_WIN32) || defined(TOPSPIN_CHARACTER_WRAPPER_TEST)

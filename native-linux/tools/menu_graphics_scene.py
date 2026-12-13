@@ -4,7 +4,7 @@ import argparse,copy,hashlib,json,os,struct,tempfile,zipfile
 from pathlib import Path
 from menu_pc_scene import patch as patch_pc,encode,_lpm_move
 from rui_scene_inventory import decode
-VERSION=4
+VERSION=5
 ROWS=(('Resolution',217,245,'resolution'),('Antialiasing',220,246,'antialiasing'),('SpriteFilter',223,247,'sprite_filter'),('FrameLimit',226,248,'frame_limit'),('WindowMode',256,259,'window_mode'),('ControllerPrompts',250,253,'controller_prompts'),('Save',229,None,'save'),('Back',232,None,'back'))
 LABELS={'pc_graphics_window_mode':'WINDOW MODE','pc_graphics_value_window_mode':'WINDOWED','pc_graphics_options':'GRAPHICS OPTIONS','pc_quit_game':'QUIT GAME','pc_graphics_title':'GRAPHICS OPTIONS','pc_graphics_resolution':'RESOLUTION','pc_graphics_antialiasing':'ANTIALIASING','pc_graphics_sprite_filter':'SPRITE FILTER','pc_graphics_frame_limit':'FRAME LIMIT','pc_graphics_controller_prompts':'CONTROLLER PROMPTS','pc_graphics_save':'SAVE','pc_graphics_back':'BACK','pc_graphics_status':'CHANGES APPLY ON NEXT START','pc_graphics_value_resolution':'1280 X 720','pc_graphics_value_antialiasing':'ORIGINAL','pc_graphics_value_filter':'ORIGINAL','pc_graphics_value_cap':'60 FPS','pc_graphics_value_family':'AUTO'}
 VALUE_IDS={'WindowMode':'pc_graphics_value_window_mode','Resolution':'pc_graphics_value_resolution','Antialiasing':'pc_graphics_value_antialiasing','SpriteFilter':'pc_graphics_value_filter','FrameLimit':'pc_graphics_value_cap','ControllerPrompts':'pc_graphics_value_family'}
@@ -56,6 +56,20 @@ def _merge_row(base,instance):
    relative=path[len(prefix)+1:].replace(old+':','')
    child['ChangedAttributes'].setdefault(relative,{}).update(copy.deepcopy(attrs))
  return row
+def reset_menu_panels(actions):
+ """End transient state before the original menu restores its focus."""
+ for action in ('Init', 'InitFromSubMenu', 'Init_FromLive', 'Init_FromPC'):
+  phases = actions[action]
+  first = phases.get(1, {})
+  pages = [p for p in phases.values() if 'optionsrules_off' in p.values()]
+  if 'InputDelayOn()' not in first.values() or len(pages) != 1:
+   raise ValueError('Unexpected menu entry sequence: ' + action)
+  # LoadSaveCareer is a sibling of the Career page. Hiding that page
+  # leaves the list's visibility and opacity curves untouched. Rewind
+  # just that clip, including on return to Career from Player Creator.
+  first[float(max(first)+1)] = 'OnShowLoadSaveCareer, reverse, instant'
+  pages[0][float(max(pages[0])+1)] = 'graphicsrules_off'
+
 def patch(layout,events,options):
  original=decode(layout)['SceneData'];original_options=decode(options)['SceneData']
  out=patch_pc(layout,events,options);a,b,o=map(decode,out);m=a['SceneData'];bindings=b['Scenes']['newmain']['Controls'];controls=m['Controls'];actions=m['Actions'];menu=m['Graph']['Children'][2.]
@@ -92,9 +106,7 @@ def patch(layout,events,options):
  controls[249.]={'Name':'PcGraphicsStatus','NodeName':'PcGraphicsStatusRow:pht_content'};bindings[249.]={}
  group['Children']={1.:embedded};menu['Children'][float(max(menu['Children'])+1)]=group
  clone_page_tracks(m['AnimationData'])
- for action in ['Init','InitFromSubMenu','Init_FromLive','Init_FromPC']:
-  for phase in actions[action].values():
-   if 'optionsrules_off'in phase.values():phase[float(max(phase)+1)]='graphicsrules_off';break
+ reset_menu_panels(actions)
  actions['Validation_PcGraphics']={1.:{1.:"PlaySound('Validate')"},2.:{1.:'$PcGraphicsEnter'}}
  actions['PcGraphicsEnter']={1.:{1.:'optionsrules_off',2.:'graphicsrules_on'},2.:{1.:"$PcGraphicsSelection_Resolution('NoSound')"}}
  actions['PcGraphicsBack']={1.:{1.:'graphicsrules_off',2.:'optionsrules_on'},2.:{1.:"$Selection_PcGraphics('NoSound')"}}
@@ -128,7 +140,7 @@ def resource_header(chunks):
   value=14695981039346656037
   for byte in data:value=((value^byte)*1099511628211)&0xffffffffffffffff
   return value
- lines=['/* Authenticated private native RUI v4 resources. Own work: djultra64. */',
+ lines=[f'/* Authenticated private native RUI v{VERSION} resources. Own work: djultra64. */',
  '#ifndef TOPSPIN_MENU_GRAPHICS_RESOURCES_H','#define TOPSPIN_MENU_GRAPHICS_RESOURCES_H',
  'static const char*private_sha[]={'+','.join('"'+hashlib.sha256(data).hexdigest()+'"'for data in chunks)+'};',
  'static const uint32_t private_size[]={'+','.join(str(len(data))for data in chunks)+'};',

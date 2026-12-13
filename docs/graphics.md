@@ -2,6 +2,17 @@
 
 Open **Graphics Options** from the game's Options menu. Save changes and restart Max Spin when prompted. A running session keeps a consistent graphics configuration while moving between modes.
 
+The build includes nine common lighting, texture and reflection shaders.
+Max Spin selects them automatically. Other materials still use the general
+shader generator. To compare a rendering issue with the earlier path, set
+`TOPSPIN_NATIVE_MATERIALS=0` before launching. Remove the variable for normal
+play. This diagnostic leaves graphics preferences and saved players intact.
+If a specialized shader fails to load, the renderer keeps using the
+general shader for that material during the session.
+
+Texture updates are grouped across the four texture slots. Use
+`TOPSPIN_NATIVE_TEXTURES=0` for a comparison with individual updates.
+
 | Setting | Behavior |
 | --- | --- |
 | Resolution | Selects a supported 16:9 rendering size. Available choices depend on the active renderer and antialiasing combination. |
@@ -15,4 +26,75 @@ The default configuration is 1280 × 720, the game's antialiasing, original 2D f
 
 Higher resolutions and antialiasing increase GPU and memory requirements. A settings label does not establish that every original render surface uses that size. Performance and visual compatibility vary by scene, and 90/120 FPS or unlimited gameplay with verified physics are not claimed.
 
-The launcher stores preferences separately from the original game files. On Linux, its default file is `native-linux/cache/pc-preferences/graphics.ini`. Back up or rename that file while Max Spin is closed to return to defaults. Never delete the saves directory when resetting graphics preferences.
+## Internal resolution and presentation
+
+The separate boot sequence displays the intro through Vulkan. A 640 × 480
+movie keeps its 4:3 aspect ratio in the selected canvas. The image is removed
+when you skip the movie or a new one starts. Menu clips use textured panels.
+The standard menu start is unchanged. Set `TOPSPIN_PVIDEO=0` only to
+diagnose boot playback without the video plane.
+
+Choose 720p, 900p, 1080p, 1440p, 1800p or 2160p. SSAA 2×2 doubles each
+dimension before presentation and is available up to 1080p. In a 1080p SSAA
+session the primary canvas is 3840 × 2160. The size of the window and any
+letterboxing are separate from that canvas.
+
+At startup Max Spin checks the selected Vulkan adapter. It measures the
+storage required for the menu, scene and replay targets, including depth
+and the double-width menu image. If the selected mode exceeds the image
+limits or the target pool, the renderer drops SSAA first, then tries the
+largest lower preset that fits. The window size and saved preferences stay
+unchanged. Graphics Options uses the same list of supported modes.
+
+Look for `[RENDER-CONFIG]` in `Logs/MaxSpin.log` to see the requested and
+active size after a fallback. If even the 720p set cannot fit, startup stops
+before a scene is drawn. The target budget covers those attachments. Other
+textures, the window and applications sharing the GPU also use memory.
+
+The PC renderer keeps the selected vertical resolution across the main scene
+and the 640 × 480 two-sample pass observed in Game. The latter still exposes
+1280 × 480 sample slots to the original code. At 1440p its Vulkan image is
+2560 × 1440. The 720p two-sample menu surface still uses double-width storage.
+Small procedural textures and independent shadow maps retain their own dimensions.
+The renderer cannot restore detail missing from prerecorded video or artwork.
+
+The `[RASTER]` line in `Logs/MaxSpin.log` records changes in the source actually
+presented, its drawing resolution, the canvas and the window viewport.
+`[FRAME-PACING]` measures presentation requests accepted by Vulkan. A request
+does not establish when the display showed a frame.
+
+The normal Vulkan path queues a frame as soon as the GPU has its drawing
+commands. Each window image has its own completion signal. The renderer
+waits for the drawing work before recycling the frame's buffers. If the
+driver runs out of memory for those signals it waits on the CPU before
+presenting that window until the next swapchain is created.
+
+On the supported USA edition, the PC display queue wakes the drawing thread
+directly. If the title changes its color curve, Vulkan applies it once to the
+finished canvas before movie composition. The original canvas remains available
+to the next draw. For a comparison with the previous queue reader, set
+`TOPSPIN_NATIVE_SCANOUT=0` for a single launch. To keep the new reader and
+compare the clock and its request handler, use `TOPSPIN_NATIVE_VBLANK=0`.
+To compare just the request handler, use `TOPSPIN_NATIVE_FRAME_REQUESTS=0`.
+The log entry `[DISPLAY] PC frame requests delivered` confirms direct
+delivery of an eligible request to the clock thread. The first
+`[DISPLAY] PC clock delivered` entry confirms that the direct path ran.
+During a device transition or overlapping work the scheduler retains the
+original callback order. The simulation still consumes 60 ticks per second.
+
+For a timing comparison, `RECOMP_PRESENT_HOST_WAIT=1` forces that earlier
+CPU wait. On Windows, `RECOMP_WIN32_TIMER_TAIL=0` disables the fine adjustment
+at the end of the 60 Hz timer wait. These diagnostic overrides apply for
+the current process and its children. Leave them unset for normal play.
+
+The PC command producer signals the drawing thread when work arrives. To
+compare the same scene with idle waits disabled, use `TOPSPIN_COMMAND_WAIT=0`.
+To test the previous submission path, use `TOPSPIN_NATIVE_SUBMIT=0` by itself.
+For a persistent Menu popup, `TOPSPIN_SCENE_TRACE=1` records focus, visible
+scene names, modal state and the loading icon in `MaxSpin.log`. It is off by
+default. The trace ends after 2,000 changes and contains no displayed text.
+
+The portable install and [RecompLauncher](recomplauncher.md) both keep
+`Settings/graphics.ini` under their own data folders. A Linux source checkout
+defaults to `native-linux/cache/pc-preferences/graphics.ini`. Back up or rename
+the relevant INI while Max Spin is closed to return to defaults. Keep `Saves` intact.

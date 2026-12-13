@@ -113,7 +113,10 @@ class ReservedIdentTest(unittest.TestCase):
             with self.subTest(name=name):
                 self.assertIn(name, _FUNC_RESERVED_IDENT,
                               f"{name} is missing from the reserved set")
-                rc, _ = _compile(f"void {name}(void);\nvoid {name}(void) {{ }}")
+                # Some compilers accept a macro-expanded declaration under a
+                # different symbol. That token is also reserved for generation.
+                rc, _ = _compile(f"#ifdef {name}\n#error reserved macro\n#endif\n"
+                                 f"void {name}(void);\nvoid {name}(void) {{ }}")
                 self.assertNotEqual(
                     rc, 0,
                     f"`void {name}(void);` compiled clean, so it does not "

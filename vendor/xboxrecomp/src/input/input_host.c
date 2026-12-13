@@ -33,6 +33,7 @@
 #define RUMBLE_REFRESH_MS 100
 #define RUMBLE_HOLD_MS    300
 #define CONNECT_BUZZ_MS   250
+#define SETTLE_MS         100
 
 typedef struct Device {
     int used;
@@ -45,7 +46,14 @@ typedef struct Device {
     SDL_Joystick *vjoy;             /* the virtual pad's joystick, to set its buttons */
 #endif
     int is_virtual;
+    int family;                     /* what its prompts show */
+    uint8_t face_label[4];
+    int reading;                    /* it was read on the last poll */
+    unsigned focus_epoch;
+    ULONGLONG settle_until;         /* a button first seen down before this was already held */
+    uint64_t withheld;              /* those buttons (bit per InputSource), until let go */
     uint64_t activity_buttons;
+    int reported_input;
     int activity_lx,activity_ly,activity_rx,activity_ry;
     DWORD xi_index;
 } Device;
@@ -57,11 +65,18 @@ typedef struct Slot {
     ULONGLONG applied_at;
     ULONGLONG hold_until;           /* the pulse in progress runs at least until then */
     ULONGLONG buzz_until;           /* the buzz for a pad that just connected */
+    int cancel_rumble;              /* deliver zero even if a new command has arrived */
 } Slot;
 
 static void (*g_need_players)(int count);
 
-void xbox_HostInputOnPadSlot(void (*need_players)(int count)) { g_need_players = need_players; }
+/* The host may sample a press and release between two title updates. Retain
+ * the edge until one update consumes it. Sticks always use the latest position.
+ * Keep the PC sample independent of the USB report reader. djultra64. */
+typedef struct {
+    InputPad pad, pressed, previous;
+    DWORD packet;
+} InputFrame;
 
 static struct Host {
     int running;
@@ -70,11 +85,15 @@ static struct Host {
     InputHostConfig cfg;
     int kb_slot, kb_merge, players;
     uint8_t key[INPUT_KEY_COUNT];
+    uint8_t key_pressed[INPUT_KEY_COUNT];
+    InputFrame frame[SLOTS];
+    unsigned frame_epoch, focus_epoch;
     uint8_t script_held[INPUT_CONTROL_COUNT];
     ULONGLONG wheel_until[2];
     volatile LONG focused;
     Device dev[MAX_DEVICES];
     Slot slot[SLOTS];
+    uint32_t port_revision[SLOTS];   /* survives clearing a vacated slot */
     InputPad out[SLOTS];
     InputPad last[SLOTS];
     InputRaw raw[SLOTS];            /* the pads as read, for a host menu */
@@ -84,7 +103,106 @@ static struct Host {
     InputDeviceIdentity identity;
     int prompt_family;
     int sdl;                        /* SDL is the pad backend */
+    int status_log;
+    unsigned status_focus, status_reads, status_buttons;
 } H;
+
+/* A compatibility backend can be selected after SDL has already assigned
+ * the startup pads. Serialize registration with hotplug and replay the
+ * occupied high-water mark, including arrivals since the initial scan. */
+void xbox_HostInputOnPadSlot(void (*need_players)(int count))
+{
+    if (!H.running) {
+        g_need_players = need_players;
+        return;
+    }
+    EnterCriticalSection(&H.cs);
+    g_need_players = need_players;
+    if (need_players) {
+        for (int i=SLOTS-1;i>=0;--i) {
+            if (H.slot[i].device<0) continue;
+            need_players(i+1);
+            break;
+        }
+    }
+    LeaveCriticalSection(&H.cs);
+}
+
+#ifdef XBOXRECOMP_HAVE_SDL3
+/* SDL can pump both halves of a tap before our next poll. Watch button
+ * downs before either event loop drains them. The watch runs under SDL
+ * locks, so it must never wait on H.cs. This tiny mailbox holds only IDs
+ * and digital edges. No calls out while locked. Own work: djultra64. */
+static struct {
+    SDL_JoystickID id;
+    uint32_t buttons;
+} pending_pads[MAX_DEVICES];
+static SDL_SpinLock pending_lock;
+_Static_assert(SDL_GAMEPAD_BUTTON_COUNT <= 32, "widen pending buttons");
+
+static void remember_button(SDL_JoystickID id, unsigned button)
+{
+    if (!id || button >= SDL_GAMEPAD_BUTTON_COUNT) return;
+    int free_index = -1;
+    SDL_LockSpinlock(&pending_lock);
+    for (int i = 0; i < MAX_DEVICES; ++i) {
+        if (pending_pads[i].id == id) { free_index = i; break; }
+        if (!pending_pads[i].id) free_index = i;
+    }
+    if (free_index >= 0) {
+        pending_pads[free_index].id = id;
+        pending_pads[free_index].buttons |= UINT32_C(1) << button;
+    }
+    SDL_UnlockSpinlock(&pending_lock);
+}
+
+static uint32_t take_buttons(SDL_JoystickID id)
+{
+    uint32_t result = 0;
+    SDL_LockSpinlock(&pending_lock);
+    for (int i = 0; i < MAX_DEVICES; ++i) {
+        if (pending_pads[i].id == id) {
+            result = pending_pads[i].buttons;
+            pending_pads[i].id = pending_pads[i].buttons = 0;
+            break;
+        }
+    }
+    SDL_UnlockSpinlock(&pending_lock);
+    return result;
+}
+
+static void forget_buttons(void)
+{
+    SDL_LockSpinlock(&pending_lock);
+    memset(pending_pads, 0, sizeof pending_pads);
+    SDL_UnlockSpinlock(&pending_lock);
+}
+#endif
+
+/* H.cs is held. Discard samples in flight when changing focus or bindings. */
+static void clear_frame_inputs(void)
+{
+    ++H.frame_epoch;
+#ifdef XBOXRECOMP_HAVE_SDL3
+    forget_buttons();
+#endif
+    memset(H.key_pressed, 0, sizeof H.key_pressed);
+    for (int i = 0; i < SLOTS; ++i) {
+        memset(&H.frame[i].pad, 0, sizeof(InputPad));
+        memset(&H.frame[i].pressed, 0, sizeof(InputPad));
+    }
+}
+
+static void publish_pad(InputFrame *frame, const InputPad *pad)
+{
+    frame->pressed.buttons |= pad->buttons & ~frame->pad.buttons;
+    for (unsigned i = 0; i < 8; ++i) {
+        if (pad->analog[i] > XBOX_ANALOG_BUTTON_THRESHOLD &&
+            frame->pad.analog[i] <= XBOX_ANALOG_BUTTON_THRESHOLD)
+            frame->pressed.analog[i] = pad->analog[i];
+    }
+    frame->pad = *pad;
+}
 
 void xbox_HostInputDefaults(InputHostConfig *cfg)
 {
@@ -153,7 +271,7 @@ static int read_xinput(DWORD index, InputRaw *r)
 #endif
 
 #ifdef XBOXRECOMP_HAVE_SDL3
-static void read_sdl(SDL_Gamepad *gp, InputRaw *r)
+static void read_sdl(SDL_Gamepad *gp, SDL_JoystickID id, InputRaw *r)
 {
     static const struct { SDL_GamepadButton button; int src; } buttons[] = {
         { SDL_GAMEPAD_BUTTON_SOUTH, INPUT_SRC_SOUTH }, { SDL_GAMEPAD_BUTTON_EAST, INPUT_SRC_EAST },
@@ -172,8 +290,13 @@ static void read_sdl(SDL_Gamepad *gp, InputRaw *r)
     };
     size_t i;
     memset(r, 0, sizeof(*r));
+    /* Take the watched edges and the held state as one SDL snapshot. A
+     * normal held button must not be replayed on its release. */
+    SDL_LockJoysticks();
+    const uint32_t edges = take_buttons(id);
     for (i = 0; i < sizeof(buttons) / sizeof(buttons[0]); i++)
-        if (SDL_GetGamepadButton(gp, buttons[i].button)) r->src[buttons[i].src] = 32767;
+        if ((edges & (UINT32_C(1) << buttons[i].button)) ||
+            SDL_GetGamepadButton(gp, buttons[i].button)) r->src[buttons[i].src] = 32767;
     {
         int lt = SDL_GetGamepadAxis(gp, SDL_GAMEPAD_AXIS_LEFT_TRIGGER);
         int rt = SDL_GetGamepadAxis(gp, SDL_GAMEPAD_AXIS_RIGHT_TRIGGER);
@@ -185,6 +308,7 @@ static void read_sdl(SDL_Gamepad *gp, InputRaw *r)
     r->ly = clamp_axis(-1 - SDL_GetGamepadAxis(gp, SDL_GAMEPAD_AXIS_LEFTY));
     r->rx = clamp_axis(SDL_GetGamepadAxis(gp, SDL_GAMEPAD_AXIS_RIGHTX));
     r->ry = clamp_axis(-1 - SDL_GetGamepadAxis(gp, SDL_GAMEPAD_AXIS_RIGHTY));
+    SDL_UnlockJoysticks();
     raw_directions(r);
 }
 #endif
@@ -217,6 +341,8 @@ static void attach_virtual_pads(int n)
         desc.name = "Virtual test pad";
         desc.userdata = (void *)(intptr_t)i;
         desc.Rumble = virtual_rumble;
+        desc.vendor_id = H.cfg.virtual_vendor[i];
+        desc.product_id = H.cfg.virtual_product[i];
         g_virtual_ids[i] = SDL_AttachVirtualJoystick(&desc);
         g_virtual_joys[i] = g_virtual_ids[i] ? SDL_OpenJoystick(g_virtual_ids[i]) : NULL;
         /* SDL's default gamepad trigger mapping converts joystick[-32768,32767]
@@ -258,6 +384,26 @@ static void log_line(const char *fmt, const char *a, int b)
     fflush(stderr);
 }
 
+/* The slot and its output change together under H.cs. */
+static void send_rumble(int slot, unsigned low, unsigned high, DWORD hold_ms);
+
+static void cancel_slot_rumble(Slot *slot)
+{
+    slot->low = slot->high = 0;
+    slot->hold_until = slot->buzz_until = 0;
+    slot->cancel_rumble = 1;
+}
+
+static void release_slot(int index)
+{
+    Slot *slot = &H.slot[index];
+    if (slot->device >= 0) ++H.port_revision[index];
+    if (slot->applied_low || slot->applied_high) send_rumble(index, 0, 0, 0);
+    memset(slot, 0, sizeof(*slot));
+    slot->device = -1;
+    memset(&H.frame[index], 0, sizeof H.frame[index]);
+}
+
 /* Give a new device the lowest slot the keyboard does not occupy. */
 static void assign_device(int d)
 {
@@ -294,7 +440,7 @@ static void free_device(int d)
 {
     if (H.dev[d].slot >= 0) {
         log_line("[INPUT] %s removed from player %d\n", H.dev[d].name, H.dev[d].slot + 1);
-        H.slot[H.dev[d].slot].device = -1;
+        release_slot(H.dev[d].slot);
     }
 #ifdef XBOXRECOMP_HAVE_SDL3
     if (H.dev[d].gp) SDL_CloseGamepad(H.dev[d].gp);
@@ -352,26 +498,48 @@ static int is_steam_duplicate(SDL_JoystickID id)
            steam_virtual_present();
 }
 
-static void open_sdl_gamepad(SDL_JoystickID id);
+static int open_sdl_gamepad(SDL_JoystickID id);
 
-/* After pads come or go: close a physical pad Steam duplicates, open one a
- * departed virtual pad was hiding, and move a Steam pad up to the lowest free
+/* A controller can be enumerated before its input endpoint is ready,
+ * especially on a wireless reconnect. SDL sends no second added event
+ * when the same endpoint becomes usable. Retry on the reader thread. */
+static SDL_Gamepad *try_sdl_gamepad(SDL_JoystickID id)
+{
+    static unsigned failures;
+    SDL_Gamepad *pad = SDL_OpenGamepad(id);
+    if (!pad) {
+        if (++failures <= 2 || failures % 120 == 0)
+            log_line("[INPUT] could not open pad, will retry: %s\n", SDL_GetError(), 0);
+    } else failures = 0;
+    return pad;
+}
+
+/* Reconcile the connected IDs after a burst of hotplug events. Drop
+ * disconnected devices before admitting replacements. Close a physical pad
+ * Steam duplicates, open one a departed virtual pad was hiding, and move a
+ * Steam pad up to the lowest free
  * player. Other pads are not renumbered: a player's pad does not change under
  * them when someone else's is unplugged. */
-static void steam_reconcile(void)
+static int reconcile_gamepads(void)
 {
     int d, s, count = 0, i;
-    SDL_JoystickID *ids;
+    SDL_JoystickID *ids = SDL_GetGamepads(&count);
+    if (!ids) return 0;
     EnterCriticalSection(&H.cs);
-    for (d = 0; d < MAX_DEVICES; d++)
-        if (H.dev[d].used && H.dev[d].backend == 1 && !H.dev[d].is_virtual && is_steam_duplicate(H.dev[d].id)) {
+    for (d = 0; d < MAX_DEVICES; d++) {
+        if (!H.dev[d].used || H.dev[d].backend != 1) continue;
+        for (i = 0; i < count; i++) if (ids[i] == H.dev[d].id) break;
+        if (i == count) {
+            free_device(d);
+        } else if (!H.dev[d].is_virtual && is_steam_duplicate(H.dev[d].id)) {
             log_line("[INPUT] %s ignored: Steam's virtual gamepad stands for it\n", H.dev[d].name, 0);
             free_device(d);
         }
+    }
+    int no_pads = H.cfg.no_pads, ready = 1;
     LeaveCriticalSection(&H.cs);
-    ids = SDL_GetGamepads(&count);
-    for (i = 0; ids && i < count; i++)
-        if (!(H.cfg.no_pads && !is_virtual_id(ids[i]))) open_sdl_gamepad(ids[i]);
+    for (i = 0; i < count; i++)
+        if ((!no_pads || is_virtual_id(ids[i])) && !open_sdl_gamepad(ids[i])) ready = 0;
     SDL_free(ids);
     EnterCriticalSection(&H.cs);
     for (d = 0; d < MAX_DEVICES; d++) {
@@ -380,7 +548,7 @@ static void steam_reconcile(void)
         if (H.dev[d].backend != 1 || SDL_GetGamepadVendorForID(H.dev[d].id) != VALVE_VENDOR) continue;
         for (s = 0; s < H.dev[d].slot; s++) {
             if (s == H.kb_slot || H.slot[s].device >= 0) continue;
-            H.slot[H.dev[d].slot].device = -1;
+            release_slot(H.dev[d].slot);
             H.slot[s].device = d;
             H.dev[d].slot = s;
             log_line("[INPUT] %s is player %d\n", H.dev[d].name, s + 1);
@@ -388,27 +556,31 @@ static void steam_reconcile(void)
         }
     }
     LeaveCriticalSection(&H.cs);
+    return ready;
 }
 
-static void open_sdl_gamepad(SDL_JoystickID id)
+static void describe_device(Device *d);
+
+static int open_sdl_gamepad(SDL_JoystickID id)
 {
     SDL_Gamepad *gp;
     int d, i;
     for (i = 0; i < MAX_DEVICES; i++)
-        if (H.dev[i].used && H.dev[i].backend == 1 && H.dev[i].id == id) return;
-    if (is_steam_duplicate(id)) return;
-    gp = SDL_OpenGamepad(id);
-    if (!gp) {
-        log_line("[INPUT] could not open pad: %s\n", SDL_GetError(), 0);
-        return;
-    }
+        if (H.dev[i].used && H.dev[i].backend == 1 && H.dev[i].id == id) return 1;
+    if (is_steam_duplicate(id)) return 1;
+    gp = try_sdl_gamepad(id);
+    if (!gp) return 0;
     d = new_device(1, SDL_GetGamepadName(gp));
-    if (d < 0) { SDL_CloseGamepad(gp); return; }
+    if (d < 0) { SDL_CloseGamepad(gp); return 1; }
     H.dev[d].gp = gp;
     H.dev[d].id = id;
+    H.dev[d].is_virtual = is_virtual_id(id);
+    H.dev[d].vjoy = virtual_joystick(id);
+    describe_device(&H.dev[d]);
     EnterCriticalSection(&H.cs);
     assign_device(d);
     LeaveCriticalSection(&H.cs);
+    return 1;
 }
 #endif
 
@@ -435,57 +607,128 @@ static int device_family(Device *d)
     return d->backend == 2 ? INPUT_FAMILY_XBOX : INPUT_FAMILY_UNKNOWN;
 }
 
+/* What a device's prompts show. A test pad SDL cannot type is an Xbox pad;
+ * where SDL knows a face button's label, it wins. Positions never move. */
+static void describe_device(Device *d)
+{
+    uint8_t labels[4];
+    int family = device_family(d);
+    if (family == INPUT_FAMILY_UNKNOWN && d->is_virtual) family = INPUT_FAMILY_XBOX;
+    for (unsigned p = 0; p < 4; p++) {
+        labels[p] = (uint8_t)input_family_face_label(family, p);
+#ifdef XBOXRECOMP_HAVE_SDL3
+        if (d->backend == 1 && d->gp) {
+            /* SDL's public labels enumerate UNKNOWN,A,B,X,Y and PS shapes in
+             * the same order; translate explicitly rather than aliasing ABI. */
+            switch (SDL_GetGamepadButtonLabel(d->gp, (SDL_GamepadButton)p)) {
+            case SDL_GAMEPAD_BUTTON_LABEL_A: labels[p] = INPUT_LABEL_A; break;
+            case SDL_GAMEPAD_BUTTON_LABEL_B: labels[p] = INPUT_LABEL_B; break;
+            case SDL_GAMEPAD_BUTTON_LABEL_X: labels[p] = INPUT_LABEL_X; break;
+            case SDL_GAMEPAD_BUTTON_LABEL_Y: labels[p] = INPUT_LABEL_Y; break;
+            case SDL_GAMEPAD_BUTTON_LABEL_CROSS: labels[p] = INPUT_LABEL_CROSS; break;
+            case SDL_GAMEPAD_BUTTON_LABEL_CIRCLE: labels[p] = INPUT_LABEL_CIRCLE; break;
+            case SDL_GAMEPAD_BUTTON_LABEL_SQUARE: labels[p] = INPUT_LABEL_SQUARE; break;
+            case SDL_GAMEPAD_BUTTON_LABEL_TRIANGLE: labels[p] = INPUT_LABEL_TRIANGLE; break;
+            default: break;
+            }
+        }
+#endif
+    }
+#ifdef XBOXRECOMP_HAVE_SDL3
+    /* Linux xpad and some wireless receivers expose a "standard" SDL
+     * type. Infer the layout from all four labels in physical order.
+     * Never turn a name, a single button or a vendor into a remap. */
+    if (family == INPUT_FAMILY_UNKNOWN && d->gp &&
+        SDL_GetGamepadType(d->gp) == SDL_GAMEPAD_TYPE_STANDARD) {
+        static const int families[] = {
+            INPUT_FAMILY_XBOX, INPUT_FAMILY_PLAYSTATION, INPUT_FAMILY_NINTENDO
+        };
+        for (unsigned f = 0; f < sizeof families / sizeof families[0]; ++f) {
+            unsigned p = 0;
+            while (p < 4 && labels[p] == input_family_face_label(families[f], p)) ++p;
+            if (p == 4) { family = families[f]; break; }
+        }
+    }
+    if (H.status_log && d->gp && d->slot < 0)
+        fprintf(stderr,"[INPUT-STATUS] SDL type=%d family=%d Start=%d south=%d\n",
+                (int)SDL_GetGamepadType(d->gp), family,
+                SDL_GamepadHasButton(d->gp, SDL_GAMEPAD_BUTTON_START),
+                SDL_GamepadHasButton(d->gp, SDL_GAMEPAD_BUTTON_SOUTH));
+#endif
+    EnterCriticalSection(&H.cs);
+    d->family = family;
+    memcpy(d->face_label, labels, sizeof(labels));
+    LeaveCriticalSection(&H.cs);
+}
+
+/* Virtual pads stand in for a player only in an isolated test run; in ordinary
+ * or mixed sessions they never replace human prompts.
+ * Own diagnostic integration: djultra64. */
+static int sets_prompts(const Device *d)
+{
+    return !d->is_virtual || (H.cfg.no_pads && H.cfg.virtual_pads > 0);
+}
+
+/* A button from half way down; a trigger from the player's threshold (at least 5%). */
+static int source_down(const InputRaw *raw, unsigned source, const InputPadMap *map)
+{
+    int threshold = (source == INPUT_SRC_LEFT_TRIGGER || source == INPUT_SRC_RIGHT_TRIGGER)
+                  ? (map->trigger_threshold < 5 ? 5 : map->trigger_threshold) * 32767 / 100
+                  : 16383;
+    return raw->src[source] > threshold;
+}
+
+/* A button already down when the pad starts being read -- at start, when it
+ * connects, when the window gets the focus back -- was not pressed for the
+ * title, so it reads as up until it is let go. SDL ignores presses made while
+ * another window has the focus, so a held button can show up a moment late;
+ * hence the grace period. The analog sticks are read as they are.
+ * Own work: djultra64. */
+static void withhold_held(Device *d, InputRaw *raw, const InputPadMap *map, ULONGLONG now)
+{
+    if (!d->reading) {
+        d->reading = 1;
+        d->settle_until = now + SETTLE_MS;
+        d->withheld = 0;
+    }
+    for (unsigned i = 1; i < INPUT_SRC_COUNT; i++) {
+        uint64_t bit = UINT64_C(1) << i;
+        if (!source_down(raw, i, map)) d->withheld &= ~bit;
+        else if (now < d->settle_until) d->withheld |= bit;
+        if (d->withheld & bit) raw->src[i] = 0;
+    }
+}
+
 static void device_activity(Device *d, const InputRaw *raw, const InputPadMap *map)
 {
     uint64_t buttons = 0;
     int16_t lx,ly,rx,ry;
-    for (unsigned i=1;i<INPUT_SRC_LSTICK_UP;i++) {
-        int threshold = (i==INPUT_SRC_LEFT_TRIGGER || i==INPUT_SRC_RIGHT_TRIGGER)
-                      ? (map->trigger_threshold<5 ? 5 : map->trigger_threshold)*32767/100
-                      : 16383;
-        if (raw->src[i]>threshold) buttons |= UINT64_C(1)<<i;
-    }
+    for (unsigned i=1;i<INPUT_SRC_LSTICK_UP;i++)
+        if (source_down(raw, i, map)) buttons |= UINT64_C(1)<<i;
     input_apply_stick(raw->lx,raw->ly,map->deadzone_left,&lx,&ly);
     input_apply_stick(raw->rx,raw->ry,map->deadzone_right,&rx,&ry);
     int moved = ((lx||ly) && (abs(lx-d->activity_lx)+abs(ly-d->activity_ly)>=4096)) ||
                 ((rx||ry) && (abs(rx-d->activity_rx)+abs(ry-d->activity_ry)>=4096));
     int pressed = (buttons & ~d->activity_buttons)!=0;
+    if (pressed && H.status_log && !d->reported_input) {
+        d->reported_input = 1;
+        fprintf(stderr,"[INPUT-STATUS] first focused pad button P%d\n",d->slot+1);
+    }
     d->activity_buttons=buttons;
     if (moved || !(lx||ly)) {d->activity_lx=lx;d->activity_ly=ly;}
     if (moved || !(rx||ry)) {d->activity_rx=rx;d->activity_ry=ry;}
-    /* Isolated virtual-pad reviews must exercise host UI navigation too.
-     * In ordinary/mixed sessions virtual devices never replace human prompts.
-     * Own diagnostic integration: djultra64. */
-    if ((!pressed && !moved) ||
-        (d->is_virtual && !(H.cfg.no_pads && H.cfg.virtual_pads > 0))) return;
+    /* Isolated virtual-pad reviews must exercise host UI navigation too. */
+    if ((!pressed && !moved) || !sets_prompts(d)) return;
+    describe_device(d); /* Steam can retype a pad while it is in use. */
     InputDeviceIdentity id={0};
     id.kind=INPUT_DEVICE_PAD; id.slot=d->slot;
-    id.family=id.detected_family=d->is_virtual ? INPUT_FAMILY_XBOX : device_family(d);
+    id.family=id.detected_family=d->family;
+    memcpy(id.face_label,d->face_label,sizeof(id.face_label));
     id.instance_id=d->xi_index;
 #ifdef XBOXRECOMP_HAVE_SDL3
     if (d->backend==1) id.instance_id=d->id;
 #endif
     snprintf(id.name,sizeof(id.name),"%s",d->name);
-    for (unsigned p=0;p<4;p++) {
-        id.face_label[p]=(uint8_t)input_family_face_label(id.family,p);
-#ifdef XBOXRECOMP_HAVE_SDL3
-        if (!d->is_virtual && d->backend==1 && d->gp) {
-            /* SDL's public labels enumerate UNKNOWN,A,B,X,Y and PS shapes in
-             * the same order; translate explicitly rather than aliasing ABI. */
-            switch (SDL_GetGamepadButtonLabel(d->gp,(SDL_GamepadButton)p)) {
-            case SDL_GAMEPAD_BUTTON_LABEL_A:id.face_label[p]=INPUT_LABEL_A;break;
-            case SDL_GAMEPAD_BUTTON_LABEL_B:id.face_label[p]=INPUT_LABEL_B;break;
-            case SDL_GAMEPAD_BUTTON_LABEL_X:id.face_label[p]=INPUT_LABEL_X;break;
-            case SDL_GAMEPAD_BUTTON_LABEL_Y:id.face_label[p]=INPUT_LABEL_Y;break;
-            case SDL_GAMEPAD_BUTTON_LABEL_CROSS:id.face_label[p]=INPUT_LABEL_CROSS;break;
-            case SDL_GAMEPAD_BUTTON_LABEL_CIRCLE:id.face_label[p]=INPUT_LABEL_CIRCLE;break;
-            case SDL_GAMEPAD_BUTTON_LABEL_SQUARE:id.face_label[p]=INPUT_LABEL_SQUARE;break;
-            case SDL_GAMEPAD_BUTTON_LABEL_TRIANGLE:id.face_label[p]=INPUT_LABEL_TRIANGLE;break;
-            default:break;
-            }
-        }
-#endif
-    }
     EnterCriticalSection(&H.cs);
     id.generation=H.identity.generation+1;
     H.identity=id;
@@ -497,12 +740,15 @@ static void device_activity(Device *d, const InputRaw *raw, const InputPadMap *m
 static void apply_rumble(int s, int focused, const InputHostConfig *cfg)
 {
     Slot *sl = &H.slot[s];
-    Device *dv;
     unsigned low = 0, high = 0, pct = (unsigned)cfg->rumble_percent;
     ULONGLONG now = GetTickCount64();
     DWORD hold_ms;
     if (sl->device < 0) return;
-    dv = &H.dev[sl->device];
+    if (sl->cancel_rumble) {
+        if (sl->applied_low || sl->applied_high) send_rumble(s, 0, 0, 0);
+        sl->applied_low = sl->applied_high = 0;
+        sl->cancel_rumble = 0;
+    }
     if (focused && pct > 0) {
         unsigned floor_v = 65535u * (unsigned)cfg->rumble_floor / 100u;
         low = sl->low;
@@ -533,10 +779,17 @@ static void apply_rumble(int s, int focused, const InputHostConfig *cfg)
     sl->applied_at = now;
     hold_ms = RUMBLE_HOLD_MS;
     if ((DWORD)cfg->rumble_min_ms + 100 > hold_ms) hold_ms = (DWORD)cfg->rumble_min_ms + 100;
+    send_rumble(s, low, high, (low | high) ? hold_ms : 0);
+}
+
+/* The reader thread owns the native handle and holds H.cs. */
+static void send_rumble(int s, unsigned low, unsigned high, DWORD hold_ms)
+{
+    Device *dv = &H.dev[H.slot[s].device];
 #ifdef XBOXRECOMP_HAVE_SDL3
     if (dv->backend == 1 && dv->gp) {
         static int logged;
-        bool ok = SDL_RumbleGamepad(dv->gp, (Uint16)low, (Uint16)high, (low | high) ? hold_ms : 0);
+        bool ok = SDL_RumbleGamepad(dv->gp, (Uint16)low, (Uint16)high, hold_ms);
         if ((low | high) && logged < 12) {
             logged++;
             fprintf(stderr, "[INPUT] rumble %u %u on player %d (%s): %s%s\n", low, high,
@@ -571,16 +824,21 @@ static void to_state(const InputPad *p, XBOX_INPUT_STATE *out, DWORD packet)
 static void poll_once(void)
 {
     InputPad next[SLOTS];
+    InputPad pads[SLOTS];
     InputRaw raws[SLOTS];
     uint8_t keys[INPUT_KEY_COUNT];
     InputHostConfig cfg;
     ULONGLONG now = GetTickCount64();
-    int focused = InterlockedCompareExchange(&H.focused, 0, 0);
-    int ui = InterlockedCompareExchange(&H.ui_active, 0, 0);
+    int focused, ui;
+    unsigned frame_epoch, focus_epoch;
     int s, live;
 
     EnterCriticalSection(&H.cs);
     cfg = H.cfg;
+    focused = InterlockedCompareExchange(&H.focused, 0, 0);
+    ui = InterlockedCompareExchange(&H.ui_active, 0, 0);
+    frame_epoch = H.frame_epoch;
+    focus_epoch = H.focus_epoch;
     memcpy(keys, H.key, sizeof(keys));
     for (s = 0; s < INPUT_CONTROL_COUNT; s++)
         if (H.script_held[s] && cfg.keys.count[s]) keys[cfg.keys.key[s][0]] = 1;
@@ -598,17 +856,25 @@ static void poll_once(void)
         if (H.slot[s].device < 0) continue;
         dv = &H.dev[H.slot[s].device];
 #ifdef XBOXRECOMP_HAVE_SDL3
-        if (dv->backend == 1 && dv->gp) { read_sdl(dv->gp, &raw); have = 1; }
+        if (dv->backend == 1 && dv->gp) { read_sdl(dv->gp, dv->id, &raw); have = 1; }
 #endif
 #if defined(_WIN32)
         if (dv->backend == 2) have = read_xinput(dv->xi_index, &raw);
 #endif
         if (have && live) {
+            if (dv->focus_epoch != focus_epoch) {
+                dv->focus_epoch = focus_epoch;
+                dv->reading = 0;
+            }
+            withhold_held(dv,&raw,&cfg.padmap,now);
             device_activity(dv,&raw,&cfg.padmap);
             raws[s] = raw;
             if (!ui) input_pad_map(&cfg.padmap, &raw, &next[s]);
+        } else {
+            dv->reading = 0;
         }
     }
+    memcpy(pads, next, sizeof pads);
     if (live && !ui) {
         InputPad kp;
         if (H.kb_slot >= 0 || H.kb_merge) {
@@ -619,7 +885,12 @@ static void poll_once(void)
     }
 
     EnterCriticalSection(&H.cs);
+    if (H.frame_epoch != frame_epoch) {
+        LeaveCriticalSection(&H.cs);
+        return;
+    }
     for (s = 0; s < SLOTS; s++) {
+        publish_pad(&H.frame[s], &pads[s]);
         if (memcmp(&next[s], &H.last[s], sizeof(InputPad)) != 0) {
             H.last[s] = next[s];
             H.packet[s]++;
@@ -627,99 +898,53 @@ static void poll_once(void)
         H.out[s] = next[s];
         H.raw[s] = raws[s];
     }
-    LeaveCriticalSection(&H.cs);
-
     for (s = 0; s < SLOTS; s++)
-        apply_rumble(s, live && (!ui || GetTickCount64() < H.slot[s].buzz_until), &cfg);
+        apply_rumble(s, H.focused && (!H.ui_active || now < H.slot[s].buzz_until), &H.cfg);
+    LeaveCriticalSection(&H.cs);
 }
 
-#if defined(XBOXRECOMP_HAVE_SDL3) && !defined(_WIN32)
-/* Off Windows the program's window is SDL's too, and its own thread takes
- * events off the same queue. So pads arriving and leaving are noted by a
- * watch, which sees every event whoever ends up reading it, and this thread
- * only removes the joystick and gamepad events from the queue. */
-#define PAD_EVENTS 32
-static struct { SDL_JoystickID id; int added; } g_pad_event[PAD_EVENTS];
-static int g_pad_events;
-static SDL_SpinLock g_pad_event_lock;
+#ifdef XBOXRECOMP_HAVE_SDL3
+/* Only the main thread pumps SDL's window queue. Its event loop can drain
+ * the pad events too. The watch can run on either thread and only wakes
+ * the reader, which reconciles all current device IDs at once. */
+static SDL_AtomicInt pads_changed;
+static int watching_pads;
+static ULONGLONG next_pad_scan;
 
 static bool SDLCALL pad_watch(void *user, SDL_Event *e)
 {
     (void)user;
-    if (e->type == SDL_EVENT_GAMEPAD_ADDED || e->type == SDL_EVENT_GAMEPAD_REMOVED) {
-        SDL_LockSpinlock(&g_pad_event_lock);
-        if (g_pad_events < PAD_EVENTS) {
-            g_pad_event[g_pad_events].id = e->gdevice.which;
-            g_pad_event[g_pad_events].added = e->type == SDL_EVENT_GAMEPAD_ADDED;
-            g_pad_events++;
-        }
-        SDL_UnlockSpinlock(&g_pad_event_lock);
-    }
+    if (e->type == SDL_EVENT_GAMEPAD_BUTTON_DOWN)
+        remember_button(e->gbutton.which, e->gbutton.button);
+    if (e->type == SDL_EVENT_GAMEPAD_REMOVED || e->type == SDL_EVENT_GAMEPAD_REMAPPED)
+        (void)take_buttons(e->gdevice.which);
+    if (e->type == SDL_EVENT_GAMEPAD_ADDED || e->type == SDL_EVENT_GAMEPAD_REMOVED ||
+        e->type == SDL_EVENT_GAMEPAD_REMAPPED)
+        SDL_SetAtomicInt(&pads_changed, 1);
     return true;
 }
 #endif
 
 static void hotplug_once(void)
 {
-    int d;
 #ifdef XBOXRECOMP_HAVE_SDL3
     if (H.sdl) {
-        int changed = 0;
-#if defined(_WIN32)
-        SDL_Event e;
-        SDL_UpdateGamepads();
-        while (SDL_PollEvent(&e)) {
-            if (e.type == SDL_EVENT_GAMEPAD_ADDED || e.type == SDL_EVENT_GAMEPAD_REMOVED) changed = 1;
-            if (e.type == SDL_EVENT_GAMEPAD_ADDED) {
-                if (!(H.cfg.no_pads && !is_virtual_id(e.gdevice.which)))
-                    open_sdl_gamepad(e.gdevice.which);
-            } else if (e.type == SDL_EVENT_GAMEPAD_REMOVED) {
-                EnterCriticalSection(&H.cs);
-                for (d = 0; d < MAX_DEVICES; d++)
-                    if (H.dev[d].used && H.dev[d].backend == 1 && H.dev[d].id == e.gdevice.which)
-                        free_device(d);
-                LeaveCriticalSection(&H.cs);
-            }
-        }
-#else
         SDL_Event drop[16];
-        int n, k;
         SDL_UpdateGamepads();
         while (SDL_PeepEvents(drop, 16, SDL_GETEVENT, SDL_EVENT_JOYSTICK_AXIS_MOTION,
                               SDL_EVENT_GAMEPAD_STEAM_HANDLE_UPDATED) > 0)
             ;
-        for (;;) {
-            SDL_JoystickID id = 0;
-            int added = 0;
-            SDL_LockSpinlock(&g_pad_event_lock);
-            n = g_pad_events;
-            if (n) {
-                id = g_pad_event[0].id;
-                added = g_pad_event[0].added;
-                for (k = 1; k < n; k++) g_pad_event[k - 1] = g_pad_event[k];
-                g_pad_events = n - 1;
-            }
-            SDL_UnlockSpinlock(&g_pad_event_lock);
-            if (!n) break;
-            changed = 1;
-            if (added) {
-                if (!(H.cfg.no_pads && !is_virtual_id(id)))
-                    open_sdl_gamepad(id);
-            } else {
-                EnterCriticalSection(&H.cs);
-                for (d = 0; d < MAX_DEVICES; d++)
-                    if (H.dev[d].used && H.dev[d].backend == 1 && H.dev[d].id == id)
-                        free_device(d);
-                LeaveCriticalSection(&H.cs);
-            }
+        if (SDL_SetAtomicInt(&pads_changed, 0) ||
+            (next_pad_scan && GetTickCount64() >= next_pad_scan)) {
+            int ok = reconcile_gamepads();
+            next_pad_scan = ok && watching_pads ? 0 : GetTickCount64() + 500;
         }
-#endif
-        if (changed) steam_reconcile();
         return;
     }
 #endif
 #if defined(_WIN32)
     {
+    int d;
     static ULONGLONG xi_scan;
     ULONGLONG now = GetTickCount64();
     if (H.cfg.no_pads || now - xi_scan < 1000) return;
@@ -736,6 +961,7 @@ static void hotplug_once(void)
                 known = new_device(2, name);
                 if (known >= 0) {
                     H.dev[known].xi_index = (DWORD)d;
+                    describe_device(&H.dev[known]);
                     EnterCriticalSection(&H.cs);
                     assign_device(known);
                     LeaveCriticalSection(&H.cs);
@@ -748,8 +974,6 @@ static void hotplug_once(void)
         }
     }
     }
-#else
-    (void)d;
 #endif
 }
 
@@ -761,12 +985,14 @@ static DWORD WINAPI reader_thread(LPVOID unused)
 
 #ifdef XBOXRECOMP_HAVE_SDL3
     if (H.cfg.use_sdl && (!H.cfg.no_pads || H.cfg.virtual_pads)) {
-        SDL_SetHint(SDL_HINT_JOYSTICK_ALLOW_BACKGROUND_EVENTS, "1");
+        /* SDL's default, and RecompLauncher's rule: other windows keep the
+         * pads (its overlay uses them). A test that ignores focus needs them. */
+        SDL_SetHint(SDL_HINT_JOYSTICK_ALLOW_BACKGROUND_EVENTS, H.cfg.ignore_focus ? "1" : "0");
         if (SDL_Init(SDL_INIT_GAMEPAD)) {
             H.sdl = 1;
-#if !defined(_WIN32)
-            SDL_AddEventWatch(pad_watch, NULL);
-#endif
+            SDL_SetAtomicInt(&pads_changed, 0);
+            watching_pads = SDL_AddEventWatch(pad_watch, NULL);
+            next_pad_scan = watching_pads ? 0 : GetTickCount64() + 500;
             attach_virtual_pads(H.cfg.virtual_pads);
         } else {
             log_line("[INPUT] SDL gamepads unavailable (%s); using XInput\n", SDL_GetError(), 0);
@@ -787,6 +1013,7 @@ static DWORD WINAPI reader_thread(LPVOID unused)
             SDL_Delay(25);
         }
         ids = SDL_GetGamepads(&count);
+        if (!ids) next_pad_scan = GetTickCount64() + 500;
         for (i = 0; ids && i < count && i < MAX_DEVICES; i++) {
             SDL_Gamepad *gp;
             if (H.cfg.no_pads && !is_virtual_id(ids[i])) continue;
@@ -795,14 +1022,18 @@ static DWORD WINAPI reader_thread(LPVOID unused)
                         SDL_GetGamepadNameForID(ids[i]));
                 continue;
             }
-            gp = SDL_OpenGamepad(ids[i]);
-            if (!gp) continue;
+            gp = try_sdl_gamepad(ids[i]);
+            if (!gp) {
+                next_pad_scan = GetTickCount64() + 500;
+                continue;
+            }
             d = new_device(1, SDL_GetGamepadName(gp));
             if (d < 0) { SDL_CloseGamepad(gp); continue; }
             H.dev[d].gp = gp;
             H.dev[d].id = ids[i];
             H.dev[d].is_virtual = is_virtual_id(ids[i]);
             H.dev[d].vjoy = virtual_joystick(ids[i]);
+            describe_device(&H.dev[d]);
             H.found++;
         }
         SDL_free(ids);
@@ -816,7 +1047,7 @@ static DWORD WINAPI reader_thread(LPVOID unused)
                 char name[32];
                 snprintf(name, sizeof(name), "XInput pad %d", i + 1);
                 d = new_device(2, name);
-                if (d >= 0) { H.dev[d].xi_index = (DWORD)i; H.found++; }
+                if (d >= 0) { H.dev[d].xi_index = (DWORD)i; describe_device(&H.dev[d]); H.found++; }
             }
         }
     }
@@ -867,11 +1098,7 @@ static DWORD WINAPI reader_thread(LPVOID unused)
         }
     }
 
-    /* Stop the motors before the devices go. */
-    EnterCriticalSection(&H.cs);
-    for (i = 0; i < SLOTS; i++) { H.slot[i].low = H.slot[i].high = 0; }
-    LeaveCriticalSection(&H.cs);
-    for (i = 0; i < SLOTS; i++) apply_rumble(i, 0, &H.cfg);
+    /* free_device stops each motor before giving up its native handle. */
     EnterCriticalSection(&H.cs);
     for (d = 0; d < MAX_DEVICES; d++)
         if (H.dev[d].used) free_device(d);
@@ -885,9 +1112,7 @@ static DWORD WINAPI reader_thread(LPVOID unused)
             g_virtual_ids[i] = 0;
         }
         g_virtual_count = 0;
-#if !defined(_WIN32)
-        SDL_RemoveEventWatch(pad_watch, NULL);
-#endif
+        if (watching_pads) SDL_RemoveEventWatch(pad_watch, NULL);
         SDL_QuitSubSystem(SDL_INIT_GAMEPAD);
     }
 #endif
@@ -907,6 +1132,8 @@ int xbox_HostInputStart(const InputHostConfig *cfg)
     memset(H.dev, 0, sizeof(H.dev));
     memset(H.slot, 0, sizeof(H.slot));
     memset(H.out, 0, sizeof(H.out));
+    memset(H.frame, 0, sizeof H.frame);
+    memset(H.key_pressed, 0, sizeof H.key_pressed);
     memset(H.last, 0, sizeof(H.last));
     memset(H.packet, 0, sizeof(H.packet));
     memset(H.key, 0, sizeof(H.key));
@@ -917,9 +1144,18 @@ int xbox_HostInputStart(const InputHostConfig *cfg)
     for (i = 0; i < SLOTS; i++) H.slot[i].device = -1;
     H.found = 0;
     H.sdl = 0;
+#ifdef XBOXRECOMP_HAVE_SDL3
+    forget_buttons();
+#endif
+    const char *status_log = getenv("TOPSPIN_INPUT_STATUS");
+    H.status_log = status_log && !strcmp(status_log, "1");
+    H.status_focus = H.status_reads = H.status_buttons = 0;
+    if (H.status_log)
+        fprintf(stderr,"[INPUT-STATUS] initial focus=%d\n", !cfg->start_unfocused);
+    H.ui_active = 0;
     H.cfg = *cfg;
     LeaveCriticalSection(&H.cs);
-    InterlockedExchange(&H.focused, 1);
+    InterlockedExchange(&H.focused, cfg->start_unfocused ? 0 : 1);
     H.ready = CreateEventW(NULL, TRUE, FALSE, NULL);
     H.stop = CreateEventW(NULL, TRUE, FALSE, NULL);
     H.thread = H.ready && H.stop ? CreateThread(NULL, 0, reader_thread, NULL, 0, NULL) : NULL;
@@ -942,6 +1178,7 @@ void xbox_HostInputStop(void)
 }
 
 int xbox_HostInputActive(void) { return H.running; }
+int xbox_HostInputUsesSdl(void) { return H.running && H.sdl; }
 
 void xbox_HostInputConfigure(const InputHostConfig *cfg)
 {
@@ -953,6 +1190,7 @@ void xbox_HostInputConfigure(const InputHostConfig *cfg)
         H.cfg = *cfg;
         H.cfg.keyboard = kb;
         H.cfg.players = players;
+        clear_frame_inputs();
     }
     LeaveCriticalSection(&H.cs);
 }
@@ -1008,13 +1246,25 @@ void xbox_HostInputScriptVirtual(int slot, const uint8_t *held)
 
 void xbox_HostInputSetUiActive(int active)
 {
-    InterlockedExchange(&H.ui_active, active ? 1 : 0);
+    if (!H.running) {
+        InterlockedExchange(&H.ui_active, active ? 1 : 0);
+        return;
+    }
+    EnterCriticalSection(&H.cs);
+    if (InterlockedExchange(&H.ui_active, !!active) != !!active) {
+        clear_frame_inputs();
+        for (int s = 0; s < SLOTS; ++s) cancel_slot_rumble(&H.slot[s]);
+    }
+    LeaveCriticalSection(&H.cs);
 }
 
 void xbox_HostInputRumbleTest(int slot)
 {
     if (!H.running || slot < 0 || slot >= SLOTS) return;
-    H.slot[slot].buzz_until = GetTickCount64() + 400;
+    EnterCriticalSection(&H.cs);
+    if (H.focused && H.slot[slot].device >= 0)
+        H.slot[slot].buzz_until = GetTickCount64() + 400;
+    LeaveCriticalSection(&H.cs);
 }
 
 int xbox_HostInputUiActive(void) { return InterlockedCompareExchange(&H.ui_active, 0, 0); }
@@ -1047,6 +1297,7 @@ void xbox_HostInputKey(int code, int down)
     if (!H.running || code<0 || code>=INPUT_KEY_COUNT) return;
     EnterCriticalSection(&H.cs);
     if (down && !H.key[code] && (H.focused || H.cfg.ignore_focus)) {
+        if (!H.ui_active) H.key_pressed[code] = 1;
         uint64_t generation=H.identity.generation+1;
         memset(&H.identity,0,sizeof(H.identity));
         H.identity.generation=generation;
@@ -1055,8 +1306,31 @@ void xbox_HostInputKey(int code, int down)
         H.identity.slot=H.kb_merge?0:H.kb_slot;
         snprintf(H.identity.name,sizeof(H.identity.name),"Keyboard");
     }
-    H.key[code]=down?1:0;
+    H.key[code] = down && (H.focused || H.cfg.ignore_focus);
     LeaveCriticalSection(&H.cs);
+}
+
+static int is_pad_family(int family)
+{
+    return family==INPUT_FAMILY_XBOX || family==INPUT_FAMILY_PLAYSTATION || family==INPUT_FAMILY_NINTENDO;
+}
+
+/* Before any input, prompts still need a family: player 1's pad, else the
+ * launcher's hint. Called with H.cs held. Own work: djultra64. */
+static void prompts_before_input(InputDeviceIdentity *identity)
+{
+    const Device *d = NULL;
+    for (int s = 0; s < SLOTS && !d; s++)
+        if (H.slot[s].device >= 0 && sets_prompts(&H.dev[H.slot[s].device]))
+            d = &H.dev[H.slot[s].device];
+    if (d && d->family != INPUT_FAMILY_UNKNOWN) {
+        identity->family = identity->detected_family = d->family;
+        memcpy(identity->face_label, d->face_label, sizeof(identity->face_label));
+    } else if (is_pad_family(H.cfg.default_family)) {
+        identity->family = H.cfg.default_family;
+        for (unsigned p = 0; p < 4; p++)
+            identity->face_label[p] = (uint8_t)input_family_face_label(identity->family, p);
+    }
 }
 
 int xbox_HostInputLastDevice(InputDeviceIdentity *identity)
@@ -1066,6 +1340,7 @@ int xbox_HostInputLastDevice(InputDeviceIdentity *identity)
     if (!H.running) return 0;
     EnterCriticalSection(&H.cs);
     *identity=H.identity;
+    if (identity->kind==INPUT_DEVICE_NONE) prompts_before_input(identity);
     if (identity->kind!=INPUT_DEVICE_KEYBOARD && H.prompt_family!=INPUT_FAMILY_AUTO) {
         identity->family=H.prompt_family;
         for(unsigned p=0;p<4;p++) identity->face_label[p]=(uint8_t)input_family_face_label(H.prompt_family,p);
@@ -1076,8 +1351,7 @@ int xbox_HostInputLastDevice(InputDeviceIdentity *identity)
 
 int xbox_HostInputSetPromptFamily(int family)
 {
-    if (family!=INPUT_FAMILY_AUTO && family!=INPUT_FAMILY_XBOX &&
-        family!=INPUT_FAMILY_PLAYSTATION && family!=INPUT_FAMILY_NINTENDO) return 0;
+    if (family!=INPUT_FAMILY_AUTO && !is_pad_family(family)) return 0;
     if (!H.running) return 0;
     EnterCriticalSection(&H.cs);
     if (H.prompt_family!=family) {H.prompt_family=family;H.identity.generation++;}
@@ -1093,12 +1367,27 @@ void xbox_HostInputWheel(int notches)
 
 void xbox_HostInputFocus(int focused)
 {
-    InterlockedExchange(&H.focused, focused ? 1 : 0);
-    if (!focused && H.running) {
-        EnterCriticalSection(&H.cs);
-        memset(H.key, 0, sizeof(H.key));
-        LeaveCriticalSection(&H.cs);
+    if (!H.running) {
+        InterlockedExchange(&H.focused, !!focused);
+        return;
     }
+    EnterCriticalSection(&H.cs);
+    if (InterlockedExchange(&H.focused, !!focused) != !!focused) {
+        if (H.status_log && H.status_focus++ < 24)
+            fprintf(stderr,"[INPUT-STATUS] focus=%d\n", !!focused);
+        if (!focused)
+            for (int s = 0; s < SLOTS; ++s) cancel_slot_rumble(&H.slot[s]);
+        if (!H.cfg.ignore_focus) {
+            ++H.focus_epoch;
+            clear_frame_inputs();
+            if (!focused) {
+                memset(H.out, 0, sizeof H.out);
+                memset(H.key, 0, sizeof H.key);
+                H.wheel_until[0] = H.wheel_until[1] = 0;
+            }
+        }
+    }
+    LeaveCriticalSection(&H.cs);
 }
 
 DWORD xbox_HostInputGetState(int slot, XBOX_INPUT_STATE *state)
@@ -1112,14 +1401,82 @@ DWORD xbox_HostInputGetState(int slot, XBOX_INPUT_STATE *state)
     return present ? ERROR_SUCCESS : ERROR_DEVICE_NOT_CONNECTED;
 }
 
+DWORD xbox_HostInputConsumeFrame(int slot, XBOX_INPUT_STATE *state)
+{
+    if (!H.running || (unsigned)slot >= SLOTS || !state) return ERROR_DEVICE_NOT_CONNECTED;
+    EnterCriticalSection(&H.cs);
+    const int keyboard = slot == H.kb_slot || (H.kb_merge && slot == 0);
+    const int present = H.slot[slot].device >= 0 || keyboard;
+    InputFrame *frame = &H.frame[slot];
+    InputPad out = {0};
+    if (present && !H.ui_active && (H.focused || H.cfg.ignore_focus)) {
+        out = frame->pad;
+        out.buttons |= frame->pressed.buttons;
+        for (unsigned i = 0; i < 8; ++i)
+            if (frame->pressed.analog[i] && out.analog[i] <= XBOX_ANALOG_BUTTON_THRESHOLD)
+                out.analog[i] = frame->pressed.analog[i];
+        if (keyboard) {
+            /* Read key events under the same lock as the event producer.
+             * Merging the polling thread's keyboard copy could replay a tap. */
+            uint8_t keys[INPUT_KEY_COUNT];
+            InputPad kp;
+            const ULONGLONG now = GetTickCount64();
+            for (unsigned i = 0; i < INPUT_KEY_COUNT; ++i)
+                keys[i] = H.key[i] || H.key_pressed[i];
+            keys[INPUT_KEY_WHEEL_UP] = now < H.wheel_until[0];
+            keys[INPUT_KEY_WHEEL_DOWN] = now < H.wheel_until[1];
+            input_keys_resolve(&H.cfg.keys, keys, &kp);
+            input_pad_merge(&out, &kp);
+        }
+    }
+    if (keyboard) memset(H.key_pressed, 0, sizeof H.key_pressed);
+    memset(&frame->pressed, 0, sizeof frame->pressed);
+    if (memcmp(&out, &frame->previous, sizeof out)) {
+        frame->previous = out;
+        ++frame->packet;
+    }
+    to_state(&out, state, frame->packet);
+    if (H.status_log && present) {
+        const unsigned bit = 1u << slot;
+        if (!(H.status_reads & bit)) {
+            H.status_reads |= bit;
+            fprintf(stderr,"[INPUT-STATUS] first title read P%d focus=%d\n", slot+1, !!H.focused);
+        }
+        if (!(H.status_buttons & bit) && (out.buttons || out.analog[0] || out.analog[1])) {
+            H.status_buttons |= bit;
+            fprintf(stderr,"[INPUT-STATUS] first button delivered to title P%d\n", slot+1);
+        }
+    }
+    LeaveCriticalSection(&H.cs);
+    return present ? ERROR_SUCCESS : ERROR_DEVICE_NOT_CONNECTED;
+}
+
 DWORD xbox_HostInputRumble(int slot, WORD low, WORD high)
 {
     if (!H.running || slot < 0 || slot >= SLOTS) return ERROR_DEVICE_NOT_CONNECTED;
     EnterCriticalSection(&H.cs);
-    H.slot[slot].low = low;
-    H.slot[slot].high = high;
+    if (H.running && H.focused && !H.ui_active && H.slot[slot].device >= 0) {
+        H.slot[slot].low = low;
+        H.slot[slot].high = high;
+    }
     LeaveCriticalSection(&H.cs);
     return ERROR_SUCCESS;
+}
+
+/* Snapshot all four ports under one lock. A replacement can be complete
+ * between two queries. A merged keyboard keeps its logical port present. */
+unsigned xbox_HostInputPortSnapshot(uint32_t revisions[4])
+{
+    unsigned mask = 0;
+    if (!H.running || !revisions) return 0;
+    EnterCriticalSection(&H.cs);
+    for (int slot=0;slot<SLOTS;++slot) {
+        const int keyboard = slot == H.kb_slot || (H.kb_merge && slot == 0);
+        if (keyboard || H.slot[slot].device >= 0) mask |= 1u << slot;
+        revisions[slot] = keyboard ? 0 : H.port_revision[slot];
+    }
+    LeaveCriticalSection(&H.cs);
+    return mask;
 }
 
 int xbox_HostInputSlotInfo(int slot, char *name, int size)

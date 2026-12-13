@@ -39,7 +39,196 @@ static void setup(WCHAR root[1024],WCHAR title[1024],WCHAR original[1024],WCHAR 
  append(path,root,L"Cache");make_dir(path);append(scratch,path,L"TmpStorage");make_dir(scratch);WCHAR sentinel[1024];append(sentinel,scratch,L"sentinel.dat");direct_write(sentinel,"cache");
  WCHAR media[1024],creator[1024];append(media,path,L"Media");make_dir(media);append(creator,media,L"PlayerCreatorPart");make_dir(creator);append(runtime,creator,L"RunTimeParams");make_dir(runtime);append(path,runtime,L"PlayerCreator.ADN");direct_write(path,"runtime");
 }
+/* Call shapes of the recompiled PlayerCreator XAPI. DeleteFileA (0x19C50) and
+ * RemoveDirectory (0x137BF4) are NtOpenFile(FILE_OPEN) plus a disposition
+ * request; CopyFile (0x163A3) queries, sizes, copies and stamps. djultra64. */
+static NTSTATUS title_open(HANDLE *file,const WCHAR *path,ACCESS_MASK access,ULONG attributes,ULONG share,ULONG disposition,ULONG options){char text[4096];utf8(path,text);XBOX_ANSI_STRING name={(USHORT)strlen(text),(USHORT)(strlen(text)+1),text};XBOX_OBJECT_ATTRIBUTES oa={NULL,&name,0};XBOX_IO_STATUS_BLOCK ios={0};*file=NULL;return xbox_NtCreateFile(file,access,&oa,&ios,NULL,attributes,share,disposition,options);}
+static NTSTATUS title_remove(const WCHAR *path,ACCESS_MASK access,ULONG options){HANDLE file;NTSTATUS status=title_open(&file,path,access,0,7,XBOX_FILE_OPEN,options);if(status!=STATUS_SUCCESS)return status;XBOX_FILE_DISPOSITION_INFORMATION disposition={1};XBOX_IO_STATUS_BLOCK ios={0};status=xbox_NtSetInformationFile(file,&ios,&disposition,sizeof disposition,XboxFileDispositionInformation);CHECK(bridge_close(file)==STATUS_SUCCESS);return status;}
+static NTSTATUS title_delete_file(const WCHAR *path){return title_remove(path,XBOX_DELETE,0x4040);}
+static void title_copy(const WCHAR *source,const WCHAR *target){
+ HANDLE in,out;XBOX_IO_STATUS_BLOCK ios={0};XBOX_FILE_NETWORK_OPEN_INFORMATION info={0};
+ CHECK(title_open(&in,source,XBOX_GENERIC_READ|XBOX_SYNCHRONIZE,0,1,XBOX_FILE_OPEN,0x60)==STATUS_SUCCESS);
+ CHECK(xbox_NtQueryInformationFile(in,&ios,&info,sizeof info,XboxFileNetworkOpenInformation)==STATUS_SUCCESS);
+ CHECK(title_open(&out,target,XBOX_GENERIC_WRITE|XBOX_SYNCHRONIZE,XBOX_FILE_ATTRIBUTE_NORMAL,0,XBOX_FILE_OVERWRITE_IF,0x64)==STATUS_SUCCESS);
+ XBOX_FILE_END_OF_FILE_INFORMATION end;end.EndOfFile=info.EndOfFile;CHECK(xbox_NtSetInformationFile(out,&ios,&end,sizeof end,XboxFileEndOfFileInformation)==STATUS_SUCCESS);
+ for(;;){char buffer[64];XBOX_IO_STATUS_BLOCK got={0},wrote={0};NTSTATUS status=xbox_NtReadFile(in,NULL,NULL,NULL,&got,buffer,sizeof buffer,NULL);if(status==STATUS_END_OF_FILE)break;CHECK(status==STATUS_SUCCESS);CHECK(xbox_NtWriteFile(out,NULL,NULL,NULL,&wrote,buffer,(ULONG)got.Information,NULL)==STATUS_SUCCESS&&wrote.Information==got.Information);}
+ XBOX_FILE_BASIC_INFORMATION basic={0};basic.CreationTime=info.CreationTime;basic.LastAccessTime=info.LastAccessTime;basic.LastWriteTime=info.LastWriteTime;basic.ChangeTime=info.ChangeTime;basic.FileAttributes=info.FileAttributes;
+ CHECK(xbox_NtSetInformationFile(out,&ios,&basic,sizeof basic,XboxFileBasicInformation)==STATUS_SUCCESS);
+ CHECK(bridge_close(in)==STATUS_SUCCESS);CHECK(bridge_close(out)==STATUS_SUCCESS);
+}
+static void title_write(const WCHAR *path,ULONG disposition,const char *data){HANDLE file;CHECK(title_open(&file,path,XBOX_GENERIC_READ|XBOX_GENERIC_WRITE|XBOX_SYNCHRONIZE,XBOX_FILE_ATTRIBUTE_NORMAL,0,disposition,0x22)==STATUS_SUCCESS);CHECK(guest_write(file,data)==STATUS_SUCCESS);CHECK(bridge_close(file)==STATUS_SUCCESS);}
+/* PlayerCreator uses a counted "*.*" filter with Length reset to zero.
+ * The backing buffer is still present. The same call enumerates every
+ * loose file for packing and later verifies Sizing.pam. */
+static void expect_player_files(const WCHAR *save, XBOX_ANSI_STRING *pattern, unsigned expected) {
+    HANDLE h=guest_directory(save);
+    XBOX_IO_STATUS_BLOCK ios={0};
+    union { XBOX_FILE_DIRECTORY_INFORMATION entry; unsigned char bytes[0x148]; } info;
+    unsigned seen=0;
+    for (unsigned count=0;;count++) {
+        CHECK(count<=3);
+        NTSTATUS status=xbox_NtQueryDirectoryFile(h,NULL,NULL,NULL,&ios,&info,sizeof info,
+                              XboxFileDirectoryInformation,count?NULL:pattern,FALSE);
+        if (status==STATUS_NO_MORE_FILES) break;
+        CHECK(status==STATUS_SUCCESS && ios.Status==status);
+        static const char *names[]={"Career.pml","Player.ini","Signature.sig"};
+        unsigned bit=0;
+        for(unsigned i=0;i<3;i++)
+            if (info.entry.FileNameLength==strlen(names[i]) &&
+                !memcmp(info.entry.FileName,names[i],info.entry.FileNameLength)) bit=1u<<i;
+        CHECK(bit && !(seen&bit));seen|=bit;
+    }
+    CHECK(seen==expected);
+    CHECK(bridge_close(h)==STATUS_SUCCESS);
+}
+
+/* A disc lookup is independent of the save it happens to run inside.
+ * A per-install data directory, its SHA-256 subfolder and a generated face
+ * texture together exceed the old Win32 260-character scratch buffer. */
+static void long_asset_contract(const WCHAR *root,const WCHAR *original) {
+    WCHAR dir[1024],child[1024],absolute[1024],texture[1024],absent[1024];
+    WCHAR component[81];
+    for(unsigned i=0;i<80;i++)component[i]=(WCHAR)(L'a'+i%26);
+    component[80]=0;
+    wcscpy(dir,root);
+    for(unsigned i=0;i<3;i++) {
+        append(child,dir,component);
+        CHECK(_snwprintf(absolute,1024,L"\\\\?\\%ls",child)>0);
+        make_dir(absolute);
+        wcscpy(dir,child);
+    }
+    CHECK(wcslen(dir)>MAX_PATH);
+    append(texture,dir,L"Player.ini");
+    append(absent,dir,L"optional-face.dds");
+    CHECK(_snwprintf(absolute,1024,L"\\\\?\\%ls",texture)>0);
+    direct_write(absolute,"disc-fixture");
+    CHECK(mc_save_transaction_begin());
+    HANDLE file=NULL;
+    CHECK(title_open(&file,absent,XBOX_GENERIC_READ,0,7,XBOX_FILE_OPEN,0)==STATUS_OBJECT_NAME_NOT_FOUND);
+    CHECK(!mc_save_transaction_failed());
+    guest_expect(texture,"disc-fixture");
+    expect_player_files(dir,NULL,2);
+    HANDLE parent=guest_directory(dir);
+    CHECK(parent);
+    HANDLE relative=guest_file(L"Player.ini",XBOX_FILE_OPEN,XBOX_GENERIC_READ,parent);
+    CHECK(relative);
+    CHECK(bridge_close(relative)==STATUS_SUCCESS);
+    CHECK(bridge_close(parent)==STATUS_SUCCESS);
+    title_write(original,XBOX_FILE_OVERWRITE,"after-probe");
+    CHECK(mc_save_transaction_end(1));
+    guest_expect(original,"after-probe");
+    direct_expect(absolute,"disc-fixture");
+    CHECK(mc_save_transaction_begin());
+    CHECK(title_open(&file,texture,XBOX_GENERIC_WRITE,0,7,XBOX_FILE_OVERWRITE,0)!=STATUS_SUCCESS);
+    CHECK(!mc_save_transaction_end(1));
+    direct_expect(absolute,"disc-fixture");
+    guest_expect(original,"after-probe");
+    puts("PASS: long disc texture, optional read, directory and relative open, publication and write confinement");
+}
+
+static void title_enumeration(const WCHAR *title) {
+    WCHAR save[1024], path[1024];
+    append(save,title,L"000000320034");
+    make_dir(save);
+    append(path,save,L"Career.pml");direct_write(path,"index");
+    CHECK(mc_save_transaction_begin());
+    append(path,save,L"Player.ini");title_write(path,XBOX_FILE_OPEN_IF,"player");
+    append(path,save,L"Signature.sig");title_write(path,XBOX_FILE_OPEN_IF,"signature");
+    char all_text[]="*.*", named_text[]="*.ini";
+    XBOX_ANSI_STRING all={0,3,all_text}, named={5,5,named_text};
+    expect_player_files(save,NULL,7);
+    expect_player_files(save,&named,2);
+    expect_player_files(save,&all,7);
+    CHECK(mc_save_transaction_end(1));
+    expect_player_files(save,&all,7);
+    puts("PASS: zero-length directory masks enumerate the staged and published player");
+}
+
+static void title_contract(int mode,const WCHAR *root,const WCHAR *title,const WCHAR *original,const WCHAR *scratch){
+ WCHAR save[1024],path[1024],other[1024];HANDLE file;append(save,title,L"12E9194916CD");
+ if(mode==17){
+  /* First Save of a new player: every name the title deletes is still absent. */
+  CHECK(mc_save_transaction_begin());
+  CHECK(title_open(&file,save,XBOX_SYNCHRONIZE|XBOX_FILE_READ_DATA,XBOX_FILE_ATTRIBUTE_NORMAL,3,XBOX_FILE_CREATE,0x4021)==STATUS_SUCCESS);CHECK(bridge_close(file)==STATUS_SUCCESS);
+  append(path,save,L"Pack.wad");CHECK(title_delete_file(path)==STATUS_OBJECT_NAME_NOT_FOUND);
+  append(path,save,L"Sizing.pam");CHECK(title_delete_file(path)==STATUS_OBJECT_NAME_NOT_FOUND);
+  append(other,scratch,L"ToDelete.sto");CHECK(title_delete_file(other)==STATUS_OBJECT_NAME_NOT_FOUND);
+  append(other,save,L"absent");CHECK(title_remove(other,XBOX_DELETE|XBOX_SYNCHRONIZE,0x4021)==STATUS_OBJECT_NAME_NOT_FOUND);
+  append(other,save,L"absent\\child.dat");CHECK(title_delete_file(other)!=STATUS_SUCCESS);
+  CHECK(!mc_save_transaction_failed());
+  append(other,save,L"SaveMeta.xbx");title_write(other,XBOX_FILE_OPEN_IF,"meta");title_write(path,XBOX_FILE_OVERWRITE_IF,"new-sizing");
+  CHECK(mc_save_transaction_end(1));guest_expect(path,"new-sizing");guest_expect(other,"meta");guest_expect(original,"original");
+  CHECK(GetFileAttributesW(save)==INVALID_FILE_ATTRIBUTES);direct_expect(original,"original");
+  puts("PASS: new-player Save commits after the title deletes absent names");return;
+ }
+ if(mode==18){
+  /* Overwrite: move every file to Z:\TmpStorage, copy back, rebuild Sizing. */
+  static const WCHAR *names[4]={L"CareerPlayer.pml",L"SaveMeta.xbx",L"Signature.sig",L"Sizing.pam"};
+  make_dir(save);for(int i=0;i<4;i++){append(path,save,names[i]);direct_write(path,"old");}
+  CHECK(mc_save_transaction_begin());
+  for(int i=0;i<4;i++){append(path,save,names[i]);append(other,scratch,names[i]);title_copy(path,other);CHECK(title_delete_file(path)==STATUS_SUCCESS);}
+  append(path,save,L"Pack.wad");CHECK(title_delete_file(path)==STATUS_OBJECT_NAME_NOT_FOUND);
+  for(int i=0;i<3;i++){append(path,save,names[i]);append(other,scratch,names[i]);title_copy(other,path);CHECK(title_delete_file(other)==STATUS_SUCCESS);}
+  append(path,save,names[3]);CHECK(title_delete_file(path)==STATUS_OBJECT_NAME_NOT_FOUND);
+  CHECK(!mc_save_transaction_failed());title_write(path,XBOX_FILE_OVERWRITE_IF,"new-sizing");
+  CHECK(mc_save_transaction_end(1));guest_expect(path,"new-sizing");
+  for(int i=0;i<3;i++){append(path,save,names[i]);guest_expect(path,"old");}
+  for(int i=0;i<4;i++){append(path,save,names[i]);direct_expect(path,"old");append(other,scratch,names[i]);CHECK(GetFileAttributesW(other)==INVALID_FILE_ATTRIBUTES);}
+  append(other,scratch,L"sentinel.dat");direct_expect(other,"cache");
+  puts("PASS: overwrite through TmpStorage commits; original files and cache untouched");return;
+ }
+ /* Tolerating an absent delete target must not relax anything else. */
+ CHECK(mode==19);append(path,root,L"outside.dat");direct_write(path,"outside");
+ CHECK(mc_save_transaction_begin());CHECK(title_delete_file(path)!=STATUS_SUCCESS);CHECK(mc_save_transaction_failed());CHECK(!mc_save_transaction_end(1));direct_expect(path,"outside");
+ CHECK(mc_save_transaction_begin());CHECK(title_open(&file,original,XBOX_GENERIC_READ|XBOX_SYNCHRONIZE,0,1,XBOX_FILE_OPEN,0x60)==STATUS_SUCCESS);
+ CHECK(title_delete_file(original)!=STATUS_SUCCESS);CHECK(mc_save_transaction_failed());CHECK(bridge_close(file)==STATUS_SUCCESS);CHECK(!mc_save_transaction_end(1));guest_expect(original,"original");
+ static const struct{ACCESS_MASK access;ULONG disposition;const WCHAR *name;} writes[]={
+  {XBOX_GENERIC_WRITE,XBOX_FILE_OPEN,L"absent.dat"},{XBOX_GENERIC_WRITE,XBOX_FILE_OVERWRITE,L"absent.dat"},
+  {XBOX_GENERIC_READ,XBOX_FILE_OVERWRITE,L"absent.dat"},{XBOX_GENERIC_WRITE,XBOX_FILE_OVERWRITE_IF,L"absent\\child.dat"}};
+ for(unsigned i=0;i<sizeof writes/sizeof *writes;i++){append(path,title,writes[i].name);CHECK(mc_save_transaction_begin());CHECK(title_open(&file,path,writes[i].access,0,7,writes[i].disposition,0x60)!=STATUS_SUCCESS);CHECK(mc_save_transaction_failed());CHECK(!mc_save_transaction_end(1));}
+ CHECK(mc_save_transaction_begin());title_write(original,XBOX_FILE_OVERWRITE,"new-save");CHECK(mc_save_transaction_end(1));guest_expect(original,"new-save");direct_expect(original,"original");
+ puts("PASS: outside, blocked and writing/creating failures still reject; a clean Save commits");
+}
+/* Portable fixture for a real round trip with save_generation_linux.c.
+ * Only work in an empty test directory or on the exact synthetic data. */
+static void roundtrip(int returning)
+{
+ WCHAR root[1024],path[1024],slot[1024],original[1024],title[1024];
+ char root_utf8[4096];
+ DWORD n=GetFullPathNameW(L"MaxSpin-synthetic-roundtrip",1024,root,NULL);
+ CHECK(n && n<900);
+ append(original,root,L"UserData\\4d530035\\Slot\\CAREER.DAT");
+ append(title,root,L"TitleData\\4d530035\\TITLE.DAT");
+ if(!returning){
+  CHECK(CreateDirectoryW(root,NULL));
+  append(path,root,L"UserData");make_dir(path);
+  append(path,root,L"UserData\\4d530035");make_dir(path);
+  append(slot,path,L"Slot");make_dir(slot);
+  direct_write(original,"legacy-data");
+  append(path,root,L"TitleData");make_dir(path);
+  append(path,root,L"TitleData\\4d530035");make_dir(path);
+  direct_write(title,"title-state");
+ }
+ direct_expect(original,"legacy-data");
+ direct_expect(title,"title-state");
+ utf8(root,root_utf8);
+ CHECK(mc_save_transaction_configure(root_utf8));
+ guest_expect(original,returning?"linux-write":"legacy-data");
+ if(returning){
+  append(path,root,L"UserData\\4d530035\\Slot\\Staged.DAT");
+  guest_expect(path,"staged-auxiliary");
+ }
+ CHECK(mc_save_transaction_begin());
+ const char *new_data=returning?"windows-final":"windows-new";
+ title_write(original,XBOX_FILE_OVERWRITE,new_data);
+ CHECK(mc_save_transaction_end(1));
+ guest_expect(original,new_data);
+ direct_expect(original,"legacy-data");
+ puts(returning?"PASS imported Linux generation and committed on Windows":"PASS exported Windows generation");
+}
 int main(int argc,char **argv){
+ if(argc==2&&!strcmp(argv[1],"--roundtrip-export")){roundtrip(0);return 0;}
+ if(argc==2&&!strcmp(argv[1],"--roundtrip-return")){roundtrip(1);return 0;}
  CHECK(argc==2);int mode=atoi(argv[1]);WCHAR root[1024],title[1024],original[1024],runtime[1024],scratch[1024],path[1024];char root_utf8[4096];
  if(mode==99||mode==98||mode==14){FILE *f=fopen(mode==99?"save-reload-root.txt":mode==98?"save-lock-root.txt":"save-crash-root.txt","rb");CHECK(f);CHECK(fgets(root_utf8,sizeof root_utf8,f));fclose(f);CHECK(MultiByteToWideChar(CP_UTF8,MB_ERR_INVALID_CHARS,root_utf8,-1,root,1024));append(title,root,L"UserData\\4d530035");append(original,title,L"player.dat");if(mode==98){CHECK(!mc_save_transaction_configure(root_utf8));puts("PASS: concurrent process cannot own title transaction namespace");return 0;}
  CHECK(mc_save_transaction_configure(root_utf8));guest_expect(original,mode==14?"original":"new-save");direct_expect(original,"original");
@@ -48,6 +237,9 @@ int main(int argc,char **argv){
  setup(root,title,original,runtime,scratch);utf8(root,root_utf8);
  if(mode==12){append(path,root,L"UserData\\.4d530035.current");direct_write(path,"INVALID\n");CHECK(!mc_save_transaction_configure(root_utf8));direct_expect(original,"original");puts("PASS: malformed native manifest rejected without conversion");return 0;}
  CHECK(mc_save_transaction_configure(root_utf8));guest_expect(original,"original");
+ if(mode==21){long_asset_contract(root,original);return 0;}
+ if(mode==20){title_enumeration(title);return 0;}
+ if(mode>=17){title_contract(mode,root,title,original,scratch);return 0;}
  if(mode==16){FILE *marker=fopen("save-lock-root.txt","wb");CHECK(marker);CHECK(fwrite(root_utf8,1,strlen(root_utf8),marker)==strlen(root_utf8));CHECK(!fclose(marker));WCHAR executable[1024],command[2200];CHECK(GetModuleFileNameW(NULL,executable,1024));CHECK(_snwprintf(command,2200,L"\"%ls\" 98",executable)>0);STARTUPINFOW startup={sizeof startup};PROCESS_INFORMATION process;CHECK(CreateProcessW(executable,command,NULL,NULL,FALSE,0,NULL,NULL,&startup,&process));CHECK(WaitForSingleObject(process.hProcess,10000)==WAIT_OBJECT_0);DWORD status;CHECK(GetExitCodeProcess(process.hProcess,&status)&&status==0);CloseHandle(process.hProcess);CloseHandle(process.hThread);}
 
  HANDLE old=mode==2?guest_file(original,XBOX_FILE_OPEN,XBOX_GENERIC_READ|XBOX_GENERIC_WRITE,NULL):NULL;if(mode==2)CHECK(old);

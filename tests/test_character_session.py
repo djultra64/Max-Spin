@@ -5,7 +5,6 @@ import importlib
 import io
 import json
 from pathlib import Path
-import struct
 import subprocess
 import sys
 import tempfile
@@ -15,25 +14,7 @@ from unittest.mock import patch
 import test_character_packages as fixtures
 
 
-def records(folder):
-    raw = (folder / 'manifest.bin').read_bytes()
-    if raw[:8] != b'MSCHAR1\0':
-        raise AssertionError('invalid protocol magic')
-    count, = struct.unpack_from('<I', raw, 8)
-    at, result = 12, []
-    for index in range(count):
-        size, = struct.unpack_from('<H', raw, at)
-        at += 2
-        path = raw[at:at + size].decode('ascii')
-        at += size
-        length, = struct.unpack_from('<Q', raw, at)
-        at += 8
-        old, new = raw[at:at + 32], raw[at + 32:at + 64]
-        at += 64
-        result.append((path, length, old, new, folder / 'files' / f'{index:04d}.wad'))
-    if at != len(raw):
-        raise AssertionError('trailing manifest bytes')
-    return result
+records = fixtures.records
 
 
 class SessionTests(fixtures.FrozenPackageFixture, unittest.TestCase):
@@ -188,7 +169,7 @@ class SessionTests(fixtures.FrozenPackageFixture, unittest.TestCase):
         (self.assets / archive).rename(self.assets / renamed)
         output = self.export()
         self.assertIn(renamed, [row[0] for row in records(output)])
-        with fixtures.character_packages.asset_session(self.assets, self.packages) as selected:
+        with self.view() as selected:
             self.assertEqual((selected / renamed).read_bytes(), b'new TukurXX0')
 
     def test_rejects_portable_invalid_payload_paths_even_on_posix(self):

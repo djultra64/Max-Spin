@@ -2,7 +2,7 @@
 #ifndef TOPSPIN_FRAME_CAPTURE_H
 #define TOPSPIN_FRAME_CAPTURE_H
 #include <stdint.h>
-#include "d3d8_xbox.h"
+#include "pc_vulkan.h"
 /* GPU executor only, immediately after a successful Present. elapsed_ns is
  * SDL_GetTicksNS() since SDL initialization, matching scripted input timing.
  * Opt in with TOPSPIN_CAPTURE_PREFIX; TOPSPIN_CAPTURE_SECONDS defaults to
@@ -28,7 +28,7 @@
  * No additional I/O/API calls when this option is unset. Requests do not
  * trigger extra RT/history captures and do not consume the scheduled budget.
  * At most 16 scheduled captures; no window activation or overlays. */
-void topspin_frame_capture_after_present(IDirect3DDevice8 *device,
+void topspin_frame_capture_after_present(const PcVkFrame *canvas,
                                          uint64_t elapsed_ns, uint64_t frame);
 /* Guest CPU thread notification only; no guest pointers, readback or file IO.
  * POSIX diagnostic, defaultOFF. TOPSPIN_REPLAY_RENDER_CAPTURE must equal "1"

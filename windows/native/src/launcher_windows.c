@@ -9,14 +9,111 @@
 #include <wchar.h>
 #include <string.h>
 #include "graphics_settings.h"
+#include "image_handoff.h"
+#include "window_geometry.h"
+#include "display_dpi.h"
 #include "ui_layout_windows.h"
 #include "character_launcher.h"
+#include "character_command.h"
 #include "portable_paths.h"
-static HWND window;static HANDLE quit_event;static int closing;
+static HWND window;static HANDLE quit_event;static int closing,managed;
 static const wchar_t*keys[]={L"boot",L"menu",L"game",L"career",L"training",L"playercreator",L"shop",L"online",L"stop"};
 static const wchar_t*files[]={L"default.xbe",L"TopSpin(Menu).xbe",L"TopSpin(Game).xbe",L"TopSpin(Career).xbe",L"TopSpin(Training).xbe",L"TopSpin(PlayerCreator).xbe",L"TopSpin(Shop).xbe",L"TopSpin(Online).xbe",L"TopSpin(Stop).xbe"};
-static LRESULT CALLBACK procedure(HWND h,UINT m,WPARAM w,LPARAM l){if(m==WM_CLOSE){closing=1;if(quit_event)SetEvent(quit_event);return 0;}if(m==WM_ERASEBKGND)return 1;if(m==WM_DESTROY){PostQuitMessage(0);return 0;}return DefWindowProcW(h,m,w,l);}
-static int error(const wchar_t*s){fwprintf(stderr,L"[Max Spin] %ls\n",s);fflush(stderr);OutputDebugStringW(s);MessageBoxW(window,s,L"Max Spin",MB_OK|MB_ICONERROR);return 1;}
+static int desktop_fullscreen;
+
+static LRESULT CALLBACK procedure(HWND h,UINT m,WPARAM w,LPARAM l)
+{
+ if(m==WM_CLOSE){closing=1;if(quit_event)SetEvent(quit_event);return 0;}
+ if(m==WM_ERASEBKGND)return 1;
+ if(m==WM_DESTROY){PostQuitMessage(0);return 0;}
+ if(m==WM_DPICHANGED){
+  RECT next=*(RECT*)l;
+  MONITORINFO info={.cbSize=sizeof info};
+  if(desktop_fullscreen&&GetMonitorInfoW(MonitorFromRect(&next,MONITOR_DEFAULTTONEAREST),&info))
+   next=info.rcMonitor;
+  SetWindowPos(h,NULL,next.left,next.top,next.right-next.left,next.bottom-next.top,
+               SWP_NOZORDER|SWP_NOACTIVATE);
+  return 0;
+ }
+ if(m==WM_SIZING&&!desktop_fullscreen){
+  RECT outer,inner,*rect=(RECT*)l;
+  if(GetWindowRect(h,&outer)&&GetClientRect(h,&inner)){
+   int borders_x=outer.right-outer.left-inner.right;
+   int borders_y=outer.bottom-outer.top-inner.bottom;
+   int units=(w==WMSZ_TOP||w==WMSZ_BOTTOM)?(rect->bottom-rect->top-borders_y+4)/9:
+                                             (rect->right-rect->left-borders_x+8)/16;
+   if(units<20)units=20;
+   int width=units*16+borders_x,height=units*9+borders_y;
+   if(w==WMSZ_LEFT||w==WMSZ_TOPLEFT||w==WMSZ_BOTTOMLEFT)rect->left=rect->right-width;
+   else rect->right=rect->left+width;
+   if(w==WMSZ_TOP||w==WMSZ_TOPLEFT||w==WMSZ_TOPRIGHT)rect->top=rect->bottom-height;
+   else rect->bottom=rect->top+height;
+   return TRUE;
+  }
+ }
+ return DefWindowProcW(h,m,w,l);
+}
+
+static int create_owner(HINSTANCE instance,int show,const unsigned char *bytes,DWORD count)
+{
+ /* Older systems fall back to system-aware pixels. This process owns only
+  * the window. The child sessions can render to a larger internal target. */
+ maxspin_display_dpi();
+ WNDCLASSW klass={.lpfnWndProc=procedure,.hInstance=instance,
+  .hCursor=LoadCursorW(NULL,MAKEINTRESOURCEW(32512)),.lpszClassName=L"MaxSpinWindow"};
+ if(!RegisterClassW(&klass))return 0;
+ TopspinGraphicsSettings preferences;
+ topspin_graphics_settings_defaults(&preferences);
+ if(count)(void)topspin_graphics_settings_parse((const char*)bytes,count,&preferences,NULL,0);
+ /* The renderer can drop a stale AA or cap by itself. Preserve the monitor
+  * mode and nominal dimensions when freezing the owner for all workers. */
+ wchar_t height[16],override[16];
+ DWORD n=GetEnvironmentVariableW(L"TOPSPIN_INTERNAL_HEIGHT",override,16);
+ if(n){
+  if(n>=16)return 0;
+  unsigned candidate=(unsigned)wcstoul(override,NULL,10);
+  swprintf(height,16,L"%u",candidate);
+  if(wcscmp(height,override)||!topspin_graphics_resolution_width(candidate))return 0;
+  preferences.resolution_height=candidate;
+ }
+ swprintf(height,16,L"%u",(unsigned)preferences.resolution_height);
+ if(!SetEnvironmentVariableW(L"TOPSPIN_SESSION_INTERNAL_HEIGHT",height))return 0;
+ MONITORINFO monitor={.cbSize=sizeof monitor};
+ if(!GetMonitorInfoW(MonitorFromPoint((POINT){0,0},MONITOR_DEFAULTTOPRIMARY),&monitor))return 0;
+ int request_w=(int)topspin_graphics_resolution_width(preferences.resolution_height);
+ int request_h=(int)preferences.resolution_height;
+ desktop_fullscreen=preferences.window_mode==TOPSPIN_WINDOW_FULLSCREEN;
+ DWORD style=WS_CLIPCHILDREN|(desktop_fullscreen?WS_POPUP:WS_OVERLAPPEDWINDOW);
+ RECT frame=monitor.rcMonitor;
+ if(!desktop_fullscreen){
+  RECT work=monitor.rcWork,borders={0};
+  int client_w,client_h;
+  if(!AdjustWindowRect(&borders,style,FALSE)||
+     !topspin_fit_window(request_w,request_h,work.right-work.left,work.bottom-work.top,
+                         borders.right-borders.left,borders.bottom-borders.top,&client_w,&client_h))
+   return 0;
+  int width=client_w+borders.right-borders.left,height_px=client_h+borders.bottom-borders.top;
+  frame.left=work.left+(work.right-work.left-width)/2;
+  frame.top=work.top+(work.bottom-work.top-height_px)/2;
+  frame.right=frame.left+width;
+  frame.bottom=frame.top+height_px;
+ }
+ window=CreateWindowExW(0,klass.lpszClassName,L"Max Spin",style,frame.left,frame.top,
+                        frame.right-frame.left,frame.bottom-frame.top,NULL,NULL,instance,NULL);
+ if(!window)return 0;
+ ShowWindow(window,show);
+ UpdateWindow(window);
+ wchar_t identity[40];
+ swprintf(identity,40,L"%llu",(unsigned long long)(uintptr_t)window);
+ return SetEnvironmentVariableW(L"MAX_SPIN_PARENT_HWND",identity)!=0;
+}
+static int error(const wchar_t*s){
+ if(managed){
+  char text[8192];int n=WideCharToMultiByte(CP_UTF8,0,s,-1,text,sizeof text,NULL,NULL);DWORD written;
+  if(n>0){text[n-1]='\n';WriteFile(GetStdHandle(STD_ERROR_HANDLE),text,n,&written,NULL);}
+ }else{fwprintf(stderr,L"[Max Spin] %ls\n",s);fflush(stderr);MessageBoxW(window,s,L"Max Spin",MB_OK|MB_ICONERROR);}
+ OutputDebugStringW(s);return 1;
+}
 static int path(wchar_t*out,size_t cap,const wchar_t*a,const wchar_t*b){int n=swprintf(out,cap,L"%ls/%ls",a,b);return n>0&&(size_t)n<cap;}
 static int regular(const wchar_t*p){DWORD a=GetFileAttributesW(p);return a!=INVALID_FILE_ATTRIBUTES&&!(a&(FILE_ATTRIBUTE_DIRECTORY|FILE_ATTRIBUTE_REPARSE_POINT));}
 /* Refuse existing junctions/reparse files before creating portable paths.
@@ -41,8 +138,81 @@ static int safe_location(const wchar_t *name,int directory,int create)
  }
  return 1;
 }
+/* The portable data root owns all three logs. Development invocations
+ * with explicit folders keep the caller's save-directory convention. */
+static HANDLE standalone_log(const wchar_t *root,const wchar_t *saves,int portable)
+{
+ wchar_t directory[32768],names[3][32768];
+ const wchar_t *files[]={L"MaxSpin.log",L"MaxSpin-1.log",L"MaxSpin-2.log"};
+ if(portable){
+  if(!path(directory,32768,root,L"Logs")||!safe_location(directory,1,1))
+   return INVALID_HANDLE_VALUE;
+ }else wcscpy(directory,saves);
+ for(int i=0;i<3;i++)
+  if(!path(names[i],32768,directory,files[i])||!safe_location(names[i],0,0))
+   return INVALID_HANDLE_VALUE;
+ for(int i=1;i>=0;i--){
+  /* A reader may briefly block either end of a log rotation. Match the
+   * managed frontend's bounded wait without rotating an older file twice. */
+  for(unsigned attempt=0;!MoveFileExW(names[i],names[i+1],MOVEFILE_REPLACE_EXISTING);attempt++){
+   DWORD code=GetLastError();
+   if(code==ERROR_FILE_NOT_FOUND)break;
+   if(attempt>=12||(code!=ERROR_ACCESS_DENIED&&code!=ERROR_SHARING_VIOLATION&&
+      code!=ERROR_LOCK_VIOLATION))return INVALID_HANDLE_VALUE;
+   Sleep(25);
+   if(!safe_location(names[i],0,0)||!safe_location(names[i+1],0,0))return INVALID_HANDLE_VALUE;
+  }
+ }
+ SECURITY_ATTRIBUTES inherit={sizeof inherit,NULL,TRUE};
+ return CreateFileW(names[0],GENERIC_WRITE,FILE_SHARE_READ,&inherit,CREATE_NEW,
+                    FILE_ATTRIBUTE_NORMAL|FILE_FLAG_OPEN_REPARSE_POINT,NULL);
+}
+
+typedef struct { const wchar_t *name; wchar_t *base; } TraceOutput;
+static TraceOutput outputs[]={
+ {L"TOPSPIN_FRAME_CSV",NULL}, {L"TOPSPIN_CAPTURE_PREFIX",NULL},
+ {L"TOPSPIN_CAREER_TRACE",NULL}, {L"TOPSPIN_BLACK_WATCH_PREFIX",NULL},
+ {L"RECOMP_POINT_CAPTURE_PREFIX",NULL}, {L"TOPSPIN_REPLAY_SAMPLE_PREFIX",NULL},
+ {L"RECOMP_HAIR_CAPTURE_PREFIX",NULL}, {L"TOPSPIN_CROWD_CAPTURE_PREFIX",NULL},
+ {L"TOPSPIN_PHYSICS_TRACE",NULL}, {L"TOPSPIN_RENDER_TRACE",NULL},
+ {L"TOPSPIN_INTERVAL_EVENTS",NULL}, {L"TOPSPIN_TIMING_TRACE",NULL},
+ {L"TOPSPIN_CPU_PROFILE",NULL}, {L"TOPSPIN_MENU_INPUT_TRACE",NULL},
+ {L"TOPSPIN_SCHEDULER_TRACE",NULL}
+};
+static int trace_paths(const wchar_t *state,int portable)
+{
+ wchar_t raw[32768],validated[32768];
+ for(size_t i=0;i<sizeof outputs/sizeof outputs[0];i++){
+  DWORD n=GetEnvironmentVariableW(outputs[i].name,raw,32768);
+  if(n>=32768)return 0;
+  if(!n)continue;
+  if(portable&&!topspin_portable_path(validated,32768,state,raw,NULL,1))return 0;
+  outputs[i].base=_wcsdup(portable?validated:raw);
+  if(!outputs[i].base)return 0;
+ }
+ return 1;
+}
+/* Match the Linux supervisor. Each worker opens its own output, so the
+ * next Menu cannot truncate the evidence from Career or Player Creator. */
+static int trace_worker(unsigned generation,int image,int portable)
+{
+ wchar_t file[32768];
+ for(size_t i=0;i<sizeof outputs/sizeof outputs[0];i++){
+  const TraceOutput *trace=outputs+i;
+  if(!trace->base)continue;
+  int csv=!wcscmp(trace->name,L"TOPSPIN_FRAME_CSV");
+  if(generation||csv||!wcscmp(trace->name,L"TOPSPIN_CAPTURE_PREFIX")){
+   int n=swprintf(file,32768,L"%ls.%06u-%ls%ls",trace->base,generation,keys[image],csv?L".csv":L"");
+   if(n<0||n>=32768)return 0;
+  }else wcscpy(file,trace->base);
+  if((portable&&!safe_location(file,0,1))||!SetEnvironmentVariableW(trace->name,file))return 0;
+ }
+ return 1;
+}
+
 static int setup(const wchar_t *root)
 {
+ if(managed)return error(L"Game files or resources are missing. Run Easy Setup again.");
  wchar_t executable[32768],cmd[65536];
  if(!path(executable,32768,root,L"portable-runtime/MaxSpin-Setup.exe")||!regular(executable)||!safe_location(executable,0,0))
   return error(L"Install the complete Max Spin package with its bundled ISO setup application.");
@@ -52,6 +222,30 @@ static int setup(const wchar_t *root)
   return error(L"Cannot open the bundled ISO setup application. Install the complete Max Spin package.");
  CloseHandle(child.hThread);CloseHandle(child.hProcess);return 0;
 }
+/* Keep the program selected by the launcher alive for the complete command.
+ * The GUI subsystem has no console. Forward its inherited progress pipes. */
+static int run_portable(const wchar_t *root,int argc,wchar_t **argv)
+{
+ wchar_t executable[32768],cmd[32768];
+ if(!path(executable,32768,root,L"portable-runtime/MaxSpin-Setup.exe")||
+    !regular(executable)||!safe_location(executable,0,0))
+  return error(L"Missing Max Spin runtime. Extract the entire Windows package.");
+ argv[0]=executable;
+ if(!topspin_windows_character_command(cmd,32768,(unsigned)argc,(const wchar_t *const *)argv))
+  return error(L"The command is too long. Select a shorter library path.");
+ STARTUPINFOW startup={.cb=sizeof startup,.dwFlags=STARTF_USESTDHANDLES,
+  .hStdInput=GetStdHandle(STD_INPUT_HANDLE),.hStdOutput=GetStdHandle(STD_OUTPUT_HANDLE),
+  .hStdError=GetStdHandle(STD_ERROR_HANDLE)};
+ PROCESS_INFORMATION child={0};
+ if(!CreateProcessW(executable,cmd,NULL,NULL,TRUE,CREATE_UNICODE_ENVIRONMENT|CREATE_NO_WINDOW,
+                    NULL,root,&startup,&child))return error(L"Could not start the bundled Max Spin runtime.");
+ CloseHandle(child.hThread);
+ DWORD code=1;
+ if(WaitForSingleObject(child.hProcess,INFINITE)!=WAIT_OBJECT_0||!GetExitCodeProcess(child.hProcess,&code))
+  code=error(L"Cannot determine the result of the Max Spin command.");
+ CloseHandle(child.hProcess);
+ return (int)code;
+}
 static int destination(const unsigned char*page){char field[521];size_t i;for(i=0;i<520&&page[8+i];i++){if(page[8+i]<32||page[8+i]>127)return -1;field[i]=(char)page[8+i];}if(!i||i==520)return -1;field[i]=0;const char*name=field;if(!_strnicmp(name,"\\Device\\CdRom0;",15))name+=15;else if(!_strnicmp(name,"\\Device\\CdRom0\\",15))name+=15;else if(!_strnicmp(name,"d:\\",3))name+=3;if(strpbrk(name,"\\/:;"))return -1;wchar_t wide[521];if(!MultiByteToWideChar(CP_UTF8,MB_ERR_INVALID_CHARS,name,-1,wide,521))return -1;for(int k=0;k<9;k++)if(!_wcsicmp(wide,files[k]))return k;return -1;}
 static int page_read(const wchar_t*p,unsigned char*out){HANDLE f=CreateFileW(p,GENERIC_READ,FILE_SHARE_READ,NULL,OPEN_EXISTING,FILE_FLAG_OPEN_REPARSE_POINT,NULL);if(f==INVALID_HANDLE_VALUE)return 0;LARGE_INTEGER length;BY_HANDLE_FILE_INFORMATION info;DWORD got=0;int ok=GetFileInformationByHandle(f,&info)&&!(info.dwFileAttributes&(FILE_ATTRIBUTE_DIRECTORY|FILE_ATTRIBUTE_REPARSE_POINT))&&GetFileSizeEx(f,&length)&&length.QuadPart==4096&&ReadFile(f,out,4096,&got,NULL)&&got==4096;CloseHandle(f);return ok;}
 static int page_write(const wchar_t*p,const unsigned char*page){HANDLE f=CreateFileW(p,GENERIC_WRITE,0,NULL,CREATE_ALWAYS,FILE_ATTRIBUTE_NORMAL,NULL);if(f==INVALID_HANDLE_VALUE)return 0;DWORD n=0;int ok=WriteFile(f,page,4096,&n,NULL)&&n==4096&&FlushFileBuffers(f);CloseHandle(f);return ok;}
@@ -60,24 +254,40 @@ int WINAPI wWinMain(HINSTANCE instance,HINSTANCE previous,PWSTR command,int show
  DWORD module_length=GetModuleFileNameW(NULL,root,32768);if(!module_length||module_length>=32768)return error(L"Cannot locate Max Spin");
  wchar_t*slash=wcsrchr(root,L'\\');if(!slash)return error(L"Cannot locate Max Spin");*slash=0;
  wchar_t normalized_root[32768];if(!topspin_portable_normalize(normalized_root,32768,root))return error(L"Invalid installation directory");wcscpy(root,normalized_root);
- wchar_t marker[32768],inherited_root[32768];path(marker,32768,root,L"portable-install.json");
+ if(!argv||argc<1)return error(L"Cannot read the Max Spin command line.");
+ wchar_t marker[32768],inherited_root[32768],data[32768];path(marker,32768,root,L"portable-install.json");
  DWORD inherited_length=GetEnvironmentVariableW(L"MAX_SPIN_PORTABLE_ROOT",inherited_root,32768);
  int portable=GetFileAttributesW(marker)!=INVALID_FILE_ATTRIBUTES||inherited_length!=0;
  if(inherited_length){if(inherited_length>=32768||!topspin_portable_normalize(normalized_root,32768,inherited_root)||_wcsicmp(normalized_root,root))return error(L"Portable installation root does not match MaxSpin.exe.");}
  if(!safe_location(root,1,0))return error(L"Installation directory contains an unsafe link or alias.");
+ if(argc>1&&(!wcscmp(argv[1],L"--prepare")||!wcscmp(argv[1],L"--play")||
+             !wcscmp(argv[1],L"--game")||!wcsncmp(argv[1],L"--game=",7))){
+  managed=1;
+  int code=run_portable(root,argc,argv);
+  LocalFree(argv);
+  return code;
+ }
+ DWORD data_length=GetEnvironmentVariableW(L"RECOMPLAUNCHER_DATA",inherited_root,32768);
+ managed=data_length&&inherited_length;
+ if(managed&&(data_length>=32768||!topspin_portable_normalize(data,32768,inherited_root)||
+             !safe_location(data,1,0)||!_wcsicmp(data,root)))
+  return error(L"Invalid RecompLauncher data directory.");
+ const wchar_t *state=managed?data:root;
  for(int i=1;i<argc;i++){if(i+1<argc&&!wcscmp(argv[i],L"--assets"))wcsncpy(assets,argv[++i],32767);else if(i+1<argc&&!wcscmp(argv[i],L"--saves"))wcsncpy(saves,argv[++i],32767);else if(i+1<argc&&!wcscmp(argv[i],L"--resources"))wcsncpy(resources,argv[++i],32767);else if(i+1<argc&&!wcscmp(argv[i],L"--characters"))wcsncpy(characters,argv[++i],32767);else if(i+1<argc&&!wcscmp(argv[i],L"--graphics"))wcsncpy(graphics,argv[++i],32767);else if(i+1<argc&&!wcscmp(argv[i],L"--image")){i++;image=-1;for(int k=0;k<9;k++)if(!wcscmp(argv[i],keys[k]))image=k;if(image<0)return error(L"Unknown image");}else return error(L"Usage: MaxSpin.exe --assets game-folder [--saves save-folder] [--image menu] [--resources cache-folder] [--graphics graphics.ini] [--characters package-folder]");}LocalFree(argv);
  /* Resolve every default relative to the executable, including development
   * launches. A completed portable install also restricts explicit overrides. */
  wchar_t resolved[32768];
-#define RESOLVE(value,leaf) do{if(!topspin_portable_path(resolved,32768,root,value,leaf,portable))return error(L"Portable paths must remain inside the Max Spin installation.");wcscpy(value,resolved);if(!safe_location(value,wcscmp(leaf,L"Settings/graphics.ini")!=0,0))return error(L"A Max Spin path contains an unsafe link or alias.");}while(0)
+#define RESOLVE(value,leaf) do{if(!topspin_portable_path(resolved,32768,state,value,leaf,portable))return error(L"Portable paths must remain inside the Max Spin data folder.");wcscpy(value,resolved);if(!safe_location(value,wcscmp(leaf,L"Settings/graphics.ini")!=0,0))return error(L"A Max Spin path contains an unsafe link or alias.");}while(0)
  RESOLVE(assets,L"assets");RESOLVE(saves,L"Saves");RESOLVE(resources,L"native-linux/cache");RESOLVE(characters,L"characters");RESOLVE(graphics,L"Settings/graphics.ini");
 #undef RESOLVE
- if(!topspin_portable_path(sessions,32768,root,NULL,L"Cache/Sessions",1)||!topspin_portable_path(temporary,32768,root,NULL,L"Cache/Temp",1)||!safe_location(sessions,1,0)||!safe_location(temporary,1,0))return error(L"Cannot resolve portable temporary folders.");
+ if(!topspin_portable_path(sessions,32768,state,NULL,managed?L"cache/Sessions":L"Cache/Sessions",1)||
+    !topspin_portable_path(temporary,32768,state,NULL,managed?L"cache/Temp":L"Cache/Temp",1)||
+    !safe_location(sessions,1,0)||!safe_location(temporary,1,0))return error(L"Cannot resolve portable temporary folders.");
  /* Missing private data opens the ISO wizard; never request an extracted XBE. */
  for(int k=0;k<9;k++){wchar_t p[32768];if(!path(p,32768,assets,files[k])||!regular(p))return setup(root);}
  for(int k=0;k<9;k++){wchar_t p[32768],name[64];swprintf(name,64,L"topspin_%ls.exe",keys[k]);if(!path(p,32768,root,name)||!regular(p))return error(L"Install the complete Max Spin package with all nine image workers.");}
  wchar_t resource_path[32768],probe[32768];
- const wchar_t*resource_dirs[]={L"menu-pc-v4",L"sprite-ui-v1-menu",L"controller-prompts-v4-extended9-hud-v1/menu"};
+ const wchar_t*resource_dirs[]={L"menu-pc-v5",L"sprite-ui-v1-menu",L"controller-prompts-v4-extended9-hud-v1/menu"};
  const wchar_t*resource_env[]={L"TOPSPIN_MENU_PC_DIR",L"TOPSPIN_SPRITE_UI_CACHE",L"TOPSPIN_PROMPTS_ROOT"};
  for(int k=0;k<3;k++){path(resource_path,32768,resources,resource_dirs[k]);path(probe,32768,resource_path,k==2?L"manifest.txt":L"manifest.json");if(!regular(probe))return setup(root);if(k==2)path(resource_path,32768,resources,L"controller-prompts-v4-extended9-hud-v1");SetEnvironmentVariableW(resource_env[k],resource_path);}
  if(!path(resource_path,32768,resources,L"ui-layout-v1")||!topspin_windows_ui_layout_validate(assets,resource_path))return setup(root);
@@ -87,7 +297,7 @@ int WINAPI wWinMain(HINSTANCE instance,HINSTANCE previous,PWSTR command,int show
  if(portable){
   const wchar_t *cache_keys[]={L"LOCALAPPDATA",L"APPDATA",L"RECOMP_SHADER_CACHE"};
   const wchar_t *cache_leaves[]={L"Cache/LocalAppData",L"Cache/Config",L"Cache/Shaders"};
-  for(unsigned k=0;k<3;k++)if(!topspin_portable_path(resolved,32768,root,NULL,cache_leaves[k],1)||!safe_location(resolved,1,1)||!SetEnvironmentVariableW(cache_keys[k],resolved))return error(L"Cannot configure portable runtime caches.");
+  for(unsigned k=0;k<3;k++)if(!topspin_portable_path(resolved,32768,state,NULL,cache_leaves[k],1)||!safe_location(resolved,1,1)||!SetEnvironmentVariableW(cache_keys[k],resolved))return error(L"Cannot configure portable runtime caches.");
   if(!SetEnvironmentVariableW(L"MAX_SPIN_PORTABLE_ROOT",root))return error(L"Cannot configure portable installation root.");
  }
  SetEnvironmentVariableW(L"TOPSPIN_GRAPHICS_INI",graphics);SetEnvironmentVariableW(L"TOPSPIN_CAREER_SAVE_VERSION",L"1");SetEnvironmentVariableW(L"TOPSPIN_CREATOR_MATERIAL_COHERENCE",L"1");SetEnvironmentVariableW(L"RECOMP_SYNTHETIC_PHYSICAL_NAMESPACE",L"1");
@@ -98,26 +308,55 @@ int WINAPI wWinMain(HINSTANCE instance,HINSTANCE previous,PWSTR command,int show
  HANDLE source=CreateFileW(graphics,GENERIC_READ,FILE_SHARE_READ,NULL,OPEN_EXISTING,FILE_FLAG_OPEN_REPARSE_POINT,NULL);unsigned char preferences[4096];DWORD preference_bytes=0;if(source!=INVALID_HANDLE_VALUE){LARGE_INTEGER bytes;BY_HANDLE_FILE_INFORMATION info;if(!GetFileInformationByHandle(source,&info)||(info.dwFileAttributes&(FILE_ATTRIBUTE_DIRECTORY|FILE_ATTRIBUTE_REPARSE_POINT))||!GetFileSizeEx(source,&bytes)||bytes.QuadPart>4096||!ReadFile(source,preferences,(DWORD)bytes.QuadPart,&preference_bytes,NULL)||preference_bytes!=bytes.QuadPart){CloseHandle(source);SESSION_ERROR(L"Cannot freeze graphics preferences");}CloseHandle(source);}HANDLE frozen_file=CreateFileW(frozen,GENERIC_WRITE,0,NULL,CREATE_NEW,FILE_ATTRIBUTE_NORMAL,NULL);DWORD frozen_bytes;if(frozen_file==INVALID_HANDLE_VALUE)SESSION_ERROR(L"Cannot freeze graphics preferences");int frozen_ok=WriteFile(frozen_file,preferences,preference_bytes,&frozen_bytes,NULL)&&frozen_bytes==preference_bytes;CloseHandle(frozen_file);if(!frozen_ok)SESSION_ERROR(L"Cannot freeze graphics preferences");SetEnvironmentVariableW(L"TOPSPIN_SESSION_RENDER_INI",frozen);
  if(GetEnvironmentVariableW(L"TOPSPIN_CONTROLLER_FAMILY",family,32)>=32)SESSION_ERROR(L"Invalid controller family");if(!wcscmp(family,L"switch"))wcscpy(family,L"nintendo");if(wcscmp(family,L"auto")&&wcscmp(family,L"xbox")&&wcscmp(family,L"playstation")&&wcscmp(family,L"nintendo"))SESSION_ERROR(L"Invalid controller family");char family_text[32];int family_bytes=WideCharToMultiByte(CP_UTF8,0,family,-1,family_text,31,NULL,NULL)-1;family_text[family_bytes++]='\n';HANDLE family_file=CreateFileW(family_path,GENERIC_WRITE,0,NULL,CREATE_NEW,FILE_ATTRIBUTE_NORMAL,NULL);DWORD family_written;if(family_file==INVALID_HANDLE_VALUE)SESSION_ERROR(L"Cannot create controller preference");int family_ok=WriteFile(family_file,family_text,(DWORD)family_bytes,&family_written,NULL)&&family_written==(DWORD)family_bytes;CloseHandle(family_file);if(!family_ok)SESSION_ERROR(L"Cannot create controller preference");SetEnvironmentVariableW(L"TOPSPIN_CONTROLLER_SESSION_FILE",family_path);
  wchar_t character_message[2048];int character_ok=topspin_windows_characters_begin(root,assets,characters,session,character_message,2048);
- wchar_t log_path[32768];if(!path(log_path,32768,saves,L"MaxSpin.log")||!safe_location(log_path,0,0))SESSION_ERROR(L"The game log path contains an unsafe link or alias.");SECURITY_ATTRIBUTES log_security={sizeof log_security,NULL,TRUE};log=CreateFileW(log_path,FILE_APPEND_DATA,FILE_SHARE_READ,&log_security,OPEN_ALWAYS,FILE_ATTRIBUTE_NORMAL|FILE_FLAG_OPEN_REPARSE_POINT,NULL);
+ if(managed){
+  HANDLE process=GetCurrentProcess();
+  if(!DuplicateHandle(process,GetStdHandle(STD_ERROR_HANDLE),process,&log,0,TRUE,DUPLICATE_SAME_ACCESS))
+   SESSION_ERROR(L"Cannot inherit the launcher log.");
+ }else{
+  log=standalone_log(root,saves,portable);
+  if(log==INVALID_HANDLE_VALUE)SESSION_ERROR(L"Cannot create MaxSpin.log. Check folder access and close any other copy.");
+ }
  if(character_message[0]&&log!=INVALID_HANDLE_VALUE){char diagnostic[8192];int bytes=WideCharToMultiByte(CP_UTF8,0,character_message,-1,diagnostic,sizeof diagnostic,NULL,NULL);DWORD written;if(bytes>1){WriteFile(log,diagnostic,(DWORD)bytes-1,&written,NULL);WriteFile(log,"\r\n",2,&written,NULL);}}
  if(!character_ok)SESSION_ERROR(character_message);
  swprintf(event_name,96,L"Local\\MaxSpinQuit-%lu",(unsigned long)GetCurrentProcessId());quit_event=CreateEventW(NULL,TRUE,FALSE,event_name);if(!quit_event)SESSION_ERROR(L"Cannot create window control");SetEnvironmentVariableW(L"MAX_SPIN_QUIT_EVENT",event_name);SetEnvironmentVariableW(L"TOPSPIN_LAUNCH_PAGE_OUT",output);
- WNDCLASSW klass={.lpfnWndProc=procedure,.hInstance=instance,.hCursor=LoadCursorW(NULL,MAKEINTRESOURCEW(32512)),.lpszClassName=L"MaxSpinWindow"};if(!RegisterClassW(&klass))SESSION_ERROR(L"Cannot register window");TopspinGraphicsSettings preferences_model;topspin_graphics_settings_defaults(&preferences_model);if(preference_bytes)(void)topspin_graphics_settings_parse((const char*)preferences,preference_bytes,&preferences_model,NULL,0);DWORD style=WS_OVERLAPPEDWINDOW;int x=CW_USEDEFAULT,y=CW_USEDEFAULT,client_width=1280,client_height=720;RECT work;if(SystemParametersInfoW(SPI_GETWORKAREA,0,&work,0)){if(client_width>work.right-work.left){client_width=work.right-work.left;client_height=client_width*9/16;}if(client_height>work.bottom-work.top-48){client_height=work.bottom-work.top-48;client_width=client_height*16/9;}}RECT bounds={0,0,client_width,client_height};if(preferences_model.window_mode==TOPSPIN_WINDOW_FULLSCREEN){style=WS_POPUP;x=0;y=0;bounds.right=GetSystemMetrics(SM_CXSCREEN);bounds.bottom=GetSystemMetrics(SM_CYSCREEN);}else AdjustWindowRect(&bounds,style,FALSE);window=CreateWindowExW(0,klass.lpszClassName,L"Max Spin",style,x,y,bounds.right-bounds.left,bounds.bottom-bounds.top,NULL,NULL,instance,NULL);if(!window)SESSION_ERROR(L"Cannot create game window");ShowWindow(window,show);UpdateWindow(window);wchar_t identity[40];swprintf(identity,40,L"%llu",(unsigned long long)(uintptr_t)window);SetEnvironmentVariableW(L"MAX_SPIN_PARENT_HWND",identity);
- wchar_t capture_base[32768]={0};DWORD capture_length=GetEnvironmentVariableW(L"TOPSPIN_CAPTURE_PREFIX",capture_base,32768);if(capture_length>=32768)SESSION_ERROR(L"Capture output path is too long");if(capture_length&&portable){wchar_t validated[32768];if(!topspin_portable_path(validated,32768,root,capture_base,L"Captures/frame",1)||!safe_location(validated,0,1))SESSION_ERROR(L"Capture output must remain inside the portable installation.");wcscpy(capture_base,validated);}
- int has_input=0;for(unsigned transitions=0;!closing&&transitions<4096;transitions++){
-  if(capture_length){wchar_t capture_worker[32768];int length=swprintf(capture_worker,32768,L"%ls.%06u-%ls",capture_base,transitions,keys[image]);if(length<0||length>=32768){result=error(L"Capture output path is too long");break;}SetEnvironmentVariableW(L"TOPSPIN_CAPTURE_PREFIX",capture_worker);}
+ if(!create_owner(instance,show,preferences,preference_bytes))SESSION_ERROR(L"Cannot create the game window. Check graphics.ini and the display size.");
+ if(!trace_paths(state,portable))SESSION_ERROR(L"Diagnostic paths must be valid and stay inside the portable data folder.");
+ int has_input=0;for(unsigned transitions=0;!closing;transitions++){
+  if(!trace_worker(transitions,image,portable)){result=error(L"Cannot set diagnostic output for the next mode.");break;}
   wchar_t exe[32768],name[64],original[32768],cmd[65536];swprintf(name,64,L"topspin_%ls.exe",keys[image]);if(!path(exe,32768,root,name)||!path(original,32768,assets,files[image])){result=error(L"Game path too long");break;}
-  int n=swprintf(cmd,65536,L"\"%ls\" \"%ls\" \"%ls\" \"%ls\"",exe,assets,original,saves);if(n<0||n>=65536){result=error(L"Game path too long");break;}DeleteFileW(output);SetEnvironmentVariableW(L"TOPSPIN_LAUNCH_PAGE_IN",has_input?input:NULL);
+  int n=swprintf(cmd,65536,L"\"%ls\" \"%ls\" \"%ls\" \"%ls\"",exe,assets,original,saves);if(n<0||n>=65536){result=error(L"Game path too long");break;}
+  if(!DeleteFileW(output)&&GetLastError()!=ERROR_FILE_NOT_FOUND){
+   result=error(L"Cannot clear the previous mode request. Check access to the session folder.");break;
+  }
+  if(!SetEnvironmentVariableW(L"TOPSPIN_LAUNCH_PAGE_IN",has_input?input:NULL)&&
+     (has_input||GetLastError()!=ERROR_ENVVAR_NOT_FOUND)){
+   result=error(L"Cannot prepare the next mode.");break;
+  }
   HANDLE family_read=CreateFileW(family_path,GENERIC_READ,FILE_SHARE_READ,NULL,OPEN_EXISTING,FILE_FLAG_OPEN_REPARSE_POINT,NULL);DWORD family_got=0;if(family_read==INVALID_HANDLE_VALUE||!ReadFile(family_read,family_text,31,&family_got,NULL)||family_got<2||family_text[family_got-1]!='\n'){if(family_read!=INVALID_HANDLE_VALUE)CloseHandle(family_read);result=error(L"Invalid controller session");break;}CloseHandle(family_read);family_text[family_got-1]=0;if(!MultiByteToWideChar(CP_UTF8,MB_ERR_INVALID_CHARS,family_text,-1,family,32)){result=1;break;}SetEnvironmentVariableW(L"TOPSPIN_CONTROLLER_FAMILY",family);
-  STARTUPINFOW startup={.cb=sizeof startup};if(log!=INVALID_HANDLE_VALUE){startup.dwFlags=STARTF_USESTDHANDLES;startup.hStdOutput=log;startup.hStdError=log;startup.hStdInput=GetStdHandle(STD_INPUT_HANDLE);}PROCESS_INFORMATION child={0};if(!CreateProcessW(exe,cmd,NULL,NULL,log!=INVALID_HANDLE_VALUE,CREATE_UNICODE_ENVIRONMENT|CREATE_NO_WINDOW,NULL,root,&startup,&child)){result=error(L"Cannot start game worker. Check that runtime libraries are installed.");break;}CloseHandle(child.hThread);
+  STARTUPINFOW startup={.cb=sizeof startup};if(log!=INVALID_HANDLE_VALUE){startup.dwFlags=STARTF_USESTDHANDLES;startup.hStdOutput=log;startup.hStdError=log;startup.hStdInput=GetStdHandle(STD_INPUT_HANDLE);}PROCESS_INFORMATION child={0};if(!CreateProcessW(exe,cmd,NULL,NULL,log!=INVALID_HANDLE_VALUE,CREATE_UNICODE_ENVIRONMENT|CREATE_NO_WINDOW,NULL,managed?NULL:root,&startup,&child)){result=error(L"Cannot start game worker. Check that runtime libraries are installed.");break;}CloseHandle(child.hThread);
   for(;;){DWORD wait=MsgWaitForMultipleObjects(1,&child.hProcess,FALSE,INFINITE,QS_ALLINPUT);if(wait==WAIT_OBJECT_0)break;if(wait!=WAIT_OBJECT_0+1){result=1;SetEvent(quit_event);break;}MSG message;while(PeekMessageW(&message,NULL,0,0,PM_REMOVE)){TranslateMessage(&message);DispatchMessageW(&message);}}
   /* A message-wait failure can leave the worker running. Its frozen files
    * remain owned until process completion is confirmed independently. */
   if(WaitForSingleObject(child.hProcess,INFINITE)!=WAIT_OBJECT_0){preserve_session=1;result=error(L"Cannot confirm that the game worker stopped. Temporary session files have been preserved.");CloseHandle(child.hProcess);break;}
-  DWORD status=1;GetExitCodeProcess(child.hProcess,&status);CloseHandle(child.hProcess);if(closing)break;if(status){result=error(L"The game worker stopped. Check MaxSpin.log in the save folder.");break;}
-  unsigned char page[4096];if(!regular(output))break;if(!page_read(output,page)||(image=destination(page))<0||!page_write(input,page)){result=error(L"The game returned an invalid launch request.");break;}has_input=1;
+  DWORD status=1;GetExitCodeProcess(child.hProcess,&status);CloseHandle(child.hProcess);if(closing)break;if(status){
+   if(status==TOPSPIN_VULKAN_STARTUP_ERROR){
+    error(L"Could not start Vulkan. Max Spin needs a discrete or integrated GPU with Vulkan 1.1 or newer. Check the graphics driver and MaxSpin.log.");
+    result=TOPSPIN_VULKAN_STARTUP_ERROR;
+    break;
+   }
+   result=error(status==TOPSPIN_HANDOFF_IO_ERROR?
+    L"Cannot transfer the next mode. Check free space and access to the session folder.":
+    managed||portable?L"The game worker stopped. Check MaxSpin.log in Logs.":L"The game worker stopped. Check MaxSpin.log in the save folder.");
+   if(managed)result=(int)status;
+   break;
+  }
+  if(GetFileAttributesW(output)==INVALID_FILE_ATTRIBUTES){
+   DWORD reason=GetLastError();if(reason==ERROR_FILE_NOT_FOUND||reason==ERROR_PATH_NOT_FOUND)break;
+  }
+  unsigned char page[4096];if(!page_read(output,page)||(image=destination(page))<0||!page_write(input,page)){result=error(L"The game returned an invalid launch request.");break;}has_input=1;
  }
 cleanup:
+ for(size_t i=0;i<sizeof outputs/sizeof outputs[0];i++)free(outputs[i].base);
  if(log!=INVALID_HANDLE_VALUE)CloseHandle(log);if(window)DestroyWindow(window);if(quit_event)CloseHandle(quit_event);
  if(!preserve_session){topspin_windows_characters_end(session);DeleteFileW(input);DeleteFileW(output);DeleteFileW(frozen);DeleteFileW(family_path);RemoveDirectoryW(session);}
 #undef SESSION_ERROR

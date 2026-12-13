@@ -5,7 +5,7 @@
 #include <stdarg.h>
 #include <stdio.h>
 #include <string.h>
-static const uint32_t heights[]={720,900,1080,1440,1800,2160};
+static const uint32_t heights[]={TOPSPIN_RESOLUTION_HEIGHTS};
 static const uint32_t caps[]={60,90,120,0};
 static const char*const aa_names[]={"guest","off","msaa2","msaa4","msaa8","ssaa2x2"};
 static const char*const window_names[]={"windowed","fullscreen"};
@@ -78,7 +78,14 @@ int topspin_graphics_settings_parse(const char*data,size_t bytes,TopspinGraphics
 int topspin_graphics_settings_format(const TopspinGraphicsSettings*s,char*out,size_t bytes,char*error,size_t n)
 {
  if(!topspin_graphics_settings_validate(s,error,n))return 0;
- char text[256];int size=snprintf(text,sizeof text,"version=1\nresolution_height=%u\naa=%s\nfilter2d=%s\nframe_cap=%u\nwindow_mode=%s\n",s->resolution_height,aa_names[s->aa],filter_names[s->filter2d],s->frame_cap,window_names[s->window_mode]);
+ char text[512];int size=snprintf(text,sizeof text,
+  "# Max Spin settings format. Restart the game to apply changes.\nversion=1\n"
+  "# 16:9 height in pixels. Choose 720, 900, 1080, 1440, 1800 or 2160.\nresolution_height=%u\n"
+  "# Use guest for game AA or ssaa2x2 at up to 1080p.\naa=%s\n"
+  "# 2D filter. Choose original, superxbr2x or superxbr4x.\nfilter2d=%s\n"
+  "# Game speed is calibrated for 60 FPS.\nframe_cap=%u\n"
+  "# Use windowed or fullscreen (desktop resolution).\nwindow_mode=%s\n",
+  s->resolution_height,aa_names[s->aa],filter_names[s->filter2d],s->frame_cap,window_names[s->window_mode]);
  if(!out||size<0||(size_t)size>=sizeof text||bytes<=(size_t)size)return failure(error,n,"INI output buffer too small");
  memcpy(out,text,(size_t)size+1);return success(error,n);
 }
@@ -87,7 +94,7 @@ int topspin_graphics_settings_apply(const char*path,const TopspinGraphicsSetting
  if(!active||!requested||!path)return failure(error,n,"missing commit arguments");
  TopspinGraphicsSettings value=*requested;
  if(!topspin_graphics_settings_supported(&value,c,error,n))return 0;
- char text[256];if(!topspin_graphics_settings_format(&value,text,sizeof text,error,n))return 0;
+ char text[512];if(!topspin_graphics_settings_format(&value,text,sizeof text,error,n))return 0;
  if(!topspin_graphics_settings_store_file(path,text,error,n))return 0;
  *active=value;return success(error,n);
 }

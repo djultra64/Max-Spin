@@ -1,6 +1,7 @@
 """Local Xbox-to-C pipeline for the native Linux probe. Own work: djultra64."""
 import argparse
 import hashlib
+from importlib.metadata import PackageNotFoundError, version
 import json
 import os
 from pathlib import Path
@@ -29,6 +30,76 @@ def sdk_revision():
             raise ValueError('Invalid SDK source revision')
         return value
     return subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=SDK, text=True).strip()
+
+
+def cached_analysis_sha256(output, marker):
+    try:
+        return marker.read_text(encoding='ascii').strip()
+    except FileNotFoundError:
+        # A previous release recorded the input only in the build manifest.
+        try:
+            manifest = json.loads((output / 'manifest.json').read_text(encoding='utf-8'))
+        except (OSError, ValueError):
+            return None
+        return manifest.get('sha256') if isinstance(manifest, dict) else None
+    except (OSError, UnicodeError):
+        return None
+
+
+def seed_digest(seeds):
+    """Explicit entry points affect function discovery even for identical XBEs."""
+    try:
+        return hashlib.sha256(seeds.read_bytes()).hexdigest()
+    except FileNotFoundError:
+        return 'none'
+
+
+def cached_seeds_match(marker, expected):
+    try:
+        return marker.read_text(encoding='ascii').strip() == expected
+    except FileNotFoundError:
+        # Legacy unseeded fixtures can still be translated. A seeded mode
+        # must be analyzed at least once with a known set of entry points.
+        return expected == 'none'
+    except (OSError, UnicodeError):
+        return False
+
+
+def sdk_generator_sha256():
+    """Fingerprint the vendored generator, data files and runtime templates."""
+    suffixes = {'.py', '.h', '.c', '.inc', '.json', '.toml', '.txt'}
+    files = (path for folder in ('tools', 'templates/runtime')
+             for path in (SDK / folder).rglob('*')
+             if path.suffix in suffixes and not path.name.startswith('test_')
+             and path.is_file())
+    digest = hashlib.sha256()
+    for path in sorted(files, key=lambda item: item.relative_to(SDK).as_posix()):
+        digest.update(path.relative_to(SDK).as_posix().encode('utf-8'))
+        digest.update(b'\0')
+        digest.update(hashlib.sha256(path.read_bytes()).digest())
+    return digest.hexdigest()
+
+
+def generator_versions():
+    packages = {}
+    for name in ('pyxbe', 'capstone'):
+        try:
+            packages[name] = version(name)
+        except PackageNotFoundError:
+            packages[name] = None
+    return {'python': sys.version.split()[0], **packages}
+
+
+def translation_input_hashes(analysis):
+    """Record the analysis files selected by the SDK's recomp command."""
+    hashes = {}
+    for name in ('disasm/functions.json', 'disasm/labels.json', 'disasm/summary.json',
+                 'func_id/identified_functions.json', 'abi/abi_functions.json'):
+        try:
+            hashes[name] = hashlib.sha256((analysis / name).read_bytes()).hexdigest()
+        except FileNotFoundError:
+            continue
+    return hashes
 
 
 def manual_wrapped_addresses(hook_text):
@@ -265,10 +336,25 @@ def main():
         print(IMAGES[args.resolve_image]);return
     if not args.image:parser.error('an image is required unless listing/resolving')
     xbe = ROOT / 'assets' / IMAGES[args.image]
+    try:
+        image_sha256 = hashlib.sha256(xbe.read_bytes()).hexdigest()
+    except OSError as error:
+        parser.error(f'cannot read {xbe.name}: {error}')
     output = HERE / 'analysis' / args.image
+    analysis_marker = output / 'analysis-xbe.sha256'
+    seeds = HERE/'config'/f'{args.image}-seeds.json'
+    seeds_marker = output/'analysis-seeds.sha256'
+    seeds_sha256 = seed_digest(seeds)
+    if args.recomp_only and cached_analysis_sha256(output, analysis_marker) != image_sha256:
+        parser.error(f'cached analysis is incomplete or belongs to another {xbe.name}; '
+                     'rerun without --recomp-only')
+    if args.recomp_only and not cached_seeds_match(seeds_marker, seeds_sha256):
+        parser.error('cached analysis predates these function seeds; rerun without --recomp-only')
     output.mkdir(parents=True, exist_ok=True)
     gen = HERE / 'src/recomp' / args.image
     gen.mkdir(parents=True, exist_ok=True)
+    generator_digest = sdk_generator_sha256()
+    pipeline_digest = hashlib.sha256(Path(__file__).read_bytes()).hexdigest()
 
     def run(stage, options):
         log = ROOT / 'reports' / f'native-{args.image}-{stage}.log'
@@ -279,10 +365,11 @@ def main():
             subprocess.run(command, cwd=SDK, stdout=stream, stderr=subprocess.STDOUT, check=True)
 
     if not args.recomp_only:
+        # Suppress fallback to a previous build manifest while rewriting analysis.
+        analysis_marker.write_text('', encoding='ascii')
         run('xbe_parser', ['--json', output/'xbe.json'])
     disasm_options = ['--analysis-json', output/'xbe.json', '-o', output/'disasm']
-    seeds = HERE/'config'/f'{args.image}-seeds.json'
-    if seeds.is_file():
+    if seeds_sha256 != 'none':
         disasm_options += ['--seed-functions', seeds, '--force']
     if not args.recomp_only:
         run('disasm', disasm_options)
@@ -291,6 +378,15 @@ def main():
                     '--xrefs',output/'disasm/xrefs.json','-o',output/'func_id'])
         run('abi_analysis', ['--functions',output/'disasm/functions.json',
                          '--func-id-dir',output/'func_id','--output-dir',output/'abi'])
+        if hashlib.sha256(xbe.read_bytes()).hexdigest() != image_sha256:
+            parser.error(f'{xbe.name} changed during analysis; rerun without --recomp-only')
+        if sdk_generator_sha256() != generator_digest:
+            parser.error('SDK generator changed during analysis; rerun without --recomp-only')
+        if seed_digest(seeds) != seeds_sha256:
+            parser.error('function seeds changed during analysis; rerun without --recomp-only')
+        seeds_marker.write_text(seeds_sha256 + '\n', encoding='ascii')
+        analysis_marker.write_text(image_sha256 + '\n', encoding='ascii')
+    analysis_hashes = translation_input_hashes(output)
     with tempfile.TemporaryDirectory(prefix='topspin-gen-') as staged:
         staged = Path(staged)
         hook_sources = {
@@ -315,11 +411,24 @@ def main():
                    '--disasm-dir',output/'disasm','--func-id-dir',output/'func_id',
                    '--abi-dir',output/'abi','-o',output/'recomp',
                    '--split','250','--gen-dir',staged, *manual_options])
+        if hashlib.sha256(xbe.read_bytes()).hexdigest() != image_sha256:
+            parser.error(f'{xbe.name} changed during translation; rerun without --recomp-only')
+        if sdk_generator_sha256() != generator_digest:
+            parser.error('SDK generator changed during translation; rerun without --recomp-only')
+        if translation_input_hashes(output) != analysis_hashes:
+            parser.error('analysis inputs changed during translation; rerun without --recomp-only')
+        if seed_digest(seeds) != seeds_sha256:
+            parser.error('function seeds changed during translation; rerun without --recomp-only')
         produced = {p.name for p in staged.iterdir() if p.is_file()}
+        generated_hashes = {}
         for source in staged.iterdir():
             if source.is_file():
                 target = gen/source.name
                 data = source.read_bytes()
+                # The SDK uses text-mode writes on the host. Normalize before
+                # matching line boundaries and checking guarded function hashes.
+                if source.suffix in ('.c', '.h', '.inc'):
+                    data = data.replace(b'\r\n', b'\n')
                 if source.name.endswith('.c'):
                     data = route_fence_writes(data.decode('utf-8'), args.image).encode('utf-8')
                 if args.image == 'playercreator' and source.name.endswith('.c'):
@@ -346,15 +455,29 @@ def main():
                                   data)
                 if not target.exists() or target.read_bytes() != data:
                     target.write_bytes(data)
+                generated_hashes[target.name] = hashlib.sha256(data).hexdigest()
         for obsolete in gen.iterdir():
             if obsolete.is_file() and obsolete.name not in produced:
                 obsolete.unlink()
     if not list(gen.glob('*.c')) or not (gen/'recomp_types.h').is_file():
         raise RuntimeError('The recompiler did not produce buildable translation units')
-    manifest = {'image': args.image,'xbe':xbe.name,'sha256':hashlib.sha256(xbe.read_bytes()).hexdigest(),
+    manifest = {'image': args.image,'xbe':xbe.name,'sha256':image_sha256,
                 'patches':{p.name:hashlib.sha256(p.read_bytes()).hexdigest() for p in sorted((HERE/'patches').glob('*.patch'))},
-                'runtime':'vyanhursky/xboxrecomp','commit':sdk_revision()}
-    (output/'manifest.json').write_text(json.dumps(manifest,indent=2)+'\n')
+                'runtime':'vyanhursky/xboxrecomp','commit':sdk_revision(),
+                'generation': {
+                    'analysis_mode': 'cached' if args.recomp_only else 'fresh',
+                    'function_seeds_sha256': seeds_sha256,
+                    'analysis_sha256': analysis_hashes,
+                    'pipeline_sha256': pipeline_digest,
+                    'sdk_generator_sha256': generator_digest,
+                    'versions': generator_versions(),
+                    'hooks_sha256': hashlib.sha256(hook_text.encode('utf-8')).hexdigest(),
+                    'outputs_sha256': generated_hashes,
+                }}
+    with tempfile.TemporaryDirectory(prefix='.manifest-', dir=output) as staging:
+        manifest_path = Path(staging) / 'manifest.json'
+        manifest_path.write_text(json.dumps(manifest, indent=2, sort_keys=True) + '\n', encoding='utf-8')
+        manifest_path.replace(output / 'manifest.json')
     print('Pipeline complete; this does not prove runtime compatibility.', flush=True)
 
 

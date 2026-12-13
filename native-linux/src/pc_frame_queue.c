@@ -1,0 +1,236 @@
+/* Direct completion of the two outstanding display requests. The game owns
+ * the queue and the vertical clock. Only the render owner touches Vulkan.
+ * Own work: djultra64. */
+#include "pc_frame_queue.h"
+#include <pthread.h>
+#include <stdatomic.h>
+#include <stddef.h>
+#include <stdlib.h>
+#include <string.h>
+
+extern _Thread_local uint32_t g_eax, g_ecx, g_edx, g_esp;
+extern ptrdiff_t g_xbox_mem_offset;
+extern size_t xbox_GetMappedSize(void);
+extern uint32_t xbox_ContiguousAllocatedBytes(void);
+extern int nv2a_flip_enabled(void);
+extern void nv2a_flip_increment_read(void);
+extern void xbox_Nv2aRegWrite(uint32_t, uint32_t);
+
+enum {
+    FIRST_SLOT = 0x174/4, SLOT_WORDS = 3, VIDEO_MODE = 0x1b4/4,
+    DISABLE_OUTPUT = 0x1b8/4, READ_INDEX = 0x1bc/4, SERIAL = 0x1c0/4,
+    FIELD = 0x1d0/4, PALETTE = 0x1dc/4, UPDATE_PALETTE = 0x7dc/4,
+    QUEUE_BYTES = 0x7e4, CURVE_BYTES = 768
+};
+static int direct;
+static pthread_mutex_t curve_lock = PTHREAD_MUTEX_INITIALIZER;
+static atomic_int pending;
+static uint8_t curve[CURVE_BYTES];
+
+int topspin_frame_queue_init(int verified)
+{
+    const char *value = getenv("TOPSPIN_NATIVE_SCANOUT");
+    direct = verified && (!value || strcmp(value, "0") != 0);
+    return direct;
+}
+
+static void publish_curve(const volatile uint32_t *request)
+{
+    pthread_mutex_lock(&curve_lock);
+    /* The slot remains owned by the consumer until its acknowledgement. */
+    memcpy(curve, (const void *)request, sizeof curve);
+    atomic_store_explicit(&pending, 1, memory_order_release);
+    pthread_mutex_unlock(&curve_lock);
+}
+
+int topspin_take_display_curve(uint8_t rgb[768])
+{
+    if (!atomic_load_explicit(&pending, memory_order_acquire)) return 0;
+    pthread_mutex_lock(&curve_lock);
+    memcpy(rgb, curve, sizeof curve);
+    atomic_store_explicit(&pending, 0, memory_order_release);
+    pthread_mutex_unlock(&curve_lock);
+    return 1;
+}
+
+static int mapped(uint32_t va, size_t size)
+{
+    if ((va & 3) || va < 0x10000u) return 0;
+    if (va >= 0x80000000u)
+        return (uint64_t)(va - 0x80000000u) + size <= xbox_ContiguousAllocatedBytes();
+    return (uint64_t)va + size <= xbox_GetMappedSize();
+}
+
+static uint32_t display_start(const volatile uint32_t *queue, uint32_t address)
+{
+    /* Preserve the old field offset for observers of the display address.
+     * Vulkan already owns the resolved, full-height image. */
+    if (queue[FIELD]) return address;
+    const int interleaved = (queue[2] & 0xc0000000u) == 0x80000000u;
+    if (interleaved && (queue[VIDEO_MODE] & 0x00200000u)) return address - queue[1];
+    if (!interleaved && (queue[VIDEO_MODE] & 0x01000000u)) return address - (queue[1] >> 1);
+    return address;
+}
+
+typedef struct {
+    uint32_t count, offset, status;
+} FrameCompletion;
+
+static FrameCompletion consume(volatile uint32_t *queue, volatile uint32_t *displayed)
+{
+    uint32_t count = 0, cursor = queue[READ_INDEX];
+    for (;;) {
+        const uint32_t index = cursor & 1u;
+        const uint32_t at = FIRST_SLOT + SLOT_WORDS * index;
+        volatile uint32_t *slot = queue + at;
+        uint32_t status = slot[0];
+        if (!status || (status = slot[1]) != queue[SERIAL])
+            return (FrameCompletion){count, 4*at, status};
+        slot[0] = 0;
+        const uint32_t address = slot[2];
+        *displayed = address;
+        if (!queue[DISABLE_OUTPUT])
+            xbox_Nv2aRegWrite(0xfd600800u, display_start(queue, address));
+        if (queue[UPDATE_PALETTE + index] == 1) {
+            publish_curve(queue + PALETTE + index * (CURVE_BYTES/4));
+            queue[UPDATE_PALETTE + index] = 0;
+        }
+        /* Direct wakeup of the command owner instead of a trapped read/OR/write. */
+        nv2a_flip_increment_read();
+        queue[READ_INDEX] = ++cursor;
+        ++count;
+    }
+}
+
+static volatile uint32_t *words(uint32_t address)
+{
+    return (volatile uint32_t *)((uintptr_t)g_xbox_mem_offset + address);
+}
+
+int topspin_complete_frames(uint32_t displayed_address)
+{
+    const uint32_t va = g_ecx;
+    if (!direct || !nv2a_flip_enabled() || !g_xbox_mem_offset ||
+        !mapped(va, QUEUE_BYTES) || !mapped(displayed_address, 4)) return 0;
+    volatile uint32_t *queue = words(va);
+    if (queue[0] != 0xfd000000u) return 0;
+    FrameCompletion done = consume(queue, words(displayed_address));
+    g_ecx = va + done.offset;
+    g_edx = done.status;
+    g_eax = done.count;
+    g_esp += 4;
+    return 1;
+}
+
+#ifdef TOPSPIN_DISPLAY_HANDLER
+#include "kernel/pc_display.h"
+extern uint64_t xbox_ReadTimeStampCounter(void);
+static uint32_t device_owner;
+
+/* PC output is progressive. Keep the field identifier seen by the original
+ * observers, including the reversed convention of one display mode. */
+static uint32_t output_field(uint32_t mode)
+{
+    return (mode & 0xc0000000u) != 0x40000000u;
+}
+
+enum { DPC = 0x84/4, EARLY = 0xa4/4, ENABLE = 0xb4/4, EVENT = 0x194,
+       EXPECTED = 0x1c4/4 };
+
+static volatile uint32_t *ready_queue(uint32_t object, uint32_t handler, uint32_t context)
+{
+    enum {
+        IRQ = 0x14, READY = 0xa0/4, CALLBACK = 0x190/4,
+        ALARM_LO = 0x820/4, ALARM_HI = 0x824/4
+    };
+    if (!direct || !nv2a_flip_enabled() || !g_xbox_mem_offset ||
+        handler != TOPSPIN_DISPLAY_HANDLER - 0x120u ||
+        !mapped(context, 0x828) || object != context + IRQ ||
+        context < 0x1c18u || *words(device_owner) != context - 0x1c18u)
+        return 0;
+    volatile uint32_t *q = words(context);
+    /* Extra callbacks, timer-driven retraces, a DPC already in flight or a
+     * device changing state must stay on the full dispatcher. */
+    if (q[0] != 0xfd000000u || !q[READY] || q[EARLY] || q[ENABLE] != 1 ||
+        (q[DPC] & 0x00ff00ffu) != 0x13 || q[DPC+3] != TOPSPIN_DISPLAY_HANDLER + 0x890u ||
+        q[DPC+4] != context || q[CALLBACK] || q[ALARM_LO] || q[ALARM_HI] ||
+        (q[EVENT/4] & 0x00ff00ffu) != 0x00040000u)
+        return 0;
+    return q;
+}
+
+/* USA display requests share one consumer with the clock. A callback would
+ * also observe the missed interval and the sample time. Keep that case on
+ * the full dispatcher, along with all unrelated software notifications. */
+static int display_submit(uint32_t object, uint32_t handler,
+                          uint32_t context, uint32_t request)
+{
+    enum { SWAP_CALLBACK = 0x18c/4, SCHEDULED = 0x1c8/4, WRITER = 0x1cc/4 };
+    if ((request & 31u) != 1u) return 0;
+    volatile uint32_t *q = ready_queue(object, handler, context);
+    if (!q || q[SWAP_CALLBACK]) return 0;
+
+    const uint32_t interval = (request >> 5) & 7u;
+    const uint32_t serial = q[SERIAL], cursor = q[WRITER];
+    uint32_t target = q[SCHEDULED] + interval;
+    /* Compare in the wrapping 32-bit serial domain. A due request can be
+     * consumed now only if the producer explicitly allows it. */
+    const uint32_t delta = target - serial;
+    if (!delta || (delta & 0x80000000u)) target = serial + !(request & 0x100u);
+    q[DPC+5] = q[DPC+6] = 0;
+    q[EXPECTED] = target + interval;
+    q[SCHEDULED] = target;
+    volatile uint32_t *slot = q + FIRST_SLOT + SLOT_WORDS * (cursor & 1u);
+    slot[1] = target;
+    slot[2] = (request >> 5) & ~15u;
+    slot[0] = 1;
+    q[WRITER] = cursor + 1u;
+    consume(q, words(TOPSPIN_DISPLAY_ADDRESS));
+    return 1;
+}
+
+static int display_tick(uint32_t object, uint32_t handler, uint32_t context)
+{
+    enum { PERIOD = 0x1d4/4, LAST_TICK = 0x1d8/4 };
+    volatile uint32_t *q = ready_queue(object, handler, context);
+    if (!q) return 0;
+
+    const uint32_t mode = q[VIDEO_MODE], field = output_field(q[2]);
+    volatile uint32_t *displayed = words(TOPSPIN_DISPLAY_ADDRESS);
+    if ((mode & 0x01000000u) ||
+        ((q[2] & 0xc0000000u) == 0x80000000u && (mode & 0x00200000u))) {
+        q[FIELD] = field;
+        q[EARLY] = 1;
+        const uint32_t at = FIRST_SLOT + (q[READ_INDEX] & 1u) * SLOT_WORDS;
+        if (q[at] && q[at+1] == q[SERIAL]+1u) *displayed = q[at+2];
+        if (!q[DISABLE_OUTPUT])
+            xbox_Nv2aRegWrite(0xfd600800u, display_start(q, *displayed));
+    }
+    /* Mirror the busy interval and the two empty deferred arguments for
+     * remaining readers. No guest stack, interrupt or DPC is dispatched. */
+    xbox_Nv2aRegWrite(0xfd000140u, 0);
+    q[DPC+5] = q[DPC+6] = 0;
+    const uint32_t now = (uint32_t)xbox_ReadTimeStampCounter();
+    if (q[LAST_TICK]) q[PERIOD] = now - q[LAST_TICK];
+    q[LAST_TICK] = now;
+    ++q[SERIAL];
+    if (!consume(q, displayed).count && q[SERIAL] == q[EXPECTED]) ++q[EXPECTED];
+    if (!(mode & 0x01000000u)) q[FIELD] = field;
+    pc_display_acknowledge(context + EVENT);
+    q[EARLY] = 0;
+    xbox_Nv2aRegWrite(0xfd000140u, q[ENABLE]);
+    return 1;
+}
+
+int topspin_display_init(uint32_t device_pointer)
+{
+    const char *option = getenv("TOPSPIN_NATIVE_VBLANK");
+    if (!direct || (option && !strcmp(option, "0")) || !mapped(device_pointer, 4) ||
+        !mapped(TOPSPIN_DISPLAY_ADDRESS, 4)) return 0;
+    device_owner = device_pointer;
+    pc_display_connect(display_tick);
+    const char *requests = getenv("TOPSPIN_NATIVE_FRAME_REQUESTS");
+    pc_display_connect_frame(requests && !strcmp(requests,"0") ? NULL : display_submit);
+    return 1;
+}
+#endif

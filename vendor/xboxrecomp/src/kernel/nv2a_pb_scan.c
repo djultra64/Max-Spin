@@ -21,6 +21,10 @@
  * method = w & 0x1FFC.
  */
 #include "visual_pb_hooks.h"
+#include "pc_geometry.h"
+#include "pc_texture_bindings.h"
+#include "pc_material_state.h"
+#include <stdatomic.h>
 #include <stdio.h>
 #include <stdint.h>
 #include <stddef.h>   /* ptrdiff_t */
@@ -50,8 +54,9 @@ static uint32_t s_tot_words, s_tot_unknown, s_tot_jumps, s_tot_segments;
 extern void nv2a_pb_exec_method(uint32_t subch, uint32_t method, uint32_t param);
 extern void nv2a_pb_exec_report(void);
 static int s_exec_enabled = -1;
+static int s_scan_enabled = -1;
 
-static void note(uint32_t subch, uint32_t method)
+static void note_many(uint32_t subch, uint32_t method, uint32_t amount)
 {
     /* Called for every parameter word in the stream, so the entry is found by
      * index, not by walking the table: with a few hundred distinct methods
@@ -60,7 +65,7 @@ static void note(uint32_t subch, uint32_t method)
     static uint16_t slot[8][0x800];
     uint16_t *at = &slot[subch & 7u][(method >> 2) & 0x7FFu];
     if (*at) {
-        s_seen[*at - 1].count++;
+        s_seen[*at - 1].count+=amount;
         return;
     }
     if (s_seen_count < PB_MAX_METHODS)
@@ -79,9 +84,124 @@ static void note(uint32_t subch, uint32_t method)
     if (s_seen_count < PB_MAX_METHODS) {
         s_seen[s_seen_count].method = method;
         s_seen[s_seen_count].subch  = subch;
-        s_seen[s_seen_count].count  = 1;
+        s_seen[s_seen_count].count  = amount;
         s_seen_count++;
     }
+}
+
+static inline void note(uint32_t subch, uint32_t method)
+{
+    if (s_scan_enabled) note_many(subch,method,1);
+}
+
+static _Atomic(PcGeometrySink) geometry_sink;
+static uint64_t geometry_batches,geometry_words[PC_GEOMETRY_CONSTANTS+1];
+
+/* Called once by the title, before starting command processing. Survey,
+ * old inline drawing and individual argument observers retain their reads. */
+int pc_geometry_install(PcGeometrySink sink)
+{
+    const char *enabled=getenv("TOPSPIN_NATIVE_GEOMETRY");
+    if (!sink || (enabled && *enabled=='0') ||
+        !getenv("RECOMP_PB_EXEC") || getenv("RECOMP_TRANS_INLINE_DRAW")) return 0;
+    PcGeometrySink empty=NULL;
+    return atomic_compare_exchange_strong(&geometry_sink,&empty,sink);
+}
+
+static _Atomic(PcTextureSink) texture_sink;
+static uint64_t texture_batches,texture_words;
+
+int pc_textures_install(PcTextureSink sink)
+{
+#ifdef GAME_HAS_FONT_ATLAS
+    (void)sink;
+    return 0;
+#else
+    const char *enabled=getenv("TOPSPIN_NATIVE_TEXTURES");
+    if (!sink || (enabled && *enabled=='0') ||
+        !getenv("RECOMP_PB_EXEC") ||
+        getenv("RECOMP_TRANS_INLINE_DRAW") || getenv("RECOMP_FRAME_TRACE") ||
+        getenv("RECOMP_FRAME_TRACE_METHODS")) return 0;
+    PcTextureSink empty=NULL;
+    return atomic_compare_exchange_strong(&texture_sink,&empty,sink);
+#endif
+}
+
+static _Atomic(PcMaterialStateSink) material_sink;
+static uint64_t material_batches,material_words;
+
+/* Frame traces and inline drawing look at each method, as for textures. */
+int pc_material_state_install(PcMaterialStateSink sink)
+{
+    const char *enabled=getenv("TOPSPIN_NATIVE_MATERIAL_STATE");
+    if (!sink || (enabled && *enabled=='0') ||
+        !getenv("RECOMP_PB_EXEC") ||
+        getenv("RECOMP_TRANS_INLINE_DRAW") || getenv("RECOMP_FRAME_TRACE") ||
+        getenv("RECOMP_FRAME_TRACE_METHODS")) return 0;
+    PcMaterialStateSink empty=NULL;
+    return atomic_compare_exchange_strong(&material_sink,&empty,sink);
+}
+
+/* Skip scalar dispatch only for side-effect-free runs within one command
+ * class. The observed parser always presents each original word. */
+static inline uint32_t consume_block(uint32_t va,uint32_t end,uint32_t subch,
+                                        uint32_t method,uint32_t count,int noninc)
+{
+    PcGeometryKind kind=PC_GEOMETRY_PAIRS;
+    const int textures=(method&~0xffu)==0x1b00;
+    const uint32_t material=pc_material_state_group(method);
+    uint32_t first=0;
+    if (!s_exec_enabled || subch || !count || va>=end ||
+        ((va|end)&3u) || va<XBOX_CONTIG_BASE) return 0;
+    if (textures) {
+        if (noninc || count>(0x1c00u-method)/4u) return 0;
+    } else if (material<PC_MATERIAL_STATE_GROUPS) {
+        /* A run that leaves its group would reach registers that belong to
+         * other consumers, so the whole packet keeps scalar dispatch. */
+        first=(method-pc_material_state_ranges[material].method)/4u;
+        if (noninc || count>pc_material_state_ranges[material].words-first) return 0;
+    } else if (method>=0xb00 && method<0xc00) {
+        /* All 32 aliases feed the same sequential upload cursor. A packet
+         * that crosses into another command class keeps scalar dispatch. */
+        if (!noninc && count>(0x80u-(method&0x7fu))/4u) return 0;
+        kind=method<0xb80 ? PC_GEOMETRY_PROGRAM : PC_GEOMETRY_CONSTANTS;
+    } else {
+        if (!noninc) return 0;
+        switch (method) {
+        case 0x1800: kind=PC_GEOMETRY_PAIRS; break;
+        case 0x1808: kind=PC_GEOMETRY_INDICES; break;
+        case 0x1810: kind=PC_GEOMETRY_RANGES; break;
+        case 0x1818: kind=PC_GEOMETRY_VERTICES; break;
+        default: return 0;
+        }
+    }
+    if (count>(end-va)/4u) count=(end-va)/4u;
+    if (va-XBOX_CONTIG_BASE>=XBOX_CONTIG_WINDOW ||
+        count>(XBOX_CONTIG_WINDOW-(va-XBOX_CONTIG_BASE))/4u) return 0;
+    const uint32_t *data=(const uint32_t *)((uintptr_t)xbox_GetMemoryOffset()+va);
+    if (textures) {
+        const PcTextureSink write=atomic_load_explicit(&texture_sink,memory_order_acquire);
+        if (!write || !write((method-0x1b00u)/4u,data,count)) return 0;
+        ++texture_batches;
+        texture_words+=count;
+    } else if (material<PC_MATERIAL_STATE_GROUPS) {
+        const PcMaterialStateSink write=atomic_load_explicit(&material_sink,memory_order_acquire);
+        if (!write || !write((PcMaterialStateGroup)material,first,data,count)) return 0;
+        ++material_batches;
+        material_words+=count;
+    } else {
+        const PcGeometrySink write=atomic_load_explicit(&geometry_sink,memory_order_acquire);
+        if (!write || !write(kind,data,count)) return 0;
+        ++geometry_batches;
+        geometry_words[kind]+=count;
+    }
+    /* The per-method inventory belongs to RECOMP_PB_SCAN. Do not visit
+     * every word again after consuming a block during normal play. */
+    if (s_scan_enabled) {
+        if (noninc) note_many(subch,method,count);
+        else for (uint32_t i=0;i<count;++i) note_many(subch,method+4u*i,1);
+    }
+    return count;
 }
 
 /* NV097 (Kelvin 3D class) methods worth naming. The point of the survey is to
@@ -111,14 +231,15 @@ static const struct { uint32_t m; const char *name; } NV097_NAMES[] = {
     { 0x1D90, "SET_COLOR_CLEAR_VALUE" },
     { 0x1D94, "CLEAR_SURFACE" },
     { 0x1D6C, "SET_ZSTENCIL_CLEAR" },
-    { 0x0B80, "SET_TRANSFORM_PROGRAM" },
-    { 0x0B00, "SET_TRANSFORM_CONSTANT" },
+    { 0x0B00, "SET_TRANSFORM_PROGRAM" },
+    { 0x0B80, "SET_TRANSFORM_CONSTANT" },
     { 0x1720, "SET_VERTEX_DATA_ARRAY_OFFSET" },
     { 0x1760, "SET_VERTEX_DATA_ARRAY_FORMAT" },
     { 0x17FC, "SET_BEGIN_END" },
     { 0x1800, "ARRAY_ELEMENT16" },
-    { 0x1808, "INLINE_ARRAY" },
+    { 0x1808, "ARRAY_ELEMENT32" },
     { 0x1810, "DRAW_ARRAYS" },
+    { 0x1818, "INLINE_ARRAY" },
     { 0x1B00, "SET_TEXTURE_OFFSET" },
     { 0x1B04, "SET_TEXTURE_FORMAT" },
     { 0x1B08, "SET_TEXTURE_ADDRESS" },
@@ -145,6 +266,22 @@ void nv2a_pb_scan_report(void)
         nv2a_pb_exec_report();
     if (!s_seen_count || !getenv("RECOMP_PB_SCAN"))
         return;
+    if (texture_batches)
+        fprintf(stderr,"[PC-TEXTURES] batches=%llu words=%llu\n",
+                (unsigned long long)texture_batches,(unsigned long long)texture_words);
+    if (material_batches)
+        fprintf(stderr,"[PC-MATERIAL-STATE] batches=%llu words=%llu\n",
+                (unsigned long long)material_batches,(unsigned long long)material_words);
+    if (geometry_batches)
+        fprintf(stderr,"[PC-GEOMETRY] batches=%llu words: pairs=%llu indices=%llu ranges=%llu "
+                       "vertices=%llu program=%llu constants=%llu\n",
+                (unsigned long long)geometry_batches,
+                (unsigned long long)geometry_words[PC_GEOMETRY_PAIRS],
+                (unsigned long long)geometry_words[PC_GEOMETRY_INDICES],
+                (unsigned long long)geometry_words[PC_GEOMETRY_RANGES],
+                (unsigned long long)geometry_words[PC_GEOMETRY_VERTICES],
+                (unsigned long long)geometry_words[PC_GEOMETRY_PROGRAM],
+                (unsigned long long)geometry_words[PC_GEOMETRY_CONSTANTS]);
     fprintf(stderr, "[PB] %u segments, %u words, %u jumps, %u unrecognised"
                     " -- %d distinct (subchannel, method) pairs\n",
             s_tot_segments, s_tot_words, s_tot_jumps, s_tot_unknown,
@@ -299,9 +436,11 @@ volatile uint32_t g_pb_words;
 
 /* One original parser body, two compile-time observation policies. */
 #define PB_SEGMENT_NAME pb_segment_plain
+#define PB_BLOCK consume_block
 #define PB_READ_HEADER(at) nv2a_pb_read(at)
 #define PB_READ_ARGUMENT(at) nv2a_pb_read(at)
 #include "nv2a_pb_segment.inc"
+#undef PB_BLOCK
 #undef PB_SEGMENT_NAME
 #undef PB_READ_HEADER
 #undef PB_READ_ARGUMENT
@@ -318,12 +457,11 @@ static uint32_t pb_segment(uint32_t va,uint32_t end_va,uint32_t *jump_va){
 
 static int pb_enabled(void)
 {
-    static int scan = -1;              /* once: getenv is slow, and this is per run */
     if (s_exec_enabled < 0)
         s_exec_enabled = getenv("RECOMP_PB_EXEC") != NULL;
-    if (scan < 0)
-        scan = getenv("RECOMP_PB_SCAN") != NULL;
-    return scan || s_exec_enabled;
+    if (s_scan_enabled < 0)
+        s_scan_enabled = getenv("RECOMP_PB_SCAN") != NULL;
+    return s_scan_enabled || s_exec_enabled;
 }
 
 void nv2a_pb_scan(uint32_t start_va, uint32_t end_va)

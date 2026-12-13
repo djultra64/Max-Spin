@@ -16,6 +16,8 @@ int mc_bridge_configure(McProducerCapture); /* startup, exact env gate, once */
 /* 1=committed,2=provenCPU-only (unchanged),0=disabled,-1=rejected. A rejected coherence-required Save must
  * be stopped at original export owner; LockRect return is NOT propagated by
  * original7B910. Do not enable this seam without that caller failure gate. */
+/* Use proof.rgba to read pixels. owned is the allocation base and is only
+ * for mc_bridge_snapshot_release(), which accepts an empty snapshot too. */
 typedef struct {McSnapshot proof;void*owned;int kind;} McOwnedSnapshot;
 /* First HOST-owned rejected request only. No authority or GPU pointers. */
 enum {MCB_ARGUMENT=1,MCB_ALREADY_OWNED,MCB_BUSY,MCB_JOB_ALLOC,

@@ -1,4 +1,4 @@
-/* Shared exact-original Menu/Game loading bridge. Own work: djultra64.
+/* Shared original loading-image bridge. Own work: djultra64.
  * Included once per image adapter; all scope is local to that image/thread. */
 #include "loading_layout.h"
 #include <stdint.h>
@@ -31,7 +31,7 @@ static int full_target(void)
     ||viewport[4]!=0||viewport[5]!=0x3f800000u)reason="viewport";
  else if(!read_bytes(device+0x19f4u,&first,4)||!read_bytes(device+0x1a04u,targets,sizeof targets))reason="targets-range";
  else {
-  /* Original155A80/Menu =1A8F60/Game surface selection and descriptor decode.
+  /* Original viewport setter surface selection and descriptor decode.
    * SDK136 scales physical attachments independently of these logical units. */
   surface=first==targets[0]?targets[1]:first;
   if(!read_bytes(surface,desc,sizeof desc))reason="surface-range";
@@ -47,15 +47,14 @@ static int full_target(void)
    LOADING_LABEL,eligible,reason,device,viewport[0],viewport[1],viewport[2],viewport[3],viewport[4],viewport[5],first,targets[0],targets[1],surface,desc[3],desc[4],width,height);
  return eligible;
 }
-/* The authentic Game E19F0 format at23560C selects a court and language;
- *2355EC is its Load fallback. Tip/Help graphics are different choices. */
+/* Game has its established court/Load scope. The new transition routes
+ * also admit the USA catalog of localized Tip and Help JPGs. */
 static int loading_path(const char path[64])
 {
+#if !defined(LOADING_COURT_BACKDROPS) && !defined(LOADING_TRANSITION_JPGS)
  static const char fallback[]="d:\\Media\\Loadings\\LoadEng00.jpg";
-#ifndef LOADING_COURT_BACKDROPS
  return !memcmp(path,fallback,sizeof fallback);
 #else
- (void)fallback;
  static const char prefix[]="d:\\Media\\Loadings\\";
  static const char*stems[]={
   "AcapulcoXX",
@@ -110,7 +109,16 @@ static int loading_path(const char path[64])
  if(length<prefix_length+9||memcmp(path,prefix,prefix_length))return 0;
  const char*name=path+prefix_length;size_t stem_length=length-prefix_length-9;
  const char*suffix=name+stem_length;
- if((memcmp(suffix,"Eng00.jpg",9)&&memcmp(suffix,"Fre00.jpg",9)&&memcmp(suffix,"Ger00.jpg",9)))return 0;
+ if(memcmp(suffix,"Eng",3)&&memcmp(suffix,"Fre",3)&&memcmp(suffix,"Ger",3))return 0;
+ if(memcmp(suffix+5,".jpg",4))return 0;
+#ifdef LOADING_TRANSITION_JPGS
+ /* Tip00/Tip01 have 00-02 for each language. Help00/Help01 have 00. */
+ if(stem_length==5&&!memcmp(name,"Tip0",4)&&(name[4]=='0'||name[4]=='1'))
+  return suffix[3]=='0'&&suffix[4]>='0'&&suffix[4]<='2';
+ if(stem_length==6&&!memcmp(name,"Help0",5)&&(name[5]=='0'||name[5]=='1'))
+  return !memcmp(suffix+3,"00",2);
+#endif
+ if(memcmp(suffix+3,"00",2))return 0;
  for(unsigned i=0;i<sizeof stems/sizeof stems[0];i++){
   if(strlen(stems[i])!=stem_length)continue;
   size_t j=0;
@@ -125,22 +133,37 @@ static int loading_path(const char path[64])
  return 0;
 #endif
 }
+static uint32_t loading_entry_stack(void)
+{
+#ifdef LOADING_WRITER_CALLER
+ /* Boot's writer receives the same descriptor as the JPG front end.
+  * Verify the writer's frame and descriptor before using the front end ABI. */
+ uint32_t writer[2],outer[2];
+ if(!range(g_esp,LOADING_WRITER_FRAME+sizeof outer)
+    ||!read_bytes(g_esp,writer,sizeof writer)||writer[0]!=LOADING_WRITER_CALLER
+    ||!read_bytes(g_esp+LOADING_WRITER_FRAME,outer,sizeof outer)||writer[1]!=outer[1])
+  return 0;
+ return g_esp+LOADING_WRITER_FRAME;
+#else
+ return g_esp;
+#endif
+}
 static int is_loading(struct Loading *state)
 {
- uint32_t size[2]={0},args[2]={0},image[5]={0};char path[64]={0};
+ uint32_t stack=loading_entry_stack(),size[2]={0},args[2]={0},image[5]={0};char path[64]={0};
  const char*gate=getenv("TOPSPIN_LOADING_LAYOUT"),*reason="ready";int eligible=0;
  if(gate&&strcmp(gate,"1"))reason="disabled";
  else if(!LOADING_SELECTED_SIZE(LOADING_LABEL,size))reason="native-owner";
  else if(size[0]!=1280||size[1]!=720)reason="selected-size";
- else if(!read_bytes(g_esp,args,sizeof args))reason="stack-range";
+ else if(!read_bytes(stack,args,sizeof args))reason="stack-range";
  else if(args[0]!=LOADING_CALLER)reason="caller";
- else if(!range(g_esp,0x28u+sizeof path)||args[1]!=g_esp+0x14u)reason="image-pointer";
+ else if(!range(stack,0x28u+sizeof path)||args[1]!=stack+0x14u)reason="image-pointer";
  else if(!read_bytes(args[1],image,sizeof image))reason="image-range";
  else if(!((image[1]==640&&image[2]==480)||(image[1]==1024&&image[2]==512)))reason="backing-size";
- else if(!read_bytes(g_esp+0x28u,path,sizeof path))reason="path-range";
+ else if(!read_bytes(stack+0x28u,path,sizeof path))reason="path-range";
  else if(!loading_path(path))reason="path";
  else if(!full_target())reason="target";
- else {state->width=image[1];state->height=image[2];state->stack=g_esp;memcpy(state->path,path,sizeof path);eligible=1;}
+ else {state->width=image[1];state->height=image[2];state->stack=stack;memcpy(state->path,path,sizeof path);eligible=1;}
  static unsigned logs;
  if(trace_enabled()&&logs++<8)
   fprintf(stderr,"[%s-LOADING-GATE] eligible=%d reason=%s esp=%08x caller=%08x image=%08x backing=%ux%u selected=%ux%u path=%.63s\n",
@@ -179,7 +202,7 @@ void LOADING_WRAP_DRAW(void)
  uint32_t args[4]={0},header[2]={0},size[2]={0};
  if(loading&&loading->data&&!loading->applied&&read_bytes(g_esp,args,sizeof args)
     &&args[0]==LOADING_DRAW_CALLER&&args[1]==7&&args[2]==0&&args[3]==4
-    /* Original SetStreamSource atGame1AB170/Menu157B90 adds one
+    /* Original SetStreamSource adds one
      *0x80000 bound-resource reference after Lock. Keep the exact type,
      *original refcount and expected once-bound state; no broad flag mask. */
     &&read_bytes(loading->vb,header,sizeof header)&&header[0]==0x01080001u

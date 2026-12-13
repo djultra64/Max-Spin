@@ -396,6 +396,10 @@ void d3d8_combiners_clear_nv2a(void);
  * own shader from d3d8_combiners_generate_hlsl.
  */
 const NV2ACombinerState *d3d8_combiners_nv2a_state(void);
+#include "pc_material_program.h"
+/* Binding view of constants, texture facts and modes. Call the full-state
+ * accessor above to inspect stages or final inputs, including in captures. */
+const NV2ACombinerState *d3d8_combiners_binding(PcMaterialProgram *program);
 /* Host texture binding facts. Call before shader selection for each stage.
  * width/height describe the sampled image, not its guest-memory row pitch.
  * linear stages 1..3 carry texel-space coordinates; stage zero is already

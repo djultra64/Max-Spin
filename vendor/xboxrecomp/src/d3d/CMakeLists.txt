@@ -86,6 +86,42 @@ else()
 endif()
 target_include_directories(xbox_d3d8 PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 
+# Build the PC shaders once, with the same flags and compiler as runtime
+# programs. Cross builds without a runnable host tool keep the source path.
+if(XBOXRECOMP_VULKAN AND Vulkan_FOUND AND SHADERC_FOUND AND XBOX_SHADERC_TARGET)
+    # Hash the translator, not an installation path or private game data.
+    # A change to vertex emission must invalidate raw-program cache keys.
+    set(vertex_sources ../kernel/nv2a_vsh_cpu.c d3d8_fog.h pc_shader_compile.h pc_vertex_cache.h)
+    set(vertex_abi "")
+    foreach(source IN LISTS vertex_sources)
+        set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/${source}")
+        file(SHA256 "${CMAKE_CURRENT_SOURCE_DIR}/${source}" digest)
+        string(APPEND vertex_abi "${digest}")
+    endforeach()
+    string(SHA256 vertex_abi "${vertex_abi}")
+    add_executable(maxspin_prepare_shaders pc_prepare_shaders.c d3d8_vk_cache.c ../kernel/nv2a_vsh_cpu.c)
+    target_link_libraries(maxspin_prepare_shaders PRIVATE ${XBOX_SHADERC_TARGET})
+    target_compile_definitions(maxspin_prepare_shaders PRIVATE MAXSPIN_OFFLINE_SHADERS=1 MAXSPIN_STATIC_SPIRV=1)
+    foreach(target IN ITEMS maxspin_prepare_shaders xbox_d3d8)
+        target_compile_definitions(${target} PRIVATE MAXSPIN_VERTEX_CACHE_ABI="${vertex_abi}")
+    endforeach()
+    option(MAXSPIN_PRECOMPILE_SHADERS "Bake fixed Vulkan shaders during a native build" ON)
+    if(MAXSPIN_PRECOMPILE_SHADERS AND NOT CMAKE_CROSSCOMPILING)
+        add_executable(maxspin_shader_pack pc_shader_pack.c)
+        target_link_libraries(maxspin_shader_pack PRIVATE ${XBOX_SHADERC_TARGET})
+        set(pc_spirv "${CMAKE_CURRENT_BINARY_DIR}/pc_static_spirv.h")
+        add_custom_command(OUTPUT "${pc_spirv}"
+            COMMAND maxspin_shader_pack "${pc_spirv}.new"
+            COMMAND "${CMAKE_COMMAND}" -E rename "${pc_spirv}.new" "${pc_spirv}"
+            DEPENDS maxspin_shader_pack pc_fixed_shaders.h pc_material_shaders.h
+                    pc_shader_compile.h sprite_xbr_source.h
+            VERBATIM)
+        target_sources(xbox_d3d8 PRIVATE "${pc_spirv}")
+        target_include_directories(xbox_d3d8 PRIVATE "${CMAKE_CURRENT_BINARY_DIR}")
+        target_compile_definitions(xbox_d3d8 PRIVATE MAXSPIN_STATIC_SPIRV=1)
+    endif()
+endif()
+
 if(MSVC)
     target_compile_options(xbox_d3d8 PRIVATE /W4 /O2)
 else()

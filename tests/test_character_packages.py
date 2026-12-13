@@ -137,7 +137,76 @@ class AssetSessionTests(unittest.TestCase):
                         self.assertEqual(selected,assets)
 
 
+def records(folder):
+    raw = (folder / 'manifest.bin').read_bytes()
+    if raw[:8] != b'MSCHAR1\0':
+        raise AssertionError('invalid protocol magic')
+    count, = struct.unpack_from('<I', raw, 8)
+    at, result = 12, []
+    for index in range(count):
+        size, = struct.unpack_from('<H', raw, at)
+        at += 2
+        path = raw[at:at + size].decode('ascii')
+        at += size
+        length, = struct.unpack_from('<Q', raw, at)
+        at += 8
+        old, new = raw[at:at + 32], raw[at + 32:at + 64]
+        at += 64
+        result.append((path, length, old, new, folder / 'files' / f'{index:04d}.wad'))
+    if at != len(raw):
+        raise AssertionError('trailing manifest bytes')
+    return result
+
+
+@contextlib.contextmanager
+def platform_view(case, assets, packages, root, *, include=None):
+    """Check the platform adapter against identical synthetic or private assets."""
+    if sys.platform != 'win32':
+        with character_packages.asset_session(assets, packages) as selected:
+            yield selected
+        return
+
+    # The Windows launcher uses a binary manifest, never Linux symlinks.
+    # Limit unchanged files to those inspected by the test when using a
+    # private disc. Native C tests independently exercise file routing.
+    import character_session
+    import shutil
+    with tempfile.TemporaryDirectory(dir=root) as temporary:
+        output = Path(temporary) / 'exports'
+        character_session.export_session(assets, packages, output)
+        rows = records(output)
+        if not rows:
+            yield assets
+            return
+        selected = Path(temporary) / 'view'
+        if include is None:
+            shutil.copytree(assets, selected)
+        else:
+            for name in include:
+                path = selected / name
+                path.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copyfile(assets / name, path)
+        for name, length, old, new, payload in rows:
+            data = payload.read_bytes()
+            case.assertEqual(length, len(data))
+            case.assertEqual(hashlib.sha256(data).digest(), new)
+            case.assertEqual(hashlib.sha256((assets / name).read_bytes()).digest(), old)
+            (selected / name).parent.mkdir(parents=True, exist_ok=True)
+            (selected / name).write_bytes(data)
+            (selected / name).chmod(0o400)
+        yield selected
+
+
 class FrozenPackageFixture:
+    def view(self):
+        return platform_view(self, self.assets, self.packages, self.root)
+
+    def assert_original(self, selected, name):
+        if sys.platform == 'win32':
+            self.assertEqual((selected / name).read_bytes(), (self.assets / name).read_bytes())
+        else:
+            self.assertTrue((selected / name).is_symlink())
+
     # Native archive/model validation is exercised by test_character_formats.
     # These fixtures isolate filesystem ownership and atomic package handling.
     def setUp(self):
@@ -187,13 +256,13 @@ class FrozenPackageTests(FrozenPackageFixture, unittest.TestCase):
     def test_replacements_are_private_readonly_frozen_and_removed_after_session(self):
         archive = 'Media/Wads/Players/TukurXX00.wad'
         original = (self.assets / archive).read_bytes()
-        with character_packages.asset_session(self.assets, self.packages) as selected:
+        with self.view() as selected:
             self.assertNotEqual(selected, self.assets)
             self.assertEqual((selected / archive).read_bytes(), b'new TukurXX0')
             self.assertFalse((selected / archive).is_symlink())
             self.assertEqual((selected / archive).stat().st_mode & 0o222, 0)
             self.assertNotEqual((selected / archive).stat().st_ino, (self.assets / archive).stat().st_ino)
-            self.assertTrue((selected / 'unchanged.bin').is_symlink())
+            self.assert_original(selected, 'unchanged.bin')
             (self.package / 'outfit0.wad').write_bytes(b'edited during game')
             self.assertEqual((selected / archive).read_bytes(), b'new TukurXX0')
             self.assertEqual((self.assets / archive).read_bytes(), original)
@@ -274,14 +343,14 @@ class FrozenPackageTests(FrozenPackageFixture, unittest.TestCase):
     def test_target_loads_only_in_verified_visible_selector_folder(self):
         # Actual title capture default-034000ms.png: Tukur is row2,col1;
         # Houston is row2,col2. Their database IDs remain 15 and 16.
-        with character_packages.asset_session(self.assets, self.packages) as selected:
+        with self.view() as selected:
             self.assertEqual((selected / 'Media/Wads/Players/TukurXX00.wad').read_bytes(), b'new TukurXX0')
         wrong_folder = self.packages / '15'
         self.package.rename(wrong_folder)
         self.package = wrong_folder
         self.edit(lambda manifest: manifest.update(slot=15))
         with contextlib.redirect_stderr(io.StringIO()):
-            with character_packages.asset_session(self.assets, self.packages) as selected:
+            with self.view() as selected:
                 self.assertEqual(selected, self.assets)
 
     def test_bound_shared_figure_source_is_read_only_and_never_replaced(self):
@@ -290,9 +359,9 @@ class FrozenPackageTests(FrozenPackageFixture, unittest.TestCase):
         rig.write_bytes(b'bound original figure archive')
         digest = hashlib.sha256(rig.read_bytes()).hexdigest()
         self.edit(lambda m: m['base_files'].update({'Media/Wads/GamePart.wad':digest}))
-        with character_packages.asset_session(self.assets, self.packages) as selected:
+        with self.view() as selected:
             self.assertNotEqual(selected, self.assets)
-            self.assertTrue((selected / 'Media/Wads/GamePart.wad').is_symlink())
+            self.assert_original(selected, 'Media/Wads/GamePart.wad')
             self.assertEqual((selected / 'Media/Wads/GamePart.wad').read_bytes(), b'bound original figure archive')
 
     def test_wardrobe_source_binding_stays_original_and_read_only(self):
@@ -301,16 +370,16 @@ class FrozenPackageTests(FrozenPackageFixture, unittest.TestCase):
         original.parent.mkdir(parents=True, exist_ok=True)
         original.write_bytes(b'original wardrobe source')
         self.edit(lambda m: m['base_files'].update({archive:hashlib.sha256(original.read_bytes()).hexdigest()}))
-        with character_packages.asset_session(self.assets, self.packages) as selected:
+        with self.view() as selected:
             self.assertNotEqual(selected, self.assets)
-            self.assertTrue((selected / archive).is_symlink())
+            self.assert_original(selected, archive)
             self.assertEqual((selected / archive).read_bytes(), b'original wardrobe source')
 
     def test_rejects_entire_slot_on_invalid_payload_and_keeps_other_slot(self):
         self.make_package(10, 'Houston')
         (self.package / 'outfit1.wad').write_bytes(b'hash mismatch')
         with contextlib.redirect_stderr(io.StringIO()):
-            with character_packages.asset_session(self.assets, self.packages) as selected:
+            with self.view() as selected:
                 self.assertEqual((selected / 'Media/Wads/Players/TukurXX00.wad').read_bytes(), b'original TukurXX0')
                 self.assertEqual((selected / 'Media/Wads/Players/Houston00.wad').read_bytes(), b'new Houston0')
 
@@ -326,28 +395,33 @@ class FrozenPackageTests(FrozenPackageFixture, unittest.TestCase):
                 (self.package / 'manifest.json').write_text(original_manifest)
                 self.edit(change)
                 with contextlib.redirect_stderr(io.StringIO()):
-                    with character_packages.asset_session(self.assets, self.packages) as selected:
+                    with self.view() as selected:
                         self.assertEqual(selected, self.assets)
 
-    def test_rejects_traversal_and_symlink_payloads_and_duplicate_json_keys(self):
+    def test_rejects_traversal_and_duplicate_json_keys(self):
         path = self.package / 'manifest.json'
         original_manifest = path.read_text()
         self.edit(lambda m: next(iter(m['files'].values())).update(path='../outside.wad'))
         with contextlib.redirect_stderr(io.StringIO()):
-            with character_packages.asset_session(self.assets, self.packages) as selected:
+            with self.view() as selected:
                 self.assertEqual(selected, self.assets)
-        path.write_text(original_manifest)
-        (self.root / 'outside.wad').write_bytes(b'new TukurXX0')
-        (self.package / 'outfit0.wad').unlink()
-        (self.package / 'outfit0.wad').symlink_to(self.root / 'outside.wad')
-        with contextlib.redirect_stderr(io.StringIO()):
-            with character_packages.asset_session(self.assets, self.packages) as selected:
-                self.assertEqual(selected, self.assets)
-        (self.package / 'outfit0.wad').unlink()
-        (self.package / 'outfit0.wad').write_bytes(b'new TukurXX0')
         path.write_text(original_manifest.replace('"slot": 9', '"slot": 9, "slot": 10'))
         with contextlib.redirect_stderr(io.StringIO()):
-            with character_packages.asset_session(self.assets, self.packages) as selected:
+            with self.view() as selected:
+                self.assertEqual(selected, self.assets)
+
+
+    def test_rejects_symlink_payload(self):
+        (self.root / 'outside.wad').write_bytes(b'new TukurXX0')
+        (self.package / 'outfit0.wad').unlink()
+        try:
+            (self.package / 'outfit0.wad').symlink_to(self.root / 'outside.wad')
+        except OSError as error:
+            if getattr(error, 'winerror', None) != 1314:
+                raise
+            self.skipTest('Symbolic links require the Windows developer mode privilege')
+        with contextlib.redirect_stderr(io.StringIO()):
+            with self.view() as selected:
                 self.assertEqual(selected, self.assets)
 
 
@@ -381,7 +455,7 @@ class NativePackageIntegrationTests(FrozenPackageFixture, unittest.TestCase):
     def test_complete_native_package_passes_real_model_and_texture_validation(self):
         self.validation.stop()
         self.native_package(self.package, 'TukurXX')
-        with character_packages.asset_session(self.assets, self.packages) as selected:
+        with self.view() as selected:
             self.assertNotEqual(selected, self.assets)
             self.assertEqual((selected / 'Media/Wads/Players/TukurXX00.wad').read_bytes(), (self.package / 'outfit0.wad').read_bytes())
 
@@ -395,7 +469,7 @@ class NativePackageIntegrationTests(FrozenPackageFixture, unittest.TestCase):
         SharedDatabaseTests.bind_database(self, nadal, 'Houston', 16, 'Rafael Nadal')
         warnings = io.StringIO()
         with contextlib.redirect_stderr(warnings):
-            with character_packages.asset_session(self.assets, self.packages) as selected:
+            with self.view() as selected:
                 raw = formats.payloads((selected / 'Media/Wads/Db.wad').read_bytes())['media/db/players(m).pml']
                 database = formats.Pml(formats.unpack_zlb(raw))
                 self.assertEqual(database.get('TRPlayer/Id=15', 'Name'), 'Roger Federer')
@@ -409,7 +483,7 @@ class NativePackageIntegrationTests(FrozenPackageFixture, unittest.TestCase):
         self.native_package(self.package, 'TukurXX', 3)
         nadal = self.make_package(10, 'Houston')
         self.native_package(nadal, 'Houston', 3)
-        with character_packages.asset_session(self.assets, self.packages) as selected:
+        with self.view() as selected:
             for target, package in [('TukurXX', self.package), ('Houston', nadal)]:
                 self.assertEqual((selected / f'Media/Wads/Players/{target}00.wad').read_bytes(), (package / 'outfit0.wad').read_bytes())
 
@@ -434,7 +508,7 @@ class SharedDatabaseTests(FrozenPackageFixture, unittest.TestCase):
         nadal = self.make_package(10, 'Houston')
         self.bind_database(nadal, 'Houston', 16, 'Rafael Nadal')
         original = (self.assets / 'Media/Wads/Db.wad').read_bytes()
-        with character_packages.asset_session(self.assets, self.packages) as selected:
+        with self.view() as selected:
             raw = formats.payloads((selected / 'Media/Wads/Db.wad').read_bytes())['media/db/players(m).pml']
             database = formats.Pml(formats.unpack_zlb(raw))
             self.assertEqual(database.get('TRPlayer/Id=15', 'Name'), 'Roger Federer')
@@ -454,7 +528,7 @@ class SharedDatabaseTests(FrozenPackageFixture, unittest.TestCase):
                 (self.package / 'manifest.json').write_text(original)
                 self.edit(lambda m: change(m['pml_updates'][0]))
                 with contextlib.redirect_stderr(io.StringIO()):
-                    with character_packages.asset_session(self.assets, self.packages) as selected:
+                    with self.view() as selected:
                         self.assertEqual(selected, self.assets)
 
 
@@ -482,7 +556,7 @@ class SharedMemberTests(FrozenPackageFixture, unittest.TestCase):
         self.bind_member(self.package, 'TukurXX', 'Federer')
         nadal = self.make_package(10, 'Houston')
         self.bind_member(nadal, 'Houston', 'Nadal')
-        with character_packages.asset_session(self.assets, self.packages) as selected:
+        with self.view() as selected:
             members = formats.payloads((selected / 'Media/Wads/GameIni.wad').read_bytes())
             self.assertIn(b'Name = Federer', members['media/gamepart/players/tukurxx00/player.ini'])
             self.assertIn(b'Name = Nadal', members['media/gamepart/players/houston00/player.ini'])
@@ -505,7 +579,7 @@ class SharedMemberTests(FrozenPackageFixture, unittest.TestCase):
             self.edit(lambda m: (m['base_files'].update({archive:hashlib.sha256(original.read_bytes()).hexdigest()}),
                                  m['member_updates'][0].update(sha256=hashlib.sha256(data).hexdigest())))
             with contextlib.redirect_stderr(io.StringIO()):
-                with character_packages.asset_session(self.assets, self.packages) as selected:
+                with self.view() as selected:
                     if accepted:
                         self.assertNotEqual(selected, self.assets)
                         self.assertIn(b'Hair = \n', formats.payloads((selected / archive).read_bytes())[member])
@@ -522,14 +596,14 @@ class SharedMemberTests(FrozenPackageFixture, unittest.TestCase):
             (self.package / 'manifest.json').write_text(original_manifest)
             self.edit(change)
             with contextlib.redirect_stderr(io.StringIO()):
-                with character_packages.asset_session(self.assets, self.packages) as selected:
+                with self.view() as selected:
                     self.assertEqual(selected, self.assets)
         (self.package / 'manifest.json').write_text(original_manifest)
         payload = original_payload.replace(b'original.ooo', b'foreign.ooo')
         (self.package / 'player.ini').write_bytes(payload)
         self.edit(lambda m: m['member_updates'][0].update(sha256=hashlib.sha256(payload).hexdigest()))
         with contextlib.redirect_stderr(io.StringIO()):
-            with character_packages.asset_session(self.assets, self.packages) as selected:
+            with self.view() as selected:
                 self.assertEqual(selected, self.assets)
 
 
@@ -550,7 +624,7 @@ class FemalePackageTests(FrozenPackageFixture, unittest.TestCase):
             manifest['base_files'][archive] = hashlib.sha256(original).hexdigest()
             path.write_text(json.dumps(manifest))
             with contextlib.redirect_stderr(io.StringIO()):
-                with character_packages.asset_session(self.assets, self.packages) as selected:
+                with self.view() as selected:
                     self.assertEqual((selected / 'Media/Wads/Players/HingisX00.wad').read_bytes(),
                                      b'new HingisX0' if accepted else b'original HingisX0')
 
@@ -563,7 +637,7 @@ class FemalePackageTests(FrozenPackageFixture, unittest.TestCase):
         manifest['gender'] = 'female'
         manifest['base_files'][archive] = hashlib.sha256(b'original female wardrobe').hexdigest()
         manifest_path.write_text(json.dumps(manifest))
-        with character_packages.asset_session(self.assets, self.packages) as selected:
+        with self.view() as selected:
             self.assertEqual((selected / 'Media/Wads/Players/HingisX00.wad').read_bytes(), b'new HingisX0')
             self.assertEqual((selected / 'Media/Wads/Players/TukurXX00.wad').read_bytes(), b'new TukurXX0')
 
@@ -586,7 +660,7 @@ class FemalePackageTests(FrozenPackageFixture, unittest.TestCase):
                                    'property':'Name', 'value':'New woman'}
                                   for member in ('media/db/players(w).pml','media/db/profils(w).pml')]
         manifest_path.write_text(json.dumps(manifest))
-        with character_packages.asset_session(self.assets, self.packages) as selected:
+        with self.view() as selected:
             members = formats.payloads((selected / archive).read_bytes())
             self.assertEqual(formats.Pml(members['media/db/players(w).pml']).get('TRPlayer/Id=516', 'Name'), 'New woman')
             self.assertEqual(members['media/db/players(m).pml'], pml_fixture())
@@ -597,7 +671,7 @@ class FemalePackageTests(FrozenPackageFixture, unittest.TestCase):
             edit(changed)
             manifest_path.write_text(json.dumps(changed))
             with contextlib.redirect_stderr(io.StringIO()):
-                with character_packages.asset_session(self.assets, package.parent) as selected:
+                with self.view() as selected:
                     self.assertEqual((selected / 'Media/Wads/Players/HingisX00.wad').read_bytes(), b'original HingisX0')
 
     def test_gender_and_cross_gender_wardrobe_bindings_reject_whole_slot(self):
@@ -615,7 +689,7 @@ class FemalePackageTests(FrozenPackageFixture, unittest.TestCase):
                 manifest['base_files'][archive] = hashlib.sha256(b'foreign wardrobe').hexdigest()
             manifest_path.write_text(json.dumps(manifest))
             with contextlib.redirect_stderr(io.StringIO()):
-                with character_packages.asset_session(self.assets, self.packages) as selected:
+                with self.view() as selected:
                     self.assertEqual((selected / f'Media/Wads/Players/{target}00.wad').read_bytes(), f'original {target}0'.encode())
 
 

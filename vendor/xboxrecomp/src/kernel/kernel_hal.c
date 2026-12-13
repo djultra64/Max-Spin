@@ -262,6 +262,12 @@ static void dispatch_unlock(void)
     LeaveCriticalSection(&g_dispatch_cs);
 }
 
+int xbox_DispatchLockTry(void)
+{
+    InitOnceExecuteOnce(&g_dispatch_once, dispatch_init, NULL, NULL);
+    return TryEnterCriticalSection(&g_dispatch_cs) != 0;
+}
+
 /* For a DPC runner: wait for any thread at DISPATCH_LEVEL to lower, but not
  * for ever -- an unbalanced raise would otherwise stop every DPC in the
  * title. Returns 1 if the lock was taken (release with
@@ -1205,28 +1211,34 @@ ULONGLONG __stdcall xbox_KeQueryInterruptTime(void)
  * ========================================================================= */
 #define XBOX_TSC_HZ 733333333ull
 
+static INIT_ONCE tsc_once = INIT_ONCE_STATIC_INIT;
+static LARGE_INTEGER tsc_frequency, tsc_origin;
+
+static BOOL CALLBACK tsc_begin(PINIT_ONCE once, PVOID param, PVOID *context)
+{
+    (void)once; (void)param; (void)context;
+    /* The first game thread and the display owner can arrive together.
+     * Publish the counter frequency and its origin as one clock. */
+    return QueryPerformanceFrequency(&tsc_frequency) && tsc_frequency.QuadPart > 0 &&
+           QueryPerformanceCounter(&tsc_origin);
+}
+
 uint64_t xbox_ReadTimeStampCounter(void)
 {
-    static LARGE_INTEGER freq;
-    static LARGE_INTEGER origin;
     LARGE_INTEGER now;
-
-    if (freq.QuadPart == 0) {
-        QueryPerformanceFrequency(&freq);
-        QueryPerformanceCounter(&origin);
-        if (freq.QuadPart == 0)
-            freq.QuadPart = 1;
-    }
-    QueryPerformanceCounter(&now);
+    if (!InitOnceExecuteOnce(&tsc_once, tsc_begin, NULL, NULL) ||
+        !QueryPerformanceCounter(&now) || now.QuadPart < tsc_origin.QuadPart)
+        return 0;
 
     {
-        uint64_t ticks = (uint64_t)(now.QuadPart - origin.QuadPart);
+        uint64_t ticks = (uint64_t)(now.QuadPart - tsc_origin.QuadPart);
+        uint64_t frequency = (uint64_t)tsc_frequency.QuadPart;
         /* Split the scaling so a long run cannot overflow: whole seconds
          * first, then the remainder. */
-        uint64_t secs = ticks / (uint64_t)freq.QuadPart;
-        uint64_t rem  = ticks % (uint64_t)freq.QuadPart;
+        uint64_t secs = ticks / frequency;
+        uint64_t rem  = ticks % frequency;
         return secs * XBOX_TSC_HZ
-             + (rem * XBOX_TSC_HZ) / (uint64_t)freq.QuadPart;
+             + (rem * XBOX_TSC_HZ) / frequency;
     }
 }
 

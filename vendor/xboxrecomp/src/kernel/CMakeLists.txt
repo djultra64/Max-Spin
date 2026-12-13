@@ -32,10 +32,11 @@ set(KERNEL_SOURCES
     nv2a_pb_exec.c
     resource_provenance.c
     nv2a_executor_job.c
+    pc_commands.c
+    nv2a_executor_service.c
     nv2a_visual_service.c
     nv2a_flip.c
     nv2a_vsh_interp.c
-    nv2a_combiner.c
     nv2a_vsh_cpu.c
     nv2a_rhw_rebase.c
 )
@@ -54,7 +55,7 @@ target_include_directories(xbox_kernel PUBLIC
 if(WIN32)
     # platform is an INTERFACE target on Windows: it contributes the src/
     # include path that "platform/xbox_winnt.h" resolves against.
-    target_link_libraries(xbox_kernel PUBLIC platform kernel32 bcrypt)
+    target_link_libraries(xbox_kernel PUBLIC platform kernel32 bcrypt synchronization)
 else()
     # POSIX hosts: platform layer (host primitives). kernel_crypto.c carries its
     # own SHA-1, RC4 and HMAC, so no crypto library is linked (it used to link

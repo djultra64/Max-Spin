@@ -61,7 +61,23 @@ EYE = '10000001e5da8b09'
 M = lambda suffix: struct.pack('<I', 0x12345600 + suffix)
 
 
-def _obj(path):
+def _material_path(build, model_folder, source):
+    """Resolve frozen MTL references in this copy, including past OS paths."""
+    name = source.replace('\\', '/')
+    _, marker, relative = name.rpartition('/face-builder/build/')
+    if marker:
+        target = build / relative
+    elif name.startswith('/') or re.match(r'^[A-Za-z]:', name):
+        raise ValueError('External accepted material path')
+    else:
+        target = model_folder / name
+    target = target.resolve()
+    if not target.is_relative_to(build.resolve()):
+        raise ValueError('Accepted material outside the frozen model tree')
+    return target
+
+
+def _obj(path, build):
     vertices, normals, uv, used = [], [], [], set()
     material, materials = None, {}
     for line in path.read_text().splitlines():
@@ -81,8 +97,7 @@ def _obj(path):
     for line in path.with_suffix('.mtl').read_text().splitlines():
         if line.startswith('newmtl '): material = line[7:]
         elif line.startswith('map_Kd '):
-            texture = Path(line[7:])
-            materials[material] = texture if texture.is_absolute() else path.parent / texture
+            materials[material] = _material_path(build, path.parent, line[7:])
     result = np.column_stack([vertices, normals, uv])
     result[:, 7] = 1 - result[:, 7]  # OBJ uses upward V; Xbox uses downward V.
     if not np.isfinite(result).all() or min(used, default=-1) < 0 or max(used) >= len(result):
@@ -152,7 +167,7 @@ def _accepted_rows(repo, character, baseline):
     info = APPROVED[character]
     if sha((build / info['obj']).read_bytes()) != info['obj_sha256']:
         raise ValueError('Accepted native geometry differs from the approved asset')
-    accepted, used, materials = _obj(build / info['obj'])
+    accepted, used, materials = _obj(build / info['obj'], build)
     albedo = build / info['albedo']
     if sha(albedo.read_bytes()) != info['sha256']:
         raise ValueError('Accepted face albedo differs from the approved asset')

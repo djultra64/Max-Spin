@@ -24,6 +24,7 @@
 #define NV2A_PGRAPH_D3D11_H
 
 #include <stdint.h>
+#include "../d3d/pc_vulkan.h"
 #include "texture_pack.h"
 #include "../kernel/nv2a_combiner.h"
 
@@ -53,16 +54,7 @@ void pgraph_d3d11_flush(void);
  * `nv2a_prim_mode` is the NV2A primitive, the value SET_BEGIN_END carries,
  * not a Direct3D one. Quads and quad strips are expanded here, because the
  * hardware has them and Direct3D does not. */
-typedef struct {
-    float    x, y;      /* screen space, as the title computed it */
-    float    z;         /* depth, 0..1 (the title's depth-buffer units scaled) */
-    float    u, v;      /* texture coordinates, stage 0 */
-    uint32_t color;     /* diffuse, ARGB */
-    float    w;         /* clip-space w (1 when there is none); x, y, z are
-                         * already divided by it, the Xbox vertex shader
-                         * epilogue's screen space */
-    float fog; /* Generated factor; fragment clamps after interpolation. */
-} PgraphReadyVertex;
+typedef PcVkScreenVertex PgraphReadyVertex;
 
 void pgraph_d3d11_draw_ready(uint32_t nv2a_prim_mode,
                              const PgraphReadyVertex *verts, uint32_t count);
@@ -86,6 +78,12 @@ int pgraph_d3d11_set_texture_ready(uint32_t guest_addr, const void *data,
  * Single-level API above remains compatible; linear textures do not have mips. */
 int pgraph_d3d11_set_texture_mips_ready(uint32_t guest_addr,const void *data,
     uint32_t width,uint32_t height,uint32_t nv2a_format,uint32_t levels);
+
+/* Bind an indexed image without folding its palette address into the texture
+ * address. On expansion the optional ARGB dump belongs to the caller. */
+int pgraph_d3d11_set_indexed_texture_ready(uint32_t guest_addr,const void *indices,
+    uint32_t width,uint32_t height,uint32_t palette_addr,const void *palette,
+    uint32_t entries,uint32_t **dump);
 
 /* Six original face chains; face_stride retains the full guest allocation
  * alignment even when CONTROL0 limits the levels uploaded for sampling. */
@@ -116,6 +114,14 @@ void pgraph_d3d11_set_texture_filter(uint32_t nv2a_filter);
  * and a stage emptied. */
 void pgraph_d3d11_bind_stage(int stage);
 void pgraph_d3d11_unbind_stage(int stage);
+
+/* Immediate, inline and array submissions use the same primitive sizes.
+ * Invalid modes cannot produce a complete primitive. */
+static inline uint32_t pgraph_primitive_minimum(uint32_t mode)
+{
+    static const unsigned char required[]={0,1,2,2,2,3,3,3,4,4,3};
+    return mode && mode<sizeof required ? required[mode] : UINT32_MAX;
+}
 void pgraph_d3d11_set_surface_clip(uint32_t x, uint32_t y, uint32_t w, uint32_t h);
 /* Resolved guest surfaces. A host selects the actual attachments; NULL restores
  * its main target. Return 1 only when selected, 0 unsupported, -1 failure.
@@ -136,18 +142,21 @@ int pgraph_d3d11_diagnostic_readback(uint32_t color,void *rgba,uint32_t pitch);
 typedef int (*PgraphSurfaceCallback)(const PgraphRenderSurface *surface);
 void pgraph_d3d11_set_surface_callback(PgraphSurfaceCallback callback);
 int pgraph_d3d11_select_surface(const PgraphRenderSurface *surface);
-/* The executor's completed color identity at FLIP_STALL, supplied before
- * frame_end. It is separate from selecting the next draw attachment. */
+/* stage locks the completed image before the next draw attachment can
+ * replace it. present confirms the source at the wait, before frame_end.
+ * A standalone wait has no preceding stage. */
 typedef void (*PgraphPresentSurfaceCallback)(uint32_t guest_color);
+void pgraph_d3d11_set_stage_surface_callback(PgraphPresentSurfaceCallback callback);
+void pgraph_d3d11_stage_surface(uint32_t guest_color);
 void pgraph_d3d11_set_present_surface_callback(PgraphPresentSurfaceCallback callback);
 void pgraph_d3d11_present_surface(uint32_t guest_color);
 /* GPU-produced texture aliases take precedence over CPU uploads and packs.
  * Return 1 when bound, 0 unknown, -1 known but invalid/feedback. */
 typedef int (*PgraphTextureAliasCallback)(unsigned stage,uint32_t guest_addr,
-    uint32_t width,uint32_t height,uint32_t format);
+    uint32_t width,uint32_t height,uint32_t format,uint32_t pitch);
 void pgraph_d3d11_set_texture_alias_callback(PgraphTextureAliasCallback callback);
 int pgraph_d3d11_try_surface_texture(uint32_t guest_addr,uint32_t width,
-                                   uint32_t height,uint32_t format);
+                                   uint32_t height,uint32_t format,uint32_t pitch);
 typedef void (*PgraphPolygonOffsetCallback)(int enabled,float factor,float units);
 void pgraph_d3d11_set_polygon_offset_callback(PgraphPolygonOffsetCallback callback);
 void pgraph_d3d11_set_polygon_offset_state(int enabled,float factor,float units);
@@ -165,23 +174,17 @@ void pgraph_d3d11_set_texture_control_callback(PgraphTextureControlCallback call
 void pgraph_d3d11_set_texture_control_state(unsigned stage,uint32_t control,
                                            uint32_t key,int key_known);
 void pgraph_d3d11_set_point_mode(int on, float size);
-/* Widescreen: clip-space x of the next draws becomes x * kx + bx (1, 0 = unchanged). */
-void pgraph_d3d11_set_placement(float kx, float bx);
-/* Widescreen 2D placement policy (nv2a_pb_exec.c): k = title aspect / canvas aspect
- * (1 = off); hud_reach = how far towards the screen edge anchored HUD pieces go
- * (1 = the edge). The heartbeat, once per game tick, says a fight HUD is up. */
-void nv2a_ws_configure(float k, float hud_reach);
-void nv2a_ws_hud_heartbeat(int bottom_rows);
-void nv2a_ws_set_side_fill(int on);
-
 /* The title's register combiners for the next draws (see the .c). */
 void pgraph_d3d11_set_combiners(const uint32_t *a, const uint32_t *b, const uint32_t *c,
                                 uint32_t final_c0, uint32_t final_c1);
 
 /* Whether the current program can take the GPU path. */
-int pgraph_d3d11_program_usable(void);
+int pgraph_d3d11_program_usable(uint32_t used,int points);
+/* Nonzero when the host accepts the original line, strip and fan indices. */
+int pgraph_d3d11_native_topologies(void);
 
-int pgraph_d3d11_draw_program(const float *verts, uint32_t nverts, uint32_t used,
+/* 1 consumed (including culled), -1 retry as screen vertices, 0 device lost. */
+int pgraph_d3d11_draw_program(uint32_t primitive,const float *verts, uint32_t nverts, uint32_t used,
                               const uint16_t *idx, uint32_t nidx,
                               float tex_u_scale, float tex_v_scale);
 
@@ -214,10 +217,11 @@ typedef struct {
 } PgraphD3D11Stats;
 
 void pgraph_d3d11_get_stats(PgraphD3D11Stats *out);
+void pgraph_pc_geometry_stats(uint32_t words,int recognized);
 
 void pgraph_d3d11_set_fog(uint32_t enabled,uint32_t mode,uint32_t raw_abgr,float bias,float multiplier);
 
-#if !defined(_WIN32) && defined(XBOXRECOMP_HAVE_VULKAN)
+#if defined(XBOXRECOMP_HAVE_VULKAN)
 typedef uint32_t(*PgraphUiTextureAdmissionCallback)(uint32_t,uint32_t,uint32_t,uint32_t,uint32_t,const void*,size_t);
 void pgraph_d3d11_set_ui_texture_admission_callback(PgraphUiTextureAdmissionCallback);
 #endif

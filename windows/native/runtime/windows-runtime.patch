@@ -1,6 +1,6 @@
 --- a/src/kernel/kernel_bridge.c
 +++ b/src/kernel/kernel_bridge.c
-@@ -573,29 +573,22 @@
+@@ -574,29 +574,22 @@
   * Logical CPU 2 when the process may use it: clear of CPU 0, where Windows
   * does much of its own work, and on the hybrid parts this was measured on the
   * low numbers are the performance cores. RECOMP_GUEST_CORES=all turns it off. */
@@ -43,7 +43,7 @@
  #elif defined(__linux__)
      /* The same rule through the scheduler: every guest thread on one CPU the
       * process is allowed to use, CPU 2 when it is one of them. */
-@@ -698,7 +691,7 @@
+@@ -699,7 +692,7 @@
  }
  
  static HANDLE bridge_spawn_thread(recomp_func_t fn, uint32_t ctx1,
@@ -52,7 +52,7 @@
  {
      struct bridge_thread_start *s = malloc(sizeof(*s));
      HANDLE th;
-@@ -706,7 +699,12 @@
+@@ -707,7 +700,12 @@
      if (!s) return NULL;
      s->fn = fn; s->ctx1 = ctx1; s->ctx2 = ctx2; s->stack_top = stack_top;
  
@@ -65,7 +65,7 @@
      if (!th) free(s);
      /* Record the game thread so a host-tick-driven title's watchdog can sample
       * it via xbox_thread_debug_handle. Harmless for default-model titles: they
-@@ -740,6 +738,9 @@
+@@ -741,6 +739,9 @@
       * so the entry can return. In INLINE mode the first call runs the game. */
      int is_first_call = (g_thread_mode == XBOX_THREAD_MODE_INLINE)
                          && (g_thread_call_count == 0);
@@ -75,7 +75,7 @@
      g_thread_call_count++;
  
      fprintf(stderr, "  [KERNEL] PsCreateSystemThreadEx #%d: routine=0x%08X ctx1=0x%08X ctx2=0x%08X\n",
-@@ -817,7 +818,7 @@
+@@ -818,7 +819,7 @@
                      bridge_run_thread_inline(fn, start_context1, start_context2);
                  } else {
                      HANDLE th = bridge_spawn_thread(fn, start_context1,
@@ -84,7 +84,7 @@
                      fprintf(stderr, "  [KERNEL] PsCreateSystemThreadEx: spawned "
                              "worker 0x%08X (ctx=0x%08X, stack top 0x%08X)\n",
                              start_routine, start_context1, stack_top);
-@@ -3374,7 +3375,7 @@
+@@ -3358,7 +3359,7 @@
          InitializeCriticalSection(&g_timer_lock);
          g_timer_started = 1;
          g_timer_wake = CreateEventA(NULL, FALSE, FALSE, NULL);
@@ -93,7 +93,7 @@
      }
  
      EnterCriticalSection(&g_timer_lock);
-@@ -7029,7 +7030,11 @@
+@@ -7013,7 +7014,11 @@
  {
      CRITICAL_SECTION *cs = bridge_try_cs_shadow(STACK_ARG(0));
      if (!cs) { g_eax = 0; return; }
@@ -105,7 +105,7 @@
  }
  
  /* ── Rtl Misc stubs (ordinals 288, 297, 319, 321) ─────────── */
-@@ -8214,7 +8219,7 @@
+@@ -8199,7 +8204,7 @@
          hThread = XBOX_TO_NATIVE(STACK_ARG(0));
  
      if (hThread)
@@ -114,7 +114,7 @@
      else
          g_eax = 0;
  }
-@@ -8227,7 +8232,7 @@
+@@ -8212,7 +8217,7 @@
          hThread = XBOX_TO_NATIVE(STACK_ARG(0));
  
      if (hThread)
@@ -123,7 +123,7 @@
      else
          g_eax = 0;
  }
-@@ -8920,7 +8925,7 @@
+@@ -8905,7 +8910,7 @@
                      bridge_run_thread_inline(fn, start_context1, start_context2);
                  } else {
                      HANDLE th = bridge_spawn_thread(fn, start_context1,
@@ -132,7 +132,7 @@
                      if (xbox_handle_ptr && th)
                          bridge_write_handle(xbox_handle_ptr, th);
                  }
-@@ -10468,6 +10473,11 @@
+@@ -10453,6 +10458,11 @@
  
  static int guest_cpu_enabled(void)
  {
@@ -144,7 +144,7 @@
      if (g_guest_cpu_on < 0) {
          const char *e = getenv("RECOMP_GUEST_LOCK");
          InitializeCriticalSection(&g_guest_cpu);
-@@ -10804,9 +10814,7 @@
+@@ -10789,9 +10799,7 @@
          fprintf(stderr, "  [KERNEL] → returned 0x%08X\n", g_eax);
          fflush(stderr);
      }
@@ -258,7 +258,7 @@
  #else
  #include "../platform/win32_compat.h"
  #include <pthread.h>
-@@ -31,18 +32,10 @@
+@@ -32,18 +33,10 @@
  static BOOL WINAPI init(PINIT_ONCE o,PVOID p,PVOID*c){(void)o;(void)p;(void)c;InitializeCriticalSection(&lock);InitializeConditionVariable(&changed);return TRUE;}
  static void release_job(Job*j){if(!--j->refs){live_bytes-=j->allocated;free(j);}}
  static int leave_guest(void){
@@ -277,7 +277,7 @@
  }
  int nv2a_executor_is_owner(void){return owner_epoch!=0;}
  int nv2a_executor_jobs_start(void){
-@@ -65,13 +58,7 @@
+@@ -66,13 +59,7 @@
   if(owner_epoch||in_callback)return NV2A_EXECUTOR_REENTRANT;
   if(!atomic_load_explicit(&enabled,memory_order_acquire))return NV2A_EXECUTOR_DISABLED;
   if(!work||!input||!output||!in||in>NV2A_EXECUTOR_INPUT_MAX||!out||out>NV2A_EXECUTOR_OUTPUT_MAX||!timeout||timeout>10000u||!xbox_IrqlPreemptible())return NV2A_EXECUTOR_INVALID;
@@ -293,7 +293,7 @@
    * mutex before gc_unblock, inverting it against another guest invoker. */
 --- a/src/kernel/nv2a_pb_exec.c
 +++ b/src/kernel/nv2a_pb_exec.c
-@@ -51,8 +51,8 @@
+@@ -29,8 +29,8 @@
  #include "nv2a_pb_point_capture.h"
  #include "nv2a_pb_hair_capture.h"
  #if defined(_WIN32)

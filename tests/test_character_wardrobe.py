@@ -11,6 +11,21 @@ sys.path.insert(0, str(ROOT / 'native-linux/tools'))
 from character_formats import payloads, parse_texpak, unpack_zlb
 
 
+def wardrobe_fixture(*players, preview=False, database=True):
+    """Clean exports and sibling research checkouts can coexist independently."""
+    assets = ROOT / 'assets/Media/Wads'
+    research = ROOT.parent / 'character-research'
+    sources = [assets / 'PlayerCreatorMaleCloth.wad']
+    if database:
+        sources.append(assets / 'Db.wad')
+    if preview:
+        sources.append(research / 'preservation-manifest.json')
+    directory = research / 'legacy/build/Federer-Creator-Test/Media/Wads/Players'
+    sources.extend(directory / f'{player}00.wad' for player in players)
+    missing = [p.name for p in sources if not p.is_file()]
+    return unittest.skipIf(bool(missing), 'private wardrobe fixture missing ' + ', '.join(missing))
+
+
 class NativeWardrobeTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -40,7 +55,7 @@ class NativeWardrobeTests(unittest.TestCase):
         self.assertEqual(texture, b'opaque texture')
         self.assertEqual(proof['changes'], [])
 
-    @unittest.skipUnless((ROOT / 'assets/Media/Wads/PlayerCreatorMaleCloth.wad').is_file(), 'private original Xbox assets unavailable')
+    @wardrobe_fixture('TukurXX', preview=True)
     def test_catalog_links_genuine_male_ids_to_exact_native_geometry_family_and_thumbnails(self):
         catalog = self.preview_catalog()
         categories = {category['id']:category for category in catalog['categories']}
@@ -54,7 +69,7 @@ class NativeWardrobeTests(unittest.TestCase):
         self.assertIn('creator:294', {c['id'] for c in caps})
         self.assertTrue(all(not c['enabled'] and c['reason'] for c in caps))
 
-    @unittest.skipUnless((ROOT.parent / 'character-research/legacy/build/Federer-Creator-Test/Media/Wads/Players/TukurXX00.wad').is_file(), 'preserved source fixture unavailable')
+    @wardrobe_fixture('TukurXX', preview=True)
     def test_shirt_and_shorts_previews_render_textured_native_silhouettes_from_front_and_back(self):
         from PIL import Image
         catalog = self.preview_catalog()
@@ -81,7 +96,7 @@ class NativeWardrobeTests(unittest.TestCase):
             self.assertEqual(choice['preview'], choice['previews']['front'])
             self.assertIn('model_sha256', choice['preview_source'])
 
-    @unittest.skipUnless((ROOT.parent / 'character-research/legacy/build/Federer-Creator-Test/Media/Wads/Players/TukurXX00.wad').is_file(), 'preserved source fixture unavailable')
+    @wardrobe_fixture('TukurXX', database=False)
     def test_front_view_shows_existing_polo_buttons_and_back_does_not(self):
         import numpy as np
         from PIL import Image
@@ -99,7 +114,7 @@ class NativeWardrobeTests(unittest.TestCase):
         self.assertGreater(button_pixels['front'],button_pixels['back']+5,
                            'The native polo placket/buttons must identify the labeled front view')
 
-    @unittest.skipUnless((ROOT.parent / 'character-research/legacy/build/Federer-Creator-Test/Media/Wads/Players/Houston00.wad').is_file(), 'preserved source fixture unavailable')
+    @wardrobe_fixture('TukurXX', 'Houston', preview=True)
     def test_preserved_default_previews_use_the_open_athletes_exact_frozen_cloth_pixels(self):
         for character,target in [('federer','TukurXX'),('nadal','Houston')]:
             catalog = self.preview_catalog(character)
@@ -119,7 +134,7 @@ class NativeWardrobeTests(unittest.TestCase):
                 self.assertEqual(preserved['preview_source']['texture_sha256'],rows[identity]['payload_sha256'])
                 self.assertNotEqual(preserved['preview'],choices[1]['preview'])
 
-    @unittest.skipUnless((ROOT / 'assets/Media/Wads/PlayerCreatorMaleCloth.wad').is_file(), 'private original Xbox assets unavailable')
+    @wardrobe_fixture()
     def test_unknown_foreign_category_and_unsupported_cap_choices_are_rejected(self):
         module = self.wardrobe()
         catalog = module.build_catalog(self.assets, include_previews=False)
@@ -127,7 +142,7 @@ class NativeWardrobeTests(unittest.TestCase):
             with self.subTest(selection=selection), self.assertRaises(ValueError):
                 module.validate_selection(selection, catalog)
 
-    @unittest.skipUnless((ROOT.parent / 'character-research/legacy/build/Federer-Creator-Test/Media/Wads/Players/TukurXX00.wad').is_file(), 'preserved source fixture unavailable')
+    @wardrobe_fixture('TukurXX')
     def test_existing_cloth_pixels_change_only_cloth_textures_with_models_and_face_exact(self):
         module = self.wardrobe()
         source = ROOT.parent / 'character-research/legacy/build/Federer-Creator-Test/Media/Wads/Players/TukurXX00.wad'
@@ -152,7 +167,7 @@ class NativeWardrobeTests(unittest.TestCase):
         self.assertEqual(before['100000014e963a3d']['payload_sha256'], after['100000014e963a3d']['payload_sha256'])
         self.assertEqual(len(changed),len(texture))
 
-    @unittest.skipUnless((ROOT.parent / 'character-research/legacy/build/Federer-Creator-Test/Media/Wads/Players/TukurXX00.wad').is_file(), 'preserved source fixture unavailable')
+    @wardrobe_fixture('TukurXX')
     def test_cloth_texture_shared_with_face_or_wrong_geometry_is_rejected_before_mutation(self):
         module = self.wardrobe()
         source = ROOT.parent / 'character-research/legacy/build/Federer-Creator-Test/Media/Wads/Players/TukurXX00.wad'

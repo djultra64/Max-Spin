@@ -555,14 +555,14 @@ int d3d8_combiners_generate_hlsl(const NV2ACombinerState *state,
 
     /* DOT_PRODUCT prepares a scalar; DOT_ST consumes it without sampling the
      * preparatory stage. Observe both control methods before dependent modes.
-     * This increment covers the title's unsigned identity dot mapping. */
+     * The ball wake uses signed D3D normals. Other materials use identity. */
     for (i = 0; i < NV2A_MAX_TEXTURES; ++i) {
         unsigned mode = (state->texture_program >> (i * 5)) & 31u;
         if (mode != 17 && mode != 9) continue;
         if (!state->texture_shader_control_known || i == 0) return -1;
         unsigned mapping = (state->dot_mapping >> ((i - 1) * 4)) & 15u;
         unsigned source = i == 1 ? 0 : (state->other_stage_input >> (i * 4 + 8)) & 15u;
-        if (mapping != 0 || source >= (unsigned)i) return -1;
+        if (mapping > 1 || source >= (unsigned)i) return -1;
         if (mode == 17 && i > 2) return -1;
         if (mode == 9 && (i < 2 || ((state->texture_program >> ((i - 1) * 5)) & 31u) != 17)) return -1;
     }
@@ -645,7 +645,14 @@ int d3d8_combiners_generate_hlsl(const NV2ACombinerState *state,
         unsigned mode = (state->texture_program >> (i * 5)) & 31u;
         unsigned source = i == 1 ? 0 : (state->other_stage_input >> (i * 4 + 8)) & 15u;
         if (mode == 17 || mode == 9) {
-            EMIT("    float dot%d = dot(input.tc%d.xyz, r_t%u.rgb);\n", i, i, source);
+            unsigned mapping = (state->dot_mapping >> ((i - 1) * 4)) & 15u;
+            /* D3D signed bytes have zero at 128, not halfway between 127 and
+             * 128. Map the filtered RGB only for this dot. Leave the source
+             * register intact for the color combiners. Own work: djultra64. */
+            if (mapping == 1)
+                EMIT("    float dot%d = dot(input.tc%d.xyz, (r_t%u.rgb * 255.0 - 128.0) / 127.0);\n", i, i, source);
+            else
+                EMIT("    float dot%d = dot(input.tc%d.xyz, r_t%u.rgb);\n", i, i, source);
             if (mode == 17)
                 EMIT("    float4 r_t%d = float4(0, 0, 0, 0);\n", i);
             else {
@@ -1178,29 +1185,26 @@ static void hw_output(DWORD w, NV2ACombinerOutput *o)
                   : map <= 4 ? (NV2AOutputMapping)map : NV2A_OUT_IDENTITY;
 }
 
-void d3d8_combiners_set_nv2a(const DWORD color_icw[8], const DWORD alpha_icw[8],
-                             const DWORD color_ocw[8], const DWORD alpha_ocw[8],
-                             const DWORD factor0[8], const DWORD factor1[8],
-                             DWORD control, DWORD final_cw0, DWORD final_cw1,
-                             DWORD final_c0, DWORD final_c1, DWORD shader_stages)
-{
-    NV2ACombinerState *s = &g_combiner_state;
-    int i;
+/* A specialized PC program only needs uniform data and bound image facts.
+ * Keep the input words for a later change of texture view, diagnostics or
+ * an allocation failure. They may come from a short-lived producer buffer. */
+static struct {
+    PcMaterialProgram program;
+    DWORD color_in[8], alpha_in[8], color_out[8], alpha_out[8];
+    DWORD final0, final1;
+    int pending;
+} surface;
 
-    memset(s, 0, sizeof(*s));
-    s->explicit_nv2a = TRUE;
-    s->num_stages = (int)(control & 0xFF);
-    if (s->num_stages < 1) s->num_stages = 1;
-    if (s->num_stages > NV2A_MAX_COMBINER_STAGES) s->num_stages = NV2A_MAX_COMBINER_STAGES;
+static void expand_operations(NV2ACombinerState *s, const DWORD *color_icw,
+    const DWORD *alpha_icw, const DWORD *color_ocw, const DWORD *alpha_ocw,
+    DWORD final_cw0, DWORD final_cw1)
+{
+    int i;
     for (i = 0; i < NV2A_MAX_COMBINER_STAGES; i++) {
         hw_four(color_icw[i], s->stages[i].rgb_input);
         hw_four(alpha_icw[i], s->stages[i].alpha_input);
         hw_output(color_ocw[i], &s->stages[i].rgb_output);
         hw_output(alpha_ocw[i], &s->stages[i].alpha_output);
-        /* One factor for every stage unless the control word says each
-         * stage has its own (bits 12 and 16). */
-        s->c0[i] = (control & (1u << 12)) ? factor0[i] : factor0[0];
-        s->c1[i] = (control & (1u << 16)) ? factor1[i] : factor1[0];
     }
     hw_input((final_cw0 >> 24) & 0xFF, &s->final_input[0]);
     hw_input((final_cw0 >> 16) & 0xFF, &s->final_input[1]);
@@ -1217,6 +1221,50 @@ void d3d8_combiners_set_nv2a(const DWORD color_icw[8], const DWORD alpha_icw[8],
             s->final_input[i].reg = NV2A_REG_V1R0_SUM;
         else if (s->final_input[i].reg == (NV2ACombinerRegister)0xF)
             s->final_input[i].reg = NV2A_REG_EF_PROD;
+    }
+}
+
+void d3d8_combiners_set_nv2a(const DWORD color_icw[8], const DWORD alpha_icw[8],
+                             const DWORD color_ocw[8], const DWORD alpha_ocw[8],
+                             const DWORD factor0[8], const DWORD factor1[8],
+                             DWORD control, DWORD final_cw0, DWORD final_cw1,
+                             DWORD final_c0, DWORD final_c1, DWORD shader_stages)
+{
+    NV2ACombinerState *s = &g_combiner_state;
+    int i;
+
+    memset(s, 0, sizeof(*s));
+    s->explicit_nv2a = TRUE;
+    s->num_stages = (int)(control & 0xFF);
+    if (s->num_stages < 1) s->num_stages = 1;
+    if (s->num_stages > NV2A_MAX_COMBINER_STAGES) s->num_stages = NV2A_MAX_COMBINER_STAGES;
+    surface.program = PC_MAT_DYNAMIC;
+#ifdef XBOXRECOMP_HAVE_VULKAN
+    static int native_materials = -1;
+    if (native_materials < 0) {
+        const char *value = getenv("TOPSPIN_NATIVE_MATERIALS");
+        native_materials = (!value || strcmp(value, "0")) && !getenv("RECOMP_COMBINER_DUMP");
+    }
+    if (native_materials)
+        surface.program = pc_material_identify(color_icw, alpha_icw, color_ocw, alpha_ocw,
+                                               control, final_cw0, final_cw1, shader_stages);
+#endif
+    surface.pending = surface.program != PC_MAT_DYNAMIC;
+    if (surface.pending) {
+        memcpy(surface.color_in, color_icw, sizeof surface.color_in);
+        memcpy(surface.alpha_in, alpha_icw, sizeof surface.alpha_in);
+        memcpy(surface.color_out, color_ocw, sizeof surface.color_out);
+        memcpy(surface.alpha_out, alpha_ocw, sizeof surface.alpha_out);
+        surface.final0 = final_cw0;
+        surface.final1 = final_cw1;
+    } else {
+        expand_operations(s, color_icw, alpha_icw, color_ocw, alpha_ocw, final_cw0, final_cw1);
+    }
+    for (i = 0; i < NV2A_MAX_COMBINER_STAGES; i++) {
+        /* One factor for every stage unless the control word says each
+         * stage has its own (bits 12 and 16). */
+        s->c0[i] = (control & (1u << 12)) ? factor0[i] : factor0[0];
+        s->c1[i] = (control & (1u << 16)) ? factor1[i] : factor1[0];
     }
     s->texture_program = shader_stages;
     s->dot_mapping = g_dot_mapping;
@@ -1298,8 +1346,19 @@ void d3d8_combiners_mark_dirty(void)
     g_dirty = TRUE;
 }
 
+const NV2ACombinerState *d3d8_combiners_binding(PcMaterialProgram *program)
+{
+    if (program) *program = g_nv2a_mode ? surface.program : PC_MAT_DYNAMIC;
+    return g_nv2a_mode ? &g_combiner_state : NULL;
+}
+
 const NV2ACombinerState *d3d8_combiners_nv2a_state(void)
 {
+    if (g_nv2a_mode && surface.pending) {
+        expand_operations(&g_combiner_state, surface.color_in, surface.alpha_in,
+                          surface.color_out, surface.alpha_out, surface.final0, surface.final1);
+        surface.pending = 0;
+    }
     return g_nv2a_mode ? &g_combiner_state : NULL;
 }
 

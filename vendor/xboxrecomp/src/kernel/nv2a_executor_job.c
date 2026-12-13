@@ -10,6 +10,7 @@
 #include <pthread.h>
 #define JOB_TLS _Thread_local
 #endif
+#include "pc_commands.h"
 #include <stdint.h>
 #include <stddef.h>
 #include <stdlib.h>
@@ -82,6 +83,7 @@ static int invoke(int requires_drain,Nv2aExecutorWork work,const void*input,uint
  size_t bytes=sizeof(Job)+output_at+out;Job*j=calloc(1,bytes);
  if(!j){LeaveCriticalSection(&lock);return_guest(left);return NV2A_EXECUTOR_NOMEM;}
  j->requires_drain=requires_drain;j->work=work;j->input_bytes=in;j->output_bytes=out;j->refs=2;j->state=JOB_PENDING;j->allocated=bytes;j->output_at=output_at;memcpy(j->data,input,in);live_bytes+=bytes;slot=j;atomic_store_explicit(&ready,1,memory_order_release);
+ pc_commands_notify();
  uint64_t deadline=GetTickCount64()+timeout;int status;
 #if !defined(_WIN32)
  pthread_cleanup_push(cancel_waiter,j);

@@ -1,0 +1,258 @@
+/* A single PC display pulse with the rest of the machine idle. djultra64.
+ * The optional reference uses the same memory, time, interrupt and event. */
+#include "pc_frame_queue.h"
+#include <stddef.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#ifndef REFERENCE_ONLY
+#include "kernel/pc_display.h"
+static PcDisplayService service;
+void pc_display_connect(PcDisplayService fn) { service = fn; }
+static PcFrameService submit;
+void pc_display_connect_frame(PcFrameService fn) { submit = fn; }
+#endif
+
+_Thread_local uint32_t g_eax,g_ecx,g_edx,g_esp,g_ebx,g_esi,g_edi,g_ebp,g_seh_ebp;
+ptrdiff_t g_xbox_mem_offset;
+enum { BASE = 0x00400000u, CONTEXT = BASE+0x1c18, OWNER = BASE-8,
+       STACK = 0x00780000, RAM = 0x00800000, STATE = 0x860,
+       ISR = TOPSPIN_DISPLAY_HANDLER-0x120, DPC = TOPSPIN_DISPLAY_HANDLER+0x890,
+       NOW = TOPSPIN_DISPLAY_ADDRESS };
+static uint32_t memory[RAM/4], mask, summary, start, status, io, unused;
+static uint32_t *const device = memory+CONTEXT/4;
+static unsigned trials, errors, imports, touches, flips, posts, events, writes;
+static int enabled = 1;
+#define Q(offset) device[(offset)/4]
+#define CHECK(expr) do { if (!(expr) && errors++ < 8) \
+    fprintf(stderr, "case %u line %d: %s\n", trials, __LINE__, #expr); } while(0)
+
+size_t xbox_GetMappedSize(void) { return RAM; }
+uint32_t xbox_ContiguousAllocatedBytes(void) { return 0; }
+int nv2a_flip_enabled(void) { return enabled; }
+void nv2a_flip_increment_read(void) { ++flips; }
+uint64_t xbox_ReadTimeStampCounter(void) { return 0x1234567800000007ull; }
+uint8_t xbox_IoRead8(uint16_t port) { CHECK(port == 0x80c0); return 0; }
+
+void xbox_Nv2aRegWrite(uint32_t reg,uint32_t v)
+{
+    if (reg == 0xfd000140u) mask = v;
+    else { CHECK(reg == 0xfd600800u); start = v; ++writes; }
+}
+
+static void signal_event(uint32_t event)
+{
+    CHECK(event == CONTEXT+0x194);
+    CHECK(!mask && !summary && !status);
+    CHECK(Q(0x1d8) == 7 && Q(0x1bc) == (trials & 1 ? 0xffffffffu : 0u) + flips);
+    ++events;
+    Q(0x198) = 1;
+}
+
+void pc_display_acknowledge(uint32_t event)
+{
+    CHECK(status == 1 && summary == (1u<<24));
+    status = summary = 0;
+    signal_event(event);
+}
+
+#ifdef ORIGINAL_DISPLAY
+void original_interrupt(void);
+void original_deferred(void);
+static uint8_t port;
+static unsigned advance;
+void *fixture_address(uint32_t va)
+{
+    if (va < RAM) return (uint8_t *)memory + va;
+    ++touches;
+    switch (va) {
+    case 0xfd000140u: return &mask;
+    case 0xfd000100u: return &summary;
+    case 0xfd600100u:
+        /* Writing one acknowledges the sole pending bit. */
+        status = summary = 0;
+        return &unused;
+    case 0xfd6013d4u: return &io;
+    case 0xfd600800u: ++writes; return &start;
+    case 0xfd40071cu:
+        if (!(++advance & 1u)) ++flips;
+        return &unused;
+    case 0xfd003240u: return &unused;
+    case 0xfd6813c8u: case 0xfd6813c9u: return &port;
+    default: fprintf(stderr,"unexpected address %08x\n",va); abort();
+    }
+}
+void fixture_import(uint32_t site)
+{
+    const uint32_t *stack = memory+g_esp/4;
+    if (site == ISR+0x103) {
+        CHECK(stack[1] == CONTEXT+0x84 && stack[2] == 0 && stack[3] == 0);
+        CHECK(mask == 0);
+        ++posts;
+    } else {
+        CHECK(site == TOPSPIN_DISPLAY_HANDLER+0xe0+0xc8);
+        CHECK(stack[2] == 1 && stack[3] == 0);
+        signal_event(stack[1]);
+    }
+    ++imports;
+    g_eax = 1;
+    g_esp += 16;
+}
+static void original(void)
+{
+    g_esp = STACK-12;
+    memory[g_esp/4+1] = CONTEXT+0x14;
+    memory[g_esp/4+2] = CONTEXT;
+    advance = 0;
+    original_interrupt();
+    CHECK(g_esp == STACK && (g_eax&1) && posts == 1);
+    Q(0x98) = Q(0x9c) = 0;
+    g_esp = STACK-20;
+    memory[g_esp/4+1] = CONTEXT+0x84;
+    memory[g_esp/4+2] = CONTEXT;
+    memory[g_esp/4+3] = memory[g_esp/4+4] = 0;
+    original_deferred();
+    CHECK(g_esp == STACK && imports == 2 && advance == 2*flips);
+}
+#endif
+
+static void prepare(unsigned mode,unsigned slots,unsigned serial,unsigned options)
+{
+    g_esp = STACK;
+    memset(device, 0, STATE);
+    memory[OWNER/4] = BASE;
+    memory[NOW/4] = 0x00500000;
+    Q(0) = 0xfd000000u;
+    Q(4) = 2560;
+    Q(8) = (mode & 3u) << 30;
+    Q(0x14) = ISR;
+    Q(0x18) = CONTEXT;
+    Q(0x84) = 0x13;
+    Q(0x90) = DPC;
+    Q(0x94) = CONTEXT;
+    Q(0x98) = Q(0x9c) = 0xfeed;
+    Q(0xa0) = Q(0xb4) = 1;
+    Q(0x194) = 0x00040000;
+    Q(0x198) = options & 1;
+    Q(0x1b4) = (mode & 4 ? 0x01000000 : 0) | (mode & 8 ? 0x00200000 : 0);
+    Q(0x1b8) = (options >> 1) & 1;
+    Q(0x1bc) = trials & 1 ? 0xffffffffu : 0;
+    Q(0x1c0) = serial;
+    Q(0x1c4) = serial + ((options >> 2) & 1);
+    Q(0x1d0) = (options >> 3) & 1;
+    Q(0x1d4) = 0xbaad;
+    Q(0x1d8) = options & 16 ? 0xfffffff0u : 0;
+    for (unsigned i = 0; i < 2; ++i) {
+        unsigned index = (Q(0x1bc)+i)&1, state = (slots >> (i*2)) & 3;
+        uint32_t *slot = &Q(0x174) + index*3;
+        slot[0] = state ? 0x1212 : 0;
+        slot[1] = serial+state;
+        slot[2] = 0x00600000+0x20000*index;
+        Q(0x7dc+4*index) = options & 32 ? 1 : 0;
+        memset(&Q(0x1dc+768*index), (int)(index+11), 768);
+    }
+    mask = status = 1;
+    summary = 1u << 24;
+    io = 0x55;
+    start = 0x00700000;
+    flips = posts = events = imports = touches = writes = 0;
+}
+
+typedef struct Result {
+    uint32_t state[STATE/4], current, start, writes, flips;
+} Result;
+
+static void finish(Result *out,unsigned slots,unsigned serial,unsigned options)
+{
+    unsigned count = (slots&3) != 1 ? 0 : (((slots>>2)&3) == 1 ? 2 : 1);
+    CHECK(Q(0x1c0) == serial+1u && !Q(0xa4));
+    CHECK(Q(0x1d4) == (options & 16 ? 23 : 0xbaad));
+    CHECK(mask == 1 && status == 0 && summary == 0 && events == 1 && flips == count);
+    memcpy(out->state,device,STATE);
+    out->current = memory[NOW/4];
+    out->start = start;
+    out->writes = writes;
+    out->flips = flips;
+}
+
+#ifndef REFERENCE_ONLY
+static void decline(uint32_t object, uint32_t routine, uint32_t ctx)
+{
+    uint32_t before[STATE/4];
+    memcpy(before,device,STATE);
+    CHECK(!service(object,routine,ctx));
+    if (submit) CHECK(!submit(object,routine,ctx,0x10180121u));
+    CHECK(!memcmp(before,device,STATE));
+    CHECK(mask == 1 && status == 1 && !writes && !events && !flips);
+}
+static void reject_unknown(void)
+{
+    prepare(0,5,0,0);
+    decline(CONTEXT+0x18,ISR,CONTEXT);
+    decline(CONTEXT+0x14,ISR+1,CONTEXT);
+    decline(CONTEXT+0x14,ISR,0xfffffffeu);
+    memory[OWNER/4] = 0;
+    decline(CONTEXT+0x14,ISR,CONTEXT);
+    memory[OWNER/4] = BASE;
+    enabled = 0;
+    decline(CONTEXT+0x14,ISR,CONTEXT);
+    enabled = 1;
+    const int fields[] = {0,0x84,0x90,0x94,0xa0,0xa4,0xb4,0x190,0x194,0x820,0x824};
+    for (unsigned i=0;i<sizeof fields/sizeof fields[0];++i) {
+        Q(fields[i]) ^= 1;
+        decline(CONTEXT+0x14,ISR,CONTEXT);
+        Q(fields[i]) ^= 1;
+    }
+    Q(0x84) |= 0x10000;
+    decline(CONTEXT+0x14,ISR,CONTEXT);
+}
+#endif
+
+#include "display_submit.inc"
+
+int main(void)
+{
+    g_xbox_mem_offset = (ptrdiff_t)(uintptr_t)memory;
+#ifndef REFERENCE_ONLY
+    CHECK(!topspin_frame_queue_init(0));
+    CHECK(!topspin_display_init(OWNER) && !service);
+    CHECK(topspin_frame_queue_init(1));
+    if (!topspin_display_init(OWNER) || !service) return 2;
+    reject_unknown();
+#endif
+    check_requests();
+    unsigned long long legacy = 0;
+    const uint32_t times[] = {0,103,0xffffffffu};
+    for (unsigned mode=0;mode<16;++mode)
+    for (unsigned slots=0;slots<16;++slots)
+    for (unsigned t=0;t<3;++t)
+    for (unsigned flags=0;flags<128;++flags) {
+        unsigned options = flags >> 1;
+        ++trials;
+#ifdef ORIGINAL_DISPLAY
+        prepare(mode,slots,times[t],options);
+        Result reference;
+        original();
+        finish(&reference,slots,times[t],options);
+        legacy += touches;
+#endif
+#ifndef REFERENCE_ONLY
+        Result result;
+        prepare(mode,slots,times[t],options);
+        CHECK(service(CONTEXT+0x14,ISR,CONTEXT));
+        finish(&result,slots,times[t],options);
+        CHECK(!imports && !posts && !touches && g_esp == STACK);
+        uint8_t curve[768];
+        int updated = topspin_take_display_curve(curve);
+        CHECK(updated == ((options & 32) && flips));
+        if (updated) CHECK(curve[0] == 11+((Q(0x1bc)-1)&1));
+#ifdef ORIGINAL_DISPLAY
+        CHECK(!memcmp(&reference,&result,sizeof result));
+#endif
+#endif
+    }
+    printf("%s %u display pulses, %llu legacy register accesses, %u errors\n",
+           errors ? "FAIL" : "PASS", trials, legacy, errors);
+    return errors ? 1 : 0;
+}

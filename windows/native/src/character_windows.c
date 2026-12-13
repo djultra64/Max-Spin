@@ -12,6 +12,7 @@
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
 #include <wincrypt.h>
+#include "character_pin_windows.h"
 typedef HANDLE File;
 #define BAD_FILE INVALID_HANDLE_VALUE
 static SRWLOCK mutex=SRWLOCK_INIT;
@@ -72,12 +73,12 @@ static int joined(wchar_t *out,const wchar_t *root,const char *relative){
 }
 /* Every ancestor remains open without write/delete sharing on Windows. This
  * prevents a junction/rename swap between verification and the SDK open. */
-static File secure_file(const wchar_t *path,uint64_t limit,uint64_t *length){
+static File secure_file(const wchar_t *path,uint64_t limit,uint64_t *length,unsigned *remaining){
 #ifdef _WIN32
  wchar_t part[PATH_COUNT];size_t n=wcslen(path);if(n>=PATH_COUNT)return BAD_FILE;wcscpy(part,path);
  for(size_t i=3;i<=n;i++)if(!part[i]||part[i]==L'/'){
   wchar_t saved=part[i];part[i]=0;
-  HANDLE f=CreateFileW(part,GENERIC_READ,FILE_SHARE_READ,NULL,OPEN_EXISTING,FILE_FLAG_OPEN_REPARSE_POINT|FILE_FLAG_BACKUP_SEMANTICS,NULL);
+  HANDLE f=topspin_character_pin(part,0,remaining);
   part[i]=saved;if(f==INVALID_HANDLE_VALUE)return BAD_FILE;
   BY_HANDLE_FILE_INFORMATION info;
   int valid=GetFileType(f)==FILE_TYPE_DISK&&GetFileInformationByHandle(f,&info)&&!(info.dwFileAttributes&FILE_ATTRIBUTE_REPARSE_POINT);
@@ -87,6 +88,7 @@ static File secure_file(const wchar_t *path,uint64_t limit,uint64_t *length){
  }
  return BAD_FILE;
 #else
+ (void)remaining;
  char bytes[PATH_COUNT];if(wcstombs(bytes,path,sizeof bytes)>=sizeof bytes||bytes[0]!='/')return BAD_FILE;
  int parent=open("/",O_RDONLY|O_DIRECTORY|O_NOFOLLOW);if(!retain(parent))return BAD_FILE;
  char *start=bytes+1;
@@ -146,10 +148,15 @@ static int supported(const char *path){
 }
 static uint64_t little(const unsigned char *p,unsigned bytes){uint64_t result=0;for(unsigned i=0;i<bytes;i++)result|=(uint64_t)p[i]<<(8*i);return result;}
 static int validate(const wchar_t *assets,const wchar_t *session,const char *pin,char digest[65]){
+#ifdef _WIN32
+ unsigned remaining=TOPSPIN_CHARACTER_PIN_WAITS;
+#else
+ unsigned remaining=0;
+#endif
  unsigned char manifest[MAX_MANIFEST],sha[32];wchar_t path[PATH_COUNT];uint64_t size;reset();current.state=-1;
  if(digest)digest[0]=0;
  if(!canonical(assets,current.assets)||!canonical(session,current.session)||!joined(path,current.session,"manifest.bin"))goto fail;
- File file=secure_file(path,MAX_MANIFEST,&size);if(file==BAD_FILE||size<12||!hash_file(file,sha,manifest,sizeof manifest,size))goto fail;
+ File file=secure_file(path,MAX_MANIFEST,&size,&remaining);if(file==BAD_FILE||size<12||!hash_file(file,sha,manifest,sizeof manifest,size))goto fail;
  char actual[65];digest_text(sha,actual);if(pin&&(!equal(pin,actual)||strlen(pin)!=64))goto fail;
  const uint64_t manifest_size=size;
  if(memcmp(manifest,"MSCHAR1\0",8))goto fail;
@@ -165,9 +172,9 @@ static int validate(const wchar_t *assets,const wchar_t *session,const char *pin
   for(unsigned j=0;j<i;j++)if(equal(current.record[j].path,current.record[i].path))goto fail;
   uint64_t replacement_size=little(manifest+offset,8);offset+=8;if(replacement_size>MAX_BYTES)goto fail;
   if(!joined(path,current.assets,current.record[i].path))goto fail;
-  file=secure_file(path,MAX_BYTES,&size);if(file==BAD_FILE||!hash_file(file,sha,NULL,0,size)||memcmp(sha,manifest+offset,32))goto fail;offset+=32;
+  file=secure_file(path,MAX_BYTES,&size,&remaining);if(file==BAD_FILE||!hash_file(file,sha,NULL,0,size)||memcmp(sha,manifest+offset,32))goto fail;offset+=32;
   char leaf[32];snprintf(leaf,sizeof leaf,"files/%04u.wad",i);if(!joined(path,current.session,leaf))goto fail;
-  file=secure_file(path,MAX_BYTES,&size);if(file==BAD_FILE||size!=replacement_size||!hash_file(file,sha,NULL,0,size)||memcmp(sha,manifest+offset,32))goto fail;offset+=32;
+  file=secure_file(path,MAX_BYTES,&size,&remaining);if(file==BAD_FILE||size!=replacement_size||!hash_file(file,sha,NULL,0,size)||memcmp(sha,manifest+offset,32))goto fail;offset+=32;
 
  }
  if(offset!=manifest_size)goto fail;

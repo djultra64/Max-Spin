@@ -1,0 +1,527 @@
+# Validación del port en Windows y Linux
+
+## Candidata intermedia 0.2.0
+
+Ejecutar `tests/test_vertex_upload.py` y `tests/test_player_save_prompt.py`.
+Antes del empaquetado, contrastar el perfil y las rutas del lanzador,
+las 28 prestaciones y los cuatro controles de enlace. En una copia
+de prueba por sistema hay que comprobar el disco USA, el rechazo de
+Europa y de archivos comprimidos, la actualización sin ISO, el mando,
+la creación de jugador, el aviso de guardado, el mapa tras reiniciar
+y un punto con repetición en Exhibición. Identificar la GPU física
+en cada proceso. Registrar por separado cualquier limitación de la prueba.
+La [evidencia de la base](PC-2026-12.md) se conserva con su versión.
+
+### Rutas de instalación
+
+En Windows, el contrato `utf8_environment` transmite las rutas del menú y
+de los ajustes a un proceso nuevo en una carpeta con ñ, ж y 日. Compara la
+ruta con el argumento recibido, lee `graphics.ini` y comprueba que las
+lecturas previas sigan siendo válidas. En Linux se conservan las rutas
+UTF-8 de la instalación. Comprobar el arranque desde una ruta con espacios
+y acentos en los dos paquetes.
+
+### Estela del saque de riesgo
+
+En la prueba de Vulkan `signed_scene_distortion`, verificar los cuatro
+pares de coordenadas con y sin signo, incluida una segunda selección
+del modo de la estela. El control anterior devuelve el color del mapa
+de normales en los cuatro dibujos que solicitan coordenadas con signo.
+
+En Exhibición, Sampras contra Hewitt en Melbourne, el defecto se reprodujo
+en la GeForce RTX 2060 de Windows y la Radeon RX 9070 XT de Linux. Tras
+corregirlo, en Windows se vio el destello cian al contacto y la pelota en
+vuelo en un saque de 127 mph. En Linux, la misma secuencia de 129 mph a
+1080p y 2160p dejó de mostrar rectángulos. Al omitir el dibujo en una
+copia de control desapareció también la refracción local de la red.
+Las pruebas usaron copias aisladas, mandos virtuales y capturas privadas.
+
+## Partidas y materiales de R26
+
+En Windows, ejecutar en serie los contratos del runtime, incluidos los
+modos de guardado 20 y 21 y el de reparto de tiempo. Repetir con un
+perfil nuevo, en una ruta donde las lecturas de texturas del jugador
+superen 259 caracteres. Cerrar, arrancar y cargar desde Continue Career.
+Cotejar por hash los archivos en el directorio activo y revisar el mapa.
+Para comparar con Linux usar un guardado de prueba de la misma edición.
+
+En el registro del juego comprobar la identidad física de la GPU en
+cada proceso y la selección de los materiales. En el pase de control,
+desactivar solo el procesamiento de materiales en bloque. Verificar en
+una escena estable que los colores, las texturas y la geometría coinciden.
+Comparar la duración de cada entrega por separado del tiempo total de
+un fotograma. Ver [evidencia](PC-2026-12.md).
+
+Las transiciones USA añadidas se comprueban en CPU con
+`python native-linux/tests/loading_layout.py --cc clang` y
+`python native-linux/tests/loading_guest_route.py --generated native-linux/src/recomp --cc clang`.
+La segunda prueba usa el cargador, el escritor y VertexBuffer Lock
+traducidos de cada imagen. Coteja los dos envíos y presentaciones por
+JPG, la pila y los registros invitados y los límites de la asignación.
+Ejercicio en Windows con memoria sintética. Ejecución de CPU en Linux
+y comprobación visual del usuario en ambos sistemas pendientes.
+
+## Fondo de carga de PlayerCreator R25
+
+La prueba de CPU se ejecuta con `python native-linux/tests/loading_layout.py --cc clang`.
+Comprueba el alcance del adaptador, los cuatro vértices, los límites UV y
+la correspondencia con las seis densidades de render.
+En Windows pasaron 186 casos por imagen para Menu, Game y PlayerCreator.
+El caso POT del creador da 1024 × 512 sin el adaptador y 1280 × 720 con él
+en el objetivo lógico de modo panorámico. Menu y PlayerCreator enlazaron
+en Windows. En la copia privada de Windows a 1440p el fondo del creador
+cubrió el lienzo y se observó una sola pelota. Repetir en Linux.
+
+## Reinicio con los datos conservados
+
+Ejecutar `python -m unittest discover -s tests -p test_title_roots.py` en
+ambas plataformas y `python -m unittest discover -s tests -p test_ui_layout_restart.py`
+en Linux. La segunda ejecución debe conservar el inventario de originales.
+Comprobar aparte el reinicio con resolución personalizada y el guardado real.
+
+## Hardware de renderizado desde R24
+
+Toda comprobación que dibuje necesita Vulkan sobre una GPU discreta
+o integrada, incluso sin ventana. Comprobar el tipo real y el identificador
+del adaptador antes de dibujar, conservar las líneas `[PC-GPU]` de cada
+proceso y rechazar los errores de validación, incluidos los de procesos
+hijo. Si falta una GPU apta, dejar la prueba pendiente. El adaptador y el
+controlador figuran en el registro. `tests/test_pc_gpu.py` usa metadatos
+sintéticos, sin crear dispositivos ni dibujar.
+
+Ejecutar `check_replay_raster.py` y `check_pc_materials.py` desde
+`native-linux/tests`, además de `tests/check_native_mode_supervisor.py`
+con `--present` y datos de prueba. Reservar los casos de ventana para un
+entorno gráfico acelerado. Separar las pruebas sin monitor de las que miden
+presentación en pantalla. El caso normal de `topspin_vulkan_pc_commands`
+debe registrar cero vértices interpretados fuera de errores simulados.
+
+Para medir la cola sin monitor, ejecutar `topspin_vulkan_replay_raster
+gpu-pacing` en una GPU con marcas temporales de Vulkan. La prueba usa
+la cola de gráficos del juego, un fondo y un cuadrilátero en movimiento
+a 2560 × 1440. Comprueba el color en la imagen final. Cuenta 240 cuadros
+tras 30 de calentamiento. `GPU upload and draw` mide el tiempo entre dos
+marcas de la GPU dentro del envío. `host draw to fence` abarca desde el
+inicio del dibujo hasta que el equipo confirma el trabajo. El código 77
+indica que faltan marcas temporales. Con una ventana de prueba acelerada,
+`window-pacing` mide el envío para presentar la imagen. Anotar por separado
+mediana, percentiles 95 y 99, máximo y número de intervalos sobre 25 ms.
+Ninguna de estas métricas mide la latencia al monitor.
+
+En Linux sin escritorio acelerado, pasar `--protocol-only` a
+`tests/check_native_mode_supervisor.py` y `tests/check_packaged_session.py`.
+Un proceso de prueba atiende los mensajes de apertura y cierre mediante
+el código de producción de `window_host.c`, sin SDL, servidor X ni
+gráficos. En la copia de prueba del paquete se verifica su huella junto
+con la de los nueve procesos inertes antes de arrancar. Sirve para validar
+las rutas, los códigos de error y los cambios de modo. Probar la ventana,
+el foco y la presentación de forma independiente.
+
+La compilación del instalador ejecuta `--self-check` para la consola y
+`--check-ui-deps` para cargar las bibliotecas de Qt y el plugin nativo
+sin inicializar una aplicación gráfica. Reservar `--self-check-gui` y las
+pruebas interactivas de Qt (`MAXSPIN_TEST_DESKTOP=hardware`) para un
+escritorio acelerado y aislado.
+
+## Arranque y texturas R23
+
+Ejecutar los nueve programas `topspin_*_port_test` y
+`topspin_port_sdl_test`. Con mandos presentes al inicio, la primera
+consulta de cambios debe anunciar cada puerto una vez. En la prueba
+manual, activar `TOPSPIN_INPUT_STATUS=1` y `TOPSPIN_SCENE_TRACE=1`.
+Con un solo jugador, buscar `first port insertion mask=0x1` y
+`menu enabled players mask=0x1`. Verificar visualmente el paso al menú
+principal al pulsar Start, el botón de confirmar o Enter.
+
+Para verificar la entrega al menú, configurar CMake con
+`-DTOPSPIN_TEST_MENU_GENERATED=/ruta/absoluta/a/src/recomp/menu` en una
+compilación privada con la traducción USA y construir únicamente
+`topspin_menu_activation_test`. Con `TOPSPIN_NATIVE_PORTS=1` y con
+`TOPSPIN_NATIVE_PORTS=live` ejecutar el programa por separado con los
+argumentos `pad`, `keyboard`, `merged` y `second`. Los ocho casos deben
+mostrar `inserted=1`, `menu=0x2`, `events=2`, A en el fotograma 30 y
+Start en el 60. El último caso debe indicar P2. El ejecutable y la unidad
+de prueba generada contienen código de la copia local y se excluyen del
+paquete.
+
+Ejecutar `topspin_vulkan_pc_commands` con `--bindings`,
+`--bindings-scalar` y `--bindings-observed`. Comparar el estado en cada
+corte y los cuatro colores. La ruta por lotes deja 12 escrituras
+individuales de 46.896. Ejecutar `topspin_vulkan_pipeline material-failure`
+y comprobar una sola creación fallida del material en 300 dibujos.
+Comprobar también los registros de validación Vulkan en Linux.
+
+## Receptor de mando y foco R22
+
+Compilar `topspin_menu_input_sdl_test`, `topspin_input_host_sdl_test`,
+`topspin_port_sdl_test` y `topspin_rumble_sdl_test`. En Linux, añadir
+`topspin_input_x11_attach` con el host en un servidor X11 privado y
+acelerado por la GPU. Revisar el aislamiento antes de definir
+`TOPSPIN_TEST_PRIVATE_X11=hardware`. El ensayo genera eventos XTest para
+todo el servidor. Nunca usar el escritorio del jugador. Si no hay un
+servidor de pruebas con aceleración física, dejar este caso pendiente.
+El ensayo de menú filtra el inventario a un receptor virtual con la
+disposición de xpad, botón 7 para Start y 0 para confirmar. Fuerza los
+dos extremos de un toque entre consultas, conserva el índice de jugador
+y comprueba las etiquetas antes y después del primer botón. También
+simula un puerto no disponible al conectar, sin repetir la notificación.
+
+Para la prueba de usuario, `TOPSPIN_INPUT_STATUS=1` anota el foco, las
+capacidades de la asignación, la primera actividad aceptada del mando y
+el primer botón entregado al lector. Los datos de esta prueba no indican
+por sí solos si la pantalla aceptó la acción. Comparar con
+`TOPSPIN_SCENE_TRACE=1` y comprobar visualmente el cambio de pantalla.
+
+## Solicitudes de pantalla R22
+
+```sh
+python -m pytest -q tests/test_graphics_notifications.py tests/test_pc_display_clock.py
+python native-linux/tests/check_display_tick.py --generated native-linux/src/recomp
+python tests/check_native_display_links.py build
+```
+
+Ejecutar también los objetivos de prueba `topspin_display_service_test`,
+`topspin_display_tick_test` y `topspin_frame_queue_test`. La segunda orden
+compara en memoria los lectores y productores de la traducción local de
+las nueve imágenes. La última requiere los ejecutables sin quitar símbolos.
+La prueba de notificaciones debe conservar el bloqueo en cada operación
+intermedia, entregar 100 000 peticiones en orden y mantener el tratamiento
+anterior de los otros 1 201 avisos. La prueba integrada comprueba la salida
+inmediata, la diferida y el desvío con callback.
+
+En juego, anotar las líneas `[DISPLAY] PC frame requests delivered` y
+`[DISPLAY] PC clock delivered` en cada modo. Repetir con
+`TOPSPIN_NATIVE_FRAME_REQUESTS=0` manteniendo iguales el resto de ajustes.
+Comparar cambios de modo, fundidos y repeticiones con las mismas entradas.
+
+## Lectura de música R21
+
+```sh
+python -m pytest -q tests/test_pc_music.py
+python native-linux/tests/check_pc_music.py --generated native-linux/src/recomp
+python tests/check_native_music_links.py build
+```
+
+La primera orden usa bancos sintéticos. Con `TOPSPIN_MUSIC_DIR` apuntando a
+`Media/Sounds/Data` de una copia privada USA incluye los cinco bancos reales.
+La prueba solo opera sobre duplicados temporales. Comprueba la primera
+lectura de 2 KiB y la continuación con desplazamientos y destinos sin
+alinear, compara cada byte y verifica los archivos y firmas anteriores.
+En Windows repetir con `TOPSPIN_SDK_ROOT` apuntando al SDK preparado.
+
+Las últimas dos órdenes requieren la traducción local y los ejecutables con
+símbolos, respectivamente. Pasar el directorio de los nueve ejecutables,
+por ejemplo `build/title` en Windows. Cada uno de los siete lectores debe
+abrir la ruta instalada, respetar la ausencia del archivo y mantener la
+ruta de copia de control. Probar en juego la música de Menú, Creador
+y Carrera y comprobar si el registro contiene `[PC-MUSIC]` o `[MENU-DISK]`.
+
+## Materiales Vulkan R20
+
+Construir `topspin_static_shaders_test` y `topspin_vulkan_pc_draw`. Ejecutar
+el primero y pasar la ruta del segundo a la comparación. Añadir la extensión
+`.exe` en Windows.
+
+```sh
+python native-linux/tests/check_pc_materials.py build/topspin_vulkan_pc_draw --pairs 6
+```
+
+Cada par debe producir 27 imágenes idénticas y el mismo estado completo
+en dos procesos. El contador de generación de fuentes de fragmento es
+nueve en la referencia y cero en la ruta nativa. Rechazar las 3 584
+mutaciones y comprobar la sustitución de un cubo por una textura plana
+sin volver a declarar el material. El guion comprueba también los errores
+de validación que la capa Vulkan emita por la salida del proceso.
+
+## Vértices, índices y programas R19
+
+La prueba de CPU usa el lector de producción con un espacio sintético.
+La prueba Vulkan crea un dispositivo sin ventana. Pasar el directorio
+de binarios sin quitar símbolos al último comando.
+
+```sh
+python -m pytest tests/test_geometry_stream.py
+cmake --build BUILD --target topspin_vulkan_pc_commands
+BUILD/topspin_vulkan_pc_commands --packets
+BUILD/topspin_vulkan_pc_commands --packets-scalar
+BUILD/topspin_vulkan_pc_commands --packets-observed
+BUILD/topspin_vulkan_pc_commands --packets-bench
+BUILD/topspin_vulkan_pc_commands --packets-bench-scalar
+python tests/check_native_display_links.py BUILD
+```
+
+Comprobar los píxeles del triángulo y los contadores de 164 y 23 936
+palabras de prueba. En el primer caso no se esperan llamadas individuales
+para los paquetes completos admitidos. Los otros dos modos deben conservar
+todas esas llamadas. El observador de constantes comprueba el dato y la
+versión en el momento del aviso. Los bancos de tiempo descartan los lotes
+antes de dibujar. No miden la velocidad del juego.
+
+En una sesión manual, `RECOMP_PB_SCAN=1` añade la línea
+`[PC-GEOMETRY]` a los informes de actividad cuando el juego ha enviado
+lotes compatibles. `TOPSPIN_NATIVE_GEOMETRY=0` conserva el camino individual
+para comparar la misma escena. Ambas variables se leen al inicio.
+
+## Límites del dispositivo y recursos en vuelo R18
+
+Compilar los objetivos indicados en un directorio de pruebas. Sustituir
+`$bin` por el directorio de los ejecutables y añadir `.exe` en Windows.
+En Linux usar una pantalla X11 privada para los casos de ventana. Estas
+órdenes solo usan datos sintéticos.
+
+```sh
+python -m pytest tests/test_pc_video_settings.py tests/test_pc_display_clock.py
+python native-linux/tests/check_replay_raster.py "$bin/topspin_vulkan_replay_raster" --wsi
+for n in $(seq 0 14)
+do
+    "$bin/topspin_vulkan_submission" "$n" || exit 1
+done
+"$bin/topspin_material_readback"
+"$bin/topspin_material_preflight"
+```
+
+El caso `limit-budget` usa 128 MiB y debe conservar el menú de 1920 × 1080
+tras seleccionar otras cuatro superficies. `limit-minimum` rechaza 16 MiB.
+`limit-same` conserva 1080p con SSAA 2×2. Las pruebas de envío 8, 9 y 14
+comprueban el vencimiento de la espera con una imagen o captura pendiente.
+10 y 11 comprueban la pérdida del dispositivo al reiniciar el registro de
+órdenes. 12 y 13 prueban las rutas normales. Con la capa de validación
+inspeccionar también los registros de cada proceso en busca de VUID y
+`SYNC-HAZARD`. El código de salida por sí solo no descarta avisos de la capa.
+
+## Publicación de comandos R17
+
+Ejecutar en ambos sistemas con los nueve módulos USA preparados en local.
+Las tres primeras órdenes solo requieren compilador, CMake y memoria de
+prueba. Las variables de la cuarta añaden la verificación del disco USA y
+del C generado. En Windows se pasan por el entorno de PowerShell.
+
+```sh
+python -m pytest tests/test_command_producers.py tests/test_render_owner.py
+cmake --build BUILD --target topspin_command_wake_test
+BUILD/topspin_command_wake_test --bench
+TOPSPIN_INPUT_ASSETS=assets TOPSPIN_INPUT_GENERATED=native-linux/src/recomp python -m pytest tests/test_command_producers.py
+python native-linux/tests/check_command_producers.py --generated native-linux/src/recomp
+python tests/check_native_display_links.py BUILD_IMAGES
+python tests/check_menu_scene_trace.py --generated native-linux/src/recomp/menu --work check-scenes
+```
+
+Usar una carpeta nueva para `check-scenes`. El modo `--reference-only`
+del comparador de comandos debe fallar porque conserva los tres accesos
+al registro de caché. Los tiempos del banco entre hilos omiten la CPU del
+resto del proceso, Vulkan y el monitor. La prueba de reloj fuerza una
+interrupción al publicar la hora y demoras de cada hilo en el cierre.
+
+El usuario puede comparar por separado `TOPSPIN_NATIVE_SUBMIT=0` para
+recuperar la entrega previa y `TOPSPIN_COMMAND_WAIT=0` para omitir solo
+la espera del hilo en reposo. Anotar la continuidad de los fundidos, el
+inicio de la repetición y la vuelta al marcador. Para un aviso de Menú
+superpuesto activar `TOPSPIN_SCENE_TRACE=1` y localizar el último
+`[SCENE-TRACE]`. Si la pantalla sigue respondiendo, comprobar el nombre
+que aparece en `above` frente a `active`, `focus`, `modal` y `ball`.
+El registro omite los paneles internos de la misma escena.
+
+## Reloj de pantalla R16
+
+Con `TOPSPIN_INPUT_ASSETS` apuntando a la carpeta extraída de la edición
+USA, ejecutar en cada plataforma las siguientes pruebas.
+
+```sh
+python -m pytest tests/test_pc_display_clock.py tests/test_frame_queue.py
+python native-linux/tests/check_display_tick.py --generated native-linux/src/recomp
+cmake --build BUILD --target topspin_display_tick_test topspin_display_service_test
+python tests/check_native_display_links.py BUILD_IMAGES
+```
+
+Ejecutar ambos programas de prueba que produce CMake. Las 256
+combinaciones de entrega incluyen otra interrupción pendiente, un
+dispositivo desconectado, el bloqueo del planificador ocupado y una
+rutina aplazada previa. La prueba de integración usa eventos reales de PC
+y memoria sintética. Comprueba que dos hilos que llegan al arrancar
+obtienen un evento único, que ninguno lee el tiempo con un origen
+provisional y que se entregan 24 pulsos seguidos. La traducción privada
+se usa solo para comparar siete funciones aisladas. En partida se debe
+comprobar el primer mensaje de entrega directa en el registro además
+de medir los intervalos visibles y el audio durante un relevo.
+
+## Presentación y carga R15
+
+Con la traducción local de la edición USA, usar las siguientes pruebas
+en Windows y Linux. El directorio de prueba de Menú debe ser nuevo.
+
+```sh
+python -m pytest tests/test_frame_queue.py tests/test_packaged_log_rotation.py tests/test_character_windows_reader.py
+python native-linux/tests/check_frame_queue.py --generated native-linux/src/recomp
+python tests/check_menu_loading_indicator.py --generated native-linux/src/recomp/menu --xbe "assets/TopSpin(Menu).xbe" --work check-ball
+python tests/check_native_display_links.py BUILD_IMAGES
+```
+
+`BUILD_IMAGES` contiene los nueve ejecutables con sus símbolos. Revisar
+también `topspin_frame_queue_test`, `topspin_vulkan_video_plane` sin argumentos
+y con `window` y `window-curve`, y `topspin_vulkan_overlay_sequence`.
+Contrastar capturas con el área de dibujo oculta y dos curvas sucesivas.
+En Linux, activar la
+validación de sincronización de Khronos y comprobar los registros aunque
+el ejecutable termine con éxito. Verificar que el lienzo conserva sus
+píxeles, que el plano de vídeo conserva sus colores y que al quitar la
+curva reaparece el color de partida. El control en pantalla corresponde
+al usuario. Anotar por separado la pelota, el selector de Carrera y cada
+aviso que continúe visible al mover una opción del menú.
+
+## Reinicio de paneles R14
+
+Ejecutar python -m pytest tests/test_menu_panel_lifetime.py
+tests/test_recomplauncher.py tests/test_supervisor_validation.py en una
+sola línea. Con TOPSPIN_INPUT_ASSETS apuntando a la raíz de la copia USA
+se comprueban además las cuatro entradas, las curvas de visibilidad y
+opacidad y las huellas de los tres recursos. Para probar la actualización,
+usar una copia privada de los datos preparados con el menú v4. Preparar
+sin ISO y comprobar el menú v5 y la conservación del juego importado,
+ajustes, tenistas, partidas y programas de vértices. Al repetir la operación
+debe reutilizarse el menú nuevo.
+
+El supervisor sintético rechaza mensajes de validación, VUID y riesgos de
+sincronización Vulkan en ambos registros aunque el proceso termine con cero.
+El caso window-changes inyecta dos fallos sucesivos al consultar la superficie.
+
+## Secuencia de vídeo R13
+
+En Windows y Linux compilar y ejecutar `topspin_overlay_plane_test`,
+`topspin_executor_service_test`, `topspin_overlay_sequence_test`,
+`topspin_vulkan_overlay_sequence` y `topspin_vulkan_video_plane`. Repetir
+el último con `window` y la secuencia de CPU con `TOPSPIN_PVIDEO=0`. Las
+imágenes son sintéticas. Verificar el color y que al saltar el vídeo
+vuelve la imagen anterior completa. En Linux repetir con validación de
+sincronización Vulkan. Con la traducción privada, la comparación opcional
+`python native-linux/tests/overlay_guest.py --generated native-linux/src/recomp/boot`
+reproduce de forma acotada la espera del código anterior. No ejecuta Boot.
+Con los binarios sin despojar de símbolos, `python tests/check_native_video_links.py DIR`
+comprueba las cuatro llamadas a vídeo y ambas entradas de despacho de Boot
+en PE o ELF sin ejecutar la imagen.
+La prueba de juego debe cubrir los cuatro vídeos, el salto, el audio y el
+paso al menú. La entrada normal por Menu no recorre esa secuencia.
+
+## Preparación de vértices R13
+
+En R13, con `TOPSPIN_GAME_XBE` apuntando al fichero de Game de la edición
+USA, `tests/test_shader_cache.py` verifica el total de 517 y la identidad de
+los tres programas adicionales observados en registros. Sin la copia del
+jugador, las pruebas sintéticas cubren registros sin cabecera, constructores
+incompletos y secciones fuera de límites. Repetir instalación y reparación
+en las dos plataformas y comprobar que no se distribuye SPIR-V del título.
+
+## Puertos nativos R12
+
+Compilar `topspin_input_readers_test` y las cuatro pruebas SDL. Ejecutar
+los nueve casos de cada grupo `input_actions`, `rumble` y `port`. El caso
+`topspin_port_sdl_test` usa solo mandos virtuales. Debe cubrir la retirada
+y sustitución entre dos consultas, los cuatro puertos ocupados y el teclado
+compartido con el jugador uno. El contador de inicios de USB debe quedar en
+cero en modo nativo y en uno con el transporte de compatibilidad.
+
+Comprobar las imágenes USA por separado con `tests/test_native_port_adapters.py`
+y los binarios con `python tests/check_native_input_links.py <directorio>`
+antes de quitar símbolos. El segundo paso usa `nm`, `objdump` y la
+traducción local. No inicia ningún modo. En partida, comparar el arranque
+y el cambio de jugador en el modo predeterminado, `live` y `0` con el
+teclado y los distintos tipos de mando. Comprobar que un cambio de pantalla
+no deje motores activos ni convierta una pulsación mantenida en Confirmar.
+
+## Preparación de programas R11
+
+En el build nativo, construir `topspin_static_shaders_test`,
+`maxspin_prepare_shaders`, `topspin_vulkan_pc_commands` y
+`topspin_vulkan_pipeline`. Ejecutar la primera prueba y el caso
+`precompiled` de la última con la opción predeterminada de CMake. Los 17
+módulos deben coincidir con lo que genera shaderc y el primer fotograma
+debe tener cero compilaciones en ejecución. Con
+`-DMAXSPIN_PRECOMPILE_SHADERS=OFF` repetir el resto de casos con el
+compilador dinámico.
+
+Asignar `MAXSPIN_SHADER_HELPER` al ejecutable de preparación,
+`MAXSPIN_COMMAND_PROBE` a la prueba de comandos y, opcionalmente,
+`TOPSPIN_GAME_XBE` al archivo privado verificado. Ejecutar
+`python -m pytest tests/test_shader_cache.py`. Además de verificar la
+selección de instrucciones, esta prueba compara los píxeles de un triángulo
+antes y después de alterar y reparar la caché. El programa empleado para
+dibujar es sintético. Las pruebas con la ISO comparan los archivos de caché
+de la instalación guiada y de la preparación administrada. En partida el
+registro `[VKCACHE]` muestra cuántos programas preparados se usaron.
+
+## Qué constituye una prueba
+
+Cada ejecución registra revisión de fuente, hash del binario y del recurso de entrada, equipo, SO, controlador gráfico, configuración, escena, duración y quién comprobó el resultado. Guardar capturas, partidas de prueba y PCM en el espacio privado. El resultado público puede contener métricas, diferencias y referencias al acta. Indicar explícitamente si se usó un doble, una captura histórica, un fixture fuera del juego o una sesión jugada por el usuario.
+
+En diciembre las pruebas de Windows se realizan en la PC con RTX 2060. Las de Linux se realizan en la HTPC con Bazzite y RX 9070 XT, con la Radeon integrada como segunda GPU. Los resultados antiguos por software se conservan solo como antecedentes. El NAS conserva los archivos. El usuario realiza todas las pruebas de juego. Las pruebas automáticas emplean recursos sintéticos, verificadores sin juego o destinos simulados en copias de prueba. Conservar partidas, originales y versiones anteriores. La [matriz de diciembre](PC-2026-12.md) identifica la cobertura por equipo.
+
+Para la presentación, ejecutar `native-linux/tests/check_replay_raster.py` con el ejecutable `topspin_vulkan_replay_raster` y `--wsi`. Deben pasar 18 casos, incluidos los de pérdida durante la creación de semáforos, escasez de memoria y espera forzada. Ejecutar aparte `window-pacing` y comparar cuatro pasadas alternas. En Windows usar `RECOMP_WIN32_TIMER_TAIL=0` como control del reloj. En ambas plataformas `RECOMP_PRESENT_HOST_WAIT=1` permite comparar la entrega síncrona. Conservar el p99 de los intervalos y la distribución del retraso del productor por separado.
+
+## Matriz de aceptación
+
+Cada fila tiene dos casillas independientes, Linux y Windows. Una prueba cruzada como LAN necesita además el resultado entre ambas. El estado de esta pasada queda en [PROGRESS](PROGRESS.md). “Referencia” significa comportamiento del original o evidencia de una versión previamente aceptada dentro de su alcance. Si el runtime actual omite un efecto, usar el original para ese efecto.
+
+| ID | Caso y procedimiento | Resultado necesario para cerrar |
+| --- | --- | --- |
+| V01 | Integridad y arquitectura. Verificar los hashes de los archivos Linux, Windows y fuente contra la lista archivada. Leer las cabeceras del propietario de ventana y las nueve imágenes dentro de cada paquete. Comparar las prestaciones de ambos manifiestos contra `FEATURES.json`. | Tres hashes válidos, diez ELF64 x86-64 en Linux y diez PE32+ AMD64 en Windows para esos componentes, igualdad de IDs y revisiones. Esta prueba es estática. |
+| V02 | Instalar desde ISO admitida, reubicar, reabrir herramientas, repetir con original alterado/ausente, disco lleno, cancelación y reintento. Evaluar rutas Unicode, destino ocupado y actualización desde una instalación anterior. | Todas las entradas válidas verifican hashes e identidad de cachés. Los errores conservan originales, partidas, instalación previa y ubicación del estado del usuario. [Pruebas históricas del instalador](../portable-installer-validation.md) |
+| V03 | CPU, kernel y memoria. Generar los nueve módulos en un directorio nuevo. Cotejar muestras de llamadas directas e indirectas, error de destino desconocido, enteros, NaN/redondeo, alineación, excepciones, TLS, eventos, cancelación y vectores de integridad. Probar cada propietario de memoria con su acceso heredado desactivado. | Mismos valores, orden y errores acordados por caso en ambos SO. Registrar alcanzabilidad y retorno de los huecos del traductor. Resolver o aislar con fundamento los ocho fallos históricos. Detectar si un sitio crítico todavía usa la ABI o una página de consola. |
+| V04 | Entrada completa y glifos. Fixture aislado con muestras y contador de flancos; después el usuario valida el mismo recorrido en ambos SO. Cubrir cuatro jugadores cuando aplique, teclado, ejes, gatillos, zona muerta, vibración, foco, dos mandos alternados, reconexión, remapeo, selección manual y Steam Input. | Una acción por flanco, repetición de menú correcta y vibración en el jugador indicado. En orden sur/este/oeste/norte, Xbox A/B/X/Y, PlayStation cruz/círculo/cuadrado/triángulo y Nintendo B/A/Y/X. Comparar menú, partido, pausa y vuelta. Documentar dispositivo y USB/Bluetooth; si falta un dispositivo, la casilla queda parcial. Retirada del transporte probada con V13. |
+| V05 | Gráficos. Escenas pareadas de cancha, red, tenue transparencia, pelo/LOD, sombras, UI, cargas, vídeo y repeticiones. Registrar comandos Vulkan o descriptores de cada pase, viewport, extents, color/profundidad y readback antes de presentar. Evaluar 720p, 1080p, 2160p, 16:9, ventana y pantalla completa, original/SSAA y filtros de sprites admitidos. | Geometría, profundidad, alpha, recorte, subventanas y materiales conservados. Distinguir dimensión de los assets, raster por pase, reconstrucción y salida. Justificar superficies que permanecen en resolución lógica. Comparar muestras idénticas por hash cuando proceda o tolerancias fijadas sobre la referencia. Registrar GPU/VRAM y escalado. |
+| V06 | Audio y sincronización. Probar tono/impulso, bancos PCM/ADPCM y formatos identificados, frecuencia, canales, bucle, pitch, pausa/reanudación, underrun y reinicio. Comparar antes del dispositivo muestras de mezcla, niveles, canales, colas de efectos y marcas de presentación de vídeo. El usuario revisa saque, golpe, público, voz y música. | Identidad/variación esperada por cue, duración y sincronía dentro de las tolerancias de referencia fijadas antes de modificar. Ningún recorte inesperado, salto de cursor o canal perdido. Las diferencias de GP/EP se cotejan con el original. |
+| V07 | Partido, reglas e IA. Usar estado de referencia y entradas conocidas para la física fuera del juego. El usuario juega un partido hasta resultado y regreso, compara dificultades, animación, saque, golpes, bote, red, marcador y colisiones. Tomar muestras del mismo tick. | Contactos, orden de golpes, resultados y duración de eventos conservados en ambos SO. Si hay azar, fijar semilla comprobada o medir la distribución original y su variación antes de aceptar diferencias. |
+| V08 | Guardado, perfiles y recuperación. Usar copias de partidas existentes y perfiles nuevos, creador y Carrera. Guardar dos veces, cerrar, cargar en frío y trasladar copia entre SO. Probar falta de espacio, interrupción durante publicación y recuperación con generaciones anteriores. | Partida vieja legible, confirmación de cambios, estado anterior recuperable y hashes de originales intactos. Preferencias gráficas separadas y paquetes congelados sin redirigir guardados. |
+| V09 | Modos, UI y cinemáticas. Trazar traspasos de Boot/Menu/Game/Career/Training/PlayerCreator/Shop/Online y la ruta que conduce a Stop, documentando sus condiciones. El usuario comprueba ventana persistente, foco, menús, pausa, repeticiones, duración y salto de XMV. | Destinos correctos, una ventana válida, mismo jugador, configuración y paquetes. Conservar orden, tiempos y aspecto de cámaras y fotogramas YUY2, foco y retorno de scripts. No fabricar una página de éxito para validar una transición natural. |
+| V10 | Paquetes de tenistas. Fixture compartido con dos válidos y uno incompatible; probar modificaciones durante sesión, conflictos, reinicio y rollback. Comparar ambos atuendos/LOD, pelo, piel, marcadores y orden visible masculino/femenino. | Misma aceptación por validador y misma selección durante toda la sesión. Los inválidos conservan al original y las partidas. Probar 32 slots del contrato, incluyendo 17–32 y su correspondencia visible. |
+| V11 | Rendimiento y cadencia. Medir tiempo de CPU/GPU, memoria/VRAM, p50/p95/p99 de frametime, saltos, latencia de entrada y muestras de audio. Usar la misma escena, duración y nivel de carga, repetir con caché fría/caliente. Separar ticks, poses nuevas, envíos, presents y cuadros visibles repetidos/interpolados. | Informar original/60 y, solo cuando existan, 90, 120 o desbloqueado. A 120, el intervalo nominal es 8,33 ms; registrar distribución y fallos de plazo sobre hardware identificado. Probar por separado 4K y 120 y medir su combinación antes de prometerla. Misma física, reloj, cortes y sincronía a cada frecuencia. |
+| V12 | Red y servicios. Distinguir interfaz, detección LAN, partida System Link, reconexión y autenticación remota. Verificar descubrimiento y fallo de conexión entre los dos equipos. El usuario comprueba la partida y regreso. | Acreditar cada operación mediante sus dos extremos y resultado en el juego. Conservar error legible cuando el servicio esté indisponible. Una pantalla Online o un enlace PHY simulado acreditan solo pantalla o consulta. |
+| V13 | Ausencia de emulación y paridad final. Por cada subsistema, mapear productor/consumidor, alternativas y errores. Recopilar mapas de enlace, símbolos y dependencias estáticas y dinámicas. Ejecutar el corte con el backend heredado desactivado, contabilizar cada entrada y retirar el enlace/registro cuando cese su último consumidor. Relink y prueba final en ambos SO. | Sin rutas alcanzables al componente retirado, incluso tras fallo, reconexión o cambio de modo. Para el producto final, demostrar que arranca y juega sin mapa Xbox obligatorio, intérprete de microcódigo, NV2A, MCPX, AC’97, OHCI ni servicios virtualizados. Revisar JIT, binarios auxiliares y opciones que reactiven un backend heredado. Aceptación del usuario de los recorridos finales en ambos sistemas. |
+
+## Comprobaciones reproducibles de R9
+
+Usar una copia de desarrollo y los programas sintéticos de CMake.
+
+- V04. Compilar `topspin_input_readers_test`, ejecutar los nueve
+  `topspin_<modo>_rumble_test` y los nueve lectores. Pasar el ejecutable
+  `topspin_rumble_sdl_test` a `native-linux/tests/check_rumble_sdl.py`.
+  Verificar también `topspin_input_host_sdl_test` y `topspin_menu_input_sdl_test`.
+- V05. Ejecutar `topspin_vulkan_pc_commands` sin argumentos, con `--display`
+  y con `--display-1440`. Probar `topspin_vulkan_pipeline` con `init-loss`,
+  `fragment-loss`, `vertex-loss`, `pipeline-loss`, `retry-loss`,
+  `retry-budget`, `pressure` y `fence-loss` en procesos separados.
+- V09. `tests/check_native_mode_supervisor.py` con `--present`,
+  `--wsi-recovery` y las dos variantes de gestión de datos. El primer envío
+  debe corresponder al primer cuadro pintado. El programa solo instala sus
+  procesos sintéticos en directorios de trabajo nuevos.
+
+El [registro de diciembre](PC-2026-12.md) distingue los resultados de los dos
+sistemas y las pruebas de juego pendientes.
+
+## Cómo continuar desde las pruebas existentes
+
+| Punto de partida | Uso en la siguiente revisión |
+| --- | --- |
+| `tests/test_portable_install.py`, `test_xdvdfs.py`, `test_portable_packaging.py`, `test_pack_release.py` en `tests/` | Mantener la preparación portátil y el control de prestaciones con casos negativos. `tools/check_feature_parity.py` debe pasar antes de empaquetar. |
+| `windows/native/runtime/tests/`, `windows/native/tests/` | Contratos nativos de turnos de hilo, guardado, volumen y MMIO. |
+| `native-linux/tests/check_save_generation_linux.py` | Ejecutar con el venv y el sandbox del HTPC y un `--work` local. Compila contratos CPU con y sin el escritor transaccional, usa árboles sintéticos y compara la selección de UserData, TitleData, la publicación y los rechazos. `--source` permite repetir el caso contra el export de referencia. |
+| `topspin_vulkan_smoke` y `topspin_pcm_output_smoke` | Disponibles con `TOPSPIN_RUNTIME_ONLY=ON`. Vulkan dibuja un triángulo sin ventana y coteja los 47 píxeles de dos destinos RGBA8. PCM coteja el orden de las tramas acumuladas, suministra una señal sintética de 48 kHz y comprueba los buffers que acepta el dispositivo y su reinicio. V05 y V06 siguen abiertos para escenas y audio del título. |
+| Salida de reserva waveOut | En la maquinita se enviaron dos secuencias de 10.240 tramas estéreo desde el monitor APU al dispositivo y se verificaron su orden y finalización. [Registro de la prueba aislada](PROGRESS.md#generación-dibujo-de-prueba-y-bloques-pcm--19-de-noviembre-de-2026) |
+| Presentación en ventana | El renderizador presentó a 320 × 240 y 490 × 390 en ambos sistemas y volvió a presentar después de minimizar y restaurar. Los cambios de modo y de trabajador siguen abiertos en V05 y V09. [Registro de la prueba aislada](PROGRESS.md#generación-dibujo-de-prueba-y-bloques-pcm--19-de-noviembre-de-2026) |
+| `tests/check_native_mode_supervisor.py` | Ejecutar en los equipos de prueba con `--build` apuntando al runtime nativo compilado y `--work` a una carpeta nueva. Con `--present`, el recorrido normal exige que cada proceso presente en Vulkan sobre la misma ventana. V09 queda pendiente de los recorridos del usuario, con sus transiciones, menús, pausa y cinemáticas. |
+| `tests/check_native_generation.py` | Ejecutar en los equipos de prueba con las dependencias del traductor y `--work` apuntando a una carpeta nueva. Genera nueve programas sintéticos, compila el C, verifica el resultado y coteja las salidas de una segunda generación con el mismo análisis. |
+| `tests/test_pipeline_analysis_identity.py` y `vendor/xboxrecomp/tools/recomp/` | Comprobar la identidad del XBE, la huella del generador y los hashes de las salidas con datos sintéticos. Traducir y compilar los casos de referencia de CPU y conservar los resultados por plataforma. La alcanzabilidad durante el juego corresponde a V03. |
+| `tests/test_character_packages.py`, `test_character_session.py` en `tests/`, `windows/native/character-launcher-tests/frozen_fixture.c` | Reutilizar el mismo corpus y validador, confirmar congelación, caída a originales y cierre. |
+| `native-linux/src/{timing_hooks,physics_hooks,present_timing_csv}.c`; historial privado `xbox-recomp/docs/physics-segmented-cadence.md` | Distinguir presentaciones y pausas respecto a integración activa. Documentar costes de observación. Las cifras antiguas no son umbrales para todos los equipos. |
+| `native-linux/src/controller_actions.c`, `vendor/xboxrecomp/src/input/input_host.c`; fixtures privados de `xbox-recomp/native-linux/tests/` | Reutilizar los contratos de acciones y pad virtual en un proceso de prueba aislado. Los mandos físicos, los glifos visibles y la sesión de juego requieren comprobación del usuario. |
+| `topspin_menu_input_actions_test` y `topspin_menu_input_sdl_test` | Compilar ambos targets de CMake en el mismo árbol que Menu. Ejecutar primero el contrato del adaptador y después el de SDL3. Repetir el primero con `TOPSPIN_MENU_NATIVE_ACTIONS=0` y argumento `legacy` para comprobar la ruta de diagnóstico. Examinar las tres llamadas al adaptador en el binario de Menu. Registrar por separado el recorrido visible que hace el usuario. |
+
+Por cada revisión registrar aquí o en [PROGRESS](PROGRESS.md) los casos pasados, fallidos, parciales, omitidos y sin ejecutar. Al publicar, verificar identidad de autor y committer, conservar licencias y comprobar que la release es normal según las instrucciones del proyecto.
+
+## Recorrido manual de referencia para v0.1.4
+
+Repetir en Linux y Windows desde la versión pública v0.1.4. Anotar el último paso que funcionó, el destino al volver y cualquier pérdida de ventana, imagen, sonido o mando. La v0.1.4 sirve como referencia de juego para comparar los cambios de esta revisión. [Versión pública](https://github.com/djultra64/Max-Spin/releases/tag/v0.1.4)
+
+1. Arrancar y llegar al menú principal. Si hay introducción, comprobar que se pueda saltar.
+2. Entrar en Exhibición, sacar, pausar y reanudar. Terminar un partido y volver al menú desde el resultado.
+3. Entrar en Entrenamiento, iniciar una prueba y volver al menú.
+4. Entrar en Carrera. Abrir el Creador y la Tienda si aparecen en el perfil disponible, y comprobar el regreso que ofrece cada pantalla.
+5. Abrir Online, registrar el mensaje del servicio si aparece y volver al menú. Salir desde el menú y abrir otra vez.

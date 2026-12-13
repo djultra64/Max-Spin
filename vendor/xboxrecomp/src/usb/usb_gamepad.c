@@ -779,9 +779,22 @@ static void min_hold(int pad, uint8_t *out)
     }
 }
 
+static int native_reads;
+
+void usb_gamepad_set_native_reads(int enabled)
+{
+    native_reads = enabled;
+}
+
 int usb_gamepad_report(int pad, uint8_t *out, int max)
 {
     if (pad < 0 || pad >= USB_GAMEPAD_MAX || max < 20) return 0;
+    if (native_reads) {
+        /* Keep enumeration, rumble and on-demand reports. The PC frame
+         * reader makes both the 4 ms sampler thread and forced hold obsolete. */
+        sample_now(pad, out);
+        return 20;
+    }
     InitOnceExecuteOnce(&s_sampler_once, start_sampler, NULL, NULL);
     EnterCriticalSection(&s_sample_cs);
     sample_now(pad, out);
@@ -821,20 +834,16 @@ static void sample_now(int pad, uint8_t *out)
             return;
         }
     }
-    /* Keep upstream's keyboard/window/input-chain diagnostic. Host suppression
-     * above also suppresses this probe during deterministic scripted runs. */
+    /* Observe the same controller state delivered by the input host. */
     if (pad == 0 && getenv("RECOMP_INPUT_DIAG")) {
-        extern int xbox_FramebufferKeyDown(int vk);
         static DWORD last;
         DWORD now = GetTickCount();
         if (now - last > 1000) {
             XBOX_INPUT_STATE probe;
             DWORD rc = xbox_InputGetState(0, &probe);
             last = now;
-            fprintf(stderr, "  [INPUT] kbd_env=%d window_has_RETURN=%d "
-                            "InputGetState=%lu buttons=0x%04X\n",
-                    getenv("RECOMP_KEYBOARD") ? 1 : 0,
-                    xbox_FramebufferKeyDown(0x0D), (unsigned long)rc,
+            fprintf(stderr, "  [INPUT] InputGetState=%lu buttons=0x%04X\n",
+                    (unsigned long)rc,
                     rc == 0 ? probe.Gamepad.wButtons : 0);
             fflush(stderr);
         }

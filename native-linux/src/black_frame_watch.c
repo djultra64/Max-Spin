@@ -15,7 +15,7 @@ static int seconds(const char*name,double fallback,uint64_t*out){
  if(!isfinite(value)||value<0||value>=(double)UINT64_MAX/1e9)return 0;
  *out=(uint64_t)(value*1e9);return 1;
 }
-/* Backbuffer LockRect returns RGBA in this Vulkan runtime. BMP stores BGRA;
+/* Native Vulkan readback returns top-down RGBA8. BMP stores BGRA;
  * preserve all four bytes and top-down row order, with no image processing. */
 static int bmp(const char*path,unsigned width,unsigned height,const unsigned char*rgba,size_t pitch){
  uint64_t rowbytes=(uint64_t)width*4,bytes=rowbytes*height;
@@ -45,7 +45,7 @@ static void save(const char*role,uint64_t ns,uint64_t frame,unsigned width,unsig
  int ok=n>0&&n<(int)sizeof path&&bmp(path,width,height,rgba,pitch);
  fprintf(stderr,"[BLACK-WATCH] %s %s role=%s elapsed_ns=%llu frame=%llu size=%ux%u\n",ok?"saved":"FAILED",path,role,(unsigned long long)ns,(unsigned long long)frame,width,height);
 }
-int topspin_black_frame_watch_after_present(IDirect3DDevice8*device,uint64_t elapsed_ns,uint64_t frame){
+int topspin_black_frame_watch_after_present(const PcVkFrame *canvas,uint64_t elapsed_ns,uint64_t frame){
  if(!watch.initialized){
   watch.initialized=1;const char*p=getenv("TOPSPIN_BLACK_WATCH_PREFIX");if(!p||!*p)return 0;
   if(strlen(p)>=sizeof watch.prefix||!seconds("TOPSPIN_BLACK_WATCH_START",10,&watch.start)||
@@ -54,49 +54,42 @@ int topspin_black_frame_watch_after_present(IDirect3DDevice8*device,uint64_t ela
   }
   memcpy(watch.prefix,p,strlen(p)+1);watch.enabled=1;
  }
- if(!watch.enabled||!device||elapsed_ns<watch.start)return 0;
+ if(!watch.enabled||!canvas||elapsed_ns<watch.start)return 0;
  if(!watch.await_after&&elapsed_ns>watch.end){stop();return 0;}
- IDirect3DSurface8*surface=NULL;D3DSURFACE_DESC desc={0};D3DLOCKED_RECT lock={0};
- int locked=0,event=0,failed=0;
- HRESULT hr=device->lpVtbl->GetBackBuffer(device,0,0,&surface);
- if(hr<0||!surface){failed=1;goto done;}
- hr=surface->lpVtbl->GetDesc(surface,&desc);if(hr<0){failed=1;goto done;}
- /* Bounded memory even if a damaged descriptor reaches the diagnostic. The
-  * normal title image is 640x480; higher configured render scales are kept
-  * at their actual dimensions, never rescaled for the saved evidence. */
- if(desc.Format!=D3DFMT_A8R8G8B8||!desc.Width||!desc.Height||desc.Width>4096||desc.Height>4096){failed=1;goto done;}
- hr=surface->lpVtbl->LockRect(surface,&lock,NULL,D3DLOCK_READONLY);if(hr<0){failed=1;goto done;}locked=1;
- if(!lock.pBits||lock.Pitch<0||(uint64_t)lock.Pitch<(uint64_t)desc.Width*4){failed=1;goto done;}
+ PcVkPixels pixels;
+ int event=0,failed=0;
+ if(!canvas->width||!canvas->height||canvas->width>4096||canvas->height>4096||
+    !pc_vk_read_rgba(canvas,&pixels)||!pixels.rgba||pixels.pitch<canvas->width*4u){
+  failed=1;goto done;
+ }
  if(watch.await_after){
-  save("after",elapsed_ns,frame,desc.Width,desc.Height,lock.pBits,(size_t)lock.Pitch);
+  save("after",elapsed_ns,frame,canvas->width,canvas->height,pixels.rgba,(size_t)pixels.pitch);
   stop();goto done;
  }
- size_t bytes=(size_t)desc.Width*desc.Height*4;
+ size_t bytes=(size_t)canvas->width*canvas->height*4;
  if(watch.capacity!=bytes){
   unsigned char*next=realloc(watch.previous,bytes);if(!next){failed=1;goto done;}
   watch.previous=next;watch.capacity=bytes;watch.have_previous=0;
  }
- if(watch.width!=desc.Width||watch.height!=desc.Height)watch.have_previous=0;
- uint64_t dark=0,total=(uint64_t)desc.Width*desc.Height;
- for(unsigned y=0;y<desc.Height;y++){
-  const unsigned char*row=(const unsigned char*)lock.pBits+(size_t)y*lock.Pitch;
-  for(unsigned x=0;x<desc.Width;x++)if(row[x*4]<8&&row[x*4+1]<8&&row[x*4+2]<8)dark++;
+ if(watch.width!=canvas->width||watch.height!=canvas->height)watch.have_previous=0;
+ uint64_t dark=0,total=(uint64_t)canvas->width*canvas->height;
+ for(unsigned y=0;y<canvas->height;y++){
+  const unsigned char*row=(const unsigned char*)pixels.rgba+(size_t)y*pixels.pitch;
+  for(unsigned x=0;x<canvas->width;x++)if(row[x*4]<8&&row[x*4+1]<8&&row[x*4+2]<8)dark++;
  }
  int is_dark=dark*100>=total*98;
  /* A leading loading/initial black image cannot consume the one event. Keep
   * the preceding actually observed nonblack frame for a useful transition. */
  if(is_dark&&watch.have_previous&&!watch.previous_dark){
   save("before",watch.previous_ns,watch.previous_frame,watch.width,watch.height,watch.previous,(size_t)watch.width*4);
-  save("dark",elapsed_ns,frame,desc.Width,desc.Height,lock.pBits,(size_t)lock.Pitch);
+  save("dark",elapsed_ns,frame,canvas->width,canvas->height,pixels.rgba,(size_t)pixels.pitch);
   fprintf(stderr,"[BLACK-WATCH] event elapsed_ns=%llu frame=%llu dark_pixels=%llu total_pixels=%llu; next frame completes capture\n",
    (unsigned long long)elapsed_ns,(unsigned long long)frame,(unsigned long long)dark,(unsigned long long)total);
   watch.await_after=1;event=1;goto done;
  }
- for(unsigned y=0;y<desc.Height;y++)memcpy(watch.previous+(size_t)y*desc.Width*4,(const unsigned char*)lock.pBits+(size_t)y*lock.Pitch,(size_t)desc.Width*4);
- watch.width=desc.Width;watch.height=desc.Height;watch.previous_ns=elapsed_ns;watch.previous_frame=frame;watch.previous_dark=is_dark;watch.have_previous=1;
+ for(unsigned y=0;y<canvas->height;y++)memcpy(watch.previous+(size_t)y*canvas->width*4,(const unsigned char*)pixels.rgba+(size_t)y*pixels.pitch,(size_t)canvas->width*4);
+ watch.width=canvas->width;watch.height=canvas->height;watch.previous_ns=elapsed_ns;watch.previous_frame=frame;watch.previous_dark=is_dark;watch.have_previous=1;
 done:
- if(locked)surface->lpVtbl->UnlockRect(surface);
- if(surface)surface->lpVtbl->Release(surface);
- if(failed){fprintf(stderr,"[BLACK-WATCH] readback failed api=%08X; disabled\n",(unsigned)hr);stop();}
+ if(failed){fprintf(stderr,"[BLACK-WATCH] readback failed, disabled\n");stop();}
  return event;
 }

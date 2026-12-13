@@ -55,7 +55,18 @@ static int owned(HANDLE file){PSID owner=NULL;PSECURITY_DESCRIPTOR security=NULL
  DWORD code=GetSecurityInfo(file,SE_FILE_OBJECT,OWNER_SECURITY_INFORMATION,&owner,NULL,NULL,NULL,&security);
  int result=code==ERROR_SUCCESS&&owner&&(EqualSid(owner,tx.user)||EqualSid(owner,tx.owner));if(security)LocalFree(security);return result;
 }
-static HANDLE open_path(const WCHAR *path,DWORD access,DWORD share){return CreateFileW(path,access|READ_CONTROL,share,NULL,OPEN_EXISTING,FILE_FLAG_BACKUP_SEMANTICS|FILE_FLAG_OPEN_REPARSE_POINT,NULL);}
+/* Use only after normalize has accepted a drive path. The prefix bypasses the
+ * legacy Win32 length limit, never component or transaction validation. */
+static int needs_extended_path(size_t n){return n>=MAX_PATH-12;}
+static HANDLE open_path(const WCHAR *path,DWORD access,DWORD share){
+ WCHAR extended[TX_PATH+4];size_t n=wcslen(path);
+ if(needs_extended_path(n)){
+  if(n>=TX_PATH){SetLastError(ERROR_FILENAME_EXCED_RANGE);return INVALID_HANDLE_VALUE;}
+  memcpy(extended,L"\\\\?\\",4*sizeof *path);memcpy(extended+4,path,(n+1)*sizeof *path);
+  path=extended;
+ }
+ return CreateFileW(path,access|READ_CONTROL,share,NULL,OPEN_EXISTING,FILE_FLAG_BACKUP_SEMANTICS|FILE_FLAG_OPEN_REPARSE_POINT,NULL);
+}
 /* Check every existing ancestor without following a reparse point. Directory
  * handles pin each queried component while its attributes/identity are read. */
 static int safe_path(const WCHAR *path,int allow_missing){
@@ -228,7 +239,11 @@ int xbox_save_path_transaction_windows(WCHAR *path,size_t capacity){
   else if(tx.active&&child(clean,tx.runtime)){base=tx.runtime_work;suffix=clean+wcslen(tx.runtime);}
   size_t n=base?wcslen(base)+wcslen(suffix):wcslen(clean);if(n>=TX_PATH||n>=capacity){ok=0;goto done;}
   if(base){wcscpy(mapped,base);wcscat(mapped,suffix);}else wcscpy(mapped,clean);
-  if(!safe_path(mapped,1)){ok=0;goto done;}memcpy(path,mapped,(n+1)*sizeof *path);
+  if(!safe_path(mapped,1)){ok=0;goto done;}
+  size_t prefix=needs_extended_path(n)?4:0;
+  if(n+prefix>=capacity){ok=0;goto done;}
+  if(prefix)memcpy(path,L"\\\\?\\",4*sizeof *path);
+  memcpy(path+prefix,mapped,(n+1)*sizeof *path);
  }
  done:if(!ok&&tx.active)tx.failed=1;ReleaseSRWLockExclusive(&transaction_lock);return ok;
 }
@@ -242,6 +257,7 @@ int xbox_save_mutation_transaction_windows(HANDLE file,const WCHAR *path){
 int xbox_save_opened_transaction_windows(HANDLE file,const WCHAR *path){
  AcquireSRWLockExclusive(&transaction_lock);int ok=1;
  if(tx.configured){unsigned i;for(i=0;i<TX_HANDLES;i++)if(!tx.handles[i].file)break;
+  if(!wcsncmp(path,L"\\\\?\\",4))path+=4;
   if(i==TX_HANDLES){ok=0;if(tx.active)tx.failed=1;}else{tx.handles[i].file=file;tx.handles[i].scratch=tx.active&&scratch(path);}
  }
  ReleaseSRWLockExclusive(&transaction_lock);return ok;

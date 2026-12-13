@@ -17,5 +17,5 @@
       "link": "https://github.com/djultra64"
     }
   ],
-  "notes": "Experimental public preview. Windows: Menu to Exhibition to Game, including a serve, exercised; complete matches and full mode coverage remain unverified. Linux: existing Career loading and recent UI/loading corrections exercised; full Career progression and new-save behavior remain under test. Audio, graphics, saves and broad physical-controller coverage still need validation; some appearance variants have black materials or incomplete previews. Online play is not validated."
+  "notes": "Playable preview for the original Xbox USA disc. Windows and Linux have reached the Career map after creating, saving and reloading a player. Exhibition shows graphical corruption on the integrated Radeon in AMD Raphael under Linux. Some replays run slowly. Online play and full Career progression remain unverified."
 }
