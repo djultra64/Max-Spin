@@ -7,7 +7,7 @@ These steps build the native SDL3/Vulkan implementation from source. Run command
 - A 64-bit Linux environment with a native C/C++ toolchain, GNU-compatible linker, CMake **3.25 or newer**, and a build program supported by CMake.
 - Python 3 with virtual environment support, **pyxbe 1.0.4**, and **Capstone 5.0.9**.
 - SDL3 development headers and library, Vulkan development headers and loader, and shaderc development headers and library. A Vulkan-capable graphics driver is required to run the application.
-- Your own extracted files from the original Xbox version of Top Spin. Preserve filenames and directories. Different game revisions have not been established as compatible with the current profiles.
+- Your own extracted **Top Spin (USA) (En,Fr,De)** files for the original Xbox, MS-053. Preserve filenames and directories. The European edition has different executables. For a downloaded build, use [the USA ISO installer](install.md).
 
 The complete runtime source and its license notices are included in `vendor/xboxrecomp`. Its patches are already incorporated; do not apply the patch series a second time. You do not need a proprietary Xbox SDK.
 
@@ -44,11 +44,11 @@ Generate each module locally from your executable images:
 
 ```sh
 for image in boot menu game career training playercreator shop online stop; do
-    python native-linux/pipeline.py "$image" || break
+    python native-linux/pipeline.py "$image" || exit 1
 done
 ```
 
-Every generation must complete successfully before proceeding. Translation produces private analysis output in `native-linux/analysis/` and C source in `native-linux/src/recomp/`; neither belongs in a source release.
+Every generation must complete successfully before proceeding. Translation produces private analysis output in `native-linux/analysis/` and C source in `native-linux/src/recomp/`. Keep both out of source releases. After changes to the discovery seeds, run the full translation for each affected image. The Stop profile includes two indirect render-state targets used by the disc error screen.
 
 Configure all modules into one build directory and compile:
 
@@ -82,7 +82,7 @@ Preparation requires new destination directories and a new build manifest. It re
 TOPSPIN_NATIVE_BUILD_DIR="$PWD/build" bash native-linux/play.sh
 ```
 
-The launcher opens the menu and keeps one window across native module transitions. A desktop session is required. Use the top-level `MaxSpin.sh` launcher when provided by your source checkout or release package.
+The source launcher opens the menu and keeps one window across native module transitions. A desktop session is required. The top-level `MaxSpin.sh` is for a packaged copy with its bundled frontend.
 
 Saves are stored separately in `native-linux/saves/`. Local caches, logs, generated sources, and saves must remain excluded from commits and source archives.
 

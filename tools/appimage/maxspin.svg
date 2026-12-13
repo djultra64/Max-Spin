@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Max Spin packaging icon: an original ball-and-spin mark. Own work: djultra64. -->
+<svg xmlns="http://www.w3.org/2000/svg" width="256" height="256" viewBox="0 0 256 256">
+  <rect width="256" height="256" rx="48" fill="#14463a"/>
+  <path d="M40 176C58 224 132 240 190 208" fill="none" stroke="#f4f1e8" stroke-width="14" stroke-linecap="round"/>
+  <path d="M28 132C34 176 70 204 112 206" fill="none" stroke="#f4f1e8" stroke-width="8" stroke-linecap="round" opacity="0.6"/>
+  <circle cx="142" cy="108" r="72" fill="#d6ee3a"/>
+  <path d="M90 58C128 82 134 136 102 164M194 52C156 76 150 130 182 158" fill="none" stroke="#f4f1e8" stroke-width="9" stroke-linecap="round"/>
+</svg>

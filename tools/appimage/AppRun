@@ -1,0 +1,6 @@
+#!/bin/sh
+# Max Spin AppImage entry point. Own work: djultra64.
+# The folder is found from this file alone, so a mounted image and an unpacked
+# copy (no FUSE, no APPIMAGE) start the same way.
+here=$(dirname -- "$(readlink -f -- "$0")")
+exec "$here/MaxSpin.sh" "$@"

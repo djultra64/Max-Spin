@@ -25,10 +25,24 @@ class Bundle(unittest.TestCase):
             root=Path(directory);runtime=root/'runtime';runtime.mkdir();out=root/'out';out.mkdir()
             (runtime/'MaxSpin-Setup').write_bytes(b'\x7fELFfixture')
             (runtime/'_internal').mkdir();(runtime/'_internal/libpython3.so').write_bytes(b'library')
-            (runtime/'PORTABLE_RUNTIME.json').write_text(json.dumps({'schema':1,'platform':'linux','format':'onedir','self_check':True}))
+            (out/'portable').mkdir()
+            for module in ('app', 'recomplauncher'):
+                (out/'portable'/f'{module}.py').write_text('# fixture')
+            receipt=runtime/'PORTABLE_RUNTIME.json'
+            receipt.write_text(json.dumps(pack.runtime_receipt(out, 'linux')))
+            with self.assertRaisesRegex(ValueError, 'Qt'):
+                pack.copy_portable_runtime(runtime,out,'linux')
+            (runtime/'licenses/Qt').mkdir(parents=True)
+            for filename in ('GPL-3.0.txt', 'LGPL-3.0.txt', 'NOTICE.txt'):
+                (runtime/'licenses/Qt'/filename).write_text('notice')
+            (out/'portable/app.py').write_text('# new frontend')
+            with self.assertRaisesRegex(ValueError, 'stale'):
+                pack.copy_portable_runtime(runtime,out,'linux')
+            receipt.write_text(json.dumps(pack.runtime_receipt(out, 'linux')))
             pack.copy_portable_runtime(runtime,out,'linux')
             self.assertEqual((out/'portable-runtime/_internal/libpython3.so').read_bytes(),b'library')
 
+    @unittest.skipUnless(sys.platform.startswith('linux'), 'Requires ELF, ldd and a Linux linker')
     def test_linux_non_system_dependencies_are_bundled(self):
         # A real private shared library absent from a target host must be copied.
         with tempfile.TemporaryDirectory() as directory:

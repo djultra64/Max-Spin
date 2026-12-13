@@ -11,6 +11,7 @@ import json
 import os
 from pathlib import Path
 import re
+import shlex
 import shutil
 import struct
 import subprocess
@@ -24,7 +25,7 @@ SYSTEM_DLLS = frozenset('''kernel32.dll kernelbase.dll ntdll.dll user32.dll gdi3
  dwmapi.dll dinput8.dll dxgi.dll d3d11.dll d3d12.dll dxguid.dll dwrite.dll
  d2d1.dll uxtheme.dll powrprof.dll msimg32.dll opengl32.dll glu32.dll avrt.dll
  propsys.dll wintrust.dll normaliz.dll rpcrt4.dll winhttp.dll wininet.dll
- urlmon.dll psapi.dll dbghelp.dll msvcrt.dll ucrtbase.dll winspool.drv
+ urlmon.dll psapi.dll dbghelp.dll msvcrt.dll ucrtbase.dll winspool.drv windowscodecs.dll
  shcore.dll wtsapi32.dll dxva2.dll mf.dll mfplat.dll mfreadwrite.dll mfuuid.dll
  mmdevapi.dll ksuser.dll msacm32.dll oleacc.dll vfw32.dll userenv.dll
  combase.dll dhcpcsvc.dll netapi32.dll wldap32.dll ncrypt.dll usp10.dll
@@ -32,11 +33,18 @@ SYSTEM_DLLS = frozenset('''kernel32.dll kernelbase.dll ntdll.dll user32.dll gdi3
 SOURCE_EXCLUDE = frozenset(('.git', '.venv', '__pycache__', 'assets', 'build', 'bin', 'out',
                             'reports', 'analysis', 'cache', 'logs', 'saves', 'manual-builds',
                             'research', 'deps', 'sdk', 'xdk', 'proposed', 'save-backups'))
-PRIVATE_DIRECTORY_NAMES = frozenset(('userdata', 'udata', 'titledata', 'tdata', 'cmakefiles'))
+PRIVATE_DIRECTORY_NAMES = frozenset(('userdata', 'udata', 'titledata', 'tdata', 'cmakefiles',
+                                     'recompdata', 'settings', '.pytest_cache', '.mypy_cache',
+                                     '.ruff_cache', 'portable-runtime'))
 BUILD_METADATA_NAMES = frozenset(('build.ninja', 'rules.ninja', 'compile_commands.json', 'cmakecache.txt'))
-FORBIDDEN_SUFFIXES = frozenset(('.xbe', '.iso', '.xpr', '.abc', '.rui', '.ruirr', '.pml',
+FORBIDDEN_SUFFIXES = frozenset(('.xbe', '.iso', '.xiso', '.xpr', '.abc', '.rui', '.ruirr', '.pml', '.spv',
+                                '.xmv', '.xwb', '.xsb', '.wad', '.img', '.chd', '.cci', '.cso',
                                 '.log', '.pyc', '.exe', '.dll', '.o', '.obj', '.a', '.lib', '.rsp', '.pdb'))
 ARTIFACT_SUFFIXES = ('.o', '.obj', '.a', '.lib', '.def', '.res')
+# A packaged document must not name anyone's home folder; placeholders and
+# words like "AppData/home/system" stay allowed.
+HOME_FOLDER = re.compile(r'(?<![\w.])(?:/var)?/home/[^/\s`\'"|<>$%{}*]+'
+                         r'|(?<!\w)[A-Za-z]:[/\\]Users[/\\][^/\\\s`\'"|<>$%{}*]+', re.I)
 
 
 def sha(path):
@@ -45,6 +53,33 @@ def sha(path):
         for block in iter(lambda: stream.read(1024 * 1024), b''):
             h.update(block)
     return h.hexdigest()
+
+
+def runtime_receipt(source, platform):
+    """Identify the frozen Python code separately from the native workers."""
+    modules = {p.name: sha(p) for p in sorted((source/'portable').glob('*.py')) if p.is_file()}
+    if not {'app.py', 'recomplauncher.py'} <= modules.keys():
+        raise ValueError('missing portable runtime sources')
+    return {'schema': 2, 'platform': platform, 'format': 'onedir', 'self_check': True,
+            'modules': modules}
+
+
+def ensure_icu_notices(bundle):
+    """Carry the matching notice for ICU builds bundled by Qt for Python."""
+    pattern = re.compile(r'(?:libicu[a-z0-9]+\.so\.([0-9]+)(?:\.[0-9]+)*|icu[a-z]+([0-9]+)d?\.dll)', re.I)
+    majors = {match[1] or match[2] for path in (bundle/'_internal').rglob('*')
+              if (match := pattern.fullmatch(path.name))}
+    for major in sorted(majors):
+        notice = bundle/'licenses/ICU'/f'ICU-{major}-LICENSE.txt'
+        if notice.is_file() and notice.stat().st_size:
+            continue
+        if major != '73':
+            raise ValueError(f'Include the notice for ICU {major} in licenses/ICU/{notice.name}')
+        original = Path(__file__).resolve().parents[1]/'portable/licenses/ICU-73.2.txt'
+        if sha(original) != 'f3005e195ff74d8812cc1f182a1c446fab678d70a10e3dada497585befee5416':
+            raise ValueError('Incorrect ICU 73.2 notice')
+        notice.parent.mkdir(exist_ok=True, parents=True)
+        shutil.copyfile(original, notice)
 
 
 def copy_portable_runtime(runtime, destination, platform):
@@ -56,16 +91,22 @@ def copy_portable_runtime(runtime, destination, platform):
         metadata = json.loads(receipt.read_text())
     except (OSError, ValueError) as error:
         raise ValueError('missing portable runtime build receipt') from error
-    if (metadata != {'schema':1, 'platform':platform, 'format':'onedir', 'self_check':True}
-            or not executable.is_file() or not (runtime/'_internal').is_dir()
+    if (not executable.is_file() or not (runtime/'_internal').is_dir()
             or not any('python' in p.name.lower() for p in (runtime/'_internal').iterdir())):
         raise ValueError('incomplete portable runtime')
+    if metadata != runtime_receipt(destination, platform):
+        raise ValueError('stale portable runtime or wrong platform, rebuild with tools/build_portable.py')
+    for name in ('LGPL-3.0.txt', 'GPL-3.0.txt', 'NOTICE.txt'):
+        notice = runtime/'licenses/Qt'/name
+        if not notice.is_file() or not notice.stat().st_size:
+            raise ValueError(f'missing Qt notice in portable runtime: {name}')
     # Dereference only internal links: the distributable itself contains plain
     # files, avoiding Windows symlink privileges and install-time link writes.
     for entry in runtime.rglob('*'):
         if not entry.resolve().is_relative_to(runtime.resolve()):
             raise ValueError('portable runtime link escapes bundle')
     shutil.copytree(runtime, destination/'portable-runtime', symlinks=False)
+    ensure_icu_notices(destination/'portable-runtime')
 
 
 def collect_linux_libraries(binaries, destination):
@@ -199,7 +240,7 @@ class Paths:
                 return local
             if clean.casefold().startswith(prefix.casefold() + '/'):
                 return local / clean[len(prefix)+1:]
-        if re.match(r'^[A-Za-z]:/', clean):
+        if os.name != 'nt' and re.match(r'^[A-Za-z]:/', clean):
             raise ValueError('unmapped Windows input path: ' + clean)
         path = Path(clean)
         if path.is_absolute():
@@ -236,6 +277,55 @@ def split_response(text):
     return tokens
 
 
+def ninja_commands(edges, platform):
+    """Extract only expanded linker argv arrays. Never run a recorded command."""
+    windows = platform == 'windows'
+    names = {'topspin_' + image + ('.exe' if windows else '') for image in IMAGES}
+    names.add('MaxSpin.exe' if windows else 'topspin_window_host')
+    found = {}
+    for edge in edges:
+        output = edge.get('output', '').replace('\\', '/')
+        name = output.rsplit('/', 1)[-1]
+        command = edge.get('command')
+        if name not in names or not command:
+            continue  # Ninja's phony aliases have no command.
+        if name in found:
+            raise ValueError('duplicate Ninja link: ' + name)
+        steps = [part.strip() for part in command.split(' && ') if ' -o ' in part]
+        if len(steps) != 1:
+            raise ValueError('unexpected Ninja link: ' + name)
+        args = split_response(steps[0]) if windows else shlex.split(steps[0])
+        if (args.count('-o') != 1 or args[-1] == '-o'
+                or args[args.index('-o')+1].replace('\\', '/') != output
+                or any(arg.startswith('@') for arg in args)):
+            raise ValueError('unexpected Ninja link arguments: ' + name)
+        found[name] = dict(directory=edge['directory'], arguments=args)
+    if names != found.keys():
+        raise ValueError('missing Ninja links: ' + ', '.join(sorted(names - found.keys())))
+    return [found[name] for name in sorted(found)]
+
+
+def ninja_specification(directory, platform, build):
+    directory = directory.resolve()
+    if not (directory/'build.ninja').is_file():
+        raise ValueError('missing build.ninja in --ninja-build')
+    edges = json.loads(subprocess.check_output(['ninja', '-C', str(directory), '-t', 'compdb', '-x']))
+    commands = ninja_commands(edges, platform)
+    for command in commands:
+        args = command['arguments']
+        output = Path(command['directory']) / args[args.index('-o')+1]
+        if output.parent.resolve() != build:
+            raise ValueError('Ninja link output is outside --build-root: ' + output.name)
+    # Keep the identity, never the compiler installation path.
+    toolchain = {}
+    for file in sorted((directory/'CMakeFiles').glob('*/CMakeCCompiler.cmake')):
+        variables = dict(re.findall(r'^set\(CMAKE_C_COMPILER_(ID|VERSION) "([^"]+)"\)',
+                                    file.read_text(errors='replace'), re.M))
+        if {'ID', 'VERSION'} <= variables.keys():
+            toolchain['compiler'] = variables['ID'] + ' ' + variables['VERSION']
+    return dict(commands=commands, toolchain=toolchain)
+
+
 def expand_responses(arguments, directory, paths, depth=0):
     if depth > 4:
         raise ValueError('recursive response files')
@@ -257,10 +347,17 @@ def copy_source(source, destination):
         relative = path.relative_to(source)
         # Licensed controller artwork is the only assets subtree admitted.
         licensed_art = relative.parts[:3] == ('native-linux', 'assets', 'controller-prompts-xelu')
+        # The SDK settings module is needed for relinking. Never exempt a
+        # whole settings directory, which could include player preferences.
+        runtime_settings = (relative.parts[:-1] == ('vendor', 'xboxrecomp', 'src', 'settings')
+                            and relative.name in ('CMakeLists.txt', 'recomp_settings.c', 'recomp_settings.h'))
         excluded = (relative.parts[:3] == ('native-linux', 'src', 'recomp') or
-                    any(part in SOURCE_EXCLUDE or part.casefold() in PRIVATE_DIRECTORY_NAMES
+                    (len(relative.parts) >= 3 and relative.parts[0].casefold() == 'characters'
+                     and relative.parts[1].isdigit() and path.name != '.gitkeep') or
+                    relative.name.casefold() in ('portable-install.json', 'release_manifest.json') or
+                    any(part.casefold() in SOURCE_EXCLUDE or part.casefold() in PRIVATE_DIRECTORY_NAMES
                         or part.startswith('build-') for part in relative.parts))
-        if excluded and not licensed_art:
+        if excluded and not (licensed_art or runtime_settings):
             continue
         if path.is_symlink():
             raise ValueError('symlink in source allowlist: ' + str(relative))
@@ -271,6 +368,8 @@ def copy_source(source, destination):
             magic = stream.read(4)
         if magic == b'\x7fELF' or magic[:2] == b'MZ':
             raise ValueError('unexpected binary in corresponding source: ' + str(relative))
+        if path.suffix.lower() == '.md' and HOME_FOLDER.search(path.read_text(encoding='utf-8', errors='replace')):
+            raise ValueError('personal absolute path in packaged document: ' + relative.as_posix())
         output = destination / relative
         output.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(path, output)
@@ -396,6 +495,42 @@ def ensure_no_private_paths(path, prefixes):
                 raise ValueError('private path embedded in ' + path.name + '; rebuild with file/debug prefix maps or use --strip-tool for debug records')
 
 
+def windows_library_notices(matches, destination):
+    """Use the license files from the same MSYS2 prefix as the chosen DLL."""
+    known = {
+        'sdl3.dll': ('SDL3/LICENSE.txt',),
+        'libshaderc_shared.dll': ('shaderc/LICENSE', 'spirv-tools/LICENSE', 'glslang/LICENSE.txt'),
+        'vulkan-1.dll': ('vulkan-loader/LICENSE',),
+        'libwinpthread-1.dll': ('libwinpthread/COPYING',),
+        'libiconv-2.dll': ('libiconv/COPYING.LIB', 'libiconv/README', 'libiconv/libcharset/COPYING.LIB'),
+        'libgcc_s_seh-1.dll': ('libgcc/COPYING3', 'libgcc/COPYING.RUNTIME'),
+    }
+    copied = set()
+    # A DLL may already have been copied into the build directory. collect_dlls
+    # verifies byte equality before including other matches here. For non-MSYS2
+    # installations --extra-license is still available.
+    for binary in matches:
+        if binary.parent.name.casefold() != 'bin':
+            continue
+        prefix = binary.parent.parent
+        for name in known.get(binary.name.casefold(), ()):
+            path = prefix/'share/licenses'/name
+            if not path.is_file():
+                continue
+            if path.is_symlink() or not path.resolve().is_relative_to(prefix.resolve()):
+                raise ValueError('unexpected library notice location: ' + name)
+            relative = 'licenses/windows-libraries/' + name
+            target = destination/relative
+            if target.exists():
+                if sha(path) != sha(target):
+                    raise ValueError('conflicting Windows library notices: ' + name)
+            else:
+                target.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(path, target)
+            copied.add(relative)
+    return sorted(copied)
+
+
 def collect_dlls(executables, search, destination, additional_system=()):
     index = {}
     for directory in search:
@@ -419,7 +554,8 @@ def collect_dlls(executables, search, destination, additional_system=()):
             source = matches[0]
             target = destination / source.name
             shutil.copy2(source, target)
-            copied[source.name] = dict(sha256=sha(target), imports=pe_imports(target))
+            copied[source.name] = dict(sha256=sha(target), imports=pe_imports(target),
+                                       notices=windows_library_notices(matches, destination))
             queue.append(target)
     return copied
 
@@ -460,6 +596,46 @@ def load_feature_parity(source):
         raise ValueError('feature parity: ' + str(error)) from error
 
 
+def check_graphics_backend(exe):
+    # Reject stale graphics code in both the linked image and the release copy.
+    data = exe.read_bytes()
+    if b"[PC-GPU] %s adapter=" not in data:
+        raise ValueError(f"{exe.name}: missing physical GPU check")
+    for obsolete in (b"RECOMP_PB_SOFT_RASTER", b"RECOMP_FB_WINDOW", b"RECOMP_PB_D3D11",
+                     b"RECOMP_VSH_GPU", b"RECOMP_NO_VSH", b"xbox_FramebufferWindowStart",
+                     b"nv2a_rc_eval", b"raster_batch", b"nv2a_ws_configure", b"[WS] 2D placement:"):
+        if obsolete in data:
+            raise ValueError(f"{exe.name}: obsolete graphics path {obsolete.decode()}")
+
+
+def check_launcher(root, platform):
+    """Check the public profile against the actual staged program and switches."""
+    try:
+        profile = json.loads((root/'recomplauncher.json').read_bytes())
+        if (profile['format'] != 1 or profile['repo'] != 'djultra64/Max-Spin'
+                or profile['$schema'] != 'https://recomplauncher.com/schema/recomplauncher.json'):
+            raise ValueError('unexpected profile identity')
+        for part, args in [('start', ['--play']), ('prepare', ['--prepare', '--game={input:game}'])]:
+            section = profile[part]
+            if section['program'] != ['MaxSpin.exe', 'MaxSpin.sh'] or section['args'] != args:
+                raise ValueError(f'{part} must match both platform entry points')
+        name = 'MaxSpin.exe' if platform == 'windows' else 'MaxSpin.sh'
+        if not (root/name).is_file() or (platform == 'linux' and not os.access(root/name, os.X_OK)):
+            raise ValueError(f'missing or non-executable {name}')
+        # Catch old native launchers before --prepare opens a modal dialog.
+        program = (root/name).read_bytes()
+        if platform == 'windows':
+            if not all(arg.encode('utf-16-le') in program for arg in ('--prepare', '--play', '--game=')):
+                raise ValueError('rebuild MaxSpin.exe with the launcher argument bridge')
+        elif b'portable-runtime/MaxSpin-Setup" "$@"' not in program:
+            raise ValueError('MaxSpin.sh must forward arguments to the portable setup program')
+        if (root/'recompdata').exists():
+            raise ValueError('never ship managed user data')
+        return profile
+    except (OSError, TypeError, KeyError, ValueError) as exc:
+        raise ValueError('RecompLauncher: ' + str(exc)) from exc
+
+
 def package(args):
     source, build = args.source_root.resolve(), args.build_root.resolve()
     output = args.output.absolute()
@@ -468,7 +644,10 @@ def package(args):
     if output == source or source in output.parents:
         raise ValueError('package output must be outside the source tree')
     features = load_feature_parity(source)
-    specification = json.loads(args.link_commands.read_text())
+    if 'recomplauncher' not in features:
+        raise ValueError('RecompLauncher support missing from the feature contract')
+    specification = (ninja_specification(args.ninja_build, args.platform, build)
+                     if getattr(args, 'ninja_build', None) else json.loads(args.link_commands.read_text()))
     commands = specification.get('commands') if isinstance(specification, dict) else specification
     if not isinstance(commands, list):
         raise ValueError('expected a commands array')
@@ -477,8 +656,11 @@ def package(args):
     binaries = []
     extension = '.exe' if args.platform == 'windows' else ''
     required = ['topspin_' + name + extension for name in IMAGES]
+    images = set(required)
     required.append('MaxSpin.exe' if args.platform == 'windows' else 'topspin_window_host')
-    for name in required:
+    # The independent, source-included CPU setup tool uses only shaderc.
+    # The ten title/host link recipes below remain separately replaceable.
+    for name in [*required, 'MaxSpin-ShaderPrep' + extension]:
         path = build / name
         if not path.is_file() or path.is_symlink():
             raise ValueError('missing native executable: ' + name)
@@ -503,9 +685,12 @@ def package(args):
             if args.strip_tool:
                 subprocess.run([args.strip_tool, '--strip-debug', str(target)], check=True)
             ensure_no_private_paths(target, prefixes)
+            if features.get("vulkan-screen-drawing", 0) >= 6 and path.name in images:
+                check_graphics_backend(target)
         dlls = collect_dlls(binaries, [build, *args.dll_dir], bin_dir, args.system_dll) if args.platform == 'windows' else {}
         linux_libraries = collect_linux_libraries(binaries, bin_dir) if args.platform == 'linux' else {}
         copy_portable_runtime(args.portable_runtime, temporary, args.platform)
+        check_launcher(temporary, args.platform)
         for name in dlls:
             ensure_no_private_paths(bin_dir / name, prefixes)
         relink = temporary / 'relink'
@@ -563,12 +748,12 @@ def package(args):
                 target.parent.mkdir(parents=True, exist_ok=True)
                 shutil.copy2(path, target)
         (temporary / 'RELINKING.md').write_text(relink_instructions(args.platform))
-        files = {str(p.relative_to(temporary)): sha(p) for p in sorted(temporary.rglob('*')) if p.is_file()}
+        files = {p.relative_to(temporary).as_posix(): sha(p) for p in sorted(temporary.rglob('*')) if p.is_file()}
         (temporary / 'RELEASE_MANIFEST.json').write_text(json.dumps(dict(
             version=1, project='Max Spin', author='djultra64', platform=args.platform,
             files=files, runtime_dlls=dlls, runtime_libraries=linux_libraries,
             portable_installer=True, source_included=True, features=features,
-            limits=['Requires an original Xbox Top Spin ISO supplied by the user.',
+            limits=['Requires a player-supplied Top Spin USA Xbox disc image or extracted USA folder.',
                     'Native game workers contain locally generated translations; project MIT does not license original game rights.',
                     'Packaging is not gameplay or platform validation.']), indent=2) + '\n')
         # Reserve output exclusively; a concurrent existing directory is never replaced.
@@ -586,7 +771,8 @@ def package(args):
 def relink_instructions(platform):
     configure = ('cmake -S windows/native -B rebuilt-runtime -G Ninja -DCMAKE_C_COMPILER=clang '
                  '-DCMAKE_CXX_COMPILER=clang++ -DTOPSPIN_RUNTIME_ONLY=ON' if platform == 'windows' else
-                 'cmake -S native-linux -B rebuilt-runtime -DTOPSPIN_RUNTIME_ONLY=ON')
+                 'cmake -S native-linux -B rebuilt-runtime -DCMAKE_BUILD_TYPE=RelWithDebInfo '
+                 '-DTOPSPIN_RUNTIME_ONLY=ON')
     example = 'topspin_game.exe' if platform == 'windows' else 'topspin_game'
     return '''# Rebuilding and relinking the runtime
 
@@ -631,7 +817,9 @@ def main():
     parser.add_argument('--platform', choices=('linux', 'windows'), required=True)
     parser.add_argument('--portable-runtime', type=Path, required=True,
                         help='verified onedir frontend built with tools/build_portable.py on the target platform')
-    parser.add_argument('--link-commands', type=Path, required=True, help='private JSON commands with directory and argument arrays')
+    links = parser.add_mutually_exclusive_group(required=True)
+    links.add_argument('--link-commands', type=Path, help='private JSON commands with directory and argument arrays')
+    links.add_argument('--ninja-build', type=Path, help='matching CMake/Ninja build directory to read link commands from')
     parser.add_argument('--output', type=Path, required=True)
     parser.add_argument('--path-map', action='append', default=[], type=lambda value: value.split('=', 1), metavar='ORIGINAL=LOCAL')
     parser.add_argument('--dll-dir', action='append', default=[], type=Path)

@@ -1,0 +1,7 @@
+[Desktop Entry]
+Type=Application
+Name=Max Spin
+Exec=AppRun
+Icon=maxspin
+Categories=Game;
+Terminal=false
