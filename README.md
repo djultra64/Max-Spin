@@ -1,30 +1,59 @@
 # Max Spin
 
+<a href="https://recomplauncher.com/game/max-spin"><picture><source media="(prefers-color-scheme: dark)" srcset="https://recomplauncher.com/assets/press/launcher/badge-light.svg"><img alt="Get it on RecompLauncher" src="https://recomplauncher.com/assets/press/launcher/badge-dark.svg" height="48"></picture></a>
+
 **Top Spin for PC, rebuilt from the original Xbox game.** Max Spin is a native recompilation for **Windows and Linux**, maintained by **djultra64**, with modern graphics options and controls adapted to today's controllers.
+
+## How to play
+
+Use your own **Top Spin (USA) (En,Fr,De)** disc for the original Xbox,
+MS-053. In RecompLauncher choose **Easy Setup**, select the **ISO**, then
+choose **Play**. If you have a `.7z`, extract the ISO first. For a standalone
+package, see [Getting started](#getting-started).
 
 [![Max Spin Linux build — Exhibition court at 3840 × 2160](docs/images/max-spin-linux-4k.png)](docs/images/max-spin-linux-4k.png)
 
 *Captured from our Linux build at 3840 × 2160. Click the image for full resolution.*
 
+## What to expect in v0.2.0
+
+This update focuses on getting into a match and keeping your player after
+a restart. Start with the default 720p window. Use **Start** on a controller
+or **Enter** on the keyboard. After changing video settings, save them and
+restart Max Spin. Keep your previous installation until you have confirmed
+that your player loads in the new one.
+
+On Linux, Exhibition can show stretched triangles on the integrated Radeon
+in AMD Raphael processors. Use a dedicated GPU if available. We tested the
+same court on a Radeon RX 9070 XT and a GeForce RTX 2060. Some multi-camera
+replays run below 30 FPS. Online play and a full Career season remain
+unverified. See [troubleshooting](docs/troubleshooting.md).
+
 ## Features
 
-- **Native Windows and Linux builds** using SDL3 and Vulkan.
+- **Native Windows and Linux builds** using SDL3 and Vulkan. An integrated or discrete GPU with Vulkan 1.1 or newer is required.
 - **4K rendering and 16:9 widescreen**, including full-width loading artwork and corrected menu spacing.
 - **60 FPS frame cap by default.**
 - **Antialiasing and sprite filtering**, with Original, Super-xBR 2x and Super-xBR 4x options for supported 2D sprites.
 - **Xbox, PlayStation and Nintendo Switch glyphs**, selected automatically from the active controller, with a manual family selector.
 - **Controls mapped by action and physical position**, including Nintendo's A/B and X/Y layout, keyboard support and optional action remapping.
 - **In-game Graphics Options** for resolution, antialiasing, sprite filtering, display mode and controller prompts.
-- **Windowed and fullscreen output**, with a persistent game window and shared preferences across mode transitions.
+- **Windowed and fullscreen output** with shared preferences across mode transitions. Windows and X11 keep the same window. Native Wayland opens a surface for each mode.
 - **Separate save and graphics settings folders**, keeping personal progress independent of display preferences.
 
 ## Getting started
 
-1. Download the package for your platform from [Releases](https://github.com/djultra64/Max-Spin/releases/latest).
-2. Open **MaxSpin.exe** on Windows or **MaxSpin.sh** on Linux.
-3. Select your **Top Spin Xbox ISO**, choose the portable installation folder and click **Install**. When preparation finishes, click **Play**.
+The bilingual wizard supports the USA disc in either installer language.
 
-The portable installer includes its tools: no separate Python, extraction utility, terminal or administrator access. Game data, saves, settings and temporary files stay inside the folder you choose. See the [installation guide](docs/install.md).
+Use a package containing `recomplauncher.json` for [RecompLauncher Easy Setup](docs/recomplauncher.md). The older v0.1.4 packages predate this integration. For standalone installation, use a package with the bilingual wizard.
+
+1. Download the package for your platform from [Releases](https://github.com/djultra64/Max-Spin/releases/latest).
+2. Extract the entire archive, then open **MaxSpin.exe** on Windows or **MaxSpin.sh** on Linux. On Linux you can also mark the AppImage as executable and open it directly.
+3. Select **Top Spin (USA) (En,Fr,De).iso**. If your disc image is inside a `.7z`, extract the `.iso` first. XISOs and extracted folders containing `default.xbe` also work. Choose the portable installation folder and click **Set up Max Spin**. When preparation finishes, click **Play**.
+
+The portable installer includes everything needed to read the ISO. Game data, saves, settings and temporary files stay inside the folder you choose. See the [installation guide and disc checksums](docs/install.md) and [RecompLauncher support](docs/recomplauncher.md).
+
+RecompLauncher keeps data together in `RECOMPLAUNCHER_DATA`. Manual `--prepare` and `--game` commands also accept that environment variable. For a fresh manual command-line setup without it, Windows uses `%LOCALAPPDATA%\MaxSpin` and Linux uses `$XDG_DATA_HOME/MaxSpin` (normally `~/.local/share/MaxSpin`).
 
 See [controls](docs/controls.md), [graphics settings](docs/graphics.md) and [troubleshooting](docs/troubleshooting.md) for setup details. To compile the project yourself, follow the [source build instructions](docs/build.md).
 
@@ -103,7 +132,7 @@ functional tests; a matching declaration alone is not proof of parity.
 
 The original game ties its menus, graphics and transitions to Xbox hardware. Max Spin recompiles the game code and connects it to a native PC runtime, adapting rendering, input and window management along the way.
 
-That work includes keeping one window across game modes, matching button prompts to each controller's actual layout, repositioning menu footers and stretching the loading artwork to 16:9 while preserving the ball's alignment. Prepared local resources carry these interface changes while keeping the original game files intact. More about the [UI and loading improvements](docs/ui-layout-20261025.md).
+That work includes coordinating the window across game modes, matching button prompts to each controller's actual layout, repositioning menu footers and stretching the loading artwork to 16:9 while preserving the ball's alignment. Prepared local resources carry these interface changes while keeping the original game files intact. More about the [UI and loading improvements](docs/ui-layout-20261025.md).
 
 ## Credits and licensing
 
