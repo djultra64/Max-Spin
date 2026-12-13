@@ -1,21 +1,61 @@
 # Install Max Spin from your Xbox ISO
 
-Download and extract the complete package for Windows or Linux.
+You need your own **Top Spin (USA) (En,Fr,De)** for the **original Xbox**
+(MS-053). Both the US and European discs list the same three languages.
+Choose the **USA** edition. Changing the assistant language or renaming a
+European disc does not change its region.
+
+If your disc is inside a `.7z`, extract it first. Select the **.iso** in
+the installer. You can also select a trimmed XISO, or use **Choose folder**
+for the root of an extracted disc containing `default.xbe`.
+
+## RecompLauncher
+
+For a build with [RecompLauncher support](recomplauncher.md), use **Easy
+Setup**, select the USA ISO and wait for preparation to finish. **Play**
+uses the retained game copy. Reinstalling the launcher package does not
+require a second disc selection while that copy is intact. Use the launcher's
+Saves, Logs and Mods actions to find your files.
+
+## Standalone
+
+Download and extract the complete ZIP for Windows or tar.gz for Linux.
+On Linux you can also open the executable AppImage and choose a separate
+writable folder in the wizard.
 
 1. Open **MaxSpin.exe** on Windows or **MaxSpin.sh** on Linux.
-2. Choose your original **Top Spin Xbox ISO**.
-3. Choose a new or empty folder for the portable installation and click **Install**.
+2. Choose **English** or **Español**, then select **Top Spin (USA) (En,Fr,De).iso**.
+3. Choose a new or empty folder for the portable installation and click **Set up Max Spin**.
 
 Max Spin extracts the ISO, checks that the game is compatible and prepares its
 resources automatically. When preparation finishes, click **Play**. You do not
-need Python, an extraction utility, a terminal, PowerShell or administrator
+need Python, a terminal, PowerShell or administrator
 access. The package includes its preparation tools and runtime libraries.
-Your computer must support the package's operating system and Vulkan graphics.
+You need an integrated or discrete GPU with a driver that supports Vulkan 1.1 or newer.
+Max Spin prefers a compatible discrete GPU. On Linux, the integrated Radeon
+in AMD Raphael processors can show [distorted geometry in Exhibition](troubleshooting.md#the-court-is-covered-by-stretched-triangles). If startup fails, update the
+graphics driver and check the `[PC-GPU]` line in `MaxSpin.log` for the
+adapter and driver selected by the game. Software adapters are unsupported.
 
-The ISO stays unchanged and can be disconnected after installation. Use an Xbox
-ISO or XISO; PC game files, archives and images from another console are not
-supported. An incompatible or damaged image produces an explanation in the
-assistant. You never need to find or select an individual game executable.
+The ISO stays unchanged and can be disconnected after installation. The
+Windows PC edition, European disc and files from other consoles are incompatible.
+You never need to select an individual game executable.
+
+## Checking the disc
+
+These identifiers refer to the ISO **after** extracting any archive.
+
+| Top Spin USA | Bytes | CRC32 | SHA-1 |
+| --- | ---: | --- | --- |
+| Full XGD1, [Redump Xbox DAT](http://redump.org/datfile/xbox/) | 7,825,162,240 | `0cba787b` | `dd1c61bb180c48d8ca54e1cfacc5dbacafd0e628` |
+| Trimmed XISO verified in this project | 2,721,906,688 | `613c9399` | `122ff5a74c3b84735a5df717cfb627a09db741c8` |
+
+The tested XISO has SHA-256
+`a6fd9604504030346e3958ecbac3b7d48fb6be3f98534f3a2f601bca4658ce13`.
+It contains 766 files and matches all nine supported executable images.
+Different XISO layouts can have different hashes. Setup checks the contents
+before accepting a copy. The European XISO tested here has the same byte
+count, so size alone does not identify the disc.
 
 ## Portable folder
 
@@ -28,7 +68,8 @@ belongs inside that folder:
 - `Saves/`: your progress.
 - `Settings/`: graphics and controller preferences.
 - `Cache/` and `native-linux/cache/`: resources, shaders and temporary sessions.
-- `Logs/`: startup diagnostics. The Windows supervisor also writes its log inside `Saves/`.
+- `Logs/` holds `MaxSpin.log` and the previous two session logs on both platforms.
+  Older installations may also have a log in `Saves/`.
 
 The installer creates no system installation, registry settings, desktop
 shortcuts or files in AppData/home configuration folders. Existing system

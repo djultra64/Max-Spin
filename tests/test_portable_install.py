@@ -195,6 +195,62 @@ class PortableInstall(unittest.TestCase):
             self.assertEqual(manifest.read_text(), '{"source":"keep original"}')
             self.assertEqual(foreign.stat().st_mode, before)
 
+    def test_standalone_does_not_inherit_another_launchers_data(self):
+        from portable.install import launch_command
+        from unittest.mock import patch
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)/'portable'
+            root.mkdir()
+            for platform in ('linux', 'windows'):
+                (root/'portable-install.json').write_text('{"schema":1}')
+                with patch.dict('os.environ', {'RECOMPLAUNCHER_DATA':str(root.parent/'external')}):
+                    command, env, cwd = launch_command(root, platform=platform)
+                self.assertNotIn('RECOMPLAUNCHER_DATA', env)
+                self.assertEqual(cwd, root)
+                self.assertFalse((root.parent/'external').exists())
+
+    def test_session_logs_rotate_only_the_three_known_names(self):
+        from portable.install import session_log
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            other = root/'Other.log'
+            other.write_bytes(b'preserve')
+            for n in range(5):
+                with session_log(root) as stream:
+                    stream.write(bytes([n]))
+            self.assertEqual((root/'MaxSpin.log').read_bytes(), b'\x04')
+            self.assertEqual((root/'MaxSpin-1.log').read_bytes(), b'\x03')
+            self.assertEqual((root/'MaxSpin-2.log').read_bytes(), b'\x02')
+            self.assertEqual(other.read_bytes(), b'preserve')
+            self.assertEqual(len(list(root.iterdir())),4)
+
+    @unittest.skipUnless(os.name == 'nt', 'Win32 log sharing semantics')
+    def test_held_log_recovers_but_permanent_denial_does_not_truncate(self):
+        import threading
+        from portable.install import session_log
+        for locked in ('MaxSpin.log', 'MaxSpin-2.log'):
+            with self.subTest(locked=locked), tempfile.TemporaryDirectory() as directory:
+                root = Path(directory)
+                current = root/'MaxSpin.log'
+                previous = root/'MaxSpin-1.log'
+                oldest = root/'MaxSpin-2.log'
+                current.write_bytes(b'current')
+                previous.write_bytes(b'previous')
+                oldest.write_bytes(b'older')
+                with (root/locked).open('rb') as reader:
+                    release = threading.Timer(0.10, reader.close)
+                    release.start()
+                    try:
+                        with session_log(root) as stream:
+                            stream.write(b'next')
+                    finally:
+                        release.join()
+                self.assertEqual(previous.read_bytes(), b'current')
+                self.assertEqual(oldest.read_bytes(), b'previous')
+                with current.open('rb'), self.assertRaises(PermissionError):
+                    session_log(root)
+                self.assertEqual(current.read_bytes(), b'next')
+
     def test_launch_uses_only_install_local_state_and_bundled_tools(self):
         from portable.install import launch_command
         with tempfile.TemporaryDirectory() as directory:
@@ -273,7 +329,7 @@ class PortableInstall(unittest.TestCase):
             with self.assertRaisesRegex(ValueError,'unsupported game'): install(iso,root/'failed',payload)
             self.assertFalse((root/'failed').exists())
 
-    def test_linux_ui_cache_remains_valid_after_moving_installation(self):
+    def test_ui_cache_remains_valid_after_moving_installation(self):
         # This catches absolute source identity and symlinks retained by the
         # existing resource preparer when the installation is moved.
         import importlib.util
@@ -284,13 +340,23 @@ class PortableInstall(unittest.TestCase):
             root=Path(directory)/'first';root.mkdir();assets=root/'assets';assets.mkdir()
             (assets/'default.xbe').write_bytes(b'original')
             cache=root/'native-linux/cache/ui-layout-v1';(cache/'view').mkdir(parents=True)
-            (cache/'view/default.xbe').symlink_to(assets/'default.xbe')
+            # The Windows overlay has no link tree. Linux exposes originals
+            # through a view and must also preserve those links after a move.
+            if os.name != 'nt':
+                (cache/'view/default.xbe').symlink_to(assets/'default.xbe')
             (cache/'manifest.json').write_text(json.dumps({'source':str(assets)}))
+            index = 'ui-layout-v1/manifest.json'
+            (root/'bin').mkdir()
+            (root/'bin/manifest.json').write_text(json.dumps({
+                'local_resource_sha256': {index: hashlib.sha256((cache/'manifest.json').read_bytes()).hexdigest()}}))
             _relocatable_layout(root)
             moved=root.with_name('moved');root.rename(moved)
-            self.assertEqual((moved/'native-linux/cache/ui-layout-v1/view/default.xbe').read_bytes(),b'original')
+            if os.name != 'nt':
+                self.assertEqual((moved/'native-linux/cache/ui-layout-v1/view/default.xbe').read_bytes(),b'original')
             report=json.loads((moved/'native-linux/cache/ui-layout-v1/manifest.json').read_text())
             self.assertEqual(ui_layout.source_directory(moved/'native-linux/cache/ui-layout-v1',report),moved/'assets')
+            self.assertEqual(json.loads((moved/'bin/manifest.json').read_bytes())['local_resource_sha256'][index],
+                             hashlib.sha256((moved/'native-linux/cache'/index).read_bytes()).hexdigest())
 
 
 if __name__ == '__main__': unittest.main()

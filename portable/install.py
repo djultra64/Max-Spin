@@ -7,7 +7,12 @@ import os
 from pathlib import Path
 import shutil
 import stat
+import struct
 import sys
+import time
+
+from portable.host_paths import system_home
+from portable import shader_cache
 
 MARKER = 'portable-install.json'
 
@@ -19,7 +24,7 @@ def _plain_parents(path):
 
 
 def validate_destination(destination, payload):
-    destination, payload = Path(destination).absolute(), Path(payload).resolve()
+    destination, payload = system_home(Path(destination).absolute()), Path(payload).resolve()
     _plain_parents(destination)
     destination = destination.resolve()
     if destination == payload or destination.is_relative_to(payload) or payload.is_relative_to(destination):
@@ -85,7 +90,7 @@ def _verify_copied(root, files, cancelled):
             raise ValueError('El paquete cambió o está dañado: '+str(relative))
 
 
-def prepare_resources(root, platform=None, progress=None, cancelled=None):
+def prepare_resources(root, platform=None, progress=None, cancelled=None, *, assets=None, cache=None):
     root = Path(root)
     platform = platform or ('windows' if os.name == 'nt' else 'linux')
     tools = root/'native-linux/tools'
@@ -108,9 +113,10 @@ def prepare_resources(root, platform=None, progress=None, cancelled=None):
     sys.dont_write_bytecode = True
     try:
         spec.loader.exec_module(module)
-        module.prepare(root/'assets', root if platform == 'windows' else root/'bin',
-                       root/'native-linux/cache', root/'native-linux/assets/controller-prompts-xelu',
-                       progress=progress, cancelled=cancelled)
+        options = {'manifest_path': cache/'manifest.json'} if cache is not None else {}
+        module.prepare(assets or root/'assets', root if platform == 'windows' else root/'bin',
+                       cache or root/'native-linux/cache', root/'native-linux/assets/controller-prompts-xelu',
+                       progress=progress, cancelled=cancelled, **options)
     finally:
         sys.dont_write_bytecode = previous
         sys.path[:] = previous_path
@@ -120,8 +126,8 @@ def prepare_resources(root, platform=None, progress=None, cancelled=None):
         sys.modules.update(previous_modules)
 
 
-def _relocatable_layout(root):
-    cache = root/'native-linux/cache/ui-layout-v1'
+def _relocatable_layout(root, *, assets=None, resources=None):
+    cache = (resources or root/'native-linux/cache')/'ui-layout-v1'
     _plain_parents(cache)
     if not cache.is_dir():
         return
@@ -143,9 +149,22 @@ def _relocatable_layout(root):
     manifest = cache/'manifest.json'
     _plain_parents(manifest)
     report = json.loads(manifest.read_text())
-    report['source'] = os.path.relpath(root/'assets', cache)
+    report['source'] = os.path.relpath(assets or root/'assets', cache)
     manifest.chmod(0o600)
     manifest.write_text(json.dumps(report, indent=2)+'\n', encoding='utf-8')
+    # The portable source path is part of the hashed layout manifest. Finish
+    # the index only after rewriting that path and the links above.
+    for index in ([resources/'manifest.json'] if resources else
+                  [root/'bin/manifest.json', root/'manifest.json']):
+        _plain_parents(index)
+        if not index.is_file():
+            continue
+        metadata = json.loads(index.read_bytes())
+        checksums = metadata.get('local_resource_sha256', {})
+        name = 'ui-layout-v1/manifest.json'
+        if name in checksums:
+            checksums[name] = _hash(manifest)
+            index.write_text(json.dumps(metadata, indent=2)+'\n', encoding='utf-8')
 
 
 def _remove_owned(root):
@@ -165,22 +184,48 @@ def _remove_owned(root):
     shutil.rmtree(root)
 
 
+def _european_top_spin(image):
+    # Region is only a diagnostic. Only an exact SHA-256 can admit a file.
+    if len(image) < 0x11c or image[:4] != b'XBEH':
+        return False
+    base, = struct.unpack_from('<I', image, 0x104)
+    address, = struct.unpack_from('<I', image, 0x118)
+    certificate = address - base
+    if not 0x11c <= certificate <= len(image) - 0xa4:
+        return False
+    title, = struct.unpack_from('<I', image, certificate + 8)
+    region, = struct.unpack_from('<I', image, certificate + 0xa0)
+    return title == 0x4d530035 and region == 4
+
+
+def verify_game(disc, payload, cancelled=None):
+    from portable.xdvdfs import InvalidXboxISO
+    expected = json.loads((payload/'native-linux/config/original-images.json').read_text())
+    entries = {str(entry.path).casefold(): entry for entry in disc.entries if not entry.is_dir}
+    for name, checksum in expected.items():
+        _cancel(cancelled)
+        entry = entries.get(name.casefold())
+        if not entry:
+            raise InvalidXboxISO('Falta un archivo de Top Spin USA (MS-053): ' + name)
+        image = disc.read(entry) if entry.size <= 64*1024*1024 else None
+        if image is None or hashlib.sha256(image).hexdigest() != checksum:
+            if image and _european_top_spin(image):
+                raise InvalidXboxISO('European edition detected. Select Top Spin USA (MS-053).')
+            raise InvalidXboxISO('Este archivo difiere de Top Spin USA (MS-053) sin modificar: ' + name)
+
+
 def install(iso, destination, payload, progress=None, cancelled=None):
-    from portable.xdvdfs import XboxISO
+    from portable.xdvdfs import open_game
     payload = Path(payload).resolve()
     destination = validate_destination(destination, payload)
+    if Path(iso).is_dir() and destination.is_relative_to(Path(iso).resolve()):
+        raise ValueError('Elige un destino fuera de la carpeta del juego original.')
     report = progress or (lambda *args: None)
     _cancel(cancelled)
     report('validate', 0, 0, 'Comprobando la ISO y el paquete…')
     platform, files, manifest_bytes = _payload_files(payload, cancelled, report)
-    with XboxISO(iso) as disc:
-        expected = json.loads((payload/'native-linux/config/original-images.json').read_text())
-        entries = {str(entry.path).casefold(): entry for entry in disc.entries if not entry.is_dir}
-        for name, checksum in expected.items():
-            _cancel(cancelled)
-            entry = entries.get(name.casefold())
-            if not entry or entry.size > 64*1024*1024 or hashlib.sha256(disc.read(entry)).hexdigest() != checksum:
-                raise ValueError('La ISO no corresponde a la edición de Top Spin para Xbox compatible con este paquete, o está dañada.')
+    with open_game(iso) as disc:
+        verify_game(disc, payload, cancelled)
         required_bytes = disc.total_bytes + sum(src.stat().st_size for src, _, _ in files)
         # Resource preparation needs working space alongside its final caches.
         if shutil.disk_usage(destination.parent).free < required_bytes + 1024*1024*1024:
@@ -229,10 +274,16 @@ def install(iso, destination, payload, progress=None, cancelled=None):
                          cancelled=cancelled)
             _cancel(cancelled)
             _state_directories(destination)
+            write_initial_graphics(destination)
             report('prepare', 0, 0, 'Preparando los recursos del juego…')
             _verify_copied(destination, files, cancelled)
             prepare_resources(destination, platform, progress=report, cancelled=cancelled)
             _relocatable_layout(destination)
+            shader_cache.prepare(destination, platform, json.loads(manifest_bytes)['files'],
+                                 destination/'assets', destination/'Cache/Shaders',
+                                 lambda done, count: report('prepare', done, count,
+                                                            'Preparando los sombreadores de Vulkan…'),
+                                 cancelled)
             _verify_copied(destination, files, cancelled)
             _cancel(cancelled)
             with (destination/MARKER).open('x', encoding='utf-8') as stream:
@@ -246,44 +297,112 @@ def install(iso, destination, payload, progress=None, cancelled=None):
             raise
 
 
-def _state_directories(root):
-    for relative in ('Saves', 'Settings', 'Logs', 'Cache/Temp', 'Cache/Sessions', 'Cache/Shaders',
-                     'Cache/Config', 'Cache/Data', 'Cache/LocalAppData', 'native-linux/cache'):
-        path = root/relative
+def write_initial_graphics(root, *, fullscreen=False):
+    """Match the native menu's INI, preserving a player's existing settings."""
+    graphics = root/'Settings/graphics.ini'
+    _plain_parents(graphics)
+    if graphics.exists():
+        return
+    mode = 'fullscreen' if fullscreen else 'windowed'
+    with graphics.open('x', encoding='utf-8', newline='\n') as out:
+        out.write(
+            '# Max Spin settings format. Restart the game to apply changes.\nversion=1\n'
+            '# 16:9 height in pixels. Choose 720, 900, 1080, 1440, 1800 or 2160.\nresolution_height=720\n'
+            '# Use guest for game AA or ssaa2x2 at up to 1080p.\naa=guest\n'
+            '# 2D filter. Choose original, superxbr2x or superxbr4x.\nfilter2d=original\n'
+            '# Game speed is calibrated for 60 FPS.\nframe_cap=60\n'
+            f'# Use windowed or fullscreen (desktop resolution).\nwindow_mode={mode}\n'
+        )
+
+
+def _state_directories(root, managed=False):
+    cache = root/('cache' if managed else 'Cache')
+    directories = [root/'Saves', root/'Settings', root/'Logs']
+    directories.extend(cache/name for name in ('Temp', 'Sessions', 'Shaders', 'Config', 'Data', 'LocalAppData'))
+    if managed:
+        directories.extend(root/'characters'/str(slot) for slot in range(1, 33))
+    else:
+        directories.append(root/'native-linux/cache')
+    for path in directories:
         _plain_parents(path)
-        path.mkdir(parents=True, exist_ok=True)
+        path.mkdir(mode=0o700, parents=True, exist_ok=True)
 
 
-def launch_command(root, platform=None):
+def _rotate_log(earlier, older):
+    # A Windows log reader can briefly hold the source (32) or the
+    # destination (5). Only retry the blocked move, never the entire chain.
+    for attempt in range(13):
+        try:
+            earlier.replace(older)
+            return
+        except PermissionError as error:
+            if (attempt == 12 or os.name != 'nt'
+                    or getattr(error, 'winerror', None) not in (5, 32, 33)):
+                raise
+            time.sleep(.025)
+            _plain_parents(earlier)
+            _plain_parents(older)
+
+
+def session_log(directory):
+    """Rotate complete sessions, keeping one file across all mode changes."""
+    paths = [Path(directory)/name for name in ('MaxSpin.log', 'MaxSpin-1.log', 'MaxSpin-2.log')]
+    for path in paths:
+        _plain_parents(path)
+        if path.exists() and not path.is_file():
+            raise OSError(f'Expected a regular file at {path}')
+    for earlier, older in reversed(list(zip(paths, paths[1:]))):
+        if earlier.is_file():
+            _rotate_log(earlier, older)
+    return paths[0].open('xb')
+
+
+def launch_command(root, platform=None, *, data=None, assets=None):
     root = Path(root).resolve()
-    manifest = json.loads((root/MARKER).read_text(encoding='utf-8'))
-    if manifest.get('schema') != 1: raise ValueError('La instalación está incompleta.')
-    platform = platform or manifest['platform']
-    _state_directories(root)
+    managed = data is not None
+    if managed:
+        if assets is None or not assets.is_relative_to(data/'game'):
+            raise ValueError('The prepared game is missing. Run Easy Setup again.')
+        state, cache, resources = data, data/'cache', data/'cache/resources'
+    else:
+        manifest = json.loads((root/MARKER).read_text(encoding='utf-8'))
+        if manifest.get('schema') != 1: raise ValueError('La instalación está incompleta.')
+        platform = platform or manifest['platform']
+        state, cache, resources, assets = root, root/'Cache', root/'native-linux/cache', root/'assets'
+    _state_directories(state, managed)
     env = os.environ.copy()
     env.update({'MAX_SPIN_PORTABLE_ROOT':str(root), 'PYTHONDONTWRITEBYTECODE':'1',
-                'TOPSPIN_GRAPHICS_INI':str(root/'Settings/graphics.ini'),
-                'TOPSPIN_PERSISTENT_WINDOW':'1', 'RECOMP_SHADER_CACHE':str(root/'Cache/Shaders'),
-                'TMPDIR':str(root/'Cache/Temp'), 'TEMP':str(root/'Cache/Temp'), 'TMP':str(root/'Cache/Temp'),
-                'XDG_CACHE_HOME':str(root/'Cache'), 'XDG_CONFIG_HOME':str(root/'Cache/Config'),
-                'XDG_DATA_HOME':str(root/'Cache/Data'), 'LOCALAPPDATA':str(root/'Cache/LocalAppData'),
-                'APPDATA':str(root/'Cache/Config'), 'MESA_SHADER_CACHE_DIR':str(root/'Cache/Shaders'),
-                '__GL_SHADER_DISK_CACHE_PATH':str(root/'Cache/Shaders'), 'RECOMP_RUNTIME_QUIET':'1',
-                'RECOMP_PAD_HOST':'1', 'RECOMP_PB_EXEC':'1', 'RECOMP_PB_D3D11':'1', 'RECOMP_VBLANK':'1',
+                'TOPSPIN_GRAPHICS_INI':str(state/'Settings/graphics.ini'),
+                'TOPSPIN_PERSISTENT_WINDOW':'1', 'RECOMP_SHADER_CACHE':str(cache/'Shaders'),
+                'TMPDIR':str(cache/'Temp'), 'TEMP':str(cache/'Temp'), 'TMP':str(cache/'Temp'),
+                'XDG_CACHE_HOME':str(cache), 'XDG_CONFIG_HOME':str(cache/'Config'),
+                'XDG_DATA_HOME':str(cache/'Data'), 'LOCALAPPDATA':str(cache/'LocalAppData'),
+                'APPDATA':str(cache/'Config'), 'MESA_SHADER_CACHE_DIR':str(cache/'Shaders'),
+                '__GL_SHADER_DISK_CACHE_PATH':str(cache/'Shaders'), 'RECOMP_RUNTIME_QUIET':'1',
+                'RECOMP_PAD_HOST':'1', 'RECOMP_PB_EXEC':'1', 'RECOMP_VBLANK':'1',
                 'RECOMP_USB':'1', 'RECOMP_TITLE_KEVENTS':'1', 'RECOMP_CONTIG_RECLAIM':'1',
                 'RECOMP_GUEST_TARGETS':'1', 'RECOMP_NO_FENCE_CATCHUP':'1', 'RECOMP_NO_FENCE_FOLLOW':'1',
                 'RECOMP_WATCHDOG_SECS':'0'})
     for key in tuple(env):
         if key.startswith('TOPSPIN_VISUAL_') or key in ('RECOMP_HEADLESS','RECOMP_PAD_SCRIPT','RECOMP_PAD_PRESS','RECOMP_INPUT_VIRTUAL_PADS'):
             env.pop(key)
+    if managed:
+        env['RECOMPLAUNCHER_DATA'] = str(state)
+        # The launcher's INI is authoritative even after a developer session.
+        for key in ('TOPSPIN_INTERNAL_HEIGHT', 'TOPSPIN_RENDER_SCALE', 'TOPSPIN_SESSION_INTERNAL_HEIGHT'):
+            env.pop(key, None)
+    else:
+        # The wizard installs a self-contained copy even if it was opened
+        # from a process with a different launcher's environment.
+        env.pop('RECOMPLAUNCHER_DATA', None)
     if platform == 'windows':
         env['MAX_SPIN_PYTHON'] = str(root/'portable-runtime/MaxSpin-Setup.exe')
-        command = [str(root/'MaxSpin.exe'), '--assets', str(root/'assets'), '--resources', str(root/'native-linux/cache'),
-                   '--saves', str(root/'Saves'), '--graphics', str(root/'Settings/graphics.ini'), '--characters', str(root/'characters')]
+        command = [str(root/'MaxSpin.exe'), '--assets', str(assets), '--resources', str(resources),
+                   '--saves', str(state/'Saves'), '--graphics', str(state/'Settings/graphics.ini'), '--characters', str(state/'characters')]
     elif platform == 'linux':
         command = [str(root/'portable-runtime/MaxSpin-Setup'), '--tool', str(root/'native-linux/launch.py'),
-                   'menu', '--build-dir', str(root/'bin'), '--assets', str(root/'assets'), '--saves', str(root/'Saves'),
-                   '--characters', str(root/'characters')]
+                   'menu', '--build-dir', str(root/'bin'), '--assets', str(assets), '--saves', str(state/'Saves'),
+                   '--characters', str(state/'characters')]
         env['LD_LIBRARY_PATH'] = str(root/'bin')
     else: raise ValueError('Plataforma no compatible.')
-    return command, env, root
+    return command, env, state/'Logs' if managed else root

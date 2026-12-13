@@ -1,4 +1,4 @@
-"""Two-input portable ISO wizard. Own work: djultra64."""
+"""Two-input portable game wizard, in English and Spanish. Own work: djultra64."""
 from __future__ import annotations
 
 from pathlib import Path
@@ -6,9 +6,12 @@ import threading
 
 from PySide6.QtCore import QCoreApplication, QDir, QEvent, QThread, Qt, Signal, Slot
 from PySide6.QtWidgets import (
-    QApplication, QComboBox, QDialog, QHBoxLayout, QLabel, QLineEdit,
+    QApplication, QButtonGroup, QComboBox, QDialog, QHBoxLayout, QLabel, QLineEdit,
     QProgressBar, QPushButton, QStackedWidget, QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget,
 )
+
+from portable import i18n
+from portable.xdvdfs import ARCHIVES, DISC_IMAGES
 
 
 class PortablePathDialog(QDialog):
@@ -21,38 +24,40 @@ class PortablePathDialog(QDialog):
     metadata, even with an icon provider override. Read-only pathlib enumeration
     keeps the browser independent of the shell and its profile writes.
     """
-    def __init__(self, parent, *, destination: bool, directory: Path):
+    def __init__(self, parent, *, destination: bool, directory: Path,
+                 source_folder: bool = False, language: str | None = None):
         super().__init__(parent)
         self.destination = destination
+        self.source_folder = source_folder and not destination
+        self.language = language or i18n.system_language()
         self.selected_path = None
         self.directory = directory.resolve()
         if not self.directory.is_dir():
             self.directory = Path.cwd()
-        self.setWindowTitle('Elige la carpeta portable' if destination else 'Elige tu ISO original de Xbox')
+        kind = 'destination' if destination else 'folder' if self.source_folder else 'iso'
+        self.setWindowTitle(self._t('pick_' + kind))
         self.resize(760, 480)
         layout = QVBoxLayout(self)
         navigation = QHBoxLayout()
-        up = QPushButton('Subir')
-        up.clicked.connect(lambda: self.navigate(self.directory.parent))
+        up = self._button('up', lambda: self.navigate(self.directory.parent))
         navigation.addWidget(up)
         self.location_edit = QLineEdit(str(self.directory))
-        self.location_edit.setAccessibleName('Ubicación actual')
+        self.location_edit.setAccessibleName(self._t('location'))
         self.location_edit.returnPressed.connect(lambda: self.navigate(Path(self.location_edit.text())))
         navigation.addWidget(self.location_edit, 1)
-        go = QPushButton('Ir')
-        go.clicked.connect(lambda: self.navigate(Path(self.location_edit.text())))
+        go = self._button('go', lambda: self.navigate(Path(self.location_edit.text())))
         navigation.addWidget(go)
         layout.addLayout(navigation)
         locations = QComboBox()
-        locations.addItem('Ir a una unidad o carpeta…', '')
-        locations.addItem('Carpeta personal', str(Path.home()))
+        locations.addItem(self._t('jump'), '')
+        locations.addItem(self._t('home'), str(Path.home()))
         for drive in QDir.drives():
             locations.addItem(drive.absoluteFilePath(), drive.absoluteFilePath())
         locations.activated.connect(lambda index: self.navigate(Path(locations.itemData(index)))
                                     if locations.itemData(index) else None)
         layout.addWidget(locations)
         self.tree = QTreeWidget()
-        self.tree.setHeaderLabels(['Nombre', 'Tipo', 'Tamaño'])
+        self.tree.setHeaderLabels([self._t('column_name'), self._t('column_type'), self._t('column_size')])
         self.tree.setRootIsDecorated(False)
         self.tree.setColumnWidth(0, 390)
         self.tree.setSortingEnabled(True)
@@ -60,7 +65,7 @@ class PortablePathDialog(QDialog):
         self.tree.itemClicked.connect(self.select_item)
         self.tree.itemDoubleClicked.connect(self.open_item)
         layout.addWidget(self.tree, 1)
-        layout.addWidget(QLabel('Carpeta portable (nueva o vacía):' if destination else 'ISO de Xbox:'))
+        layout.addWidget(QLabel(self._t('field_' + kind)))
         self.selection_edit = QLineEdit('MaxSpin' if destination else '')
         self.selection_edit.returnPressed.connect(self.accept)
         layout.addWidget(self.selection_edit)
@@ -69,37 +74,48 @@ class PortablePathDialog(QDialog):
         layout.addWidget(self.error_label)
         buttons = QHBoxLayout()
         buttons.addStretch(1)
-        cancel = QPushButton('Cancelar')
-        cancel.clicked.connect(self.reject)
-        choose = QPushButton('Elegir carpeta' if destination else 'Elegir ISO')
-        choose.clicked.connect(self.accept)
+        cancel = self._button('cancel', self.reject)
+        choose = self._button('choose_' + kind, self.accept)
         buttons.addWidget(cancel)
         buttons.addWidget(choose)
         layout.addLayout(buttons)
         self.list_directory()
 
+    def _t(self, key):
+        return i18n.text(self.language, key)
+
+    def _button(self, key, callback):
+        button = QPushButton(self._t(key))
+        # Enter in a text field must only act on that field, not also press
+        # the dialog's first button and leave the folder just typed.
+        button.setAutoDefault(False)
+        button.clicked.connect(callback)
+        return button
+
     def list_directory(self):
         self.tree.clear()
+        suffixes = () if self.destination else ('.xbe',) if self.source_folder else DISC_IMAGES
+        file_type = 'type_program' if self.source_folder else 'type_iso'
         try:
             paths = sorted(self.directory.iterdir(), key=lambda path: path.name.casefold())
             for path in paths:
                 is_directory = path.is_dir()
-                if not is_directory and (self.destination or path.suffix.lower() != '.iso'):
+                if not is_directory and path.suffix.lower() not in suffixes:
                     continue
                 try:
                     size = '' if is_directory else f'{path.stat().st_size:,} bytes'
                 except OSError:
                     size = ''
-                item = QTreeWidgetItem([path.name, 'Carpeta' if is_directory else 'Imagen Xbox', size])
+                item = QTreeWidgetItem([path.name, self._t('type_folder' if is_directory else file_type), size])
                 item.setData(0, Qt.ItemDataRole.UserRole, str(path))
                 self.tree.addTopLevelItem(item)
         except OSError:
-            self.error_label.setText('No se puede leer esa carpeta. Comprueba sus permisos o elige otra.')
+            self.error_label.setText(self._t('error_list'))
 
     def navigate(self, path):
         path = path.resolve()
         if not path.is_dir():
-            self.error_label.setText('No se puede abrir esa carpeta. Comprueba la ruta y los permisos.')
+            self.error_label.setText(self._t('error_open'))
             return
         self.directory = path
         self.location_edit.setText(str(path))
@@ -110,7 +126,7 @@ class PortablePathDialog(QDialog):
 
     def select_item(self, item, column):
         path = Path(item.data(0, Qt.ItemDataRole.UserRole))
-        if self.destination or path.is_file():
+        if self.destination or (path.is_dir() if self.source_folder else path.is_file()):
             self.selection_edit.setText(path.name)
 
     def open_item(self, item, column):
@@ -119,33 +135,47 @@ class PortablePathDialog(QDialog):
             self.navigate(path)
             if self.destination:
                 self.selection_edit.setText('MaxSpin')
-        elif not self.destination:
+        elif not self.destination and not self.source_folder:
             self.selection_edit.setText(path.name)
             self.accept()
 
     def accept(self):
         name = self.selection_edit.text().strip()
-        if not name:
-            self.error_label.setText('Escribe el nombre de la carpeta.' if self.destination else 'Elige la ISO original de Xbox.')
+        if not name and not self.source_folder:
+            self.error_label.setText(self._t('error_name' if self.destination else 'error_no_iso'))
             return
         path = (self.directory / name).absolute()
-        if not self.destination and (not path.is_file() or path.suffix.lower() != '.iso'):
-            self.error_label.setText('Selecciona un archivo ISO que exista y se pueda leer.')
+        if self.source_folder:
+            try:
+                if not any(child.name.casefold() == 'default.xbe' and child.is_file()
+                           for child in path.iterdir()):
+                    self.error_label.setText(self._t('error_not_game'))
+                    return
+            except OSError:
+                self.error_label.setText(self._t('error_list'))
+                return
+        elif not self.destination and path.suffix.lower() in ARCHIVES:
+            self.error_label.setText(self._t('extract_archive'))
+            return
+        elif not self.destination and (not path.is_file() or path.suffix.lower() not in DISC_IMAGES):
+            self.error_label.setText(self._t('error_bad_iso'))
             return
         if self.destination:
             try:
                 if path.exists() and (not path.is_dir() or any(path.iterdir())):
-                    self.error_label.setText('Esa carpeta contiene archivos. Elige una carpeta nueva o vacía.')
+                    self.error_label.setText(self._t('error_occupied'))
                     return
             except OSError:
-                self.error_label.setText('No se puede leer esa carpeta. Comprueba sus permisos o elige otra.')
+                self.error_label.setText(self._t('error_list'))
                 return
         self.selected_path = path
         super().accept()
 
 
-def make_file_dialog(parent, *, destination: bool, directory: Path) -> PortablePathDialog:
-    return PortablePathDialog(parent, destination=destination, directory=directory)
+def make_file_dialog(parent, *, destination: bool, directory: Path,
+                     source_folder: bool = False, language: str | None = None) -> PortablePathDialog:
+    return PortablePathDialog(parent, destination=destination, directory=directory,
+                              source_folder=source_folder, language=language)
 
 
 class InstallThread(QThread):
@@ -175,7 +205,7 @@ class InstallThread(QThread):
 
 
 class InstallWindow(QWidget):
-    def __init__(self, payload: Path, installer=None, launcher=None, initial_error=None):
+    def __init__(self, payload: Path, installer=None, launcher=None, initial_error=None, language=None):
         super().__init__()
         if installer is None:
             from portable.install import install
@@ -185,96 +215,143 @@ class InstallWindow(QWidget):
             launcher = launch
         self.payload = Path(payload).resolve()
         self.installer, self.launcher = installer, launcher
+        self.language = language or i18n.system_language()
+        # Every translatable string is kept as a renderer, so changing language
+        # never rebuilds widgets or disturbs paths, pages or a running install.
+        self._texts = {}
         self.worker = None
         self.installed_root = None
+        self.source_is_folder = False
         self.close_when_stopped = False
-        self.setWindowTitle('Max Spin · Instalación portable')
-        self.resize(650, 330)
+        self._fixed(self, 'window_title', 'setWindowTitle')
+        self.resize(650, 360)
         outer = QVBoxLayout(self)
         outer.setContentsMargins(28, 24, 28, 24)
+        header = QHBoxLayout()
         title = QLabel('Max Spin')
         title.setStyleSheet('font-size: 28px; font-weight: bold;')
-        outer.addWidget(title)
-        outer.addWidget(QLabel('Tu juego, tus archivos y tus partidas en una sola carpeta.'))
+        header.addWidget(title)
+        header.addStretch(1)
+        header.addWidget(self._label('language'))
+        self.language_group = QButtonGroup(self)
+        self.language_buttons = {}
+        for code, name in (('en', 'English'), ('es', 'Español')):
+            button = QPushButton(name)
+            button.setCheckable(True)
+            button.setChecked(code == self.language)
+            button.clicked.connect(lambda _checked=False, code=code: self.set_language(code))
+            self.language_group.addButton(button)
+            self.language_buttons[code] = button
+            header.addWidget(button)
+        outer.addLayout(header)
+        outer.addWidget(self._label('subtitle', wrap=True))
         self.pages = QStackedWidget()
         outer.addWidget(self.pages, 1)
-        iso_page, iso_layout = self._page('1 · Elige tu ISO original de Xbox')
-        iso_layout.addWidget(self._wrapped('Selecciona la imagen ISO de tu disco de Top Spin para Xbox.'))
+        _, iso_layout = self._page('source_heading')
+        iso_layout.addWidget(self._label('source_help', wrap=True))
         self.iso_edit = QLineEdit()
-        self.iso_edit.setPlaceholderText('Ruta de la imagen .iso')
-        self.iso_edit.setAccessibleName('ISO original de Xbox')
-        self._path_row(iso_layout, self.iso_edit, self.choose_iso)
-        self.next_button = QPushButton('Continuar')
-        self.next_button.clicked.connect(self.show_destination)
+        self._fixed(self.iso_edit, 'source_placeholder', 'setPlaceholderText')
+        self._fixed(self.iso_edit, 'source_name', 'setAccessibleName')
+        iso_layout.addWidget(self.iso_edit)
+        sources = QHBoxLayout()
+        sources.addStretch(1)
+        self.iso_button = self._button('browse_iso', self.choose_iso)
+        self.folder_button = self._button('browse_source_folder', self.choose_folder)
+        sources.addWidget(self.iso_button)
+        sources.addWidget(self.folder_button)
+        iso_layout.addLayout(sources)
+        self.next_button = self._button('continue', self.show_destination)
         iso_layout.addWidget(self.next_button)
-        destination_page, destination_layout = self._page('2 · Elige la carpeta portable')
-        destination_layout.addWidget(self._wrapped(
-            'Elige una carpeta nueva. Max Spin guardará aquí el juego, las partidas y la configuración.'))
+        _, destination_layout = self._page('destination_heading')
+        destination_layout.addWidget(self._label('destination_help', wrap=True))
         self.destination_edit = QLineEdit()
-        self.destination_edit.setPlaceholderText('Ruta de la nueva carpeta MaxSpin')
-        self.destination_edit.setAccessibleName('Carpeta portable')
-        self._path_row(destination_layout, self.destination_edit, self.choose_destination)
+        self._fixed(self.destination_edit, 'destination_placeholder', 'setPlaceholderText')
+        self._fixed(self.destination_edit, 'destination_name', 'setAccessibleName')
+        row = QHBoxLayout()
+        row.addWidget(self.destination_edit, 1)
+        row.addWidget(self._button('browse', self.choose_destination))
+        destination_layout.addLayout(row)
         controls = QHBoxLayout()
-        self.back_button = QPushButton('Atrás')
-        self.back_button.clicked.connect(lambda: self.pages.setCurrentIndex(0))
-        self.install_button = QPushButton('Preparar Max Spin')
-        self.install_button.clicked.connect(self.begin_install)
+        self.back_button = self._button('back', lambda: self.pages.setCurrentIndex(0))
+        self.install_button = self._button('prepare', self.begin_install)
         controls.addWidget(self.back_button)
         controls.addWidget(self.install_button, 1)
         destination_layout.addLayout(controls)
-        progress_page, progress_layout = self._page('Preparando Max Spin')
-        self.status_label = self._wrapped('Preparando la carpeta portable…')
+        self.progress_heading, progress_layout = self._page('progress_heading')
+        self.status_label = self._label('preparing_folder', wrap=True)
         self.progress_bar = QProgressBar()
         self.progress_bar.setRange(0, 0)
-        self.detail_label = self._wrapped('')
+        self.detail_label = QLabel('')
+        self.detail_label.setWordWrap(True)
         progress_layout.addWidget(self.status_label)
         progress_layout.addWidget(self.progress_bar)
         progress_layout.addWidget(self.detail_label)
         actions = QHBoxLayout()
-        self.cancel_button = QPushButton('Cancelar')
-        self.cancel_button.clicked.connect(self.cancel_install)
-        self.retry_button = QPushButton('Revisar y reintentar')
+        self.cancel_button = self._button('cancel', self.cancel_install)
+        self.retry_button = self._button('retry', self.retry)
         self.retry_button.setEnabled(False)
-        self.retry_button.clicked.connect(self.retry)
-        self.play_button = QPushButton('Jugar')
+        self.play_button = self._button('play', self.play)
         self.play_button.setEnabled(False)
-        self.play_button.clicked.connect(self.play)
         for button in (self.cancel_button, self.retry_button, self.play_button):
             actions.addWidget(button)
         progress_layout.addLayout(actions)
-        self.notice = self._wrapped(initial_error or '')
+        self.notice = QLabel('')
+        self.notice.setWordWrap(True)
+        if initial_error:
+            self._external(self.notice, initial_error)
         outer.addWidget(self.notice)
+
+    def _t(self, key, **values):
+        return i18n.text(self.language, key, **values)
+
+    def _show(self, widget, render, setter='setText'):
+        self._texts[widget, setter] = render
+        getattr(widget, setter)(render())
+
+    def _fixed(self, widget, key, setter='setText'):
+        self._show(widget, lambda: self._t(key), setter)
+
+    def _external(self, widget, message):
+        self._show(widget, lambda: i18n.translate_message(self.language, message))
+
+    def _failure(self, key, message):
+        self._show(self.status_label, lambda: self._t(
+            key, error=i18n.translate_message(self.language, message)))
+
+    def set_language(self, language):
+        self.language = language
+        self.language_buttons[language].setChecked(True)
+        for (widget, setter), render in self._texts.items():
+            getattr(widget, setter)(render())
+
+    def _label(self, key, wrap=False):
+        label = QLabel()
+        label.setWordWrap(wrap)
+        self._fixed(label, key)
+        return label
+
+    def _button(self, key, callback):
+        button = QPushButton()
+        self._fixed(button, key)
+        button.clicked.connect(lambda _checked=False: callback())
+        return button
 
     def _page(self, heading):
         page = QWidget()
         layout = QVBoxLayout(page)
         layout.setContentsMargins(0, 18, 0, 0)
-        label = QLabel(heading)
+        label = self._label(heading)
         label.setStyleSheet('font-size: 17px; font-weight: bold;')
         layout.addWidget(label)
         self.pages.addWidget(page)
-        return page, layout
+        return label, layout
 
-    @staticmethod
-    def _wrapped(text):
-        label = QLabel(text)
-        label.setWordWrap(True)
-        return label
-
-    @staticmethod
-    def _path_row(layout, edit, callback):
-        row = QHBoxLayout()
-        row.addWidget(edit, 1)
-        browse = QPushButton('Examinar…')
-        browse.clicked.connect(callback)
-        row.addWidget(browse)
-        layout.addLayout(row)
-
-    def _choose(self, destination):
+    def _choose(self, destination, source_folder=False):
         edit = self.destination_edit if destination else self.iso_edit
         current = Path(edit.text()) if edit.text().strip() else self.payload
         directory = current.parent if edit.text().strip() else current
-        dialog = make_file_dialog(self, destination=destination, directory=directory)
+        dialog = make_file_dialog(self, destination=destination, directory=directory,
+                                  source_folder=source_folder, language=self.language)
         if dialog.exec() == QDialog.DialogCode.Accepted and dialog.selected_path is not None:
             edit.setText(str(dialog.selected_path))
         dialog.deleteLater()
@@ -282,30 +359,39 @@ class InstallWindow(QWidget):
     def choose_iso(self):
         self._choose(False)
 
+    def choose_folder(self):
+        self._choose(False, source_folder=True)
+
     def choose_destination(self):
         self._choose(True)
 
     def show_destination(self):
         if not self.iso_edit.text().strip():
-            self.notice.setText('Elige la ISO original de Xbox para continuar.')
+            self._fixed(self.notice, 'need_source')
             return
-        self.notice.clear()
+        source = Path(self.iso_edit.text().strip())
+        if source.suffix.lower() in ARCHIVES and not source.is_dir():
+            self._fixed(self.notice, 'extract_archive')
+            return
+        self._show(self.notice, lambda: '')
         self.pages.setCurrentIndex(1)
 
     def begin_install(self):
         if self.worker is not None and self.worker.isRunning():
             return
         if not self.destination_edit.text().strip():
-            self.notice.setText('Elige una carpeta nueva para guardar Max Spin.')
+            self._fixed(self.notice, 'need_destination')
             return
-        self.notice.clear()
+        self._show(self.notice, lambda: '')
         self.pages.setCurrentIndex(2)
-        self.status_label.setText('Preparando la carpeta portable…')
-        self.detail_label.clear()
+        self._fixed(self.progress_heading, 'progress_heading')
+        self._fixed(self.status_label, 'preparing_folder')
+        self._show(self.detail_label, lambda: '')
         self.progress_bar.setRange(0, 0)
         self.cancel_button.setEnabled(True)
         self.retry_button.setEnabled(False)
         self.play_button.setEnabled(False)
+        self.source_is_folder = Path(self.iso_edit.text()).is_dir()
         self.worker = InstallThread(self.installer, Path(self.iso_edit.text()),
                                     Path(self.destination_edit.text()), self.payload, self)
         self.worker.progress_changed.connect(self.update_progress)
@@ -317,13 +403,13 @@ class InstallWindow(QWidget):
 
     @Slot(str, object, object, str)
     def update_progress(self, stage, done, total, detail):
-        stages = {'extract': 'Extrayendo tu ISO…', 'extraction': 'Extrayendo tu ISO…',
-                  'copy': 'Copiando Max Spin…', 'payload': 'Copiando Max Spin…',
-                  'prepare': 'Preparando los recursos del juego…',
-                  'preparation': 'Preparando los recursos del juego…',
-                  'validate': 'Comprobando tu juego…', 'complete': 'Max Spin está listo.'}
-        self.status_label.setText(stages.get(stage, 'Preparando Max Spin…'))
-        self.detail_label.setText(detail)
+        extract = 'stage_extract_folder' if self.source_is_folder else 'stage_extract'
+        stages = {'extract': extract, 'extraction': extract,
+                  'copy': 'stage_copy', 'payload': 'stage_copy',
+                  'prepare': 'stage_prepare', 'preparation': 'stage_prepare',
+                  'validate': 'stage_validate', 'complete': 'stage_complete'}
+        self._fixed(self.status_label, stages.get(stage, 'stage_other'))
+        self._external(self.detail_label, detail)
         if total > 0:
             self.progress_bar.setRange(0, 1000)
             self.progress_bar.setValue(max(0, min(1000, int(done * 1000 / total))))
@@ -333,8 +419,10 @@ class InstallWindow(QWidget):
     @Slot(object)
     def install_completed(self, root):
         self.installed_root = Path(root)
-        self.status_label.setText('Max Spin está listo. Puedes mover esta carpeta cuando quieras.')
-        self.detail_label.setText(str(self.installed_root))
+        self._fixed(self.progress_heading, 'ready_heading')
+        self._fixed(self.status_label, 'completed')
+        path = str(self.installed_root)
+        self._show(self.detail_label, lambda: path)
         self.progress_bar.setRange(0, 100)
         self.progress_bar.setValue(100)
         self.cancel_button.setEnabled(False)
@@ -342,8 +430,9 @@ class InstallWindow(QWidget):
 
     @Slot(str)
     def install_failed(self, error):
-        self.status_label.setText('No se pudo preparar Max Spin. ' + error +
-                                 '\nRevisa la ISO, el espacio disponible y los permisos de la carpeta; vuelve a intentarlo.')
+        self._fixed(self.progress_heading, 'failed_heading')
+        self._failure('failed', error)
+        self._show(self.detail_label, lambda: '')
         self.progress_bar.setRange(0, 100)
         self.progress_bar.setValue(0)
         self.cancel_button.setEnabled(False)
@@ -351,7 +440,9 @@ class InstallWindow(QWidget):
 
     @Slot()
     def install_cancelled(self):
-        self.status_label.setText('Instalación cancelada. Puedes revisar la ISO y la carpeta para volver a intentarlo.')
+        self._fixed(self.progress_heading, 'cancelled_heading')
+        self._show(self.detail_label, lambda: '')
+        self._fixed(self.status_label, 'cancelled')
         self.progress_bar.setRange(0, 100)
         self.progress_bar.setValue(0)
         self.cancel_button.setEnabled(False)
@@ -361,7 +452,7 @@ class InstallWindow(QWidget):
         if self.worker is not None and self.worker.isRunning():
             self.worker.stop_requested.set()
             self.cancel_button.setEnabled(False)
-            self.status_label.setText('Cancelando y limpiando la instalación incompleta…')
+            self._fixed(self.status_label, 'cancelling')
 
     def worker_finished(self):
         if self.close_when_stopped:
@@ -370,7 +461,7 @@ class InstallWindow(QWidget):
     def retry(self):
         if self.worker is not None and self.worker.isRunning():
             return
-        self.notice.clear()
+        self._show(self.notice, lambda: '')
         self.pages.setCurrentIndex(0)
 
     def play(self):
@@ -379,8 +470,8 @@ class InstallWindow(QWidget):
         try:
             self.launcher(self.installed_root)
         except (ValueError, OSError) as error:
-            self.status_label.setText('No se pudo iniciar Max Spin: ' + str(error) +
-                                     '\nComprueba que la carpeta portable conserva todos sus archivos y vuelve a pulsar Jugar.')
+            self._fixed(self.progress_heading, 'launch_failed_heading')
+            self._failure('launch_failed', str(error))
 
     def closeEvent(self, event):
         if self.worker is not None and self.worker.isRunning():

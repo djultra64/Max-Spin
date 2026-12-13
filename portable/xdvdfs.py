@@ -10,6 +10,7 @@ The caller owns cleanup of a partially extracted directory after an exception.
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+import hashlib
 import os
 from pathlib import Path, PurePosixPath
 import re
@@ -17,9 +18,13 @@ import stat
 import struct
 import unicodedata
 
+from portable.host_paths import system_home
+
 SECTOR_SIZE = 2048
 MAGIC = b'MICROSOFT*XBOX*MEDIA'
 PARTITION_OFFSETS = (0, 0x18300000)
+DISC_IMAGES = ('.iso', '.xiso')
+ARCHIVES = ('.7z', '.zip', '.rar')
 MAX_TABLE_BYTES = 16 * 1024 * 1024
 MAX_TOTAL_TABLE_BYTES = 64 * 1024 * 1024
 MAX_ENTRIES = 100_000
@@ -220,7 +225,7 @@ class XboxISO:
         """Extract into a new destination; never merge into or overwrite a tree."""
         self._cancel(cancelled)
         # abspath preserves symlinks for explicit checks; resolve would hide them.
-        destination = Path(os.path.abspath(os.fspath(destination)))
+        destination = system_home(Path(os.path.abspath(os.fspath(destination))))
         for ancestor in reversed(destination.parents):
             _check_directory(ancestor)
         if os.path.lexists(destination):
@@ -231,11 +236,14 @@ class XboxISO:
             self._extract_paths(destination, progress, cancelled)
 
     def _copy(self, output, entry, done, progress, cancelled):
-        remaining = entry.size
         self._source.seek(entry._offset)
+        return self._copy_stream(self._source, output, entry, done, progress, cancelled)
+
+    def _copy_stream(self, source, output, entry, done, progress, cancelled):
+        remaining = entry.size
         while remaining:
             self._cancel(cancelled)
-            data = self._source.read(min(COPY_CHUNK, remaining))
+            data = source.read(min(COPY_CHUNK, remaining))
             if not data:
                 raise InvalidXboxISO('Xbox ISO was truncated during extraction')
             output.write(data)
@@ -246,6 +254,21 @@ class XboxISO:
         if entry.size == 0 and progress is not None:
             progress(done, self.total_bytes, entry.path)
         return done
+
+    def content_id(self, progress=None):
+        """Identify a disc by its tree, independent of padding and partition."""
+        digest = hashlib.sha256()
+        class Sink:
+            write = staticmethod(digest.update)
+        done = 0
+        for entry in sorted(self.entries, key=lambda item: item.path.as_posix()):
+            digest.update(entry.path.as_posix().encode('utf-8') + b'\0')
+            # A directory's on-disc byte count describes the padded index,
+            # which doesn't exist in an extracted folder. Hash its name/type.
+            digest.update(struct.pack('<?Q', entry.is_dir, 0 if entry.is_dir else entry.size))
+            if not entry.is_dir:
+                done = self._copy(Sink, entry, done, progress, None)
+        return digest.hexdigest()
 
     def _extract_posix(self, destination, progress, cancelled):
         flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
@@ -295,3 +318,85 @@ class XboxISO:
             else:
                 with target.open('xb') as output:
                     done = self._copy(output, entry, done, progress, cancelled)
+
+
+class XboxFolder(XboxISO):
+    """An extracted disc, using the same entry and exclusive-copy contract."""
+
+    def __init__(self, path):
+        self.path = system_home(Path(path).absolute())
+        self.entries = []
+        self.total_bytes = 0
+        self._owner = object()
+        self._identities = {}
+        for parent in reversed(self.path.parents):
+            _check_directory(parent)
+        pending = [self.path]
+        while pending:
+            directory = pending.pop()
+            _check_directory(directory)
+            aliases = set()
+            for item in sorted(directory.iterdir()):
+                if len(self.entries) >= MAX_ENTRIES:
+                    raise InvalidXboxISO('Too many files in the game folder')
+                try:
+                    _safe_name(item.name.encode('latin-1'))
+                except UnicodeError as error:
+                    raise InvalidXboxISO('Unexpected Xbox filename in the game folder') from error
+                alias = unicodedata.normalize('NFC', item.name).casefold()
+                if alias in aliases:
+                    raise InvalidXboxISO('Duplicate or case-aliased Xbox filename')
+                aliases.add(alias)
+                relative = PurePosixPath(*item.relative_to(self.path).parts)
+                info = item.lstat()
+                directory_entry = stat.S_ISDIR(info.st_mode)
+                if (len(relative.parts) > MAX_DEPTH or getattr(info, 'st_file_attributes', 0) & 0x400
+                        or not (directory_entry or stat.S_ISREG(info.st_mode))):
+                    raise InvalidXboxISO('Use a plain extracted game folder without links')
+                size = 0 if directory_entry else info.st_size
+                self.entries.append(Entry(relative, size, directory_entry, 0, self._owner))
+                if directory_entry:
+                    pending.append(item)
+                else:
+                    self._identities[relative] = info
+                    self.total_bytes += size
+
+    def close(self):
+        pass  # Each file is opened only while it is read.
+
+    def _open_entry(self, entry):
+        if not isinstance(entry, Entry) or entry._owner is not self._owner or entry.is_dir:
+            raise ValueError('Expected a game file from this folder')
+        item = self.path.joinpath(*entry.path.parts)
+        for parent in item.parents:
+            _check_directory(parent)
+        info = item.lstat()
+        expected = self._identities[entry.path]
+        if (not stat.S_ISREG(info.st_mode) or getattr(info, 'st_file_attributes', 0) & 0x400
+                or not os.path.samestat(expected, info) or expected.st_size != info.st_size
+                or expected.st_mtime_ns != info.st_mtime_ns):
+            raise InvalidXboxISO('Game folder changed during import')
+        stream = item.open('rb')
+        if not os.path.samestat(expected, os.fstat(stream.fileno())):
+            stream.close()
+            raise InvalidXboxISO('Game file changed during import')
+        return stream
+
+    def read(self, entry, limit=None):
+        if limit is not None and (not isinstance(limit, int) or limit < 0):
+            raise ValueError('Read limit must be a nonnegative integer')
+        with self._open_entry(entry) as stream:
+            return stream.read(entry.size if limit is None else min(limit, entry.size))
+
+    def _copy(self, output, entry, done, progress, cancelled):
+        with self._open_entry(entry) as stream:
+            return self._copy_stream(stream, output, entry, done, progress, cancelled)
+
+
+def open_game(path):
+    source = Path(path)
+    if source.is_dir():
+        return XboxFolder(source)
+    if source.suffix.casefold() in ARCHIVES:
+        raise InvalidXboxISO('Extract the archive before choosing the ISO.')
+    return XboxISO(source)

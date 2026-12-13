@@ -1,4 +1,4 @@
-"""CPU-only portable wizard and frozen helper contract. Own work: djultra64."""
+"""Portable wizard and frozen helper contract. Own work: djultra64."""
 import importlib
 import os
 from pathlib import Path
@@ -10,7 +10,13 @@ import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
-os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
+
+
+@pytest.fixture(autouse=True)
+def spanish_system(monkeypatch):
+    """These contracts assert Spanish text; do not depend on the test machine."""
+    from portable import i18n
+    monkeypatch.setattr(i18n, 'system_language', lambda locale=None: 'es')
 
 
 def test_tool_mode_never_loads_qt_and_accepts_only_bundled_helpers(tmp_path):
@@ -38,6 +44,25 @@ def test_self_check_runs_without_qt_or_writes(tmp_path):
     assert result.returncode == 0, result.stderr
     assert 'Max Spin' in result.stdout
     assert sorted(p.name for p in tmp_path.iterdir()) == ['sitecustomize.py']
+
+
+def test_automatic_build_checks_desktop_plugins_without_creating_a_window(monkeypatch):
+    from PySide6 import QtWidgets
+    from portable import app, ui
+
+    def forbid(*args, **kwargs):
+        raise AssertionError('the automatic build must not start a GUI')
+
+    monkeypatch.setattr(QtWidgets, 'QApplication', forbid)
+    monkeypatch.setattr(ui, 'QApplication', forbid)
+    app.check_ui_dependencies()
+
+
+def test_ui_check_cannot_pass_for_a_missing_bundled_platform_plugin(monkeypatch, tmp_path):
+    from portable import app
+    monkeypatch.setattr(sys, '_MEIPASS', str(tmp_path), raising=False)
+    with pytest.raises(RuntimeError, match='platform plugin'):
+        app.check_ui_dependencies()
 
 
 def test_helper_main_bypasses_qt_and_preserves_pipe_output(tmp_path):
@@ -98,8 +123,48 @@ def test_frozen_linux_helper_restores_native_library_search_path(monkeypatch,tmp
     assert os.environ['LD_LIBRARY_PATH']==inherited
 
 
+def test_controller_override_keeps_installed_data_and_saves(monkeypatch,tmp_path):
+    """No actual worker is run, including when a managed session is requested."""
+    from portable import app, recomplauncher, ui
+    (tmp_path/'portable-install.json').write_text('{"schema":1,"platform":"linux"}')
+    (tmp_path/'Logs').mkdir()
+    monkeypatch.setattr(app,'distribution_root',lambda:tmp_path)
+    monkeypatch.setattr(sys,'path',sys.path[:])
+    monkeypatch.delenv('RECOMPLAUNCHER_DATA',raising=False)
+    monkeypatch.delenv('RECOMPLAUNCHER',raising=False)
+    monkeypatch.setenv('TOPSPIN_CONTROLLER_FAMILY','xbox')
+    calls=[]
+    monkeypatch.setattr(recomplauncher,'main',lambda *args:calls.append('managed') or 37)
+    monkeypatch.setattr(ui,'run',lambda *args,**kwargs:calls.append('wizard') or 0)
+    def start(command,**options):
+        env=options['env']
+        assert 'RECOMPLAUNCHER_DATA' not in env
+        assert options['cwd']==tmp_path.resolve()
+        assert str(tmp_path.resolve()/'Saves') in command
+        calls.append(env['TOPSPIN_CONTROLLER_FAMILY'])
+    monkeypatch.setattr(app.subprocess,'Popen',start)
+    assert app.main([])==0
+    assert app.main(['--play'])==0
+    for family in ('nintendo','playstation','auto','xbox'):
+        assert app.main(['--play','--controller-family='+family])==0
+    assert app.main(['--play','--controller-family','nintendo'])==0
+    assert app.main(['--play','--controller-family=wrong'])==0
+    assert app.main(['--play','--unknown'])==0
+    assert calls==['xbox','xbox','nintendo','playstation','auto','xbox','nintendo','wizard','wizard']
+    assert os.environ['TOPSPIN_CONTROLLER_FAMILY']=='xbox'
+    monkeypatch.setenv('RECOMPLAUNCHER_DATA',str(tmp_path/'managed'))
+    assert app.main(['--play','--controller-family=xbox'])==37
+    monkeypatch.delenv('RECOMPLAUNCHER_DATA')
+    monkeypatch.setenv('RECOMPLAUNCHER','1')
+    assert app.main(['--play'])==37
+    monkeypatch.delenv('RECOMPLAUNCHER')
+    assert app.main(['--play','--game=example.iso'])==37
+    assert calls[-3:]==['managed']*3
+
+
 def test_play_preserves_portable_engine_library_path(monkeypatch, tmp_path):
     from portable import app, install
+    (tmp_path/'Logs').mkdir()
     observed = []
     monkeypatch.setattr(sys, 'frozen', True, raising=False)
     environment = {'LD_LIBRARY_PATH': str(tmp_path / 'bin'), 'LD_LIBRARY_PATH_ORIG': '/machine/path'}
@@ -108,23 +173,9 @@ def test_play_preserves_portable_engine_library_path(monkeypatch, tmp_path):
     app.launch(tmp_path)
     assert observed[0]['env']['LD_LIBRARY_PATH'] == str(tmp_path / 'bin')
     assert observed[0]['cwd'] == tmp_path
-
-
-@pytest.fixture
-def qt():
-    from PySide6.QtWidgets import QApplication
-    from PySide6.QtCore import QCoreApplication, QEvent
-    app = QApplication.instance() or QApplication([])
-    yield app
-    app.processEvents()
-    for widget in app.topLevelWidgets():
-        widget.close()
-        worker = getattr(widget, 'worker', None)
-        if worker is not None and worker.isRunning():
-            worker.stop_requested.set()
-            assert worker.wait(5000), 'installation worker did not stop during cleanup'
-        widget.deleteLater()
-    QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+    if sys.platform != 'win32':
+        assert observed[0]['stdout'].name == str(tmp_path/'Logs/MaxSpin.log')
+        assert observed[0]['stdout'] is observed[0]['stderr']
 
 
 def wait_for(qt, condition):
@@ -288,7 +339,7 @@ def test_folder_picker_accepts_empty_existing_folder_and_rejects_occupied(qt, tm
     other.close()
 
 
-def test_dialog_destruction_does_not_write_isolated_home(tmp_path):
+def test_dialog_destruction_does_not_write_isolated_home(tmp_path, native_desktop):
     program = '''
 from pathlib import Path
 from PySide6.QtWidgets import QApplication
@@ -305,14 +356,14 @@ app.processEvents()
                                 'XDG_CACHE_HOME': str(tmp_path / 'cache'), 'PYTHONDONTWRITEBYTECODE': '1',
                                 'USERPROFILE': str(tmp_path), 'APPDATA': str(tmp_path / 'appdata'),
                                 'LOCALAPPDATA': str(tmp_path / 'localappdata'),
-                                'QT_QPA_PLATFORM': 'offscreen', 'PYTHONPATH': str(ROOT)}
+                                'PYTHONPATH': str(ROOT)}
     result = subprocess.run([sys.executable, '-B', '-c', program], env=environment,
                             capture_output=True, text=True, cwd=ROOT)
     assert result.returncode == 0, result.stderr
     assert not list(tmp_path.rglob('*'))
 
 
-def test_cancelled_wizard_exits_native_process_cleanly(tmp_path):
+def test_cancelled_wizard_exits_native_process_cleanly(tmp_path, native_desktop):
     program = '''
 import sys, time
 from pathlib import Path
@@ -341,5 +392,5 @@ raise SystemExit(ui.run(Path(sys.argv[1]), lambda root: None))
 '''
     result = subprocess.run([sys.executable, '-B', '-c', program, str(tmp_path)],
                             capture_output=True, text=True, cwd=ROOT, timeout=10,
-                            env=os.environ | {'QT_QPA_PLATFORM': 'offscreen', 'PYTHONDONTWRITEBYTECODE': '1'})
+                            env=os.environ | {'PYTHONDONTWRITEBYTECODE': '1'})
     assert result.returncode == 0, result.stderr

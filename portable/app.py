@@ -72,7 +72,8 @@ def run_tool(root: Path, script: str, arguments: list[str]) -> int:
     if relative not in TOOLS or not path.is_file():
         raise ValueError('Programa auxiliar no permitido: ' + script)
     original_arguments, original_path = sys.argv[:], sys.path[:]
-    native_libraries = relative == 'native-linux/launch.py' and (root/'portable-install.json').is_file()
+    native_libraries = relative == 'native-linux/launch.py' and (
+        (root/'portable-install.json').is_file() or os.environ.get('RECOMPLAUNCHER_DATA'))
     previous_libraries = os.environ.get('LD_LIBRARY_PATH')
     try:
         if native_libraries:
@@ -95,16 +96,47 @@ def run_tool(root: Path, script: str, arguments: list[str]) -> int:
     return 0
 
 
-def launch(root: Path) -> None:
-    from portable.install import launch_command
+def launch(root: Path, family: str | None = None) -> None:
+    from portable.install import launch_command, session_log
     command, environment, working_directory = launch_command(root)
     environment = dict(environment)
+    if family is not None:
+        environment['TOPSPIN_CONTROLLER_FAMILY'] = family
     # The installation engine has already selected portable native libraries.
     # Windows also inherits PyInstaller's process-level DLL search directory.
     if os.name == 'nt' and getattr(sys, 'frozen', False):
         import ctypes
         ctypes.windll.kernel32.SetDllDirectoryW(None)
-    subprocess.Popen(command, env=environment, cwd=working_directory)
+    if os.name == 'nt':
+        # MaxSpin.exe owns its standalone log, including direct starts.
+        subprocess.Popen(command, env=environment, cwd=working_directory)
+    else:
+        with session_log(root/'Logs') as log:
+            subprocess.Popen(command, env=environment, cwd=working_directory,
+                             stdin=subprocess.DEVNULL, stdout=log, stderr=log)
+
+
+def check_ui_dependencies() -> None:
+    """Load the bundled desktop integration without a display, event loop or renderer."""
+    from PySide6.QtCore import QLibraryInfo, QPluginLoader
+    from portable.ui import InstallWindow  # Exercise the wizard's imports.
+
+    key, library = ('windows', 'qwindows.dll') if os.name == 'nt' else ('xcb', 'libqxcb.so')
+    bundle = getattr(sys, '_MEIPASS', None)
+    if bundle:
+        # A global Qt installation must not conceal an incomplete package.
+        bindings = Path(bundle) / 'PySide6'
+        paths = (bindings / 'plugins', bindings / 'Qt' / 'plugins')
+    else:
+        paths = (Path(QLibraryInfo.path(QLibraryInfo.LibraryPath.PluginsPath)),)
+    for folder in paths:
+        path = folder / 'platforms' / library
+        if path.is_file():
+            loader = QPluginLoader(str(path))
+            if key in loader.metaData().get('MetaData', {}).get('Keys', []) and loader.load():
+                return
+            raise RuntimeError(f'Cannot load Qt platform plugin {library}: {loader.errorString()}')
+    raise RuntimeError(f'Missing Qt platform plugin {library}')
 
 
 def main(arguments: list[str] | None = None) -> int:
@@ -114,7 +146,19 @@ def main(arguments: list[str] | None = None) -> int:
         sys.path.insert(0, str(root))
     # Internal acceptance paths exercise the shipped executable; end users use
     # the wizard. Neither path starts a game session.
+    if arguments == ['--check-ui-deps']:
+        restore_standard_streams()
+        try:
+            check_ui_dependencies()
+            return 0
+        except (ImportError, RuntimeError, OSError) as error:
+            if sys.stderr is not None:
+                print(str(error), file=sys.stderr)
+            return 1
     if arguments == ['--self-check-gui']:
+        if os.environ.get('QT_QPA_PLATFORM', '').lower().split(':', 1)[0] not in (
+                '', 'windows', 'xcb', 'wayland'):
+            return 2
         from PySide6.QtCore import QTimer
         from PySide6.QtWidgets import QApplication
         from portable.ui import InstallWindow
@@ -137,24 +181,62 @@ def main(arguments: list[str] | None = None) -> int:
         restore_standard_streams()
         try:
             if arguments == ['--self-check']:
+                # Exercise the native dependencies used for digest checking,
+                # decompression and platform calls without loading the GUI.
+                import ctypes
+                import hashlib
+                import zlib
+                payload = b'Max Spin'
+                data = zlib.decompress(zlib.compress(payload))
+                if (data != payload or ctypes.create_string_buffer(data).value != payload or
+                        len(hashlib.sha256(data).digest()) != 32):
+                    raise ValueError('Max Spin setup runtime check failed')
+                if os.name == 'nt':
+                    import ssl
+                    if not ssl.OPENSSL_VERSION:
+                        raise ValueError('OpenSSL is unavailable')
                 if sys.stdout is not None:
                     print('Max Spin portable runtime OK')
                 return 0
             if arguments[0] == '--tool' and len(arguments) >= 2:
                 return run_tool(root, arguments[1], arguments[2:])
             raise ValueError('Argumentos de programa auxiliar incorrectos.')
-        except (OSError, ValueError) as error:
+        except (ImportError, OSError, ValueError) as error:
             if sys.stderr is not None:
                 print(str(error), file=sys.stderr)
             return 1
+    installed = (root/'portable-install.json').is_file()
+    play = arguments[:1] == ['--play']
+    def is_game(argument):
+        return argument == '--game' or argument.startswith('--game=')
+    # A prompt override must never select another save directory. Explicit
+    # managed inputs still take precedence when a launcher starts this copy.
+    if ((arguments and (arguments[0] == '--prepare' or is_game(arguments[0]))) or
+            (play and (not installed or any(map(is_game, arguments)) or os.environ.get('RECOMPLAUNCHER_DATA')
+                       or os.environ.get('RECOMPLAUNCHER') == '1'))):
+        restore_standard_streams()
+        from portable.recomplauncher import main as managed
+        return managed(root, arguments)
     from portable.ui import run
     if arguments == ['--setup']:
         return run(root, launch)
+    family = None
+    if play and len(arguments) > 1:
+        from portable.recomplauncher import CONTROLLER_FAMILIES
+        if len(arguments) == 2 and arguments[1].startswith('--controller-family='):
+            family = arguments[1].partition('=')[2]
+        elif len(arguments) == 3 and arguments[1] == '--controller-family':
+            family = arguments[2]
+        if family in CONTROLLER_FAMILIES:
+            arguments = ['--play']
     if arguments and arguments != ['--play']:
         return run(root, launch, initial_error='Argumentos incorrectos. Abre Max Spin sin opciones.')
-    if arguments == ['--play'] or (root / 'portable-install.json').is_file():
+    if arguments == ['--play'] or installed:
         try:
-            launch(root)
+            if family is None:
+                launch(root)
+            else:
+                launch(root, family)
             return 0
         except (OSError, ValueError) as error:
             return run(root, launch, initial_error='No se pudo iniciar Max Spin: ' + str(error))
