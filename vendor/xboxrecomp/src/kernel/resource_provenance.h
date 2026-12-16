@@ -5,7 +5,9 @@
 #define RJP_VERSION 1u
 #define RJP_QUERY_MIP_LEVEL 1
 #define RJP_REGISTER_WRAP_TAIL 1
-#define RJP_OBJECTS 128u
+/* Live mips, including the old and new Creator models while a player is being
+ * regenerated. Observed peak 174; there is no eviction, so leave headroom. */
+#define RJP_OBJECTS 1024u
 #define RJP_EVENTS 512u
 #define RJP_WRITES 8192u /* Covers full live Vk registry; exact retirement, no live eviction. */
 typedef struct {uint32_t version,reserved;uint64_t serial;} RjpCheckpoint;

@@ -20,8 +20,8 @@ package, see [Getting started](#getting-started).
 ## What to expect in v0.2.1
 
 Version 0.2.1 fixes **Start Career** returning to the Player Creator after
-changing a hairstyle or accessory in the Salon. Your player is now saved and
-the world map opens. See the [release notes](https://github.com/djultra64/Max-Spin/releases/tag/v0.2.1).
+changing a hairstyle or accessory in the Salon, or after using **Regenerate
+player** several times. Your player is now saved and the world map opens. See the [release notes](https://github.com/djultra64/Max-Spin/releases/tag/v0.2.1).
 
 ## What to expect in v0.2.x
 

@@ -13,8 +13,8 @@ GPU is still pending.
 ## Start Career returns to the Player Creator
 
 In v0.2.0, previewing or buying a hairstyle or accessory in the Salon could
-prevent the player from being saved. Update to v0.2.1 or newer. If it still
-happens, keep `MaxSpin.log` and note every screen you visited, including
+prevent the player from being saved. So could using **Regenerate player**
+several times. Update to v0.2.1 or newer. If it still happens, keep `MaxSpin.log` and note every screen you visited, including
 **Regenerate player**, before choosing Begin Career.
 
 ## Upgrading from an older standalone build

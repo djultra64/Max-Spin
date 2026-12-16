@@ -250,6 +250,9 @@ target_compile_options(topspin_material_preflight PRIVATE
 target_link_options(topspin_material_preflight PRIVATE
     "-Wl,--wrap=malloc" "-Wl,--wrap=calloc" "-Wl,--wrap=free")
 target_link_libraries(topspin_material_preflight PRIVATE ${TOPSPIN_MATH_LIBRARY})
+add_executable(topspin_material_registry EXCLUDE_FROM_ALL tests/material_registry.c
+    "${SDK}/src/kernel/resource_provenance.c")
+target_include_directories(topspin_material_registry PRIVATE "${SDK}/src/kernel")
 target_link_options(topspin_vulkan_submission PRIVATE
     "-Wl,--wrap=vkQueueSubmit" "-Wl,--wrap=vkWaitForFences"
     "-Wl,--wrap=vkDestroyImage" "-Wl,--wrap=vkResetCommandPool" "-Wl,--wrap=vkCmdPipelineBarrier"

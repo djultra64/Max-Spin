@@ -4,10 +4,11 @@
 
 Compilar y ejecutar `topspin_material_preflight`. Los casos
 `released-borrowed`, `released-owned` y `stale_export` cubren las texturas
-liberadas y el rechazo en el punto de exportación. En juego, cambiar tres
+liberadas y el rechazo en el punto de exportación. `topspin_material_registry`
+registra 600 superficies vivas. En juego, cambiar tres
 veces de peinado en Salon, comprar, iniciar Carrera y recargar con Continue
 Career desde un proceso nuevo. Repetir cancelando antes la previsualización
-y sin personalizar al jugador.
+sin personalizar al jugador y tras regenerarlo tres veces o más.
 
 ## Candidata intermedia 0.2.0
 

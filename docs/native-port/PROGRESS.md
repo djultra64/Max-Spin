@@ -7,6 +7,11 @@ guardado. Ahora se excluyen del inventario verificado. El punto real de
 exportación sigue autenticando cada textura y rechaza cualquiera sin
 procedencia. Una textura propia que falle sigue deteniendo el guardado.
 
+**0.2.1 · Regenerar al jugador.** El modelo anterior y el nuevo conviven
+mientras se cargan. El registro de superficies admitía 128 y al llenarse
+invalidaba el seguimiento de toda la sesión. Con doce regeneraciones se
+midió un máximo de 174 y un retorno a unas 90. El límite pasa a 1024.
+
 **0.2.0 · Alcance intermedio.** El estado de guardado del Creador se
 adapta durante la preparación a partir del texto inglés, francés o alemán
 de la copia local. Los recursos de la interfaz se regeneran después de
