@@ -4,7 +4,9 @@
 procedían de un XISO recortado con `extract-xiso`, que cambia un byte de la
 comprobación del medio en cada ejecutable. El disco intacto se rechazaba. El
 instalador reconoce ahora ese único byte y sirve la forma admitida a su copia,
-de modo que los binarios, la identidad importada y los recursos no cambian.
+de modo que los binarios y los recursos no cambian. `dashupdate.xbe`,
+`downloader.xbe` y `update.xbe` conservan su byte original. Por eso, en modo
+gestionado, importar el disco completo y después el XISO guarda dos copias.
 
 **0.2.1 · Guardado tras pasar por Salon.** Al previsualizar o comprar un
 peinado quedan propiedades que solo toman prestada una textura ya liberada.
