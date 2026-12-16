@@ -33,6 +33,10 @@ same languages and file size. Compare the [disc identifiers](install.md#checking
 Choose a writable new or empty folder. The installer checks the contents and
 available space. An extracted USA disc folder with `default.xbe` also works.
 
+If v0.2.1 or older says **This file differs from the original: default.xbe**
+for the full Redump image, the ISO is fine. Those versions only recognized the
+executables of a trimmed XISO. Use v0.2.2 or newer.
+
 ## Vulkan cannot start
 
 Max Spin requires an integrated or discrete GPU that supports Vulkan 1.1 or

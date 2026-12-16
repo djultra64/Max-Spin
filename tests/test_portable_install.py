@@ -59,6 +59,24 @@ class PortableInstall(unittest.TestCase):
             self.assertEqual({p.name for p in destination.iterdir()}, {'user-document.txt'})
             self.assertFalse((destination/'portable-install.json').exists())
 
+    def test_untouched_disc_is_installed_as_the_supported_image(self):
+        from portable.install import install
+        from test_xdvdfs import image, record
+        supported = b'A' * 100 + bytes.fromhex('e8cafdffff85c0eb') + b'B' * 100
+        retail = supported.replace(b'\xc0\xeb', b'\xc0\x7d')
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            payload, iso = portable_fixture(root)
+            name = 'native-linux/config/original-images.json'
+            config = json.dumps({'default.xbe': hashlib.sha256(supported).hexdigest()}).encode()
+            (payload/name).write_bytes(config)
+            manifest = json.loads((payload/'RELEASE_MANIFEST.json').read_text())
+            manifest['files'][name] = hashlib.sha256(config).hexdigest()
+            (payload/'RELEASE_MANIFEST.json').write_text(json.dumps(manifest))
+            image(iso, record('default.xbe', size=len(retail)), blocks={40: retail})
+            installed = install(iso, root/'installed', payload)
+            self.assertEqual((installed/'assets/default.xbe').read_bytes(), supported)
+
     def test_cancel_during_payload_hashing_never_starts_copying(self):
         from portable.install import install
         with tempfile.TemporaryDirectory() as directory:

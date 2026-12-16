@@ -53,6 +53,12 @@ These identifiers refer to the ISO **after** extracting any archive.
 The tested XISO has SHA-256
 `a6fd9604504030346e3958ecbac3b7d48fb6be3f98534f3a2f601bca4658ce13`.
 It contains 766 files and matches all nine supported executable images.
+
+Common trimming tools also change one byte in each executable to skip the
+Xbox media check. Setup recognizes the untouched executables on a full disc
+image and applies the same change to its own copy. Your ISO stays as it is.
+Any other difference is rejected.
+
 Different XISO layouts can have different hashes. Setup checks the contents
 before accepting a copy. The European XISO tested here has the same byte
 count, so size alone does not identify the disc.

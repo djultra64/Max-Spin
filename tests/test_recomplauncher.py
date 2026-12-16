@@ -208,6 +208,47 @@ class Launcher(unittest.TestCase):
         self.assertIn('Already built', self.out.getvalue())
         self.assertEqual(len(list((self.data/'game').rglob('intro.xmv'))), 1)
 
+    def media_check_fixture(self):
+        """The supported image, and the same one as pressed on a retail disc."""
+        before, after = b'A' * 100, b'B' * 100
+        supported = before + bytes.fromhex('e8cafdffff85c0eb') + after
+        retail = before + bytes.fromhex('e8cafdffff85c07d') + after
+        (self.root/'native-linux/config/original-images.json').write_text(json.dumps(
+            {'default.xbe': hashlib.sha256(supported).hexdigest()}))
+        self.setup.write_text(self.setup.read_text(encoding='utf-8').replace(
+            'b"hello"', repr(supported)), encoding='utf-8')
+        self.refresh()
+        return supported, retail
+
+    def test_untouched_full_disc_is_accepted_and_shares_the_trimmed_copy(self):
+        supported, retail = self.media_check_fixture()
+        table = record('default.xbe', size=len(retail))
+        image(self.iso, table, base=0x18300000, blocks={40: retail})
+        original = hashlib.sha256(self.iso.read_bytes()[0x18300000:]).hexdigest()
+        self.prepare(self.iso)
+        game, = (self.data/'game').rglob('default.xbe')
+        self.assertEqual(game.read_bytes(), supported)
+        self.assertEqual(hashlib.sha256(self.iso.read_bytes()[0x18300000:]).hexdigest(), original)
+        trimmed = image(self.base/'trimmed.iso', table, blocks={40: supported})
+        self.prepare(trimmed)
+        self.assertIn('Already built', self.out.getvalue())
+        folder = self.base/'extracted'
+        folder.mkdir()
+        (folder/'default.xbe').write_bytes(retail)
+        self.prepare(folder)
+        self.assertIn('Already built', self.out.getvalue())
+        self.assertEqual((folder/'default.xbe').read_bytes(), retail)
+        self.prepare()
+        self.assertEqual(len(list((self.data/'game').rglob('default.xbe'))), 1)
+
+    def test_media_check_never_excuses_another_difference(self):
+        _, retail = self.media_check_fixture()
+        for other in (retail[:-1] + b'C', retail[:107] + b'\x7c' + retail[108:]):
+            image(self.iso, record('default.xbe', size=len(other)), blocks={40: other})
+            self.assertNotEqual(self.entry('--prepare', '--game='+str(self.iso)), 0)
+            self.assertIn('wrong-input game ', self.out.getvalue())
+            self.assertFalse(list((self.data/'game').rglob('default.xbe')))
+
     def test_new_input_does_not_leave_old_completion_marker_on_build_failure(self):
         self.prepare(self.iso)
         folder = self.base/'another'

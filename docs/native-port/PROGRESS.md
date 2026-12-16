@@ -1,5 +1,11 @@
 # Estado de la conversión nativa
 
+**0.2.2 · Imagen completa de Redump.** Las nueve identidades admitidas
+procedían de un XISO recortado con `extract-xiso`, que cambia un byte de la
+comprobación del medio en cada ejecutable. El disco intacto se rechazaba. El
+instalador reconoce ahora ese único byte y sirve la forma admitida a su copia,
+de modo que los binarios, la identidad importada y los recursos no cambian.
+
 **0.2.1 · Guardado tras pasar por Salon.** Al previsualizar o comprar un
 peinado quedan propiedades que solo toman prestada una textura ya liberada.
 El original no las exporta, pero la comprobación previa rechazaba todo el

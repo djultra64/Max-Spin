@@ -1,5 +1,13 @@
 # Validación del port en Windows y Linux
 
+## Disco completo sin recortar 0.2.2
+
+Ejecutar `tests/test_xdvdfs.py`, `tests/test_portable_install.py` y
+`tests/test_recomplauncher.py`. Instalar después desde una imagen con la
+partición en `0x18300000` y los ejecutables sin recortar. Los nueve
+ejecutables de `assets/` deben coincidir con `original-images.json` y la
+ISO debe conservar su huella. Repetir con el XISO y con la edición europea.
+
 ## Guardado del Creador 0.2.1
 
 Compilar y ejecutar `topspin_material_preflight`. Los casos

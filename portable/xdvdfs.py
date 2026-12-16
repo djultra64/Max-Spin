@@ -82,6 +82,7 @@ class XboxISO:
         self._owner = object()
         self.entries = []
         self.total_bytes = 0
+        self._replaced = {}
         try:
             self._size = os.fstat(self._source.fileno()).st_size
             if not stat.S_ISREG(os.fstat(self._source.fileno()).st_mode):
@@ -208,13 +209,27 @@ class XboxISO:
         if any(first[1] > second[0] for first, second in zip(extents, extents[1:])):
             raise InvalidXboxISO('Overlapping Xbox file or directory extents')
 
+    def replace_byte(self, entry, offset, value):
+        """Serve one byte differently to readers and copies. The source stays intact."""
+        if entry.is_dir or not 0 <= offset < entry.size:
+            raise ValueError('Entry is not a file belonging to this Xbox ISO')
+        self._replaced[entry.path] = offset, value
+
+    def _served(self, entry, data, start=0):
+        offset, value = self._replaced.get(entry.path, (-1, 0))
+        if not start <= offset < start + len(data):
+            return data
+        at = offset - start
+        return data[:at] + bytes((value,)) + data[at + 1:]
+
     def read(self, entry, limit=None):
         """Read a file, optionally limited to a prefix (for executable validation)."""
         if not isinstance(entry, Entry) or entry._owner is not self._owner or entry.is_dir:
             raise ValueError('Entry is not a file belonging to this Xbox ISO')
         if limit is not None and (not isinstance(limit, int) or limit < 0):
             raise ValueError('Read limit must be a nonnegative integer')
-        return self._read_at(entry._offset, entry.size if limit is None else min(entry.size, limit))
+        return self._served(entry, self._read_at(
+            entry._offset, entry.size if limit is None else min(entry.size, limit)))
 
     @staticmethod
     def _cancel(cancelled):
@@ -246,7 +261,7 @@ class XboxISO:
             data = source.read(min(COPY_CHUNK, remaining))
             if not data:
                 raise InvalidXboxISO('Xbox ISO was truncated during extraction')
-            output.write(data)
+            output.write(self._served(entry, data, entry.size - remaining))
             remaining -= len(data)
             done += len(data)
             if progress is not None:
@@ -327,6 +342,7 @@ class XboxFolder(XboxISO):
         self.path = system_home(Path(path).absolute())
         self.entries = []
         self.total_bytes = 0
+        self._replaced = {}
         self._owner = object()
         self._identities = {}
         for parent in reversed(self.path.parents):
@@ -386,7 +402,7 @@ class XboxFolder(XboxISO):
         if limit is not None and (not isinstance(limit, int) or limit < 0):
             raise ValueError('Read limit must be a nonnegative integer')
         with self._open_entry(entry) as stream:
-            return stream.read(entry.size if limit is None else min(limit, entry.size))
+            return self._served(entry, stream.read(entry.size if limit is None else min(limit, entry.size)))
 
     def _copy(self, output, entry, done, progress, cancelled):
         with self._open_entry(entry) as stream:

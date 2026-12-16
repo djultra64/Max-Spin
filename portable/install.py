@@ -198,7 +198,25 @@ def _european_top_spin(image):
     return title == 0x4d530035 and region == 4
 
 
+# Common XISO trimming tools turn the conditional jump after this call into an
+# unconditional one, so a trimmed copy never asks the drive about its media.
+# The supported identities describe that form. A full dump keeps the original.
+_MEDIA_CHECK = bytes.fromhex('e8cafdffff85c0')
+_MEDIA_RETAIL, _MEDIA_SUPPORTED = 0x7d, 0xeb
+
+
+def _retail_media_check(image, checksum):
+    """Find the byte that separates an untouched disc from the supported image."""
+    at = image.find(_MEDIA_CHECK + bytes((_MEDIA_RETAIL,)))
+    if at < 0:
+        return None
+    at += len(_MEDIA_CHECK)
+    supported = image[:at] + bytes((_MEDIA_SUPPORTED,)) + image[at+1:]
+    return at if hashlib.sha256(supported).hexdigest() == checksum else None
+
+
 def verify_game(disc, payload, cancelled=None):
+    """Require the nine USA images. Untouched discs are then served as supported."""
     from portable.xdvdfs import InvalidXboxISO
     expected = json.loads((payload/'native-linux/config/original-images.json').read_text())
     entries = {str(entry.path).casefold(): entry for entry in disc.entries if not entry.is_dir}
@@ -209,6 +227,10 @@ def verify_game(disc, payload, cancelled=None):
             raise InvalidXboxISO('Falta un archivo de Top Spin USA (MS-053): ' + name)
         image = disc.read(entry) if entry.size <= 64*1024*1024 else None
         if image is None or hashlib.sha256(image).hexdigest() != checksum:
+            media_check = _retail_media_check(image, checksum) if image else None
+            if media_check is not None:
+                disc.replace_byte(entry, media_check, _MEDIA_SUPPORTED)
+                continue
             if image and _european_top_spin(image):
                 raise InvalidXboxISO('European edition detected. Select Top Spin USA (MS-053).')
             raise InvalidXboxISO('Este archivo difiere de Top Spin USA (MS-053) sin modificar: ' + name)

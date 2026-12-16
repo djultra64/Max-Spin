@@ -17,9 +17,13 @@ package, see [Getting started](#getting-started).
 
 *Captured from our Linux build at 3840 × 2160. Click the image for full resolution.*
 
-## What to expect in v0.2.1
+## What to expect in v0.2.2
 
-Version 0.2.1 fixes **Start Career** returning to the Player Creator after
+Setup now accepts the full Redump image of **Top Spin (USA) (En,Fr,De)**.
+Earlier versions only recognized a trimmed XISO and reported that
+`default.xbe` differed from the original. See the [release notes](https://github.com/djultra64/Max-Spin/releases/tag/v0.2.2).
+
+Version 0.2.1 fixed **Start Career** returning to the Player Creator after
 changing a hairstyle or accessory in the Salon, or after using **Regenerate
 player** several times. Your player is now saved and the world map opens. See the [release notes](https://github.com/djultra64/Max-Spin/releases/tag/v0.2.1).
 

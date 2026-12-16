@@ -54,6 +54,25 @@ class XboxISOTests(unittest.TestCase):
     def open(self, *args, **kwargs):
         return self.module.XboxISO(image(self.root / 'game.iso', *args, **kwargs))
 
+    def test_replaced_byte_is_seen_by_every_reader_across_copy_chunks(self):
+        for chunk in (1, 2, 3, 100):
+            with self.subTest(chunk=chunk), self.open() as iso, \
+                    patch.object(self.module, 'COPY_CHUNK', chunk):
+                entry, = iso.entries
+                iso.replace_byte(entry, 3, 0x41)
+                self.assertEqual(iso.read(entry), b'helAo')
+                self.assertEqual(iso.read(entry, limit=3), b'hel')
+                iso.extract(self.root/f'out{chunk}')
+                folder = self.root/f'out{chunk}'
+                self.assertEqual((folder/'default.xbe').read_bytes(), b'helAo')
+                with self.module.XboxFolder(folder) as copy:
+                    self.assertEqual(copy.content_id(), iso.content_id())
+                    item, = copy.entries
+                    copy.replace_byte(item, 0, 0x4a)
+                    self.assertEqual(copy.read(item), b'JelAo')
+                    self.assertNotEqual(copy.content_id(), iso.content_id())
+        self.assertEqual((self.root/'game.iso').read_bytes()[40*SECTOR:40*SECTOR+5], b'hello')
+
     def test_reads_and_extracts_original_bytes_with_progress(self):
         table = record('Media', 35, 24, directory=True, right=6) + record('default.xbe')
         # Media record is 20 bytes, so its sibling pointer is 5 dwords.
