@@ -1,5 +1,14 @@
 # Validación del port en Windows y Linux
 
+## Guardado del Creador 0.2.1
+
+Compilar y ejecutar `topspin_material_preflight`. Los casos
+`released-borrowed`, `released-owned` y `stale_export` cubren las texturas
+liberadas y el rechazo en el punto de exportación. En juego, cambiar tres
+veces de peinado en Salon, comprar, iniciar Carrera y recargar con Continue
+Career desde un proceso nuevo. Repetir cancelando antes la previsualización
+y sin personalizar al jugador.
+
 ## Candidata intermedia 0.2.0
 
 Ejecutar `tests/test_vertex_upload.py` y `tests/test_player_save_prompt.py`.

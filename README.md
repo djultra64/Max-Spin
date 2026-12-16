@@ -17,7 +17,13 @@ package, see [Getting started](#getting-started).
 
 *Captured from our Linux build at 3840 × 2160. Click the image for full resolution.*
 
-## What to expect in v0.2.0
+## What to expect in v0.2.1
+
+Version 0.2.1 fixes **Start Career** returning to the Player Creator after
+changing a hairstyle or accessory in the Salon. Your player is now saved and
+the world map opens. See the [release notes](https://github.com/djultra64/Max-Spin/releases/tag/v0.2.1).
+
+## What to expect in v0.2.x
 
 This update focuses on getting into a match and keeping your player after
 a restart. Start with the default 720p window. Use **Start** on a controller

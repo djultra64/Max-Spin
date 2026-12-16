@@ -5,7 +5,7 @@
 typedef struct {McReadWord rd;void*user;McSaveSources out;uint32_t nodes[MC_SAVE_NODES],props[MC_SAVE_NODES];unsigned nn,np;unsigned char ns[MC_SAVE_NODES],ps[MC_SAVE_NODES];McSaveSourcesDiagnostic*d;} Scan;
 static int bad(Scan*s,unsigned stage){if(s->d&&!s->d->stage){s->d->stage=stage;s->d->nodes=s->nn;s->d->properties=s->np;}return 0;}
 static int word(Scan*s,uint32_t a,uint32_t*v){if(s->d){s->d->address=a;s->d->value=0;}if(a<0x10000u||a>0x3fffffcu)return bad(s,MCI_READ_RANGE);if(!s->rd(s->user,a,v))return bad(s,MCI_READ_CALLBACK);if(s->d)s->d->value=*v;uint32_t p[2]={a,*v};for(unsigned i=0;i<8;i++){s->out.fingerprint^=((const unsigned char*)p)[i];s->out.fingerprint*=1099511628211ull;}return 1;}
-static int add(Scan*s,uint32_t r){if(!r)return 1;for(unsigned i=0;i<s->out.count;i++)if(s->out.resources[i]==r)return 1;if(s->out.count==MC_SAVE_RESOURCES)return bad(s,MCI_RESOURCE_LIMIT);s->out.resources[s->out.count++]=r;return 1;}
+static int add(Scan*s,uint32_t r,unsigned owned){if(!r)return 1;for(unsigned i=0;i<s->out.count;i++)if(s->out.resources[i]==r){s->out.owned[i]|=(unsigned char)owned;return 1;}if(s->out.count==MC_SAVE_RESOURCES)return bad(s,MCI_RESOURCE_LIMIT);s->out.owned[s->out.count]=(unsigned char)owned;s->out.resources[s->out.count++]=r;return 1;}
 static int property(Scan*s,uint32_t p,unsigned depth){
  if(!p)return 1;
  if(s->d){s->d->property=p;s->d->depth=depth;}
@@ -13,10 +13,10 @@ static int property(Scan*s,uint32_t p,unsigned depth){
  for(unsigned i=0;i<s->np;i++)if(s->props[i]==p)return s->ps[i]==2?1:bad(s,MCI_PROPERTY_CYCLE);
  if(s->np==MC_SAVE_NODES)return bad(s,MCI_PROPERTY_LIMIT);
  unsigned at=s->np++;s->props[at]=p;s->ps[at]=1;
- uint32_t inherited,texture,a,b;
- if(!word(s,p+0xc,&inherited)||!word(s,p+0x28,&texture)||!word(s,p+0x1c,&a)||!word(s,p+0x20,&b))return 0;
+ uint32_t inherited,texture,a,b,flags;
+ if(!word(s,p+0xc,&inherited)||!word(s,p+0x28,&texture)||!word(s,p+0x1c,&a)||!word(s,p+0x20,&b)||!word(s,p+0x2c,&flags))return 0;
  /* Include ancestor even when overridden: variants may refer back to it. */
- int ok=add(s,texture)&&property(s,inherited,depth+1)&&property(s,a,depth+1)&&property(s,b,depth+1);
+ int ok=add(s,texture,(flags&0xffu)!=0)&&property(s,inherited,depth+1)&&property(s,a,depth+1)&&property(s,b,depth+1);
  if(ok)s->ps[at]=2;
  return ok;
 }

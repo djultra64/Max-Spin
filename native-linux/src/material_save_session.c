@@ -32,11 +32,11 @@ extern int xbox_nv2a_probe_json(char*,size_t) __attribute__((weak));
 static _Thread_local Session*session;
 static int enabled;static atomic_uint notices;static _Thread_local int export_failed;
 static int diagnostic_enabled;static atomic_uint save_diagnostic_state,copy_diagnostic_state;
-static _Thread_local McSaveDiagnostic current_diagnostic;
+static _Thread_local McSaveDiagnostic current_diagnostic;static _Thread_local int borrowed_source;
 McSaveDiagnostic topspin_material_save_first_failure;
 int topspin_material_save_first_failure_ready(void){return atomic_load_explicit(&save_diagnostic_state,memory_order_acquire)==2;}
 static int save_fail(unsigned stage){
- if(diagnostic_enabled){unsigned zero=0;if(atomic_compare_exchange_strong_explicit(&save_diagnostic_state,&zero,1,memory_order_acq_rel,memory_order_acquire)){
+ if(diagnostic_enabled&&!borrowed_source){unsigned zero=0;if(atomic_compare_exchange_strong_explicit(&save_diagnostic_state,&zero,1,memory_order_acq_rel,memory_order_acquire)){
   McSaveDiagnostic d=current_diagnostic;d.version=1;d.stage=stage;topspin_material_save_first_failure=d;
   atomic_store_explicit(&save_diagnostic_state,2,memory_order_release);
  }}return 0;
@@ -143,7 +143,21 @@ static int prepare(Session**result){
  if(diagnostic_enabled)current_diagnostic.inventory_count=list.count;
  Session*s=calloc(1,sizeof*s);if(!s)return save_fail(MCS_ALLOC);
  s->inventory=list;
- for(unsigned i=0;i<list.count;i++){if(diagnostic_enabled)current_diagnostic.index=i;if(!add_texture(s,list.resources[i])){release(s);return 0;}}
+ /* Changing a hairstyle or accessory leaves properties that only borrow a
+  * texture the Creator has already released. The original never exports them,
+  * so they cannot veto the whole Save. Leave each one out of the authenticated
+  * inventory: mc_save_export_validate still proves or rejects it if the real
+  * exporter reaches it. An owned texture that fails keeps rejecting here. */
+ unsigned kept=0,skipped=0;
+ for(unsigned i=0;i<list.count;i++){
+  if(diagnostic_enabled)current_diagnostic.index=i;
+  unsigned count=s->count;size_t bytes=s->bytes;
+  borrowed_source=!list.owned[i];int ok=add_texture(s,list.resources[i]);borrowed_source=0;
+  if(!ok){if(list.owned[i]){release(s);return 0;}s->count=count;s->bytes=bytes;skipped++;continue;}
+  s->inventory.resources[kept]=list.resources[i];s->inventory.owned[kept++]=list.owned[i];
+ }
+ s->inventory.count=kept;
+ if(diagnostic_enabled&&skipped)fprintf(stderr,"[CREATOR-MATERIAL] %u released borrowed texture(s) left to the exporter check\n",skipped);
  /* Re-read topology after guest-turn yields; never call original callbacks a
   * second time or evaluate guessed rendering/property side effects here. */
  if(word(0x390a54)!=model||!mc_save_sources(rd,NULL,model,&after)||memcmp(&list,&after,sizeof list)){release(s);return save_fail(MCS_TOPOLOGY_CHANGED);}

@@ -6,7 +6,9 @@
 #define MC_SAVE_NODES 512u
 #define MC_SAVE_RESOURCES 128u
 typedef int(*McReadWord)(void*,uint32_t,uint32_t*);
-typedef struct {uint32_t count,resources[MC_SAVE_RESOURCES];uint64_t fingerprint;} McSaveSources;
+/* owned[i]: at least one property owns resources[i] (byte +2C). When every
+ * reference is borrowed, the Creator may already have released the texture. */
+typedef struct {uint32_t count,resources[MC_SAVE_RESOURCES];uint64_t fingerprint;unsigned char owned[MC_SAVE_RESOURCES];} McSaveSources;
 /* Conservative union, not an asset name/VA guess: actual CC710 node material (generic vtable+CC, or actual Creator
  * 1EDA78 material phase+C4 preceding its separate C31B0 phase+CC)
  * group58, D2390 array8/C, D0E40 descriptoralias2C/value18, D6E20 value28 with

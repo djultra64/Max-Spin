@@ -115,6 +115,7 @@ static int capture(const McLock *l,McSnapshot *s,unsigned char *dest,size_t capa
     memset(dest,reads,n);
     return 1;
 }
+static unsigned stale_count,stale_owned;
 static void model(unsigned count,unsigned exponent){
     memset(ram,0,sizeof ram);
     MEM32(0x390a54)=MODEL;
@@ -124,8 +125,19 @@ static void model(unsigned count,unsigned exponent){
     for(unsigned i=0;i<count;i++){
         unsigned d=0x20000+i*128, t=PARENT+i*32;
         MEM32(LIST+4*i)=d; MEM32(d+0x18)=d+64; MEM32(d+64+0x28)=t;
+        MEM8(d+64+0x2c)=1; /* property owns its texture */
         MEM32(t)=0x40001; MEM32(t+4)=(i+1)*ONE_MIB;
         MEM32(t+12)=0x10620u|(exponent<<20)|(exponent<<24);
+    }
+    /* Issue 6: buying or cancelling a hairstyle leaves properties that only
+     * borrow a texture the Creator already released. The block may be zeroed,
+     * or reused by an object that is not a texture or has another format. */
+    static const uint32_t freed[4][5]={{0},{0x11da220,0,0xb9b9b9b9,0x5530600,0},
+        {0x40001,ONE_MIB,0,0x4403120u,0},{0x40001,0,0,0x10620u,0}};
+    for(unsigned i=0;i<stale_count;i++){
+        unsigned d=0x20000+i*128,p=0x28000+i*64,t=0x2a000+i*32;
+        MEM32(d+64+0x1c)=p; MEM32(p+0x28)=t; MEM8(p+0x2c)=stale_owned;
+        memcpy((void*)XBOX_PTR(t),freed[i%4],sizeof freed[0]);
     }
 }
 static void run(const char *name,unsigned count,unsigned exponent,int expect_begin,int expect_commit){
@@ -161,6 +173,24 @@ static void run(const char *name,unsigned count,unsigned exponent,int expect_beg
         name,reads,max_output,peak,commits,aborts);
     skip_read=change_header=change_model=tracking_error=cpu_only=0;
     short_output=wrong_proof=0;
+    stale_count=stale_owned=0;
+}
+/* A tolerated texture is not an authenticated one: if the original exporter
+ * does reach it, the Save must still be rejected at that seam. */
+static void stale_export(void){
+    reads=starts=commits=aborts=0;
+    stale_count=4; model(4,4);
+    g_esp=STACK; g_eax=1; MEM32(STACK)=0xd7bf7;
+    CHECK(mc_save_operation_enter(MC_SAVE_OPERATION_CREATOR,ACTOR,0));
+    mc_save_session_operation_begin();
+    CHECK(mc_save_before());
+    /* The header looks like a supported format, so only source proof remains. */
+    mc_save_export_validate(0x2a000+3*32,0x0c);
+    g_eax=1; mc_save_after();
+    CHECK(!mc_save_operation_finish());
+    mc_save_operation_leave();
+    CHECK(!commits && aborts==1);
+    stale_count=0;
 }
 static int revalidate_linear(void *ctx,McLock *l,void **destination,size_t *capacity){
     *l=*(McLock*)ctx;
@@ -208,6 +238,10 @@ int main(void){
     wrong_proof=1; run("truncated-proof",4,4,0,0);
     skip_read=5; run("encoder-failure",4,4,1,0);
     run("retry",4,4,1,1);
+    stale_count=4; run("released-borrowed",4,4,1,1);
+    stale_count=1; stale_owned=1; run("released-owned",4,4,0,0);
+    stale_export();
+    run("after-released-export",4,4,1,1);
     linear_rows();
     printf("%s save preflight (%d failed)\n",faults?"FAIL":"PASS",faults);
     return faults!=0;

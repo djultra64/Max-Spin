@@ -1,5 +1,12 @@
 # Estado de la conversión nativa
 
+**0.2.1 · Guardado tras pasar por Salon.** Al previsualizar o comprar un
+peinado quedan propiedades que solo toman prestada una textura ya liberada.
+El original no las exporta, pero la comprobación previa rechazaba todo el
+guardado. Ahora se excluyen del inventario verificado. El punto real de
+exportación sigue autenticando cada textura y rechaza cualquiera sin
+procedencia. Una textura propia que falle sigue deteniendo el guardado.
+
 **0.2.0 · Alcance intermedio.** El estado de guardado del Creador se
 adapta durante la preparación a partir del texto inglés, francés o alemán
 de la copia local. Los recursos de la interfaz se regeneran después de
