@@ -502,6 +502,22 @@ static int pb_exec_verbose(void)
     return on;
 }
 
+/* Only nv2a_pb_exec_report consumes the position sample. Match the explicit
+ * probes in nv2a_trace_requested even when normal progress logging is quiet. */
+static int vertex_report_enabled(void)
+{
+    static int enabled = -1;
+    if (enabled < 0) {
+        enabled = pb_exec_verbose() || !runtime_quiet_enabled() ||
+            getenv("RECOMP_NV2A_TRACE") || getenv("RECOMP_PB_SCAN") ||
+            getenv("RECOMP_PB_REPORT_MS") || getenv("RECOMP_PEEK") ||
+            getenv("RECOMP_PEEK_CHAIN") || getenv("RECOMP_FIND_NAN") ||
+            getenv("RECOMP_FIND_QUAD") || getenv("RECOMP_TEX_STATE") ||
+            getenv("RECOMP_PB_UNHANDLED_ALL");
+    }
+    return enabled;
+}
+
 static uint32_t s_dump_requested;
 /* SET_POINT_SIZE (0x043C), in pixels: the register is 6.3 fixed point. */
 static float s_point_size = 1.0f;
@@ -1247,8 +1263,9 @@ static uint64_t guest_texture_epoch(const Texture *t)
     static int enabled = -1;
     if (enabled < 0) {
         const char *option = getenv("RECOMP_TEXTURE_EPOCH");
-        enabled = (!option || strcmp(option,"0")) && !getenv("RECOMP_FENCE_ON_SUBMIT")
-                  && !getenv("RECOMP_PB_NO_STALL");
+        const char *submit = getenv("TOPSPIN_NATIVE_SUBMIT");
+        enabled = (!option || strcmp(option,"0")) && (!submit || *submit != '0') &&
+                  !getenv("RECOMP_FENCE_ON_SUBMIT") && !getenv("RECOMP_PB_NO_STALL");
     }
     if (!enabled || !d3d8_format_dxt_block_bytes(t->color)) return 0;
 
@@ -1259,6 +1276,7 @@ static uint64_t guest_texture_epoch(const Texture *t)
     static uint32_t pump, ticket;
     static uint64_t progress;
     const uint32_t batch = g_pb_words >> 8, published = pc_commands_ticket();
+    if (!published) return 0; /* no native notifications yet, or ticket wrap */
     const uint64_t acknowledged = xbox_Nv2aProgressEpoch();
     if (batch != pump || ticket != published || progress != acknowledged) {
         texture_boundary();
@@ -1350,19 +1368,27 @@ static void bind_texture_ready(const Texture *t)
          * rewritten each time it is expanded again, so the file is its latest
          * state. With a mask, every texture whose address matches under it
          * goes to <file>-<address>.bmp. */
-        const char *e = getenv("RECOMP_PAL_DUMP");
-        static int done;
-        char *comma, *slash = NULL;
-        uint32_t want = e ? (uint32_t)strtoul(e, &slash, 0) : 0;
-        uint32_t mask = (slash && *slash == '~') ? (uint32_t)strtoul(slash + 1, NULL, 0) : 0xFFFFFFFFu;
-        if (e && (comma = strchr(e, ',')) != NULL
-                && (t->offset & mask) == (want & mask)) {
+        static int configured = -1, done;
+        static char path[600];
+        static uint32_t want, mask;
+        if (configured < 0) {
+            const char *e = getenv("RECOMP_PAL_DUMP");
+            const char *comma = e ? strchr(e, ',') : NULL;
+            configured = comma != NULL;
+            if (configured) {
+                char *end;
+                want = (uint32_t)strtoul(e, &end, 0);
+                mask = *end == '~' ? (uint32_t)strtoul(end + 1, NULL, 0) : 0xFFFFFFFFu;
+                snprintf(path, sizeof path, "%s", comma + 1);
+            }
+        }
+        if (configured && (t->offset & mask) == (want & mask)) {
             char name[600];
             FILE *f;
             if (mask == 0xFFFFFFFFu)
-                snprintf(name, sizeof name, "%s", comma + 1);
+                snprintf(name, sizeof name, "%s", path);
             else
-                snprintf(name, sizeof name, "%s-%08X.bmp", comma + 1, t->offset);
+                snprintf(name, sizeof name, "%s-%08X.bmp", path, t->offset);
             f = fopen(name, "wb");
             if (f) {
                 uint8_t hdr[54];
@@ -2122,7 +2148,7 @@ static void draw_primitive(void)
     /* How many batches carry coordinates at all, and what range they span.
      * A pipeline that decodes perfectly and draws nothing is indistinguishable
      * from one that never ran, unless the vertices themselves are measured. */
-    {
+    if (vertex_report_enabled()) {
         float p[4];
         if (fetch_attr(&s_gpu.attr[0], s_gpu.idx[0], p)) {
             if (p[0] != 0.0f || p[1] != 0.0f || p[2] != 0.0f) {
@@ -2655,7 +2681,7 @@ prepare_screen_vertices:
                     if(s_gpu.prim==1) pgraph_d3d11_set_point_mode(0,0);
                 }
             }
-            {
+            if (pb_exec_verbose()) {
                 /* Which attribute slots the title actually populated. Texture
                  * coordinates read zero out of slot 9, so either they are in
                  * another slot or they never arrive as an array at all, and
@@ -3365,7 +3391,9 @@ void nv2a_pb_exec_method(uint32_t subch, uint32_t method, uint32_t param)
         uint8_t *mem = (uint8_t *)xbox_GetMemoryOffset();
         uint32_t at = dma_resolve(param & 0x00FFFFFFu);
         uint64_t stamp = (uint64_t)s_gpu.reports++ * 1000u;
-        if (getenv("RECOMP_REPORT_TRACE")) {
+        static int trace_reports = -1;
+        if (trace_reports < 0) trace_reports = getenv("RECOMP_REPORT_TRACE") != NULL;
+        if (trace_reports) {
             static unsigned shown;
             if (shown++ < 32)
                 fprintf(stderr, "  [REPORT] param=%08X resolved=%08X count=%u\n",

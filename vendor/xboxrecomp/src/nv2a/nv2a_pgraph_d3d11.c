@@ -971,7 +971,10 @@ static int g_pack_bound[4];
 static uint32_t g_bound_mip_levels[4];
 int pgraph_d3d11_try_surface_texture(uint32_t addr,uint32_t w,uint32_t h,uint32_t fmt,uint32_t pitch)
 {
-    if(!texture_alias_callback || !w || !h || !getenv("RECOMP_GUEST_TARGETS")) return 0;
+    static int guest_targets = -1;
+    if (!texture_alias_callback || !w || !h) return 0;
+    if (guest_targets < 0) guest_targets = getenv("RECOMP_GUEST_TARGETS") != NULL;
+    if (!guest_targets) return 0;
     int result=texture_alias_callback((unsigned)g_bind_stage,addr,w,h,fmt,pitch);
     if(result) {
         g_pack_bound[g_bind_stage]=0;

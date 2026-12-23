@@ -59,6 +59,7 @@ _Static_assert(RJP_WRITES>=VKR_ENTRIES,"producer ledger must cover every live ba
 
 #include <stdio.h>
 #include <pthread.h>
+#include <stdatomic.h>
 #include <stdlib.h>
 #include <string.h>
 static int scene_source_active(void);
@@ -459,7 +460,7 @@ static struct {
     shaderc_compile_options_t sc_opts;
     VkPipelineCache pcache;
     VkcDevice       pcache_dev;
-    uint32_t        pcache_new;     /* pipelines made since the cache was last written */
+    uint32_t        pcache_new;     /* unsaved changes since the last snapshot */
     uint64_t        pcache_hash;    /* of the data last read or written: unchanged is not written */
     ULONGLONG       pcache_last_new;
     /* What shaders and pipelines cost: counts and microseconds. */
@@ -792,6 +793,8 @@ static void retire(VkImage img, VkDeviceMemory mem, VkImageView view)
  * retired if the GPU has not finished. A bad device must release the worker
  * so its supervisor can report the failure rather than freeze on an old image. */
 #define MAXSPIN_FENCE_TIMEOUT_NS UINT64_C(30000000000)
+static void cache_shutdown(void);
+static atomic_int cache_device_failed;
 static void stop_submissions(int wait);
 static int device_ok(VkResult result, const char *operation)
 {
@@ -799,6 +802,7 @@ static int device_ok(VkResult result, const char *operation)
         return 1;
     if (!vk.device_failed) {
         vk.device_failed = 1;
+        atomic_store(&cache_device_failed, 1);
         vk.ready = 0;
         vk.frame_open = 0;
         /* Device loss is terminal in this worker. Attempt a bounded drain
@@ -983,7 +987,10 @@ static void stop_submissions(int wait)
         if (wait && count) {
             VkResult r = vkWaitForFences(submit_device, count, fences, VK_TRUE,
                                          MAXSPIN_FENCE_TIMEOUT_NS);
-            if (r != VK_SUCCESS) LOG("shutdown fence wait failed (%d)", (int)r);
+            if (r != VK_SUCCESS) {
+                atomic_store(&cache_device_failed, 1);
+                LOG("shutdown fence wait failed (%d)", (int)r);
+            }
         }
     }
     pthread_mutex_unlock(&submit_lock);
@@ -992,6 +999,7 @@ static void stop_submissions(int wait)
 void pc_vk_shutdown(void)
 {
     stop_submissions(1);
+    cache_shutdown();
 }
 
 static void frame_enqueue(VkSemaphore wait,VkSemaphore signal)
@@ -2315,6 +2323,25 @@ static VkStencilOp stencil_op(DWORD op)
     }
 }
 
+/* Shutdown can take its final snapshot on the host while the executor is
+ * still assembling a draw. Serialize access to the driver cache only at
+ * pipeline creation and snapshot time. No worker calls Vulkan. */
+static pthread_mutex_t cache_lock = PTHREAD_MUTEX_INITIALIZER;
+static int cache_online, cache_closed;
+
+static VkResult create_cached_pipeline(const VkGraphicsPipelineCreateInfo *ci, VkPipeline *pipe)
+{
+    pthread_mutex_lock(&cache_lock);
+    VkPipelineCache cache = cache_closed ? VK_NULL_HANDLE : vk.pcache;
+    VkResult result = vkCreateGraphicsPipelines(vk.dev, cache, 1, ci, NULL, pipe);
+    if (cache && result == VK_SUCCESS) {
+        vk.pcache_new++;
+        vk.pcache_last_new = GetTickCount64();
+    }
+    pthread_mutex_unlock(&cache_lock);
+    return result;
+}
+
 static VkPipeline pipeline_make(const PipeKey *k)
 {
     VkGraphicsPipelineCreateInfo ci = { VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO };
@@ -2420,8 +2447,7 @@ static VkPipeline pipeline_make(const PipeKey *k)
     ci.layout = vk.pl;
     ci.renderPass = rt_active ? rt_active->pass : vk.pass;
     t0 = usec_now();
-    VkResult status=vkCreateGraphicsPipelines(vk.dev, vk.pcache, 1, &ci, NULL, &pipe);
-    int uncached=0;
+    VkResult status=create_cached_pipeline(&ci, &pipe);
     if ((status==VK_ERROR_OUT_OF_HOST_MEMORY || status==VK_ERROR_OUT_OF_DEVICE_MEMORY) &&
         !vk.pipelines.retried) {
         /* Keep the original shaders, render pass and material. Drop only
@@ -2430,7 +2456,6 @@ static VkPipeline pipeline_make(const PipeKey *k)
         vk.pipelines.retried=1;
         size_t prior=vk.pipelines.count;
         pc_pipeline_trim_idle(&vk.pipelines,prior>128 ? prior-128 : 0,pipeline_drop);
-        uncached=1;
         status=vkCreateGraphicsPipelines(vk.dev,VK_NULL_HANDLE,1,&ci,NULL,&pipe);
         static unsigned attempts;
         if(attempts++<4) LOG("pipeline memory retry: released %zu idle, result %d",
@@ -2445,10 +2470,6 @@ static VkPipeline pipeline_make(const PipeKey *k)
     }
     vk.pipes_us += usec_now() - t0;
     vk.pipes_made++;
-    if (!uncached) {
-        vk.pcache_new++;
-        vk.pcache_last_new = GetTickCount64();
-    }
     return pipe;
 }
 
@@ -2498,53 +2519,101 @@ static void cache_open(void)
             size ? "loaded" : "empty", size);
 }
 
-/* Write the pipeline cache when it has grown. Returns 1 when written. */
-static int cache_save(const char *why)
-{
-    size_t size = 0;
-    void *data;
-    uint64_t t0 = usec_now(), h;
-    int ok = 0;
+/* At most one snapshot is outstanding. Further pipeline creations mark
+ * the next snapshot dirty without ever waiting for disk IO. The worker
+ * owns every input until joined and never needs cache_lock. */
+typedef struct {
+    char path[1200];
+    VkcDevice device;
+    void *bytes;
+    size_t size;
+    uint64_t previous, hash;
+    int ok, final;
+} CacheWrite;
+static CacheWrite cache_write;
+static pthread_t cache_writer;
+static atomic_int cache_written;
+static int cache_writing;
 
-    if (!vk.pcache || !vk.pcache_new || !vkc_enabled())
-        return 0;
-    vk.pcache_new = 0;
-    if (vkGetPipelineCacheData(vk.dev, vk.pcache, &size, NULL) != VK_SUCCESS || !size)
-        return 0;
-    data = malloc(size);
-    if (!data)
-        return 0;
-    if (vkGetPipelineCacheData(vk.dev, vk.pcache, &size, data) != VK_SUCCESS) {
-        free(data);
-        return 0;
-    }
-    h = vkc_hash64(data, size, VKC_HASH_SEED);
-    if (h == vk.pcache_hash) {
-        free(data);
-        return 0;
-    }
-    ok = vkc_pipeline_store(&vk.pcache_dev, data, size);
-    if (ok)
-        vk.pcache_hash = h;
-    free(data);
-    LOG("pipeline cache %s (%s): %zu bytes in %.1f ms", ok ? "written" : "not written", why, size,
-        (double)(usec_now() - t0) / 1000.0);
-    return ok;
+static void *cache_write_file(void *arg)
+{
+    CacheWrite *job = arg;
+    uint64_t t0 = usec_now();
+    job->hash = vkc_hash64(job->bytes, job->size, VKC_HASH_SEED);
+    job->ok = job->hash == job->previous ||
+        vkc_pipeline_store_at(job->path, &job->device, job->bytes, job->size);
+    free(job->bytes);
+    if (job->hash != job->previous)
+        LOG("pipeline cache %s (%s): %zu bytes in %.1f ms",
+            job->ok ? "written" : "not written", job->final ? "exit" : "idle",
+            job->size, (double)(usec_now() - t0) / 1000.0);
+    atomic_store_explicit(&cache_written, 1, memory_order_release);
+    return NULL;
 }
 
-static void cache_save_at_exit(void)
+/* All callers hold cache_lock. An unsuccessful write leaves the last
+ * installed hash intact and schedules a retry, including at clean exit. */
+static void cache_reap(int wait)
 {
-    pc_vk_shutdown();
-    if (vk.ready)
-        cache_save("exit");
+    if (!cache_writing || (!wait && !atomic_load_explicit(&cache_written, memory_order_acquire)))
+        return;
+    pthread_join(cache_writer, NULL);
+    cache_writing = 0;
+    if (cache_write.ok) vk.pcache_hash = cache_write.hash;
+    else vk.pcache_new = 1;
 }
 
-/* At present: once no pipeline has been made for a few seconds, the ones made
- * before are written, so a run that is killed keeps them too. */
+static void cache_snapshot(int final)
+{
+    CacheWrite *job = &cache_write;
+    if (cache_writing || !vk.pcache_new || atomic_load(&cache_device_failed))
+        return;
+    job->size = 0;
+    if (!vkc_pipeline_path(job->path, sizeof job->path) ||
+        vkGetPipelineCacheData(vk.dev, vk.pcache, &job->size, NULL) != VK_SUCCESS || !job->size)
+        return;
+    job->bytes = malloc(job->size);
+    if (!job->bytes) return;
+    if (vkGetPipelineCacheData(vk.dev, vk.pcache, &job->size, job->bytes) != VK_SUCCESS) {
+        free(job->bytes);
+        return;
+    }
+    job->device = vk.pcache_dev;
+    job->previous = vk.pcache_hash;
+    job->final = final;
+    atomic_store_explicit(&cache_written, 0, memory_order_relaxed);
+    if (!pthread_create(&cache_writer, NULL, cache_write_file, job)) {
+        cache_writing = 1;
+        vk.pcache_new = 0;
+    } else if (final) {
+        /* A clean exit must still flush if no thread can be started. */
+        cache_write_file(job);
+    } else {
+        free(job->bytes);
+    }
+}
+
+static void cache_shutdown(void)
+{
+    pthread_mutex_lock(&cache_lock);
+    if (!cache_closed && cache_online) {
+        cache_reap(1);
+        cache_snapshot(1);
+        cache_reap(1);
+    }
+    cache_closed = 1;
+    pthread_mutex_unlock(&cache_lock);
+}
+
 static void cache_tick(ULONGLONG now)
 {
-    if (vk.pcache_new && now - vk.pcache_last_new >= 3000)
-        cache_save("idle");
+    pthread_mutex_lock(&cache_lock);
+    if (cache_online && !cache_closed) {
+        cache_reap(0);
+        if (now - vk.pcache_last_new >= 3000)
+            cache_snapshot(0);
+    }
+    pthread_mutex_unlock(&cache_lock);
 }
 
 /* The cost of shaders and pipelines so far, when it changed. */
@@ -4098,7 +4167,7 @@ static int gamma_make(void)
     ci.pDynamicState = &dy;
     ci.layout = vk.gamma_pl;
     ci.renderPass = vk.gamma_pass;
-    VkResult result=vkCreateGraphicsPipelines(vk.dev, vk.pcache, 1, &ci, NULL, &vk.gamma_pipe);
+    VkResult result=create_cached_pipeline(&ci, &vk.gamma_pipe);
     if (result != VK_SUCCESS) {
         vk.gamma_pipe = VK_NULL_HANDLE;
         if (result == VK_ERROR_DEVICE_LOST)
@@ -6037,7 +6106,10 @@ int pc_vk_open_canvas(uint32_t width, uint32_t height)
     {
         static int registered;
         if (!registered++)
-            atexit(cache_save_at_exit);
+            atexit(pc_vk_shutdown);
+        pthread_mutex_lock(&cache_lock);
+        cache_online = vk.pcache && vkc_enabled();
+        pthread_mutex_unlock(&cache_lock);
     }
     if (vk.window_requested)
         swapchain_make();

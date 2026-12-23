@@ -5,8 +5,8 @@
   "patch_sha256": "6b5259c2302be7036ecf8097ac1c2ce133399d8361c12a31affbae78ecffd442",
   "files": {
     "src/d3d/CMakeLists.txt": {
-      "baseline_sha256": "34d53324c6dc935f5b54ab4935ff67afffc3341eab97c79f69cc40daf3a0a6a0",
-      "result_sha256": "92c12fd9e3beec8a17847ab163429d8b173fd00aba3491ba289c194eee7c9a93"
+      "baseline_sha256": "18607e2a43be520f4b205976cf7007d2f7c62e9f7795fd25290bd554ac4ac89f",
+      "result_sha256": "20b49913fead0a119fab740d86b1b91399af3860a5ecd20eca1fbe8b43e1bf95"
     },
     "src/d3d/d3d8_combiners.c": {
       "baseline_sha256": "3b9414af42e51d7f895db4880d08075a3997b4b9355e8d7ff80aebaa65b031f8",
@@ -17,8 +17,8 @@
       "result_sha256": "f5e2eb9730a240ef0175978f105b95cface3781b392003ecd5e02e1b0e492b4d"
     },
     "src/d3d/d3d8_vk.c": {
-      "baseline_sha256": "b75991bde3dd6004a27e720464cc402a19480b51c19944b43d42f0c168469d85",
-      "result_sha256": "428bc66dad2c15442c3dc85212e607af296cf53a758a6ff68ed7c1b265de3a2e"
+      "baseline_sha256": "e4600342d34b6f80be8b12df4cace6196fe5dcb251e7de2bedc80ec37b0c3f01",
+      "result_sha256": "4dd2d6a5cd5adde4c94456d6612cdeb542f361de69a593d1452d0b1432d4d002"
     }
   }
 }

@@ -61,7 +61,7 @@ else()
             d3d8_formats.c
             d3d8_combiners.c
         )
-        target_link_libraries(xbox_d3d8 PUBLIC platform Vulkan::Vulkan ${XBOX_SHADERC_TARGET})
+        target_link_libraries(xbox_d3d8 PUBLIC platform Vulkan::Vulkan ${XBOX_SHADERC_TARGET} pthread)
         target_compile_definitions(xbox_d3d8 PUBLIC XBOXRECOMP_HAVE_VULKAN=1)
         target_compile_definitions(xbox_kernel PRIVATE XBOXRECOMP_VISUAL_EXPORT=1)
         target_include_directories(xbox_d3d8 PRIVATE ${CMAKE_CURRENT_LIST_DIR}/../kernel)

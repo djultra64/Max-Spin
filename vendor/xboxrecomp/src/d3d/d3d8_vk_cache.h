@@ -71,6 +71,9 @@ int vkc_pipeline_header_ok(const VkcDevice *dev, const void *data, size_t size);
 void *vkc_pipeline_load(const VkcDevice *dev, size_t *size);
 /* Keep it. Returns 1 when written; data that is not for `dev` is not written. */
 int vkc_pipeline_store(const VkcDevice *dev, const void *data, size_t size);
+/* Snapshot the destination on the caller. The writer needs no live cache state. */
+int vkc_pipeline_path(char *out, size_t capacity);
+int vkc_pipeline_store_at(const char *path, const VkcDevice *dev, const void *data, size_t size);
 
 #ifdef __cplusplus
 }
