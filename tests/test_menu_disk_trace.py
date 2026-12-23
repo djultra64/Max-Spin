@@ -32,9 +32,11 @@ def test_menu_disk_trace_preserves_original_call(tmp_path):
         [str(executable)], cwd=tmp_path, check=False, capture_output=True, text=True, timeout=10,
     )
     assert result.returncode == 0, result.stderr
+    last = '; last failed or empty read: '
+    read = last + 'error=5 offset=2048 wanted=512 file=TEST.DAT'
     assert result.stderr.splitlines() == [
-        '[MENU-DISK] caller_return=0x000f9cef code=2 attempts=4',
-        '[MENU-DISK] caller_return=0x00097fcb code=4 attempts=-1',
-        '[MENU-DISK] caller_return=0x0009a10e code=5 attempts=8',
-        '[MENU-DISK] caller_return=0x000f775b code=7 attempts=2147483647',
+        '[MENU-DISK] caller_return=0x000f9cef code=2 attempts=4: a stream read failed' + last + 'none',
+        '[MENU-DISK] caller_return=0x00097fcb code=4 attempts=-1: a copy to the cache failed' + read,
+        '[MENU-DISK] caller_return=0x0009a10e code=5 attempts=8: a data file read failed' + read,
+        '[MENU-DISK] caller_return=0x000f775b code=7 attempts=2147483647: a file is missing' + read,
     ]

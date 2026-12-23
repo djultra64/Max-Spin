@@ -49,7 +49,7 @@
     },
     {
       "path": "windows-save-runtime.patch",
-      "sha256": "037181631c879fdf38fb6ad1072b5606962268f6cf7aa192b875d6428cbcc23c",
+      "sha256": "fe03787425a902b2b2afdb22add1d324942c658b2a14e1698b5a036785ed12ae",
       "files": [
         {
           "path": "src/kernel/kernel_bridge.c",
@@ -58,8 +58,8 @@
         },
         {
           "path": "src/kernel/kernel_file.c",
-          "baseline_sha256": "8e5c149778a95a2e53a0821d78a0565cfcbf967c630ed8a1b3d0293b6b0fefa5",
-          "result_sha256": "2b15129b4ba5f8afa49ef91be87f58308a29a02e20dd8a4061109ecc3c36c0c5"
+          "baseline_sha256": "7392a9a2600c8a6b2318652870b65711f1878e4e186d01c5696739a9c601409f",
+          "result_sha256": "6b108147f32071195537d5d391bc8eb45ed8025144e66f0b2b7ccf5f0fe0cead"
         }
       ]
     }
