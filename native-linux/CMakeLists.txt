@@ -2,6 +2,7 @@ cmake_minimum_required(VERSION 3.25)
 project(MaxSpin LANGUAGES C CXX)
 set(CMAKE_C_STANDARD 11)
 set(CMAKE_C_STANDARD_REQUIRED ON)
+include("${CMAKE_CURRENT_SOURCE_DIR}/cmake/version.cmake")
 # A newer build machine can link against the oldest supported host's libm.
 # Its SONAME remains libm.so.6; no extra library is shipped or loaded at runtime.
 set(TOPSPIN_MATH_LIBRARY m CACHE STRING "Math library matching the supported host ABI")
@@ -304,6 +305,7 @@ target_link_libraries(topspin_vulkan_video_plane PRIVATE xbox_d3d8 SDL3::SDL3 ${
 if(NOT WIN32)
 add_executable(topspin_window_host src/window_host.c src/window_host_sdl.c src/graphics_settings.c src/graphics_settings_posix.c)
 target_include_directories(topspin_window_host PRIVATE src)
+target_compile_definitions(topspin_window_host PRIVATE MAXSPIN_VERSION="${MAXSPIN_VERSION}")
 target_link_libraries(topspin_window_host PRIVATE SDL3::SDL3 ${CMAKE_DL_LIBS})
 # XTest belongs only to the optional isolated-display test.
 find_library(TOPSPIN_TEST_X11 NAMES X11 libX11.so.6)

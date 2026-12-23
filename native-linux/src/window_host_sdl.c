@@ -11,6 +11,9 @@
 #include <unistd.h>
 #include <signal.h>
 #include <stdlib.h>
+#ifndef MAXSPIN_VERSION /* CMake sets the release number. */
+#define MAXSPIN_VERSION "development"
+#endif
 typedef struct {SDL_Window*window;void*xlib;} Owner;
 static int window_dimension(const char*s,int*out)
 {
@@ -40,7 +43,7 @@ static int start(void*u,TopspinWindowInfo*i)
  int fullscreen=topspin_graphics_session_window_mode()==TOPSPIN_WINDOW_FULLSCREEN;
  int initial_width,initial_height;
  if(!initial_window_size(&initial_width,&initial_height)){fputs("[WINDOW-OWNER] invalid initial window size\n",stderr);return 0;}
- SDL_SetAppMetadata("Max Spin","0.1.0","org.djultra64.maxspin");
+ SDL_SetAppMetadata("Max Spin",MAXSPIN_VERSION,"org.djultra64.maxspin");
  SDL_SetHintWithPriority(SDL_HINT_VIDEO_DRIVER,"x11",SDL_HINT_OVERRIDE);
  /* This process owns WM/lifetime only. XI2 touch selection is exclusive per
   * native window, so leave it to the active title child. XSelectInput below
