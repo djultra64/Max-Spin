@@ -1191,7 +1191,7 @@ static void hw_output(DWORD w, NV2ACombinerOutput *o)
 static struct {
     PcMaterialProgram program;
     DWORD color_in[8], alpha_in[8], color_out[8], alpha_out[8];
-    DWORD final0, final1;
+    DWORD final0, final1, control;
     int pending;
 } surface;
 
@@ -1233,32 +1233,49 @@ void d3d8_combiners_set_nv2a(const DWORD color_icw[8], const DWORD alpha_icw[8],
     NV2ACombinerState *s = &g_combiner_state;
     int i;
 
-    memset(s, 0, sizeof(*s));
-    s->explicit_nv2a = TRUE;
-    s->num_stages = (int)(control & 0xFF);
-    if (s->num_stages < 1) s->num_stages = 1;
-    if (s->num_stages > NV2A_MAX_COMBINER_STAGES) s->num_stages = NV2A_MAX_COMBINER_STAGES;
-    surface.program = PC_MAT_DYNAMIC;
+    int reuse = 0;
 #ifdef XBOXRECOMP_HAVE_VULKAN
-    static int native_materials = -1;
-    if (native_materials < 0) {
-        const char *value = getenv("TOPSPIN_NATIVE_MATERIALS");
-        native_materials = (!value || strcmp(value, "0")) && !getenv("RECOMP_COMBINER_DUMP");
-    }
-    if (native_materials)
-        surface.program = pc_material_identify(color_icw, alpha_icw, color_ocw, alpha_ocw,
-                                               control, final_cw0, final_cw1, shader_stages);
+    /* Keep only operations with exactly the same input words. A native
+     * program whose lazy operations were expanded needs a fresh state. */
+    reuse = g_nv2a_mode && g_ps_token == 0xFFFFFFFFu && s->explicit_nv2a &&
+        (surface.program == PC_MAT_DYNAMIC || surface.pending) &&
+        control == surface.control && shader_stages == s->texture_program &&
+        final_cw0 == surface.final0 && final_cw1 == surface.final1 &&
+        !memcmp(surface.color_in, color_icw, sizeof surface.color_in) &&
+        !memcmp(surface.alpha_in, alpha_icw, sizeof surface.alpha_in) &&
+        !memcmp(surface.color_out, color_ocw, sizeof surface.color_out) &&
+        !memcmp(surface.alpha_out, alpha_ocw, sizeof surface.alpha_out);
 #endif
-    surface.pending = surface.program != PC_MAT_DYNAMIC;
-    if (surface.pending) {
+    if (reuse) {
+        /* The draw binds these again from its current images. */
+        memset(s->texture_info, 0, sizeof s->texture_info);
+    } else {
+        memset(s, 0, sizeof(*s));
+        s->explicit_nv2a = TRUE;
+        s->num_stages = (int)(control & 0xFF);
+        if (s->num_stages < 1) s->num_stages = 1;
+        if (s->num_stages > NV2A_MAX_COMBINER_STAGES) s->num_stages = NV2A_MAX_COMBINER_STAGES;
+        surface.program = PC_MAT_DYNAMIC;
+#ifdef XBOXRECOMP_HAVE_VULKAN
+        static int native_materials = -1;
+        if (native_materials < 0) {
+            const char *value = getenv("TOPSPIN_NATIVE_MATERIALS");
+            native_materials = (!value || strcmp(value, "0")) && !getenv("RECOMP_COMBINER_DUMP");
+        }
+        if (native_materials)
+            surface.program = pc_material_identify(color_icw, alpha_icw, color_ocw, alpha_ocw,
+                                                   control, final_cw0, final_cw1, shader_stages);
         memcpy(surface.color_in, color_icw, sizeof surface.color_in);
         memcpy(surface.alpha_in, alpha_icw, sizeof surface.alpha_in);
         memcpy(surface.color_out, color_ocw, sizeof surface.color_out);
         memcpy(surface.alpha_out, alpha_ocw, sizeof surface.alpha_out);
         surface.final0 = final_cw0;
         surface.final1 = final_cw1;
-    } else {
-        expand_operations(s, color_icw, alpha_icw, color_ocw, alpha_ocw, final_cw0, final_cw1);
+        surface.control = control;
+#endif
+        surface.pending = surface.program != PC_MAT_DYNAMIC;
+        if (!surface.pending)
+            expand_operations(s, color_icw, alpha_icw, color_ocw, alpha_ocw, final_cw0, final_cw1);
     }
     for (i = 0; i < NV2A_MAX_COMBINER_STAGES; i++) {
         /* One factor for every stage unless the control word says each

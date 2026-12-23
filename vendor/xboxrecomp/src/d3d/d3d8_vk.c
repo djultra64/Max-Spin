@@ -230,17 +230,17 @@ typedef struct VkTex {
     IDirect3DTexture8 iface;
     LONG       ref;
     int        cube;           /* six layers, same base interface prefix */
-    BYTE      *faces[5][MAX_TEX_LEVELS]; /* face0 uses sys/lvl */
+    BYTE      *faces[5];       /* contiguous mip bytes for faces 1..5 */
     uint32_t   face_have[6],face_locked[6];
     int        borrowed;       /* render-target cache owns image/allocation */
     UINT       width, height;
     D3DFORMAT  format;
     BYTE      *sys;             /* what LockRect hands out: the title's bytes */
     UINT       pitch, sys_bytes;
-    /* Mip chain (texture packs). Level 0 is sys/pitch; the others are owned here. */
+    /* Each face stores its mip chain in one tightly packed allocation. */
     UINT       levels;
-    BYTE      *lvl[MAX_TEX_LEVELS];
     UINT       lvl_pitch[MAX_TEX_LEVELS];
+    uint32_t   lvl_offset[MAX_TEX_LEVELS + 1];
     uint32_t   have;            /* levels the title wrote since the image was made */
     VkImage        img;
     VkDeviceMemory mem;
@@ -1006,12 +1006,50 @@ static int rt_transfer_begin(void)
     return 1;
 }
 
+/* Cache catalog membership only. Allocation reuse, format, snapshots and
+ * readback still consult the live target on every use. Own work: djultra64. */
+#define RT_COLOR_LOOKUP_SLOTS 512u
+typedef struct {
+    uint32_t addr;
+    int valid;
+    RtColor *color;
+} RtColorLookup;
+static RtColorLookup rt_color_lookup[RT_COLOR_LOOKUP_SLOTS];
+
+static RtColorLookup *rt_color_slot(uint32_t addr)
+{
+    return &rt_color_lookup[((addr >> 6) ^ (addr >> 15) ^ addr) &
+                            (RT_COLOR_LOOKUP_SLOTS - 1)];
+}
+
 static RtColor *rt_find(uint32_t addr)
 {
-    unsigned i;
-    for(i=0;i<rt_color_n;i++)
-        if(rt_colors[i]->current && rt_colors[i]->desc.color==addr) return rt_colors[i];
-    return NULL;
+    RtColorLookup *slot = rt_color_slot(addr);
+    if (slot->valid && slot->addr == addr) return slot->color;
+    RtColor *color = NULL;
+    for (unsigned i = 0; i < rt_color_n; i++) {
+        if (rt_colors[i]->current && rt_colors[i]->desc.color == addr) {
+            color = rt_colors[i];
+            break;
+        }
+    }
+    *slot = (RtColorLookup){addr, 1, color};
+    return color;
+}
+
+static void rt_color_make_current(RtColor *color)
+{
+    uint32_t addr = color->desc.color;
+    RtColor *previous = rt_find(addr);
+    if (previous) previous->current = 0;
+    color->current = 1;
+    *rt_color_slot(addr) = (RtColorLookup){addr, 1, color};
+}
+
+static void rt_color_forget(RtColor *color)
+{
+    RtColorLookup *slot = rt_color_slot(color->desc.color);
+    if (slot->color == color) *slot = (RtColorLookup){0};
 }
 
 /* End writes before sampling, and end reads before attachment writes. All
@@ -1161,6 +1199,7 @@ static void rt_destroy_color(unsigned at)
     rt_image_destroy(c->tex.img,c->tex.mem,c->tex.view);
     rt_image_destroy(c->feedback.img,c->feedback.mem,c->feedback.view);
     rt_gpu_bytes-=c->life.charge+c->feedback_charge;
+    rt_color_forget(c);
     rt_colors[at]=rt_colors[--rt_color_n];
     free(c);
 }
@@ -1630,9 +1669,7 @@ rt_new_done: ;
     if(c!=rt_active) rt_adopt(c);
     if(grown && previous!=c) rt_migrate(previous,c);
     if (!rt_attachment_barrier()) return -1;
-    for(i=0;i<rt_color_n;i++)
-        if(rt_colors[i]->desc.color==d->color) rt_colors[i]->current=0;
-    c->current=1;
+    rt_color_make_current(c);
     /* Prevent accidental texture feedback after selecting a sampled target;
      * stages that sample the written target get its snapshot from rt_bind.
      * The copy a stage held of the previous target is no longer refreshed. */
@@ -2639,7 +2676,7 @@ static int convert_level(const VkTex *t, UINT level, uint8_t *dst)
     VkTex v = *t;
     v.width = t->width >> level ? t->width >> level : 1;
     v.height = t->height >> level ? t->height >> level : 1;
-    v.sys = level ? t->lvl[level] : t->sys;
+    v.sys = t->sys + t->lvl_offset[level];
     v.pitch = level ? t->lvl_pitch[level] : t->pitch;
     return tex_to_rgba(&v, dst);
 }
@@ -2667,9 +2704,7 @@ static ULONG texture_drop(VkTex *t)
                 vk.tex[i] = NULL;
         retire(t->img, t->mem, t->view);
         free(t->sys);
-        for (i = 1; i < (int)t->levels; i++)
-            free(t->lvl[i]);
-        for(unsigned f=0;f<5;f++)for(unsigned l=0;l<t->levels;l++)free(t->faces[f][l]);
+        for (unsigned f = 0; f < 5; f++) free(t->faces[f]);
         free(t);
     }
     return (ULONG)(r < 0 ? 0 : r);
@@ -2704,7 +2739,7 @@ static HRESULT __stdcall tex_LockRect(IDirect3DTexture8 *s, UINT lvl, D3DLOCKED_
     (void)r; (void)flags;
     if (!lr || lvl >= t->levels || !t->sys) return D3DERR_INVALIDCALL;
     lr->Pitch = (INT)(lvl ? t->lvl_pitch[lvl] : t->pitch);
-    lr->pBits = lvl ? t->lvl[lvl] : t->sys;
+    lr->pBits = t->sys + t->lvl_offset[lvl];
     return D3D_OK;
 }
 
@@ -2818,8 +2853,11 @@ static const IDirect3DTexture8Vtbl g_tex_vtbl = {
 };
 
 /* Six face layers with a real CubeTexture COM ABI. Own work: djultra64. */
-static BYTE *cube_pixels(VkTex*t,UINT face,UINT level)
-{return face?t->faces[face-1][level]:(level?t->lvl[level]:t->sys);}
+static BYTE *cube_pixels(VkTex *t, UINT face, UINT level)
+{
+    BYTE *base = face ? t->faces[face - 1] : t->sys;
+    return base + t->lvl_offset[level];
+}
 static int cube_upload(VkTex*t,UINT face,UINT level)
 {
  uint32_t edge=t->width>>level;if(!edge)edge=1;
@@ -5035,34 +5073,21 @@ static HRESULT texture_allocate(UINT w,UINT h,UINT levels,D3DFORMAT fmt,VkTex **
     t->iface.lpVtbl = &g_tex_vtbl;
     t->ref = 1;
     t->width = w; t->height = h; t->format = fmt; t->levels = levels;
-    if (cb) {
-        t->pitch = cb / ((h + 3) / 4);
-        t->sys_bytes = cb;
-    } else {
-        UINT bpp = d3d8_format_bpp(fmt) / 8;
-        t->pitch = w * (bpp ? bpp : 4);
-        t->sys_bytes = t->pitch * h;
+    UINT bpp = d3d8_format_bpp(fmt) / 8;
+    t->pitch = cb ? cb / ((h + 3) / 4) : w * (bpp ? bpp : 4);
+    t->sys_bytes = cb ? cb : t->pitch * h;
+    t->lvl_pitch[0] = t->pitch;
+    t->lvl_offset[1] = t->sys_bytes;
+    for (l = 1; l < levels; l++) {
+        uint32_t lw = w >> l ? w >> l : 1, lh = h >> l ? h >> l : 1;
+        uint32_t lcb = compressed_bytes(fmt, lw, lh);
+        t->lvl_pitch[l] = lcb ? lcb / ((lh + 3) / 4) : lw * (bpp ? bpp : 4);
+        t->lvl_offset[l + 1] = t->lvl_offset[l] + (lcb ? lcb : t->lvl_pitch[l] * lh);
     }
-    t->sys = calloc(1, t->sys_bytes);
+    t->sys = calloc(1, t->lvl_offset[levels]);
     if (!t->sys) {
         free(t);
         return D3DERR_INVALIDCALL;
-    }
-    t->lvl[0] = t->sys;
-    t->lvl_pitch[0] = t->pitch;
-    for (l = 1; l < levels; l++) {
-        uint32_t lw = w >> l ? w >> l : 1, lh = h >> l ? h >> l : 1, lcb = compressed_bytes(fmt, lw, lh), bytes;
-        UINT bpp = d3d8_format_bpp(fmt) / 8;
-        t->lvl_pitch[l] = lcb ? lcb / ((lh + 3) / 4) : lw * (bpp ? bpp : 4);
-        bytes = lcb ? lcb : t->lvl_pitch[l] * lh;
-        t->lvl[l] = calloc(1, bytes);
-        if (!t->lvl[l]) {
-            while (l-- > 1)
-                free(t->lvl[l]);
-            free(t->sys);
-            free(t);
-            return D3DERR_INVALIDCALL;
-        }
     }
     *pp = t;
     return D3D_OK;
@@ -5096,28 +5121,27 @@ static int update_texture_layers(VkTex *t,const void *data,uint32_t bytes,
                                  uint32_t stride,unsigned layers,int force)
 {
     if(!pc_vk_ready() || !t || !data || t->borrowed || (t->cube?6u:1u)!=layers) return -1;
-    uint32_t sizes[MAX_TEX_LEVELS],total=0;
+    const uint32_t total = t->lvl_offset[t->levels];
+    if (!total) return -1;
+    const unsigned complete = (1u << t->levels) - 1u;
     int changed=0;
-    for(unsigned level=0;level<t->levels;++level) {
-        uint32_t w=t->width>>level,h=t->height>>level;
-        if(!w) w=1;
-        if(!h) h=1;
-        uint32_t n=compressed_bytes(t->format,w,h);
-        if(!n) n=t->lvl_pitch[level]*h;
-        if(!n || n>bytes-total || !t->lvl[level]) return -1;
-        total+=n;
-        sizes[level]=n;
-    }
     /* The last face need not have trailing padding. Never compare the
      * padding at the end of a face as part of a texture. */
     if(stride<total || (uint64_t)(layers-1)*stride+total!=bytes) return -1;
     for(unsigned layer=0;layer<layers;++layer) {
         const uint8_t *source=(const uint8_t *)data+(size_t)layer*stride;
+        const unsigned have = t->cube ? t->face_have[layer] : t->have;
+        const int compared = !force && (have & complete) == complete;
+        /* The CPU copy and the guest span are tightly packed up to the last
+         * mip of this face. Compare all bytes on this draw. A mismatch in a
+         * multi-level chain still updates each changed level individually. */
+        if (compared && pc_texture_equal(source, cube_pixels(t, layer, 0), total))
+            continue;
         for(unsigned level=0;level<t->levels;++level) {
             uint8_t *pixels=cube_pixels(t,layer,level);
-            uint32_t n=sizes[level];
-            unsigned have=t->cube?t->face_have[layer]:t->have;
-            if(force || !(have&(1u<<level)) || !pc_texture_equal(source,pixels,n)) {
+            uint32_t n=t->lvl_offset[level + 1] - t->lvl_offset[level];
+            if(force || !(have&(1u<<level)) || (compared && t->levels == 1) ||
+               !pc_texture_equal(source,pixels,n)) {
                 memcpy(pixels,source,n);
                 HRESULT hr=t->cube?cube_upload_face(t,layer,level):texture_upload(t,level);
                 if(FAILED(hr)) {
@@ -5194,11 +5218,9 @@ PcVkTexture *pc_vk_cube_create(uint32_t edge,uint32_t format,uint32_t levels)
     VkTex *t=pc_vk_texture_create(edge,edge,format,levels);
     if(!t) return NULL;
     t->cube=1;
-    for(unsigned f=0;f<5;f++) for(unsigned l=0;l<levels;l++) {
-        uint32_t w=edge>>l,bytes=compressed_bytes(format,w,w);
-        if(!bytes) bytes=t->lvl_pitch[l]*w;
-        t->faces[f][l]=calloc(1,bytes);
-        if(!t->faces[f][l]) { texture_drop(t); return NULL; }
+    for (unsigned f = 0; f < 5; f++) {
+        t->faces[f] = calloc(1, t->lvl_offset[levels]);
+        if (!t->faces[f]) { texture_drop(t); return NULL; }
     }
     t->iface.lpVtbl=(const IDirect3DTexture8Vtbl*)&g_cube_vtbl;
     return t;

@@ -1021,6 +1021,24 @@ static ReadyTexture s_ready_tex[READY_TEX_CACHE];
 static unsigned s_ready_tex_count;
 static uint64_t s_ready_tex_use;
 
+#define READY_TEX_HINTS 512u
+/* The hint selects a candidate. A hit still matches the full validated layout
+ * and refreshes the texels. Slot reuse and hash collisions fall back to lookup. */
+static uint16_t s_ready_tex_hint[READY_TEX_HINTS];
+
+static unsigned ready_texture_hint_slot(uint32_t addr)
+{
+    return ((addr >> 7) ^ (addr >> 16) ^ addr) & (READY_TEX_HINTS - 1);
+}
+
+static int ready_texture_matches(const ReadyTexture *entry, uint32_t addr,
+    uint32_t format, uint32_t width, uint32_t height, uint32_t levels, uint32_t palette)
+{
+    return entry->tex && entry->addr == addr && entry->format == format &&
+           entry->width == width && entry->height == height &&
+           entry->levels == levels && entry->palette_addr == palette;
+}
+
 static void ready_texture_remove(ReadyTexture *entry)
 {
     if(!entry->tex) return;
@@ -1050,6 +1068,7 @@ static void ready_texture_cache_clear(void)
 {
     while(s_ready_tex_count) ready_texture_remove(&s_ready_tex[--s_ready_tex_count]);
     s_ready_tex_use=0;
+    memset(s_ready_tex_hint, 0, sizeof s_ready_tex_hint);
     g_bind_stage=0;
     memset(g_bound_mip_levels,0,sizeof g_bound_mip_levels);
     memset(g_pack_bound,0,sizeof g_pack_bound);
@@ -1439,26 +1458,33 @@ static int ready_bind_texture(uint32_t guest_addr,const void *data,
     IDirect3DDevice8 *dev=xbox_GetD3DDevice();
     if(!dev) return 0;
 #endif
+    const unsigned hint_slot = ready_texture_hint_slot(guest_addr);
+    const unsigned hint = s_ready_tex_hint[hint_slot];
+    ReadyTexture *entry = hint ? &s_ready_tex[hint - 1] : NULL;
+    if (entry && !ready_texture_matches(entry, guest_addr, nv2a_format,
+                                         width, height, levels, palette_addr))
+        entry = NULL;
     uint32_t bpp;
     int compressed;
-    uint32_t bytes=ready_chain_bytes(nv2a_format,width,height,levels,&compressed,&bpp);
+    uint32_t bytes = entry ? entry->bytes :
+        ready_chain_bytes(nv2a_format, width, height, levels, &compressed, &bpp);
     if(!bytes) goto unbind;
     /* The GPU owns the most recent contents of a render-target alias. */
     int alias=palette?0:pgraph_d3d11_try_surface_texture(guest_addr,width,height,nv2a_format,0);
     if(alias) return alias>0;
 
-    /* Timestamp ties in a millisecond used to evict the same slot repeatedly.
-     * Count binds instead. Fill a vacant entry before displacing a live one. */
-    ReadyTexture *entry=NULL,*oldest=&s_ready_tex[0],*vacant=NULL;
-    for(unsigned i=0;i<s_ready_tex_count;++i) {
-        ReadyTexture *it=s_ready_tex+i;
-        if(!it->tex) { vacant=it;continue; }
-        if(it->addr==guest_addr && it->format==nv2a_format && it->width==width &&
-           it->height==height && it->levels==levels && it->palette_addr==palette_addr) {
-            entry=it;
-            break;
+    ReadyTexture *oldest = s_ready_tex, *vacant = NULL;
+    if (!entry) {
+        for (unsigned i = 0; i < s_ready_tex_count; ++i) {
+            ReadyTexture *it = s_ready_tex + i;
+            if (!it->tex) { vacant = it; continue; }
+            if (ready_texture_matches(it, guest_addr, nv2a_format,
+                                      width, height, levels, palette_addr)) {
+                entry = it;
+                break;
+            }
+            if (it->last_use < oldest->last_use) oldest = it;
         }
-        if(it->last_use<oldest->last_use) oldest=it;
     }
     int fresh=!entry;
     if(fresh) {
@@ -1525,6 +1551,7 @@ static int ready_bind_texture(uint32_t guest_addr,const void *data,
     dev->lpVtbl->SetTextureStageState(dev,stage,13,3);
     dev->lpVtbl->SetTextureStageState(dev,stage,14,3);
 #endif
+    s_ready_tex_hint[hint_slot] = (uint16_t)(entry - s_ready_tex + 1);
     if(palette && palette->dump) *palette->dump=expanded;
     else free(expanded);
     return 1;

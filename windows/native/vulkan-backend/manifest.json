@@ -2,23 +2,23 @@
   "author": "djultra64",
   "baseline_sdk": 136,
   "scope": "Windows Vulkan backend selection, guards and native API compatibility; native host adapters are maintained separately",
-  "patch_sha256": "991ba6f1c8f18557ab45df1c1f2ff39d0004f0c5affae4b751fddbb84e26e1ae",
+  "patch_sha256": "6b5259c2302be7036ecf8097ac1c2ce133399d8361c12a31affbae78ecffd442",
   "files": {
     "src/d3d/CMakeLists.txt": {
       "baseline_sha256": "34d53324c6dc935f5b54ab4935ff67afffc3341eab97c79f69cc40daf3a0a6a0",
       "result_sha256": "92c12fd9e3beec8a17847ab163429d8b173fd00aba3491ba289c194eee7c9a93"
     },
     "src/d3d/d3d8_combiners.c": {
-      "baseline_sha256": "e0670e6736922369b9dc943d48bae7299dddbf861136e0e5f313b3d45793f23b",
-      "result_sha256": "41f23638df75a012d6ecd814be3132ca21b43d5847fe501072b42e3efa72ea33"
+      "baseline_sha256": "3b9414af42e51d7f895db4880d08075a3997b4b9355e8d7ff80aebaa65b031f8",
+      "result_sha256": "6932bf68e364d2d14d8679ad004207ed2c63dac1cb3bd8b2bf08f550cd7d0e08"
     },
     "src/d3d/d3d8_combiners.h": {
       "baseline_sha256": "6319ba4a6b556a987ccd167f2cce6aaaa1877d4136331711ba6fbf316d0f4579",
       "result_sha256": "f5e2eb9730a240ef0175978f105b95cface3781b392003ecd5e02e1b0e492b4d"
     },
     "src/d3d/d3d8_vk.c": {
-      "baseline_sha256": "5e577379f8c4dc1099fb05cfda8c9b62c8d7fd162c2e889262d5d5a9700fe288",
-      "result_sha256": "62e406e48eba0e02e47f7b00c752c2ba2f1ae2844e9701e274bd1ff0b21d3901"
+      "baseline_sha256": "117bb2963da0ae3bf467683734b6bd00c495f7294a4aa8551cde45c3c0f4e42a",
+      "result_sha256": "160765002956c7bd076d98b4b7d7ad33c96f147274996b80a2c5acfb34be4d15"
     }
   }
 }
