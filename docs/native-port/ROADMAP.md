@@ -1,8 +1,18 @@
 # Roadmap de conversión nativa
 
+## Versión 0.3.0
+
+El requisito del propietario es 60 FPS estables en todo momento. El orden
+es reducir primero el coste por fotograma y medirlo con `[FRAME-SUMMARY]`,
+y después llevar a 60 FPS las escenas entre puntos, las repeticiones y la
+introducción, que el título solicita a 30. Queda para más adelante repartir la
+decodificación y el dibujo entre hilos, necesario para repeticiones de varias
+cámaras en equipos modestos. Siguen abiertos la geometría en Raphael, el
+recorrido completo de Carrera y el juego en francés y alemán.
+
 ## Versión intermedia 0.2.0
 
-Priorizar la preparación y el arranque en Windows y Linux, el mando, los
+En esa versión se decidió priorizar la preparación y el arranque en Windows y Linux, el mando, los
 guardados que sobreviven al reinicio, el acceso al partido y la imagen
 del golpe fuerte durante el contacto y el vuelo. Tras esta
 versión, aislar la deformación de geometría en Raphael, separar el ritmo
@@ -93,7 +103,7 @@ Verificar los semáforos por imagen con la capa de sincronización en Linux y me
 
 **Orden actualizado el 19 de noviembre de 2026.** El usuario priorizó CPU, gráficos y audio y después pidió avanzar los cambios de modo y la reconstrucción. Las unidades activas son C01/T01, S06, G06–G08 y A05. Los casos pendientes de controles se mantienen en el inventario. [Resultados y alcance por equipo](PROGRESS.md#cpu-gráficos-y-audio)
 
-La revisión verificó la procedencia de la generación, el dibujo Vulkan y el orden de tramas de audio en los dos sistemas. También verificó la presentación de una imagen sintética tras redimensionar, minimizar y restaurar y la salida de reserva waveOut en la maquinita. A05 requiere comparar muestras de referencia y medir latencia. [Validación por caso](VALIDATION.md)
+La revisión verificó la procedencia de la generación, el dibujo Vulkan y el orden de tramas de audio en los dos sistemas. También verificó la presentación de una imagen sintética tras redimensionar, minimizar y restaurar y la salida de reserva waveOut en el PC Windows de pruebas. A05 requiere comparar muestras de referencia y medir latencia. [Validación por caso](VALIDATION.md)
 
 El corte de S06 y G08 ya verificó los relevos sintéticos por los nueve destinos con ventana persistente y siete escenarios por plataforma. T01 verificó desde cero el runtime nativo y los nueve programas sintéticos en ambos equipos. El cierre requiere las transiciones del juego y la construcción de los módulos del título. [Resultados de reconstrucción y cambios de modo](PROGRESS.md#reconstrucción-nativa-y-cambios-de-modo--19-de-noviembre-de-2026)
 
@@ -103,7 +113,7 @@ El corte de S06 y G08 ya verificó los relevos sintéticos por los nueve destino
 
 | Paso | Cambio y archivos de partida | Evidencia necesaria para pasar al siguiente |
 | --- | --- | --- |
-| 0. Fijar referencia | Tomar la base pública de [AUDIT](AUDIT.md), hashes de los trabajadores y de la imagen Menu admitida. En la ROG Ally y la maquinita ejecutar un fixture de entrada aislado, con el mismo perfil y eventos. | Registrar equipo, build, foco, número de jugador y secuencia de pulsar, mantener y soltar Confirmar, Cancelar y dirección. La evidencia estática ya reunida sirve para seleccionar la base. |
+| 0. Fijar referencia | Tomar la base pública de [AUDIT](AUDIT.md), hashes de los trabajadores y de la imagen Menu admitida. En la consola portátil Linux y el PC Windows de pruebas ejecutar un fixture de entrada aislado, con el mismo perfil y eventos. | Registrar equipo, build, foco, número de jugador y secuencia de pulsar, mantener y soltar Confirmar, Cancelar y dirección. La evidencia estática ya reunida sirve para seleccionar la base. |
 | 1. Localizar al lector real | Seguir `input_host.c::poll_once`, `xinput_device.c::xbox_InputGetState`, `usb_gamepad.c::usb_gamepad_report` y la lectura del informe en Menu. Usar el C generado, identidades del XBE y referencias cruzadas para fijar el primer consumidor que decide una acción. | Identificar dirección/función, contrato de flancos, repetición, foco y jugador, con resultado de referencia para tecla y pad. Si no se puede demostrar el consumidor, la implementación espera y se registra el dato faltante. |
 | 2. Exponer estado PC | En `vendor/xboxrecomp/src/input/input_host.{c,h}` y `native-linux/src/{controls,controller_actions}.c`, exponer la muestra previa a su empaquetado Xbox. Entregar a Menu el estado del jugador, acción y transición. Conservar una única lectura física y el orden de eventos. | Un fixture con valores de ejes, pulsación mantenida, desconexión y pérdida de foco produce las mismas acciones una sola vez en cada sistema. Comprobar posición y etiqueta después del remapeo. |
 | 3. Conectar solo ese consumidor | Integrar el punto identificado en Menu mediante el mecanismo específico de imagen de `native-linux/pipeline.py` y `native-linux/CMakeLists.txt`. Alimentar las acciones del jugador desde la muestra PC. Mantener una configuración privada de comparación mientras existan consumidores antiguos. | Comparar secuencias de acciones con la referencia. El mismo fixture funciona deshabilitando la entrega de informes OHCI al consumidor migrado. Instrumentar las dos rutas para detectar eventos duplicados. |

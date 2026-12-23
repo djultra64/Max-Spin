@@ -1,6 +1,13 @@
 # Auditoría de Max Spin
 
-**Candidata 0.2.0.** Se priorizan la instalación de la ISO USA, la
+**Versión 0.3.0.** Añade idioma del juego (inglés, francés o alemán),
+`Settings/controls.ini`, límite de las reservas del montón invitado para el
+fallo del Creador de jugadores y un resumen de tiempos de fotograma por
+modo. Cambia el ritmo y el coste del dibujo con el objetivo de 60 FPS
+estables. [Alcance y decisiones](PROGRESS.md) ·
+[Estado de la validación](VALIDATION.md).
+
+**Base 0.2.0.** Se priorizaron la instalación de la ISO USA, la
 entrada desde el menú, el reinicio, la persistencia de Carrera y el
 acceso a Exhibición. [Pruebas en juego de la base R26](PC-2026-12.md).
 La prueba del saque de riesgo cubre el impacto y la estela en ambas GPU.
@@ -221,8 +228,8 @@ Esta primera revisión corresponde al árbol público `29df597a5f9f0848096a0c326
 | Raíz pública, `native-linux/`, `windows/native/`, `vendor/xboxrecomp/` | El nombre `native-linux` incluye gran parte del motor que enlaza Windows. En Windows, `prepare_sdk.py` prepara una copia del SDK con cuatro parches ordenados (Vulkan, runtime, guardado, host) antes de añadir el mismo proyecto CMake. La revisión de una sola rama de preprocesador daría una imagen incompleta. |
 | `portable/`, `tools/`, `characters/`, `FEATURES.json` | Instalador compartido, preparación de recursos, dos supervisores, contrato de 11 prestaciones y empaquetado/relink. La comprobación de revisiones de prestaciones se ejecuta dentro de `pack_release.py::package`. La instalación usa la ISO del usuario. |
 | Generados locales `native-linux/src/recomp/<imagen>/`, análisis, `build/`, `reports/native-*-recomp.log` | Se contrastaron entradas del generador, salida y enlace. El C derivado de la copia del juego, las cachés preparadas y los binarios tienen otra procedencia que la fuente redistribuible. |
-| Workspace privado, rutas relativas a `xbox-recomp/` | `docs/`, `native-linux/` y `reports/` conservan evidencia experimental y copias de revisiones anteriores. El CMake de su raíz también define un traductor C++ con Zydis/toml++ y un diagnóstico opcional. La compilación pública usa el pipeline Python/C descrito abajo. La adaptación histórica del juego de PC es otra línea. |
-| Entregas y excepciones locales | `reports/portable-installer-20261031/` contiene archivos y acta de v0.1.4. `reports/htpc-fullscreen-startup-20261028/STATUS.md` y rama `63b6446` documentan una corrección local de ventana X11 sobre v0.1.3. Conviene reproducir su contrato antes de modificar el propietario de ventana. |
+| Espacio de trabajo privado | Conserva evidencia experimental y copias de revisiones anteriores. El CMake de su raíz también define un traductor C++ con Zydis/toml++ y un diagnóstico opcional. La compilación pública usa el pipeline Python/C descrito abajo. La adaptación histórica del juego de PC es otra línea. |
+| Entregas y excepciones locales | El archivo privado conserva el acta de v0.1.4 y una corrección local de ventana X11 sobre v0.1.3, que entró en la base pública con 0.2.0. Conviene reproducir su contrato antes de modificar el propietario de ventana. |
 
 ## CPU, compilación y distribución
 
@@ -262,7 +269,7 @@ Se leyeron directamente las cabeceras de los nueve trabajadores y del propietari
 
 **Seguimiento de entrada.** Se comprueba el destino de los 27 puntos de lectura en los binarios y se ensayan eventos sintéticos por modo. Quedan pendientes la matriz física de familias y puertos, la vibración real y la prueba de los relevos de sesión en el escritorio del jugador.
 
-- **Windows.** Se documentó Menú → Exhibición → partido → saque en una revisión anterior. v0.1.4 verificó el instalador, reubicación y herramientas. Siguen abiertos partido completo, Carrera, audio y mandos físicos sobre el mismo binario. [Estado de Windows](../windows.md) · [Validación del instalador](../portable-installer-validation.md)
-- **Linux.** Hubo revisión previa de repeticiones, carga de una Carrera existente y evidencia privada de un partido con raster 3840 × 2160 en la ROG Ally. La pantalla local podía presentar una salida menor. “4K” requiere anotar por separado raster interno, texturas y salida. El límite normal es 60 FPS. La captura experimental de escenas rindió 14,75 FPS frente a 59,69 y 59,65 sin captura en una ventana concreta a 720p. Faltan movimientos nuevos a 120, paridad en Windows y cobertura de modos. [Gráficos](../graphics.md) · [Medición y alcance](../performance-20261025.md)
+- **Windows.** Se documentó Menú → Exhibición → partido → saque en una revisión anterior. v0.1.4 verificó el instalador, reubicación y herramientas. Siguen abiertos partido completo, Carrera, audio y mandos físicos sobre el mismo binario. [Estado de Windows](../windows.md)
+- **Linux.** Hubo revisión previa de repeticiones, carga de una Carrera existente y evidencia privada de un partido con raster 3840 × 2160 en la consola portátil Linux. La pantalla local podía presentar una salida menor. “4K” requiere anotar por separado raster interno, texturas y salida. El límite normal es 60 FPS. La captura experimental de escenas rindió 14,75 FPS frente a 59,69 y 59,65 sin captura en una ventana concreta a 720p. Faltan movimientos nuevos a 120, paridad en Windows y cobertura de modos. [Gráficos](../graphics.md)
 - **Hipótesis de trabajo.** La frontera más pequeña donde se puede retirar un dispositivo es la entrada de un jugador en el menú. Existe un productor SDL y un modelo de acciones. Todavía hay que identificar el consumidor exacto del juego antes de diseñar el adaptador. [Primer corte y prueba de salida](ROADMAP.md)
 - **Desconocido.** Alcanzabilidad de todos los destinos sin resolver, fidelidad completa de scripts/IA/efectos, progreso de Carrera de principio a fin, cobertura de controladores físicos y servicios de red. Los hallazgos históricos sobre el aspecto de los tenistas y selección de atletas femeninas requieren repetirse por versión. [.recomp.json](../../.recomp.json) · [Paquetes de tenistas](../../characters/AUTHORING.md)
