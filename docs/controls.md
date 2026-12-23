@@ -17,6 +17,51 @@ Move with the left stick or directional controls. Pause uses Start, Menu, Option
 
 Keyboard defaults for the four face-button actions are **Space**, **Escape**, **U**, and **I**, in the same order as the table. Pause is **Return** and Back is **Tab**. Arrow keys provide directional input; **W/A/S/D** map to the left stick and **T/F/G/H** to the right stick.
 
+These are defaults. You can [change the action keys](#keyboard-vibration-and-dead-zone-settings).
+
+## Keyboard, vibration and dead zone settings
+
+In RecompLauncher, use **Keyboard**, **Vibration strength** and the two **stick
+deadzone** sliders on the game page. In any copy you can also edit `Settings/controls.ini` with a text
+editor. Create the file if it is missing, and restart Max Spin after changing
+it. It works the same way on Windows and Linux.
+
+```ini
+confirm=Space
+cancel=Escape
+alternate=U
+help=I
+normal_shot=Space
+topspin=Escape
+slice=U
+lob=I
+pause=Return
+back=Tab
+rumble_percent=100
+deadzone_left_percent=15
+deadzone_right_percent=15
+```
+
+The example shows the defaults. You only need the lines you want to change.
+
+| Key | Values |
+| --- | --- |
+| `confirm`, `cancel`, `alternate`, `help` | Keys for the four face-button actions in menus |
+| `normal_shot`, `topspin`, `slice`, `lob` | Keys for the four shots on court |
+| `pause`, `back` | Keys for Pause and Back everywhere |
+| `rumble_percent` | Vibration strength, from 0 (off) to 100 |
+| `deadzone_left_percent`, `deadzone_right_percent` | How far each stick must move before it counts, from 0 to 50 |
+
+An action can have up to four keys in the file, separated by commas, for example
+`confirm=Space,Return`. RecompLauncher lets you pick up to two. Accepted names are the letters A–Z, the digits 0–9, F1–F12,
+`Tab`, `Return`, `Space`, `Escape`, `LShift`, `RShift`, `Up`, `Down`, `Left` and
+`Right`. Mouse buttons, Ctrl, Alt and Backspace do not work. Movement keys are
+fixed, so avoid giving an action a key that already moves the player.
+
+Max Spin ignores unknown lines and invalid values, uses the default instead
+and notes each one in `MaxSpin.log`. If a stick drifts on its own, raise its dead
+zone a little.
+
 ## At Press Start
 
 Press **Start** (Menu on an Xbox-style controller), or **Enter** on the
@@ -56,6 +101,8 @@ assigned to the player. Changing button labels does not move a player's
 output to another controller. Losing focus or entering the host interface
 cancels the active effect. A replacement pad starts at rest.
 
+Change the strength with `rumble_percent` in the [settings above](#keyboard-vibration-and-dead-zone-settings).
+
 For diagnosis, launch with `TOPSPIN_NATIVE_RUMBLE=0` to route vibration
 through the original output path. This does not turn off the in-game
 vibration setting. A rotated diagnostic hub or a non-SDL input backend also
@@ -77,9 +124,9 @@ The keyboard shares player one's slot. Look for `ports=PC` in the session log.
 These options affect all modes in a session. The change still needs in-game
 testing with physical controllers on each operating system.
 
-## Optional action remapping
+## Remapping controller buttons
 
-Advanced users can set `TOPSPIN_BIND_<ACTION>` for controller positions and `TOPSPIN_KEY_<ACTION>` for keyboard bindings before launch. Action names are `CONFIRM`, `CANCEL`, `ALTERNATE`, `HELP`, `NORMAL_SHOT`, `TOPSPIN`, `SLICE`, `LOB`, `PAUSE`, and `BACK`.
+For keyboard keys, use `controls.ini` as described above. Controller buttons can only be remapped with environment variables. Advanced users can set `TOPSPIN_BIND_<ACTION>` for controller positions and `TOPSPIN_KEY_<ACTION>` for keyboard bindings before launch. These variables take priority over `controls.ini`. Action names are `CONFIRM`, `CANCEL`, `ALTERNATE`, `HELP`, `NORMAL_SHOT`, `TOPSPIN`, `SLICE`, `LOB`, `PAUSE`, and `BACK`.
 
 For example, swapping menu Confirm and Cancel together avoids assigning two active actions to one button:
 
@@ -87,4 +134,4 @@ For example, swapping menu Confirm and Cancel together avoids assigning two acti
 TOPSPIN_BIND_CONFIRM=east TOPSPIN_BIND_CANCEL=south bash native-linux/play.sh
 ```
 
-Use positions such as `south`, `east`, `west`, and `north`, rather than a controller's printed face-button letters. Prompts are derived from the applied action binding. Duplicate physical bindings within one active context are rejected. These advanced overrides are not a graphical remapping interface.
+Use positions such as `south`, `east`, `west`, and `north`, rather than a controller's printed face-button letters. Prompts are derived from the applied action binding. Duplicate physical bindings within one active context are rejected.

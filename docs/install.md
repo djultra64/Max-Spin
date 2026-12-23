@@ -11,7 +11,7 @@ for the root of an extracted disc containing `default.xbe`.
 
 ## RecompLauncher
 
-For a build with [RecompLauncher support](recomplauncher.md), use **Easy
+In [RecompLauncher](recomplauncher.md), use **Easy
 Setup**, select the USA ISO and wait for preparation to finish. **Play**
 uses the retained game copy. Reinstalling the launcher package does not
 require a second disc selection while that copy is intact. Use the launcher's
@@ -19,13 +19,15 @@ Saves, Logs and Mods actions to find your files.
 
 ## Standalone
 
-Download and extract the complete ZIP for Windows or tar.gz for Linux.
-On Linux you can also open the executable AppImage and choose a separate
-writable folder in the wizard.
+Download and extract the complete `Windows-x64.zip` for Windows or
+`Linux-x64.tar.gz` for Linux. On Linux you can also use the AppImage. Mark it
+as executable, open it and choose a separate writable folder in the wizard.
 
 1. Open **MaxSpin.exe** on Windows or **MaxSpin.sh** on Linux.
 2. Choose **English** or **Español**, then select **Top Spin (USA) (En,Fr,De).iso**.
 3. Choose a new or empty folder for the portable installation and click **Set up Max Spin**.
+   Pick a normal local folder with a short path, outside the downloaded package.
+   Avoid OneDrive folders.
 
 Max Spin extracts the ISO, checks that the game is compatible and prepares its
 resources automatically. When preparation finishes, click **Play**. You do not
@@ -72,7 +74,8 @@ belongs inside that folder:
 
 - `assets/`: game data extracted from your ISO.
 - `Saves/`: your progress.
-- `Settings/`: graphics and controller preferences.
+- `Settings/`: `graphics.ini` for [graphics and game language](graphics.md#settings-file),
+  and the optional `controls.ini` for [keys, vibration and dead zones](controls.md#keyboard-vibration-and-dead-zone-settings).
 - `Cache/` and `native-linux/cache/`: resources, shaders and temporary sessions.
 - `Logs/` holds `MaxSpin.log` and the previous two session logs on both platforms.
   Older installations may also have a log in `Saves/`.
@@ -85,6 +88,20 @@ If installation fails or you cancel, the assistant removes the unfinished files
 it created and allows another attempt. It does not reuse an incomplete install.
 An occupied destination is refused; choose a new or empty folder.
 
+## Game language
+
+The USA disc contains English, French and German. The game starts in English.
+To change it, choose **Game language** in RecompLauncher. In a standalone copy,
+close Max Spin and edit the `language` line in `Settings/graphics.ini`:
+
+```ini
+language=french
+```
+
+Use `english`, `french` or `german`, then start the game again. If the line is
+missing, add it. Menus added for PC, such as Graphics Options, stay in English.
+The setup wizard has its own language buttons for English and Spanish.
+
 ## Optional athlete packages
 
 Put compatible packages in the numbered `characters/1` through `characters/32`
@@ -92,12 +109,7 @@ folders inside the installed game, then restart Max Spin. Both platforms use the
 same format and bundled preparation tools. No separate Python installation is
 needed. See [package authoring](../characters/AUTHORING.md).
 
-## Development and verification
+## Building from source
 
-These instructions describe the new portable installer. A candidate is ready
-for publication only after the frozen installation flow has passed on both
-platforms. Compiling it or matching FEATURES.json alone is insufficient.
-
-For building source rather than playing a downloaded package, see
-[build instructions](build.md) and [Windows development](windows.md).
-Experimental gameplay limitations remain in the [README](../README.md).
+See the [build instructions](build.md) and [Windows development](windows.md).
+Known limitations are listed in the [README](../README.md#known-limitations).

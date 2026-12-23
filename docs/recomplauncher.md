@@ -1,8 +1,9 @@
 # Max Spin with RecompLauncher
 
-Use a build that includes [the Max Spin profile](../recomplauncher.json).
-The older v0.1.4 packages predate this workflow. The profile targets
+Max Spin v0.2.0 and newer include [a RecompLauncher profile](../recomplauncher.json). The profile targets
 [Max Spin](https://recomplauncher.com/game/max-spin) on Windows x64 and Linux x86-64.
+
+With RecompLauncher installed, `recomplauncher://game/max-spin` opens Max Spin in it.
 
 ## Easy Setup
 
@@ -22,18 +23,37 @@ and all nine supported executable identities. The two CRC32 entries help identif
 known images. Other XISO layouts can have different CRCs.
 See [disc sizes, checksums and sources](install.md#checking-the-disc).
 
-## Controls and graphics
+## Settings
 
-Choose the resolution and AA together. The settings list only the combinations
-supported by Max Spin. A session keeps one set of graphics preferences through
-all mode switches. Restart to apply changes. Big Picture starts in desktop
-fullscreen when Max Spin creates a new configuration. Existing preferences win.
+Restart the game to apply any change. A session keeps one set of preferences
+through all mode switches.
+
+| Setting | What it does |
+| --- | --- |
+| Resolution and antialiasing | One list with only the combinations Max Spin supports. |
+| Display mode | Windowed or desktop fullscreen. |
+| 2D sprite filter | Original, Super-xBR 2× or Super-xBR 4×. |
+| Game language | English, French or German. Menus added for PC stay in English. |
+| Keyboard | Keys for the ten game actions. Movement keys are fixed. |
+| Vibration strength | From 0 (off) to 100%. |
+| Left and right stick deadzone | How far each stick must move before it counts. Raise it if a stick drifts. |
+| Button prompts | Auto, Xbox, PlayStation or Nintendo Switch. |
+
+An advanced **Diagnostics** group holds options for investigating a problem.
+Leave them alone for normal play.
+
+The first time you play from Big Picture after a new Easy Setup, Max Spin
+starts in desktop fullscreen. After that it uses your saved display mode. In
+Steam Deck Game Mode, Max Spin always runs in fullscreen.
+
+**Clear Shader Cache** deletes the prepared graphics programs. Use it if graphics
+look wrong after a driver update. Saves and settings stay, but expect some
+stutter while the programs are prepared again.
 
 **Auto** changes prompts with the last active device. Before the first input,
 Max Spin prefers the connected player-one controller, then the launcher's
-`RECOMPLAUNCHER_PAD` hint. Xbox, PlayStation and Nintendo Switch are available as
-manual overrides. Changing the prompt family leaves the logical actions intact.
-See [controls](controls.md) and [graphics](graphics.md).
+`RECOMPLAUNCHER_PAD` hint. Changing the prompt family leaves the logical
+actions intact. See [controls](controls.md) and [graphics](graphics.md).
 
 Linux uses a shared window under X11. On a Wayland-only desktop, or when
 you select Wayland explicitly, each mode opens its own window using the
@@ -55,16 +75,21 @@ to the main menu. The update keeps saves, settings and athlete packages.
 | --- | --- | --- |
 | `Saves/UserData` | Players, Career, the active generation marker and its files | Yes |
 | `Saves/TitleData` | Title data | Yes |
-| `Settings/graphics.ini` | Readable graphics preferences | Yes |
+| `Settings/graphics.ini` | Graphics settings and game language | Yes |
+| `Settings/controls.ini` | Keyboard keys, vibration strength and stick dead zones | Yes |
 | `Saves/Imported` | Local fallback copies from an import | No |
 | `game` | Retained game files and `source.json` | No |
 | `characters` | Locally supplied athlete packages | No |
 | `Logs` | `MaxSpin.log`, `MaxSpin-1.log` and `MaxSpin-2.log` | No |
 | `cache` | Prepared resources, shader cache and session files | No |
 
+When you uninstall Max Spin, RecompLauncher first copies the items marked
+**Yes**. That copy does not include `characters`. If you added athlete
+packages, back up that folder yourself before you uninstall.
+
 Keep hidden files and the entire save tree when moving progress by hand. Close
 Max Spin before copying. Back up the current destination first. To keep local
-rollback copies or custom athletes, copy those folders too. A backup does not
+rollback copies, copy `Saves/Imported` too. A backup does not
 replace your own disc. The launcher waits for the last mode process to exit
 before it can back up a session.
 
@@ -95,8 +120,8 @@ The [standalone installation](install.md) stays in the directory chosen there.
 
 Setup also uses the player's verified USA copy to prepare Vulkan vertex
 programs in `cache/Shaders/spirv` (`Cache/Shaders/spirv` in a standalone
-installation). These files can be rebuilt. Deleting them does not remove
-players or careers. The renderer can translate missing programs on demand.
+installation). These files can be rebuilt, and **Clear Shader Cache** removes
+them too. Deleting them does not remove players or careers. The renderer can translate missing programs on demand.
 No vertex programs from the disc are included in the download.
 
 For manual headless use, set `RECOMPLAUNCHER_DATA` to a separate absolute
@@ -105,6 +130,11 @@ the default is `%LOCALAPPDATA%\MaxSpin` on Windows and `$XDG_DATA_HOME/MaxSpin`
 on Linux (normally `~/.local/share/MaxSpin`). An existing prepared `recompdata`
 in the package continues to work. A mounted AppImage and an unpacked one
 use the same rules. Keep data outside the mount.
+
+### Exit codes
+
+When a part of the game stops with an error, `MaxSpin.log` contains
+`[LAUNCH] <image> exited with status <n>`.
 
 | Exit | Meaning and next step |
 | ---: | --- |

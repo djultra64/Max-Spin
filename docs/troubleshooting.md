@@ -1,55 +1,56 @@
 # Troubleshooting
 
-## The court is covered by stretched triangles
+Find your problem below. If it isn't listed, see
+[reporting a problem](#reporting-a-problem).
 
-We reproduced this in Melbourne on a Radeon integrated in an AMD Raphael
-processor under Linux, even at 720p. Max Spin prefers a compatible discrete
-GPU when the system makes it available. Check the **[PC-GPU]** entries in
-the game log for the adapter selected by each mode. If the computer has
-two GPUs, try launching on the dedicated card. The same match and replay
-displayed correctly on the RX 9070 XT with RADV. A fix for the integrated
-GPU is still pending.
+## Setup
 
-## Start Career returns to the Player Creator
-
-In v0.2.0, previewing or buying a hairstyle or accessory in the Salon could
-prevent the player from being saved. So could using **Regenerate player**
-several times. Update to v0.2.1 or newer. If it still happens, keep `MaxSpin.log` and note every screen you visited, including
-**Regenerate player**, before choosing Begin Career.
-
-## Upgrading from an older standalone build
-
-Use a new folder for the new version. Keep the original installation and
-its Saves folder. From the installed copy, close the game after saving a
-test player, open it again and confirm **Career → Continue Career**. A
-save from an older version that never wrote the player data may be
-incomplete. Do not overwrite the only copy while troubleshooting.
-
-## ISO or installation cannot be prepared
+### The ISO or the game folder cannot be prepared
 
 Extract the archive first if the file ends in `.7z`. Choose **Top Spin (USA)
 (En,Fr,De).iso** for the original Xbox. The European edition can have the
 same languages and file size. Compare the [disc identifiers](install.md#checking-the-disc).
-Choose a writable new or empty folder. The installer checks the contents and
-available space. An extracted USA disc folder with `default.xbe` also works.
+An extracted USA disc folder with `default.xbe` also works.
+
+Choose a new or empty folder that you can write to, outside the downloaded
+package. Use a normal local folder with a short path, for example
+`C:\MaxSpin`. OneDrive and other redirected folders can stop setup, and
+long Windows paths can too. If there is not enough room, the message shows
+how much space is needed and how much is free.
 
 If v0.2.1 or older says **This file differs from the original: default.xbe**
 for the full Redump image, the ISO is fine. Those versions only recognized the
 executables of a trimmed XISO. Use v0.2.2 or newer.
 
-## Vulkan cannot start
+### Upgrading from an older standalone build
+
+Use a new folder for the new version. Keep the original installation and
+its Saves folder. In the new copy, save a test player, close the game, open
+it again and confirm **Career → Continue Career**. A save from an older
+version that never wrote the player data may be incomplete. Do not overwrite
+your only copy while troubleshooting.
+
+## Starting the game
+
+### Vulkan cannot start
 
 Max Spin requires an integrated or discrete GPU that supports Vulkan 1.1 or
 newer. For exit code 123, check the graphics driver for the display you
 are using. Open **Logs** and look for `[PC-GPU]` in `MaxSpin.log`. It names
-the selected adapter and driver or records why no adapter was selected.
+the selected adapter and driver, or records why no adapter was selected.
 Keep the log before trying again. Your saves and the ISO can stay in place.
 
 For exit code 124, Vulkan started but could not finish a frame. Include
 the last `[D3D8-VK]` lines and the settings in the report. Try 1280 × 720
 with SSAA off to check whether the problem depends on the render size.
 
-## Stuck at Press Start
+### Max Spin says it is already running
+
+Only one copy can use the same saves at a time. Close the other Max Spin
+window. If you can't see one, wait a few seconds for the last session to
+finish closing, or restart the computer.
+
+### Stuck at Press Start
 
 Bring the game window to the foreground. Press and release Start or the
 bottom face button. On a keyboard press and release Enter. If the screen
@@ -58,62 +59,172 @@ worked. For a diagnostic run, set `TOPSPIN_INPUT_STATUS=1` before starting.
 The input log records focus, the initial port change and the players
 enabled by the menu. The keyboard and the first controller share player 1.
 
-## For source builds
+## Player Creator, Career and saves
 
-## An image has not been built
+### Player Creator closes while browsing DNA samples
 
-Generate every required module before configuring the complete build. Building only the main game module is insufficient for menus and transitions into other modes. Use the same build directory for all modules and the launcher.
+In v0.2.2 and older, looking through many DNA samples (roughly ten or more)
+could use up the memory available to the game. It then closed or froze when
+you moved on to the next screen. `MaxSpin.log` shows this line:
 
-## CMake cannot find SDL3, Vulkan, or shaderc
+```text
+xbox_HeapAlloc: out of memory
+```
 
-Install development headers as well as the runtime libraries. A Vulkan loader alone is not the complete build dependency set. Configure `SDL3_DIR` with the directory containing your installation's SDL3 CMake package when it is outside the default search paths. Vulkan and shaderc also require compatible headers and libraries.
+This is fixed in v0.3.0. If you have to stay on an older version, restart the
+game, look at only a few samples and then continue. If you still see that line
+in v0.3.0 or newer, please report it with the log.
 
-## Original prompts appear or Graphics Options is missing
+### Start Career returns to the Player Creator
 
-Generate the local resources described in the build instructions. Those caches are derived from your game files and are deliberately excluded from the repository. Copying a previous user's cache is not a supported preparation step. Restart after preparing the resources.
+In v0.2.0, previewing or buying a hairstyle or accessory in the Salon could
+prevent the player from being saved. So could using **Regenerate player**
+several times. Update to v0.2.1 or newer. If it still happens, keep
+`MaxSpin.log` and note every screen you visited, including
+**Regenerate player**, before choosing Begin Career.
 
-## Controller prompts use the wrong layout
+### Career appearance and saves
 
-Select the controller family manually in Graphics Options. For Nintendo, Confirm on the bottom face button should show **B**, and Cancel on the right face button should show **A**. Include the controller model, selected family, physical button pressed, displayed label, and resulting action in an issue report.
+Some Career clothing or appearance materials can render black, and some
+clothing previews can omit items. A successful save and reload does not
+establish that every material or appearance is correct. Complete Career
+progression and visual recovery following a failed save are still unverified.
 
-## A graphics setting will not apply
-
-Use Save and restart the whole application. Unsupported combinations are skipped or rejected. Reset the graphics preferences file with the application closed if a previous configuration prevents startup. Keep save files intact.
-
-## Black screen, rendering defects, or a crash
-
-Keep the current log before changing settings. Include the selected game mode,
-the action immediately before the failure, the internal resolution, AA and the
-window mode. If a loading icon or dialog remains on top, record whether the menu
-behind it still moves. Compare a windowed 720p run with SSAA off. Include the
-`[RASTER]`, `[FRAME-PACING]` and `[GPU]` lines if present.
-
-For a stuck loading ball, include whether you just tried to load a saved
-tournament and whether a Career or player warning appeared. For a dialog
-that stays open, include its text, the buttons pressed and which menu item
-received the next input. A short recording can help distinguish the two.
-
-If Max Spin displays a disc error after the menu opened, keep any `[PC-IO]`
-and `[MENU-DISK]` lines from before the error. They distinguish a failed music
-read or cache copy from a later interruption while switching to Stop.
-
-## Career appearance and saves
-
-Some Career clothing or appearance materials can render black, and some clothing previews can omit items. A successful save and reload does not establish that every material or appearance is correct. Complete Career progression and visual recovery following a failed save are still being tested.
-
-Keep a backup of the complete save folder with Max Spin closed. Report the screen and appearance affected, and whether the issue also occurs after closing and reloading. Do not upload your save files with a public issue report.
+Back up the complete save folder with Max Spin closed. Report the screen and
+appearance affected, and whether the issue also occurs after closing and
+reloading. Do not attach your save files to a public issue.
 
 Record whether the failure happened on the first save, on overwrite or on
 reopening a player. A message containing `coherent source set incomplete` means
 the renderer could not supply a complete set of appearance resources. A
 `Save transaction rejected` line indicates the file transaction failed.
 
+## Graphics, controls and language
+
+### The court is covered by stretched triangles
+
+This was reproduced in Melbourne on a Radeon integrated in an AMD Raphael
+processor under Linux, even at 720p. Max Spin prefers a compatible discrete
+GPU when the system makes it available. Check the **[PC-GPU]** entries in
+the game log for the adapter selected by each mode. If the computer has
+two GPUs, try launching on the dedicated card. The same match and replay
+displayed correctly on the RX 9070 XT with RADV. A fix for the integrated
+GPU is still pending.
+
+### Black screen, rendering defects or a crash
+
+Keep the current log before changing settings. Include the selected game mode,
+the action immediately before the failure, the internal resolution, AA and the
+window mode. If a loading icon or dialog remains on top, record whether the menu
+behind it still moves. Compare a windowed 720p run with SSAA off. Include the
+`[RASTER]`, `[FRAME-PACING]`, `[FRAME-SUMMARY]` and `[GPU]` lines if present.
+
+For a stuck loading ball, include whether you just tried to load a saved
+tournament and whether a Career or player warning appeared. For a dialog
+that stays open, include its text, the buttons pressed and which menu item
+received the next input. A short recording can help distinguish the two.
+
+If Max Spin displays a disc error after the menu opened, keep the
+`[MENU-DISK]` lines and any `[PC-IO]` lines from before the error. They
+distinguish a failed music read or cache copy from a later interruption while
+switching to Stop.
+
+### The game runs slowly or stutters
+
+Try 1280 × 720 with SSAA off first. Some stutter is normal the first time a
+scene appears, or after clearing the shader cache, while shaders are prepared.
+If it continues, include the [`[FRAME-SUMMARY]` lines](#frame-summary) in your
+report and say which scene was slow.
+
+### A graphics or language setting does not apply
+
+Save and restart the whole application. Unsupported combinations are skipped
+or rejected. If a previous configuration prevents startup, close Max Spin and
+rename `Settings/graphics.ini`. The next start uses the defaults. Leave
+`Saves` alone.
+
+The `language` line was added in v0.3.0. Older versions reject a
+`graphics.ini` that contains it and use default graphics settings. Delete the
+line if you go back to an older version. Menus added for PC stay in English
+in every language.
+
+### Controller prompts use the wrong layout
+
+Select the controller family manually in Graphics Options. For Nintendo,
+Confirm on the bottom face button should show **B**, and Cancel on the right
+face button should show **A**. In a report, include the controller model,
+selected family, physical button pressed, displayed label and resulting action.
+
+### A key or stick setting does not apply
+
+Check `Settings/controls.ini` against the [list of accepted names and
+values](controls.md#keyboard-vibration-and-dead-zone-settings). Max Spin ignores
+an invalid line, keeps the default for it and writes one line about it in
+`MaxSpin.log`. Restart after editing the file.
+
+## Reading MaxSpin.log
+
+The log is in the `Logs` folder. RecompLauncher opens it with **Open Logs
+Folder**. The previous two sessions end in `-1.log` and `-2.log`. Copy the
+file before you start the game again.
+
+### Exit status
+
+```text
+[LAUNCH] <image> exited with status <n>
+```
+
+Each part of the game (menu, match, Career and so on) is a separate program.
+This line names the one that stopped with an error. The
+[exit code table](recomplauncher.md#exit-codes) explains the known numbers. Any
+other number usually means that part of the game crashed. A normal exit writes
+no such line.
+
+### Frame summary
+
+```text
+[FRAME-SUMMARY] mode=<image> phase=<live|scene30|replay|startup> requested_ms=<x> n=<frames> p50=<ms> p95=<ms> p99=<ms> max=<ms> late=<count> over50ms=<count> ...
+```
+
+Max Spin records how long frames took and writes a summary for each part of
+the game, repeated while it runs. Each summary covers everything since that
+part started, so the last one is the most complete. A separate
+`[FRAME-SUMMARY]` line gives the GPU, resolution and presentation mode.
+
+| Field | Meaning |
+| --- | --- |
+| `phase` | `live` is normal play, `scene30` covers scenes where the game asks for 30 FPS, `replay` is a replay and `startup` is the first seconds of a mode. |
+| `requested_ms` | Time per frame the game asked for. 16.67 is 60 FPS and 33.33 is 30 FPS. |
+| `n` | Number of frames measured. |
+| `p50`, `p95`, `p99`, `max` | 50%, 95% and 99% of frames took this long or less. `max` is the slowest frame. |
+| `late` | Frames that took at least 1.5 ms longer than requested. |
+| `over50ms` | Frames slower than 50 ms, which you would see as a hitch. |
+| `exec_p95`, `fence_p95` | Time spent preparing each frame and waiting for the GPU. 95% of frames took this long or less. |
+| `shaders`, `pipelines` | Graphics programs that had to be prepared while playing. High numbers can explain stutter on a first run. |
+
 ## Reporting a problem
 
-Include the Max Spin revision, operating system, graphics driver version,
-settings and reproduction steps. Use **Open Logs Folder** in RecompLauncher
-or `Logs/MaxSpin.log` in a portable installation. The previous two runs end
-in `-1.log` and `-2.log`. A Linux source checkout uses `native-linux/logs/`.
+Use the [bug report form](https://github.com/djultra64/Max-Spin/issues/new/choose).
+Include the Max Spin version, operating system, graphics driver version,
+settings and reproduction steps. The version appears in the setup window and
+in `MaxSpin.log`.
+
 Remove account names, personal file paths, network details and any save contents
 before sharing a log. Do not attach executable images, disc images, extracted
 game assets or generated translations.
+
+## Building from source
+
+### An image has not been built
+
+Generate every required module before configuring the complete build. Building only the main game module is insufficient for menus and transitions into other modes. Use the same build directory for all modules and the launcher.
+
+### CMake cannot find SDL3, Vulkan, or shaderc
+
+Install development headers as well as the runtime libraries. A Vulkan loader alone is not the complete build dependency set. Configure `SDL3_DIR` with the directory containing your installation's SDL3 CMake package when it is outside the default search paths. Vulkan and shaderc also require compatible headers and libraries.
+
+### Original prompts appear or Graphics Options is missing
+
+Generate the local resources described in the [build instructions](build.md#prepare-local-resources). Those caches are derived from your game files and are deliberately excluded from the repository. Copying a previous user's cache is not a supported preparation step. Restart after preparing the resources.
+
+A Linux source checkout writes its logs to `native-linux/logs/`.
