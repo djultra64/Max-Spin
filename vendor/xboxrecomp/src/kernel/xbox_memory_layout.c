@@ -4321,6 +4321,42 @@ uint32_t xbox_HeapAlloc(uint32_t size, uint32_t alignment)
     return r;
 }
 
+/* A pure MEM_RESERVE costs no RAM on the console. This heap commits whatever
+ * it hands out, so the title's doubling heap reservations (1, 2, 4, 8, 16 MiB)
+ * used up nearly all of it and the next direct allocation failed. Refuse a
+ * large one that would leave less than the headroom: the title then retries
+ * with half, down to what it needs, and uses the size it was granted. Its heap
+ * never needs more than 1 MiB at once (0xFF000 plus one page), so requests up
+ * to that size are never limited. Own work: djultra64. */
+#define HEAP_RESERVE_FREE_SIZE 0x00100000u
+#define HEAP_RESERVE_HEADROOM  0x00800000u
+
+uint32_t xbox_HeapReserve(uint32_t size)
+{
+    static unsigned refused;
+    uint32_t result = 0, next, tail;
+    int allowed = size <= HEAP_RESERVE_FREE_SIZE;
+
+    AcquireSRWLockExclusive(&g_heap_lock);
+    next = (g_heap_next + 4095u) & ~4095u;
+    tail = next < XBOX_HEAP_TOP ? XBOX_HEAP_TOP - next : 0;
+    if (size <= tail && tail - size >= HEAP_RESERVE_HEADROOM)
+        allowed = 1;
+    /* Reusing a freed block takes nothing from the tail. */
+    for (int i = 0; i < g_heap_block_count && !allowed; i++)
+        allowed = g_heap_blocks[i].free && g_heap_blocks[i].size >= size &&
+                  !(g_heap_blocks[i].addr & 4095u);
+    if (allowed)
+        result = heap_alloc_locked(size, 4096);
+    else if (refused++ < 32) {
+        fprintf(stderr, "  [HEAP] reserve %u refused (%u free, %u kept for committed memory)\n",
+                size, tail, HEAP_RESERVE_HEADROOM);
+        fflush(stderr);
+    }
+    ReleaseSRWLockExclusive(&g_heap_lock);
+    return result;
+}
+
 static uint32_t heap_alloc_locked(uint32_t size, uint32_t alignment)
 {
     uint32_t result;
@@ -4368,6 +4404,14 @@ static uint32_t heap_alloc_locked(uint32_t size, uint32_t alignment)
         fprintf(stderr, "xbox_HeapAlloc: out of memory (requested %u, used %u/%u)\n",
                 size, g_heap_next - XBOX_HEAP_BASE,
                 (unsigned)(XBOX_HEAP_TOP - XBOX_HEAP_BASE));
+        {
+            uint32_t largest = 0;
+            for (int i = 0; i < g_heap_block_count; i++)
+                if (g_heap_blocks[i].free && g_heap_blocks[i].size > largest)
+                    largest = g_heap_blocks[i].size;
+            fprintf(stderr, "  [HEAP] %u bytes free at the end, largest freed block %u bytes\n",
+                    result < XBOX_HEAP_TOP ? XBOX_HEAP_TOP - result : 0, largest);
+        }
         /* Who ate the heap? Group live blocks by size -- an exhausted heap is
          * nearly always one request size repeated, and the count names it. */
         {

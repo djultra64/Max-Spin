@@ -480,6 +480,12 @@ extern RECOMP_TLS uint32_t g_fs_base;
 uint32_t xbox_HeapAlloc(uint32_t size, uint32_t alignment);
 
 /**
+ * Take a pure MEM_RESERVE from the heap, or return 0 when it would leave too
+ * little room for committed allocations. Requests up to 1 MiB are not limited.
+ */
+uint32_t xbox_HeapReserve(uint32_t size);
+
+/**
  * Free a block from the Xbox heap. Currently a no-op (bump allocator).
  */
 void xbox_HeapFree(uint32_t xbox_va);
