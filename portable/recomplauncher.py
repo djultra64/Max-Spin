@@ -7,7 +7,6 @@ import json
 import os
 from pathlib import Path
 import re
-import shutil
 import stat
 import subprocess
 import sys
@@ -17,7 +16,8 @@ from portable.host_paths import system_home
 from portable import shader_cache
 from portable.install import (
     _payload_files, _plain_parents, _relocatable_layout, _remove_owned,
-    _state_directories, launch_command, prepare_resources, session_log, verify_game, write_initial_graphics,
+    _state_directories, launch_command, prepare_resources, require_space, session_log,
+    verify_game, write_initial_graphics, write_log_header,
 )
 from portable.xdvdfs import InvalidXboxISO, XboxFolder, open_game
 from portable.i18n import translate_message
@@ -177,14 +177,14 @@ def import_copy(root, data, game):
         repair = False
         if assets.is_dir():
             with XboxFolder(assets) as retained:
-                repair = retained.content_id() != key
+                checking = progress(35, 50, translate_message('en', 'Checking the saved copy'))
+                repair = retained.content_id(checking) != key
         elif assets.exists():
             raise ValueError('The import location is occupied by a file.')
         if repair or not assets.exists():
-            if shutil.disk_usage(data).free < disc.total_bytes + 1024**3:
-                raise ValueError('Free more space for the game and its prepared resources.')
+            require_space(data, disc.total_bytes + 1024**3)
             with scratch(data/'cache', '.maxspin-import') as stage:
-                disc.extract(stage/'assets', progress=progress(35, 65, 'Importing game files'))
+                disc.extract(stage/'assets', progress=progress(50 if repair else 35, 65, 'Importing game files'))
                 with XboxFolder(stage/'assets') as imported:
                     if imported.content_id(progress(65, 75, 'Verifying imported files')) != key:
                         raise InvalidXboxISO('The selected copy changed while it was being imported.')
@@ -339,6 +339,7 @@ def play(root, data, family):
     # Keep Play attached until the supervisor and all image handoffs finish.
     # Cloud backups must see the last save, including a late Career write.
     with session_log(working) as log:
+        write_log_header(log)
         code = subprocess.run(command, cwd=working, env=env, stdout=log, stderr=log,
                               stdin=subprocess.DEVNULL).returncode
     return 128-code if code < 0 and os.name == 'posix' else code

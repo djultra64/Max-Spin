@@ -1,6 +1,7 @@
 """Two-input portable game wizard, in English and Spanish. Own work: djultra64."""
 from __future__ import annotations
 
+import os
 from pathlib import Path
 import threading
 
@@ -10,8 +11,12 @@ from PySide6.QtWidgets import (
     QProgressBar, QPushButton, QStackedWidget, QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget,
 )
 
-from portable import i18n
+from portable import VERSION, i18n
 from portable.xdvdfs import ARCHIVES, DISC_IMAGES
+
+
+def path_text(edit):
+    return edit.text().strip().strip('"')
 
 
 class PortablePathDialog(QDialog):
@@ -43,9 +48,9 @@ class PortablePathDialog(QDialog):
         navigation.addWidget(up)
         self.location_edit = QLineEdit(str(self.directory))
         self.location_edit.setAccessibleName(self._t('location'))
-        self.location_edit.returnPressed.connect(lambda: self.navigate(Path(self.location_edit.text())))
+        self.location_edit.returnPressed.connect(lambda: self.navigate(Path(path_text(self.location_edit))))
         navigation.addWidget(self.location_edit, 1)
-        go = self._button('go', lambda: self.navigate(Path(self.location_edit.text())))
+        go = self._button('go', lambda: self.navigate(Path(path_text(self.location_edit))))
         navigation.addWidget(go)
         layout.addLayout(navigation)
         locations = QComboBox()
@@ -140,7 +145,7 @@ class PortablePathDialog(QDialog):
             self.accept()
 
     def accept(self):
-        name = self.selection_edit.text().strip()
+        name = path_text(self.selection_edit)
         if not name and not self.source_folder:
             self.error_label.setText(self._t('error_name' if self.destination else 'error_no_iso'))
             return
@@ -198,8 +203,10 @@ class InstallThread(QThread):
                                   cancelled=self.stop_requested.is_set)
         except InterruptedError:
             self.cancelled.emit()
-        except Exception as error:
+        except (ValueError, OSError) as error:
             self.failed.emit(str(error))
+        except Exception as error:
+            self.failed.emit(f'{type(error).__name__}: {error}')
         else:
             self.completed.emit(root)
 
@@ -228,7 +235,7 @@ class InstallWindow(QWidget):
         outer = QVBoxLayout(self)
         outer.setContentsMargins(28, 24, 28, 24)
         header = QHBoxLayout()
-        title = QLabel('Max Spin')
+        title = QLabel(f'Max Spin {VERSION}')
         title.setStyleSheet('font-size: 28px; font-weight: bold;')
         header.addWidget(title)
         header.addStretch(1)
@@ -348,8 +355,15 @@ class InstallWindow(QWidget):
 
     def _choose(self, destination, source_folder=False):
         edit = self.destination_edit if destination else self.iso_edit
-        current = Path(edit.text()) if edit.text().strip() else self.payload
-        directory = current.parent if edit.text().strip() else current
+        current = path_text(edit)
+        if current:
+            directory = Path(current).parent
+        elif destination:
+            directory = self.payload.parent
+            if not os.access(directory, os.W_OK):
+                directory = Path.home()
+        else:
+            directory = self.payload
         dialog = make_file_dialog(self, destination=destination, directory=directory,
                                   source_folder=source_folder, language=self.language)
         if dialog.exec() == QDialog.DialogCode.Accepted and dialog.selected_path is not None:
@@ -366,10 +380,10 @@ class InstallWindow(QWidget):
         self._choose(True)
 
     def show_destination(self):
-        if not self.iso_edit.text().strip():
+        if not path_text(self.iso_edit):
             self._fixed(self.notice, 'need_source')
             return
-        source = Path(self.iso_edit.text().strip())
+        source = Path(path_text(self.iso_edit))
         if source.suffix.lower() in ARCHIVES and not source.is_dir():
             self._fixed(self.notice, 'extract_archive')
             return
@@ -379,7 +393,8 @@ class InstallWindow(QWidget):
     def begin_install(self):
         if self.worker is not None and self.worker.isRunning():
             return
-        if not self.destination_edit.text().strip():
+        destination = path_text(self.destination_edit)
+        if not destination:
             self._fixed(self.notice, 'need_destination')
             return
         self._show(self.notice, lambda: '')
@@ -391,9 +406,9 @@ class InstallWindow(QWidget):
         self.cancel_button.setEnabled(True)
         self.retry_button.setEnabled(False)
         self.play_button.setEnabled(False)
-        self.source_is_folder = Path(self.iso_edit.text()).is_dir()
-        self.worker = InstallThread(self.installer, Path(self.iso_edit.text()),
-                                    Path(self.destination_edit.text()), self.payload, self)
+        source = Path(path_text(self.iso_edit))
+        self.source_is_folder = source.is_dir()
+        self.worker = InstallThread(self.installer, source, Path(destination), self.payload, self)
         self.worker.progress_changed.connect(self.update_progress)
         self.worker.completed.connect(self.install_completed)
         self.worker.failed.connect(self.install_failed)

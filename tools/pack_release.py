@@ -749,8 +749,12 @@ def package(args):
                 shutil.copy2(path, target)
         (temporary / 'RELINKING.md').write_text(relink_instructions(args.platform))
         files = {p.relative_to(temporary).as_posix(): sha(p) for p in sorted(temporary.rglob('*')) if p.is_file()}
+        # Read the staged runtime's version without importing code from the source tree.
+        init = temporary / 'portable/__init__.py'
+        release = re.search(r"^VERSION = '([^']+)'$", init.read_text(encoding='utf-8'), re.M) if init.is_file() else None
         (temporary / 'RELEASE_MANIFEST.json').write_text(json.dumps(dict(
             version=1, project='Max Spin', author='djultra64', platform=args.platform,
+            **({'release': release[1]} if release else {}),
             files=files, runtime_dlls=dlls, runtime_libraries=linux_libraries,
             portable_installer=True, source_included=True, features=features,
             limits=['Requires a player-supplied Top Spin USA Xbox disc image or extracted USA folder.',

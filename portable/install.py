@@ -12,7 +12,7 @@ import sys
 import time
 
 from portable.host_paths import system_home
-from portable import shader_cache
+from portable import VERSION, shader_cache
 
 MARKER = 'portable-install.json'
 
@@ -27,6 +27,9 @@ def validate_destination(destination, payload):
     destination, payload = system_home(Path(destination).absolute()), Path(payload).resolve()
     _plain_parents(destination)
     destination = destination.resolve()
+    # Leave room for the deepest resource preparation path and terminator.
+    if os.name == 'nt' and len(str(destination).encode('utf-16-le')) // 2 > 118:
+        raise ValueError('Installation path too long')
     if destination == payload or destination.is_relative_to(payload) or payload.is_relative_to(destination):
         raise ValueError('Elige otra carpeta para instalar el juego, fuera del paquete descargado.')
     if destination.exists() and (not destination.is_dir() or any(destination.iterdir())):
@@ -236,8 +239,16 @@ def verify_game(disc, payload, cancelled=None):
             raise InvalidXboxISO('Este archivo difiere de Top Spin USA (MS-053) sin modificar: ' + name)
 
 
+def require_space(directory, required):
+    free = shutil.disk_usage(directory).free
+    if free < required:
+        raise ValueError(f'Not enough space (required / available): {required/1e9:.2f} GB / {free/1e9:.2f} GB')
+
+
 def install(iso, destination, payload, progress=None, cancelled=None):
-    from portable.xdvdfs import open_game
+    from portable.xdvdfs import InvalidXboxISO, open_game
+    if not Path(iso).exists():
+        raise InvalidXboxISO('Xbox ISO must be a regular file')
     payload = Path(payload).resolve()
     destination = validate_destination(destination, payload)
     if Path(iso).is_dir() and destination.is_relative_to(Path(iso).resolve()):
@@ -250,8 +261,7 @@ def install(iso, destination, payload, progress=None, cancelled=None):
         verify_game(disc, payload, cancelled)
         required_bytes = disc.total_bytes + sum(src.stat().st_size for src, _, _ in files)
         # Resource preparation needs working space alongside its final caches.
-        if shutil.disk_usage(destination.parent).free < required_bytes + 1024*1024*1024:
-            raise ValueError('No hay espacio suficiente en el destino. Se necesita espacio para el juego y sus recursos.')
+        require_space(destination.parent, required_bytes + 1024**3)
         existed = destination.exists()
         if not existed: destination.mkdir()
         # Reserve an existing empty destination, then recheck it before writing.
@@ -314,8 +324,13 @@ def install(iso, destination, payload, progress=None, cancelled=None):
             report('complete', 1, 1, 'Max Spin está listo para jugar.')
             return destination
         except BaseException:
-            _remove_owned(destination)
-            if existed: destination.mkdir()
+            try:
+                _remove_owned(destination)
+                if existed:
+                    destination.mkdir()
+            except (OSError, ValueError):
+                # A locked or redirected folder must not mask the setup error.
+                pass
             raise
 
 
@@ -379,6 +394,15 @@ def session_log(directory):
     return paths[0].open('xb')
 
 
+def write_log_header(log):
+    log.write(f'Max Spin {VERSION}\n'.encode('ascii'))
+    version = os.environ.get('RECOMPLAUNCHER_VERSION', '')
+    if version and len(version) <= 64 and version.isascii() and all(
+            c.isalnum() or c in '.+-_' for c in version):
+        log.write(f'RecompLauncher {version}\n'.encode('ascii'))
+    log.flush()
+
+
 def launch_command(root, platform=None, *, data=None, assets=None):
     root = Path(root).resolve()
     managed = data is not None
@@ -387,9 +411,15 @@ def launch_command(root, platform=None, *, data=None, assets=None):
             raise ValueError('The prepared game is missing. Run Easy Setup again.')
         state, cache, resources = data, data/'cache', data/'cache/resources'
     else:
-        manifest = json.loads((root/MARKER).read_text(encoding='utf-8'))
-        if manifest.get('schema') != 1: raise ValueError('La instalación está incompleta.')
-        platform = platform or manifest['platform']
+        try:
+            manifest = json.loads((root/MARKER).read_text(encoding='utf-8'))
+        except (ValueError, RecursionError) as error:
+            raise ValueError('La instalación está incompleta.') from error
+        if not isinstance(manifest, dict) or manifest.get('schema') != 1:
+            raise ValueError('La instalación está incompleta.')
+        platform = platform or manifest.get('platform')
+        if platform not in ('windows', 'linux'):
+            raise ValueError('La instalación está incompleta.')
         state, cache, resources, assets = root, root/'Cache', root/'native-linux/cache', root/'assets'
     _state_directories(state, managed)
     env = os.environ.copy()

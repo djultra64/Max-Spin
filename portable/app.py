@@ -97,7 +97,7 @@ def run_tool(root: Path, script: str, arguments: list[str]) -> int:
 
 
 def launch(root: Path, family: str | None = None) -> None:
-    from portable.install import launch_command, session_log
+    from portable.install import launch_command, session_log, write_log_header
     command, environment, working_directory = launch_command(root)
     environment = dict(environment)
     if family is not None:
@@ -112,6 +112,7 @@ def launch(root: Path, family: str | None = None) -> None:
         subprocess.Popen(command, env=environment, cwd=working_directory)
     else:
         with session_log(root/'Logs') as log:
+            write_log_header(log)
             subprocess.Popen(command, env=environment, cwd=working_directory,
                              stdin=subprocess.DEVNULL, stdout=log, stderr=log)
 
@@ -170,12 +171,13 @@ def main(arguments: list[str] | None = None) -> int:
         return application.exec()
     if len(arguments) == 3 and arguments[0] == '--install':
         restore_standard_streams()
+        from portable.i18n import translate_message
         from portable.install import install
         try:
             install(Path(arguments[1]), Path(arguments[2]), root)
             return 0
         except (OSError, ValueError, InterruptedError) as error:
-            if sys.stderr is not None: print(str(error), file=sys.stderr)
+            if sys.stderr is not None: print(translate_message('en', str(error)), file=sys.stderr)
             return 1
     if arguments and arguments[0] in ('--tool', '--self-check'):
         restore_standard_streams()

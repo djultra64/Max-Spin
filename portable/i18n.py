@@ -72,7 +72,7 @@ TEXT = {
                'No se pudo preparar Max Spin. {error}\nRevisa la ISO o carpeta del juego, el espacio '
                'disponible y los permisos de la carpeta; vuelve a intentarlo.'),
     'cancelled': ('Setup cancelled. You can review the game source and folder, then try again.',
-                  'Instalación cancelada. Puedes revisar la ISO y la carpeta para volver a intentarlo.'),
+                  'Instalación cancelada. Puedes revisar el juego de origen y la carpeta para volver a intentarlo.'),
     'cancelling': ('Cancelling and cleaning up the unfinished installation…',
                    'Cancelando y limpiando la instalación incompleta…'),
     'launch_failed': ('Max Spin could not start. {error}\nMake sure the portable folder still has all '
@@ -124,8 +124,8 @@ TEXT = {
     'bad_names': ('The game contains unexpected or duplicate file names. Use an unmodified copy of your disc.',
                   'El juego contiene nombres de archivo inesperados o duplicados. Usa una copia sin '
                   'modificar de tu disco.'),
-    'linked_folder': ('Use a normal local folder, without shortcuts, links or redirections.',
-                      'Usa una carpeta local normal, sin accesos directos, enlaces ni redirecciones.'),
+    'linked_folder': ('Choose a local folder without links or redirections. On Windows, try C:\\MaxSpin outside OneDrive.',
+                      'Elige una carpeta local sin enlaces ni redirecciones. En Windows, prueba C:\\MaxSpin fuera de OneDrive.'),
     'source_changed': ('The game files changed while they were being copied. Close other programs using '
                        'them and try again.',
                        'Los archivos del juego cambiaron durante la copia. Cierra otros programas que '
@@ -166,8 +166,6 @@ def text(language: str, key: str, **values) -> str:
 
 # Fixed messages from the installer: source -> (English, Spanish).
 _SPANISH_SOURCES = {
-    'Elige una carpeta local sin enlaces ni redirecciones.':
-        'Choose a local folder without links or redirections.',
     'Elige otra carpeta para instalar el juego, fuera del paquete descargado.':
         'Choose another folder for the game, outside the downloaded package.',
     'La carpeta elegida contiene archivos. Elige una carpeta vacía.':
@@ -186,8 +184,6 @@ _SPANISH_SOURCES = {
         'A prepared resource points outside the installation.',
     'Elige un destino fuera de la carpeta del juego original.':
         'Choose a destination outside the original game folder.',
-    'No hay espacio suficiente en el destino. Se necesita espacio para el juego y sus recursos.':
-        'Not enough space at the destination. Room is needed for the game and its resources.',
     'La carpeta de destino cambió. Elige una carpeta vacía.':
         'The destination folder changed. Choose an empty folder.',
     'La instalación está incompleta.': 'The installation is incomplete.',
@@ -207,6 +203,7 @@ _SPANISH_SOURCES = {
 
 # English sources are shown through a practical message in both languages.
 _ENGLISH_SOURCES = {
+    'path_long': ('Installation path too long',),
     'damaged_iso': (
         'Truncated Xbox ISO extent', 'Xbox ISO changed or was truncated while reading',
         'Xbox ISO extent lies outside the image', 'Invalid Xbox volume descriptor footer',
@@ -221,6 +218,7 @@ _ENGLISH_SOURCES = {
         'Unsafe or ambiguous filename in Xbox ISO', 'Duplicate or case-aliased Xbox filename',
         'Unexpected Xbox filename in the game folder', 'Too many files in the game folder'),
     'linked_folder': (
+        'Elige una carpeta local sin enlaces ni redirecciones.',
         'Use a plain extracted game folder without links', 'Extraction path contains a link or non-directory',
         'cache root cannot be a symlink', 'build directory must be an existing plain directory'),
     'source_changed': ('Game folder changed during import', 'Game file changed during import'),
@@ -243,12 +241,15 @@ _EXACT['European edition detected. Select Top Spin USA (MS-053).'] = (
     'This is the European edition. Select the Top Spin (USA) (En,Fr,De) ISO for original Xbox (MS-053).',
     'Esta es la edición europea. Selecciona la ISO de Top Spin (USA) (En,Fr,De) para Xbox original (MS-053).')
 _EXACT['Xbox ISO must be a regular file'] = TEXT['error_bad_iso']
+_EXACT['Checking the saved copy'] = ('Checking the saved copy', 'Comprobando la copia guardada')
 _EXACT['The prepared game is missing. Run Easy Setup again.'] = (
     'The prepared game is missing. Run Easy Setup again.',
     'Falta el juego preparado. Vuelve a ejecutar la instalación sencilla (Easy Setup).')
 
 # Messages followed by a file or nested detail: prefix -> (English, Spanish).
 _PREFIXES = {
+    'Not enough space (required / available): ': (
+        'Not enough space (required / available): ', 'Falta espacio (necesario / disponible): '),
     'Expected a regular file at ': ('Expected a regular file at ', 'Se esperaba un archivo normal en '),
     'Falta un archivo de Top Spin USA (MS-053): ': (
         'A required Top Spin USA (MS-053) file is missing. Check the disc or folder for ',
