@@ -137,9 +137,12 @@ NTSTATUS __stdcall xbox_ExQueryNonVolatileSetting(
 
     switch (ValueIndex) {
     case XC_LANGUAGE:
-        /* English = 1 */
+        /* English = 1, German = 3, French = 4: the languages on the USA disc.
+         * Anything else keeps English. */
         if (ValueLength >= sizeof(ULONG)) {
-            *(PULONG)Value = 1;
+            const char *language = getenv("RECOMP_LANGUAGE");
+            *(PULONG)Value = language && (!strcmp(language, "3") || !strcmp(language, "4"))
+                ? (ULONG)(language[0] - '0') : 1;
             if (Type) *Type = 4; /* REG_DWORD */
             if (ResultLength) *ResultLength = sizeof(ULONG);
         }

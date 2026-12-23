@@ -64,7 +64,7 @@ int wmain(int argc,wchar_t **wide_argv)
     if(!CreateDirectoryW(folder,NULL))return 2;
 
     TopspinGraphicsSettings defaults;topspin_graphics_settings_defaults(&defaults);
-    char text[512],error[256];
+    char text[1024],error[256];
     FILE *file=_wfopen(ini,L"wb");
     if(!file||!topspin_graphics_settings_format(&defaults,text,sizeof text,error,sizeof error))return 2;
     fputs(text,file);fclose(file);
