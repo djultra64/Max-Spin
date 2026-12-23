@@ -53,6 +53,7 @@ typedef struct {
 } PcVkMaterial;
 
 int pc_vk_ready(void);
+uint64_t pc_vk_completed_submissions(void);
 int pc_vk_clear(const PcVkRect *region,uint32_t flags,uint32_t argb,float depth,uint32_t stencil);
 int pc_vk_set_material(const PcVkMaterial *material);
 void pc_vk_set_fog(uint32_t enabled,uint32_t argb);

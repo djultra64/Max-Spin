@@ -16,6 +16,7 @@
 #if defined(XBOXRECOMP_HAVE_VULKAN)
 #include "d3d/d3d8_sprite_xbr.h"
 #include "../kernel/nv2a_vsh_interp.h"
+#include "../kernel/resource_epoch_api.h"
 static PgraphUiTextureAdmissionCallback s_ui_texture_admission;
 void pgraph_d3d11_set_ui_texture_admission_callback(PgraphUiTextureAdmissionCallback callback){s_ui_texture_admission=callback;}
 #endif
@@ -1011,6 +1012,8 @@ typedef struct {
     uint8_t *indexed_source;
     uint64_t last_use;
 #if defined(XBOXRECOMP_HAVE_VULKAN)
+    uint64_t validated_epoch, allocation_epoch, completed;
+    const void *validated_source;
     PcVkTexture *tex;
 #else
     IDirect3DTexture8 *tex;
@@ -1444,7 +1447,7 @@ static int ready_indexed_pixels(ReadyTexture *entry,const ReadyPalette *palette,
 
 static int ready_bind_texture(uint32_t guest_addr,const void *data,
     uint32_t width,uint32_t height,uint32_t nv2a_format,uint32_t levels,
-    const ReadyPalette *palette)
+    const ReadyPalette *palette,uint64_t epoch)
 {
     unsigned stage=(unsigned)g_bind_stage;
     uint32_t palette_addr=palette?palette->addr:0;
@@ -1520,7 +1523,22 @@ static int ready_bind_texture(uint32_t guest_addr,const void *data,
     }
     if(data) {
 #if defined(XBOXRECOMP_HAVE_VULKAN)
-        changed=pc_vk_texture_update(entry->tex,data,bytes,s_ready_tex_force);
+        /* Only the PB consumer can supply a nonzero epoch. Recheck the
+         * entire live allocation even on a hint hit. Free/reuse, an intervening
+         * GPU drain or a write through another API invalidates the shortcut. */
+        uint32_t base, size;
+        uint64_t allocation = 0, completed = pc_vk_completed_submissions();
+        if (!epoch || palette || s_ready_tex_force || bytes < 4096 ||
+            !xbox_ContiguousEpoch(guest_addr,bytes,&base,&size,&allocation) || !allocation)
+            epoch = 0;
+        if (!epoch || entry->validated_epoch != epoch || entry->validated_source != data ||
+            entry->allocation_epoch != allocation || entry->completed != completed) {
+            changed=pc_vk_texture_update(entry->tex,data,bytes,s_ready_tex_force);
+            entry->validated_epoch = epoch;
+            entry->validated_source = data;
+            entry->allocation_epoch = allocation;
+            entry->completed = completed;
+        }
 #else
         uint64_t sig=ready_chain_sig(data,nv2a_format,width,height,levels);
         if(fresh || palette || s_ready_tex_force || entry->sig!=sig) {
@@ -1564,7 +1582,13 @@ unbind:
 int pgraph_d3d11_set_texture_mips_ready(uint32_t guest_addr,const void *data,
     uint32_t width,uint32_t height,uint32_t nv2a_format,uint32_t levels)
 {
-    return ready_bind_texture(guest_addr,data,width,height,nv2a_format,levels,NULL);
+    return ready_bind_texture(guest_addr,data,width,height,nv2a_format,levels,NULL,0);
+}
+
+int pgraph_d3d11_set_guest_texture(uint32_t guest_addr,const void *data,
+    uint32_t width,uint32_t height,uint32_t nv2a_format,uint32_t levels,uint64_t epoch)
+{
+    return ready_bind_texture(guest_addr,data,width,height,nv2a_format,levels,NULL,epoch);
 }
 
 int pgraph_d3d11_set_indexed_texture_ready(uint32_t guest_addr,const void *indices,
@@ -1579,7 +1603,7 @@ int pgraph_d3d11_set_indexed_texture_ready(uint32_t guest_addr,const void *indic
         return 0;
     }
     const ReadyPalette pal={palette_addr,entries,palette,dump};
-    return ready_bind_texture(guest_addr,indices,width,height,D3DFMT_LIN_A8R8G8B8,1,&pal);
+    return ready_bind_texture(guest_addr,indices,width,height,D3DFMT_LIN_A8R8G8B8,1,&pal,0);
 }
 
 /* Wrap, mirror and border as the title asked. Every bind used to leave both

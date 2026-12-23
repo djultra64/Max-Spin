@@ -919,6 +919,7 @@ uint64_t pc_vk_frame_timing(uint32_t *shaders, uint32_t *pipelines)
 /* Submits that have completed. Every submit waits on its fence, so a command
  * recorded before submit n has finished once this is n or more. */
 static uint64_t g_submits_done;
+uint64_t pc_vk_completed_submissions(void) { return g_submits_done; }
 static void pipeline_drop(VkPipeline pipe)
 {
     vkDestroyPipeline(vk.dev,pipe,NULL);

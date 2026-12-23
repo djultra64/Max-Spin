@@ -99,6 +99,9 @@ int xbox_ContiguousEpoch(uint32_t a,uint32_t b,uint32_t *c,uint32_t *d,uint64_t 
 {(void)a;(void)b;(void)c;(void)d;(void)e;return 0;}
 int xbox_Nv2aDrainSnapshot(XboxNv2aDrainState *s) {(void)s;return 0;}
 int nv2a_executor_is_owner(void) {return 0;}
+/* The synthetic stream has neither concurrent producers nor DMA interrupts. */
+uint32_t pc_commands_ticket(void) {return 0;}
+uint64_t xbox_Nv2aProgressEpoch(void) {return 0;}
 static unsigned completed_flips, legacy_blits;
 void xbox_Nv2aFrameCounterFlip(void) {++completed_flips;}
 void xbox_Nv2aRegWrite(uint32_t a,uint32_t b) {(void)a;(void)b;abort();}

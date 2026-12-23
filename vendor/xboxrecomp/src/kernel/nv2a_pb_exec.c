@@ -38,6 +38,7 @@
 #include "nv2a_vsh_cpu.h"                 /* shared vertex-program HLSL adapter */
 #include "pc_geometry.h"
 #include "pc_texture_bindings.h"
+#include "pc_commands.h"
 #include "pc_material_state.h"
 #include "pc_vertex_upload.h"
 
@@ -1231,6 +1232,43 @@ static uint32_t ready_texture_levels(const Texture *t)
     }
     return levels;
 }
+/* The decoder owns this counter. Never infer content stability from an
+ * address alone. Limit sharing to original block-compressed assets in one
+ * command run. Direct CPU uploads, movies, palette expansion and render
+ * targets have separate producers and always take their normal paths. */
+static uint64_t texture_epoch = 1;
+static void texture_boundary(void)
+{
+    if (texture_epoch) ++texture_epoch; /* wrap permanently disables reuse */
+}
+
+static uint64_t guest_texture_epoch(const Texture *t)
+{
+    static int enabled = -1;
+    if (enabled < 0) {
+        const char *option = getenv("RECOMP_TEXTURE_EPOCH");
+        enabled = (!option || strcmp(option,"0")) && !getenv("RECOMP_FENCE_ON_SUBMIT")
+                  && !getenv("RECOMP_PB_NO_STALL");
+    }
+    if (!enabled || !d3d8_format_dxt_block_bytes(t->color)) return 0;
+
+    /* A release can also become visible later, at any 256-header pump
+     * (nv2a_pb_segment.inc), at GET publication, or on the way into a
+     * software stall/flip. Split even when a pump had no pending work. */
+    extern volatile uint32_t g_pb_words;
+    static uint32_t pump, ticket;
+    static uint64_t progress;
+    const uint32_t batch = g_pb_words >> 8, published = pc_commands_ticket();
+    const uint64_t acknowledged = xbox_Nv2aProgressEpoch();
+    if (batch != pump || ticket != published || progress != acknowledged) {
+        texture_boundary();
+        pump = batch;
+        ticket = published;
+        progress = acknowledged;
+    }
+    return texture_epoch;
+}
+
 static void bind_texture_ready(const Texture *t)
 {
     const uint8_t *mem = (const uint8_t *)xbox_GetMemoryOffset();
@@ -1299,8 +1337,8 @@ static void bind_texture_ready(const Texture *t)
             || !w || !h || w > 4096 || h > 4096) {
         uint32_t levels=ready_texture_levels(t);
         if(!levels){pgraph_d3d11_set_texture_ready(0,NULL,0,0,0);return;}
-        pgraph_d3d11_set_texture_mips_ready(t->offset,mem+t->offset,
-                                           linear_row_texels(t),h,t->color,levels);
+        pgraph_d3d11_set_guest_texture(t->offset,mem+t->offset,linear_row_texels(t),
+                                       h,t->color,levels,guest_texture_epoch(t));
         return;
     }
 
@@ -3203,6 +3241,10 @@ void nv2a_pb_exec_method(uint32_t subch, uint32_t method, uint32_t param)
      * the NV04 pattern colour it reads back from PATT_COLOR0. Run in order,
      * so a fence completes when the executor passes it, not when the title
      * submits it. */
+    if ((!subch && (method == 0x1D70 || method == 0x0110 || method == 0x17D0 ||
+                    method == NV097_FLIP_INCREMENT_WRITE || method == NV097_FLIP_STALL)) ||
+        (subch == 5 && method == 0x0310) || (method == 0x0100 && param))
+        texture_boundary();
     if (subch == 0 && method == 0x1D70)
         xbox_Nv2aSemaphoreRelease(param);
     if (subch == 5 && method == 0x0310)
