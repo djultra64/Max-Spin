@@ -194,18 +194,24 @@ class Linux(Fixture):
         first = self.staged()
         second = self.staged(name='again')
         os.utime(second/'LICENSE', (1000000000, 1000000000))
-        sums = self.build(first, 'one')
-        self.assertEqual(sums, self.build(second, 'two'))
-        self.assertEqual(sorted(sums), ['MaxSpin-v1.2.0-Linux-x64.AppImage',
-                                        'MaxSpin-v1.2.0-Linux-x64.tar.gz'])
+        windows = self.staged('windows', 'windows')
+        sums = self.build(first, 'one', windows_package=windows)
+        self.assertEqual(sums, self.build(second, 'two', windows_package=windows))
+        originals = ['MaxSpin-v1.2.0-Linux-x64.AppImage', 'MaxSpin-v1.2.0-Linux-x64.tar.gz',
+                     'MaxSpin-v1.2.0-Windows-x64.zip']
+        aliases = ['Max-Spin-v1.2.0-windows-x86_64.zip', 'Max-Spin-v1.2.0-linux-x86_64.tar.gz']
+        self.assertEqual(list(sums), originals + aliases)
+        self.assertEqual(sums[aliases[0]], sums[originals[2]])
+        self.assertEqual(sums[aliases[1]], sums[originals[1]])
         self.assertEqual(sorted(p.name for p in (self.root/'one').iterdir()),
-                         sorted([*sums, *(name + '.sha256' for name in sums)]))
+                         sorted([*sums, 'SHA256SUMS', 'SHA256SUMS-RecompLauncher.txt']))
+        for filename, group in [('SHA256SUMS', originals), ('SHA256SUMS-RecompLauncher.txt', aliases)]:
+            expected = ''.join(f'{sums[name]}  {name}\n' for name in group).encode()
+            self.assertEqual((self.root/'one'/filename).read_bytes(), expected)
         for name, checksum in sums.items():
             data = (self.root/'one'/name).read_bytes()
             self.assertEqual(hashlib.sha256(data).hexdigest(), checksum)
             self.assertEqual(data, (self.root/'two'/name).read_bytes())
-            self.assertEqual((self.root/'one'/(name + '.sha256')).read_bytes(),
-                             (checksum + '  ' + name + '\n').encode())
 
     def test_lost_execute_permissions_are_refused(self):
         for index, relative in enumerate(('MaxSpin.sh', 'portable-runtime/MaxSpin-Setup', 'bin/topspin_game')):
@@ -264,8 +270,12 @@ class Windows(Fixture):
         package = self.staged('windows')
         sums = self.build(package, 'out', 'windows')
         name = 'MaxSpin-v1.2.0-Windows-x64.zip'
-        self.assertEqual(list(sums), [name])
-        self.assertEqual(sorted(p.name for p in (self.root/'out').iterdir()), [name, name + '.sha256'])
+        alias = 'Max-Spin-v1.2.0-windows-x86_64.zip'
+        self.assertEqual(list(sums), [name, alias])
+        self.assertEqual({p.name for p in (self.root/'out').iterdir()},
+                         {name, alias, 'SHA256SUMS', 'SHA256SUMS-RecompLauncher.txt'})
+        self.assertEqual((self.root/'out'/name).read_bytes(), (self.root/'out'/alias).read_bytes())
+        self.assertEqual(sums[name], sums[alias])
         self.assertEqual(hashlib.sha256((self.root/'out'/name).read_bytes()).hexdigest(), sums[name])
         with zipfile.ZipFile(self.root/'out'/name) as bundle:
             self.assertIsNone(bundle.testzip())

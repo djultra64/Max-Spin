@@ -61,6 +61,7 @@ class Contracts(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temporary:
             root=Path(temporary);source=root/'source';out=root/'out';source.mkdir();out.mkdir()
             files=('vendor/xboxrecomp/tools/recomp/translator.py',
+                   '.github/workflows/build.yml', 'AGENTS.md',
                    'native-linux/src/recomp/menu/generated.c', 'assets/default.xbe',
                    'native-linux/cache/original.xpr', 'build/private.rsp',
                    'recompdata/game/123/player.ini', 'Settings/graphics.ini', 'Saves/slot',

@@ -30,7 +30,7 @@ SYSTEM_DLLS = frozenset('''kernel32.dll kernelbase.dll ntdll.dll user32.dll gdi3
  mmdevapi.dll ksuser.dll msacm32.dll oleacc.dll vfw32.dll userenv.dll
  combase.dll dhcpcsvc.dll netapi32.dll wldap32.dll ncrypt.dll usp10.dll
  authz.dll win32u.dll cabinet.dll xinput1_4.dll xinput9_1_0.dll xaudio2_8.dll xaudio2_9.dll'''.split())
-SOURCE_EXCLUDE = frozenset(('.git', '.venv', '__pycache__', 'assets', 'build', 'bin', 'out',
+SOURCE_EXCLUDE = frozenset(('.git', '.github', 'agents.md', '.venv', '__pycache__', 'assets', 'build', 'bin', 'out',
                             'reports', 'analysis', 'cache', 'logs', 'saves', 'manual-builds',
                             'research', 'deps', 'sdk', 'xdk', 'proposed', 'save-backups'))
 PRIVATE_DIRECTORY_NAMES = frozenset(('userdata', 'udata', 'titledata', 'tdata', 'cmakefiles',
