@@ -29,6 +29,7 @@ PLATFORM = 'windows' if os.name == 'nt' else 'linux'
 OUTPUTS = ('manifest.json', 'menu-pc-v5/manifest.json', 'sprite-ui-v1-menu/manifest.json',
            'controller-prompts-v4-extended9-hud-v1/menu/manifest.txt', 'ui-layout-v1/manifest.json')
 OWNER = b'Max Spin managed cache v1\n'
+FIRST_PLAY = 'cache/.maxspin-first-play'
 
 
 def data_directory(root):
@@ -66,12 +67,12 @@ def progress(start, end, message):
     return update
 
 
-def atomic_json(path, value):
+def atomic_write(path, content):
     _plain_parents(path)
-    with tempfile.NamedTemporaryFile(dir=path.parent, mode='w', encoding='utf-8', delete=False) as out:
+    with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as out:
         temporary = Path(out.name)
         try:
-            json.dump(value, out)
+            out.write(content)
             out.flush()
             os.fsync(out.fileno())
         except BaseException:
@@ -82,6 +83,10 @@ def atomic_json(path, value):
         temporary.replace(path)
     finally:
         temporary.unlink(missing_ok=True)
+
+
+def atomic_json(path, value):
+    atomic_write(path, json.dumps(value).encode('utf-8'))
 
 
 @contextmanager
@@ -244,7 +249,9 @@ def prepare(root, data, game):
     if platform != PLATFORM:
         raise ValueError('Install the Max Spin download for this operating system.')
     assets = import_copy(root, data, game)
-    write_initial_graphics(data, fullscreen=os.environ.get('RECOMPLAUNCHER_MODE') == 'bigpicture')
+    if write_initial_graphics(data):
+        # Only Play tells us which launcher UI the player used.
+        atomic_write(data/FIRST_PLAY, OWNER)
     # Cached programs are disposable. A newer build may replace the GPU
     # translator without changing the version of menus or other resources.
     shader_cache.prepare(root, platform, json.loads(manifest)['files'], assets, cache/'Shaders',
@@ -325,10 +332,58 @@ def protect_restored_saves(saves):
         os.close(root)
 
 
+def apply_first_play_mode(data):
+    marker = data/FIRST_PLAY
+    _plain_parents(marker)
+    if not marker.is_file() or marker.stat().st_size != len(OWNER) or marker.read_bytes() != OWNER:
+        return
+    if os.environ.get('RECOMPLAUNCHER_MODE') == 'bigpicture':
+        path = data/'Settings/graphics.ini'
+        _plain_parents(path)
+        if path.is_file() and path.stat().st_size <= 4096:
+            raw = path.read_bytes()
+            updated = re.sub(rb'(?m)^[ \t]*window_mode[ \t]*=[ \t]*windowed[ \t]*(?=\r?$)',
+                             b'window_mode=fullscreen', raw)
+            if updated != raw and len(updated) <= 4096:
+                atomic_write(path, updated)
+    marker.unlink()
+
+
+# RecompLauncher has a name map but no key allowlist. Match the keys delivered
+# to topspin_action_bind_key, including the native aliases for Return and Escape.
+KEY_NAME = re.compile(rb'[A-Z0-9]|F(?:[1-9]|1[0-2])|Space|Return|Enter|Esc(?:ape)?|Tab|'
+                      rb'[LR]Shift|Left|Right|Up|Down|None', re.I)
+ACTION_LINE = re.compile(rb'(?m)^[ \t]*(confirm|cancel|alternate|help|normal_shot|topspin|slice|lob|pause|back)'
+                         rb'[ \t]*=([^\r\n]*)')
+
+
+def filter_keyboard_bindings(data, log):
+    path = data/'Settings/controls.ini'
+    _plain_parents(path)
+    if not path.is_file() or path.stat().st_size > 16384:
+        return
+
+    def supported(match):
+        keys = [key.strip() for key in match[2].split(b',') if key.strip()]
+        valid = [key for key in keys if KEY_NAME.fullmatch(key)]
+        if valid == keys:
+            return match[0]
+        log.write(b'[INPUT] Ignored unsupported keyboard binding for ' + match[1] + b'\n')
+        # An absent action falls back to its native default on both platforms.
+        return match[1] + b'=' + b','.join(valid) if valid else b''
+
+    raw = path.read_bytes()
+    updated = ACTION_LINE.sub(supported, raw)
+    if updated != raw:
+        atomic_write(path, updated)
+        log.flush()
+
+
 def play(root, data, family):
     assets = read_source(data)
     if not ready(data/'cache/resources', assets):
         raise ValueError('Run Easy Setup again to finish preparing Max Spin.')
+    apply_first_play_mode(data)
     command, env, working = launch_command(root, PLATFORM, data=data, assets=assets)
     protect_restored_saves(data/'Saves')
     if family is not None:
@@ -340,6 +395,7 @@ def play(root, data, family):
     # Cloud backups must see the last save, including a late Career write.
     with session_log(working) as log:
         write_log_header(log)
+        filter_keyboard_bindings(data, log)
         code = subprocess.run(command, cwd=working, env=env, stdout=log, stderr=log,
                               stdin=subprocess.DEVNULL).returncode
     return 128-code if code < 0 and os.name == 'posix' else code

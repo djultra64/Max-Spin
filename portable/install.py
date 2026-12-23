@@ -336,11 +336,11 @@ def install(iso, destination, payload, progress=None, cancelled=None):
 
 
 def write_initial_graphics(root, *, fullscreen=False):
-    """Match the native menu's INI, preserving a player's existing settings."""
+    """Return True only when creating a new INI matching the native menu."""
     graphics = root/'Settings/graphics.ini'
     _plain_parents(graphics)
     if graphics.exists():
-        return
+        return False
     mode = 'fullscreen' if fullscreen else 'windowed'
     with graphics.open('x', encoding='utf-8', newline='\n') as out:
         out.write(
@@ -350,7 +350,9 @@ def write_initial_graphics(root, *, fullscreen=False):
             '# 2D filter. Choose original, superxbr2x or superxbr4x.\nfilter2d=original\n'
             '# Game speed is calibrated for 60 FPS.\nframe_cap=60\n'
             f'# Use windowed or fullscreen (desktop resolution).\nwindow_mode={mode}\n'
+            '# Game language. Choose english, french or german.\nlanguage=english\n'
         )
+    return True
 
 
 def _state_directories(root, managed=False):

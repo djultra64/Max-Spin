@@ -54,7 +54,8 @@ class Profile(unittest.TestCase):
         profile = json.loads((ROOT/'recomplauncher.json').read_bytes())
         # Restore matches entries by index, including on the other OS.
         self.assertEqual(profile['saves'], [
-            '{data}/Saves/UserData', '{data}/Saves/TitleData', '{data}/Settings/graphics.ini'])
+            '{data}/Saves/UserData', '{data}/Saves/TitleData', '{data}/Settings/graphics.ini',
+            '{data}/Settings/controls.ini'])
 
     def test_only_verified_usa_disc_layouts_and_unpacked_game_input(self):
         profile = json.loads((ROOT/'recomplauncher.json').read_bytes())
@@ -93,9 +94,10 @@ class Launcher(unittest.TestCase):
         (self.root/'bin').mkdir()
         self.refresh()
         env = patch.dict(os.environ, RECOMPLAUNCHER='1', RECOMPLAUNCHER_DATA=str(self.data),
-                         APPDIR=str(self.root), RECOMPLAUNCHER_MODE='bigpicture')
+                         APPDIR=str(self.root))
         env.start()
         self.addCleanup(env.stop)
+        os.environ.pop('RECOMPLAUNCHER_MODE', None)
         os.environ.pop('APPIMAGE', None)
 
     def refresh(self):
@@ -109,6 +111,7 @@ class Launcher(unittest.TestCase):
         self.out, self.err = StringIO(), StringIO()
         # No display or game. Accidentally falling through to Qt must fail.
         with (patch.object(app, 'distribution_root', return_value=self.root),
+              patch.dict(os.environ, {'RECOMPLAUNCHER_MODE': 'bigpicture'} if '--play' in args else {}),
               patch.dict(sys.modules, {'portable.ui': None}),
               redirect_stdout(self.out), redirect_stderr(self.err)):
             try:
@@ -144,7 +147,15 @@ class Launcher(unittest.TestCase):
         save = self.data/'Saves/slot1'
         save.write_bytes(b'old save')
         settings = self.data/'Settings/graphics.ini'
+        self.assertIn('window_mode=windowed', settings.read_text())
+        self.assertIn('language=english', settings.read_text())
+        with patch.object(subprocess, 'run', return_value=subprocess.CompletedProcess([], 0)):
+            self.assertEqual(self.entry('--play'), 0, self.err.getvalue())
         self.assertIn('window_mode=fullscreen', settings.read_text())
+        settings.write_bytes(b'window_mode=windowed\n')
+        with patch.object(subprocess, 'run', return_value=subprocess.CompletedProcess([], 0)):
+            self.assertEqual(self.entry('--play'), 0, self.err.getvalue())
+        self.assertEqual(settings.read_bytes(), b'window_mode=windowed\n')
         settings.write_text('my preferences')
         self.iso.unlink()
         self.prepare()
