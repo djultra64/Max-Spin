@@ -195,10 +195,14 @@ class Linux(Fixture):
         second = self.staged(name='again')
         os.utime(second/'LICENSE', (1000000000, 1000000000))
         windows = self.staged('windows', 'windows')
-        sums = self.build(first, 'one', windows_package=windows)
-        self.assertEqual(sums, self.build(second, 'two', windows_package=windows))
+        source = self.root/'prepared.tar.gz'
+        with tarfile.open(source, 'w:gz') as tar:
+            tar.add(first/'LICENSE', arcname='LICENSE')
+        sums = self.build(first, 'one', windows_package=windows, source_archive=source)
+        self.assertEqual(sums, self.build(second, 'two', windows_package=windows, source_archive=source))
         originals = ['MaxSpin-v1.2.0-Linux-x64.AppImage', 'MaxSpin-v1.2.0-Linux-x64.tar.gz',
-                     'MaxSpin-v1.2.0-Windows-x64.zip']
+                     'MaxSpin-v1.2.0-Windows-x64.zip', 'MaxSpin-v1.2.0-source.tar.gz']
+        self.assertEqual((self.root/'one'/originals[3]).read_bytes(), source.read_bytes())
         aliases = ['Max-Spin-v1.2.0-windows-x86_64.zip', 'Max-Spin-v1.2.0-linux-x86_64.tar.gz']
         self.assertEqual(list(sums), originals + aliases)
         self.assertEqual(sums[aliases[0]], sums[originals[2]])
@@ -348,6 +352,12 @@ class Refusals(Fixture):
         for version in ('', '../1.0', 'v1.0.0', '1.0.0 final', '1.0.0-debug', '1.0.0-source'):
             with self.subTest(version=version), self.assertRaisesRegex(ValueError, 'version'):
                 self.build(package, 'out', 'windows', version)
+        manifest = package/'RELEASE_MANIFEST.json'
+        manifest.write_text(json.dumps(json.loads(manifest.read_bytes()) | {'release': '1.2.0'}))
+        with self.assertRaisesRegex(ValueError, 'manifest release.*1.2.0.*--version 1.2.1'):
+            self.build(package, 'out', 'windows', '1.2.1')
+        self.assertFalse((self.root/'out').exists())
+        self.build(package, 'out', 'windows', '1.2.0')
 
     def test_links_are_refused(self):
         package = self.staged('windows')

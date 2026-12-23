@@ -3,8 +3,9 @@
 
 Own work: djultra64. Linux produces a .tar.gz and a type-2 AppImage of the same
 folder; Windows produces a .zip. Add --windows-package to the Linux invocation
-to build both sets at once. RecompLauncher copies get their own checksum list. The staged
-directory is only read, the output directory must be new, and nothing is
+to build both sets at once and --source-archive to include a prepared source tarball.
+RecompLauncher copies get their own checksum list. The staged directory is
+only read, the output directory must be new, and nothing is
 downloaded, installed or published. mksquashfs and the AppImage runtime are
 local files that the caller names.
 """
@@ -71,7 +72,7 @@ def scan(package):
     return sorted(result)
 
 
-def verify_package(package, platform):
+def verify_package(package, platform, version):
     """Require exactly the files and contents that pack_release.py recorded."""
     try:
         raw = (package / MANIFEST).read_bytes()
@@ -80,6 +81,8 @@ def verify_package(package, platform):
             raise ValueError('unsupported manifest')
         if manifest['platform'] != platform:
             raise ValueError('platform mismatch: the package was built for ' + str(manifest['platform']))
+        if 'release' in manifest and manifest['release'] != version:
+            raise ValueError(f"{platform} manifest release {manifest['release']!r} does not match --version {version}")
     except (OSError, KeyError, TypeError, ValueError) as error:
         raise ValueError('not a packaged release: ' + str(error)) from error
     entries = scan(package)
@@ -245,7 +248,8 @@ def write_appimage(output, appdir, runtime, mksquashfs, epoch):
 
 
 def archive(package, platform, version, output, epoch=DEFAULT_EPOCH,
-            mksquashfs=None, appimage_runtime=None, runtime_license=None, *, windows_package=None):
+            mksquashfs=None, appimage_runtime=None, runtime_license=None, *, windows_package=None,
+            source_archive=None):
     """Create the release files in a new directory and return {name: sha256}."""
     if (not re.fullmatch(r'[0-9]+(?:\.[0-9]+){1,3}(?:-[0-9A-Za-z]+(?:\.[0-9A-Za-z]+)*)?', version)
             # RecompLauncher ignores release files whose names carry these words.
@@ -260,6 +264,10 @@ def archive(package, platform, version, output, epoch=DEFAULT_EPOCH,
         if platform != 'linux':
             raise ValueError('--windows-package needs a Linux package as the primary input')
         packages['windows'] = Path(windows_package).resolve()
+    if source_archive is not None:
+        source_archive = Path(source_archive)
+        if not source_archive.is_file():
+            raise ValueError('source archive file not found: ' + str(source_archive))
     output = Path(output).absolute()
     if output.exists() or output.is_symlink():
         raise ValueError('output must be a new directory; earlier releases are never replaced')
@@ -274,7 +282,7 @@ def archive(package, platform, version, output, epoch=DEFAULT_EPOCH,
             raise ValueError('the AppImage needs --mksquashfs, --appimage-runtime and --runtime-license files')
         mksquashfs, appimage_runtime, runtime_license = (Path(item).resolve() for item in inputs)
         runtime = read_runtime(appimage_runtime)
-    verified = {system: verify_package(root, system) for system, root in packages.items()}
+    verified = {system: verify_package(root, system, version) for system, root in packages.items()}
     output.parent.mkdir(parents=True, exist_ok=True)
     work = Path(tempfile.mkdtemp(prefix='.max-spin-archive-', dir=output.parent))
     try:
@@ -295,6 +303,10 @@ def archive(package, platform, version, output, epoch=DEFAULT_EPOCH,
             write_appimage(release / image, work / 'AppDir', runtime, mksquashfs, epoch)
             names.extend((name, image))
             copies[f'Max-Spin-v{version}-linux-x86_64.tar.gz'] = name
+        if source_archive is not None:
+            name = stem + '-source.tar.gz'
+            shutil.copyfile(source_archive, release / name)
+            names.append(name)
         checksums = {name: pack.sha(release / name) for name in sorted(names)}
         for alias, original in copies.items():
             shutil.copyfile(release / original, release / alias)
@@ -318,6 +330,7 @@ def main(argv=None):
     parser.add_argument('--package', type=Path, required=True, help='directory written by tools/pack_release.py')
     parser.add_argument('--platform', choices=('linux', 'windows'), required=True)
     parser.add_argument('--windows-package', type=Path, help='Linux: also archive a staged Windows package')
+    parser.add_argument('--source-archive', type=Path, help='include this prepared source tar.gz in SHA256SUMS')
     parser.add_argument('--version', required=True, help='release version without a leading v, such as 1.2.0')
     parser.add_argument('--output', type=Path, required=True, help='new directory for the release files')
     parser.add_argument('--epoch', type=int, help='timestamp for every entry; default SOURCE_DATE_EPOCH or 1980-01-01')
@@ -329,7 +342,7 @@ def main(argv=None):
         epoch = args.epoch if args.epoch is not None else int(os.environ.get('SOURCE_DATE_EPOCH', DEFAULT_EPOCH))
         checksums = archive(args.package, args.platform, args.version, args.output, epoch,
                             args.mksquashfs, args.appimage_runtime, args.runtime_license,
-                            windows_package=args.windows_package)
+                            windows_package=args.windows_package, source_archive=args.source_archive)
     except (OSError, ValueError, struct.error, tarfile.TarError, zipfile.BadZipFile) as error:
         parser.exit(2, 'Max Spin archiving failed: ' + str(error) + '\n')
     for name, checksum in checksums.items():
