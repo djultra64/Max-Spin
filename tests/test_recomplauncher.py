@@ -167,6 +167,7 @@ class Launcher(unittest.TestCase):
         self.assertTrue((cache/'menu-pc-v5/manifest.json').is_file())
         self.assertEqual(save.read_bytes(), b'old save')
         self.assertEqual(settings.read_text(), 'my preferences')
+        self.assertFalse((self.data/'cache/.maxspin-first-play').exists())
         self.assertEqual(game[0].read_bytes(), b'hello')
 
     def test_r26_resources_are_refreshed_without_reimporting_the_disc(self):
@@ -404,6 +405,10 @@ class Launcher(unittest.TestCase):
         self.assertTrue((self.data/'game/source.json').is_file())
 
     def test_game_process_uses_data_and_surfaces_the_real_exit_status(self):
+        # Changing a launcher setting can create the INI before the first import.
+        settings = self.data/'Settings/graphics.ini'
+        settings.parent.mkdir()
+        settings.write_bytes(b'language=french\nwindow_mode=windowed\n')
         self.prepare(self.iso)
         # A short stand-in replaces only the final OS process. Inspect its
         # cwd, arguments and environment as observed by a real child.
@@ -428,6 +433,7 @@ class Launcher(unittest.TestCase):
         self.assertEqual(Path(command[command.index('--characters')+1]), self.data/'characters')
         self.assertTrue((Path(command[command.index('--assets')+1])/'default.xbe').is_file())
         self.assertEqual(Path(env['TOPSPIN_GRAPHICS_INI']), self.data/'Settings/graphics.ini')
+        self.assertEqual(settings.read_bytes(), b'language=french\nwindow_mode=fullscreen\n')
         self.assertEqual(env['TOPSPIN_CONTROLLER_FAMILY'], 'nintendo')
         for key in ('TEMP', 'TMPDIR', 'XDG_CACHE_HOME', 'RECOMP_SHADER_CACHE'):
             self.assertTrue(Path(env[key]).is_relative_to(self.data/'cache'))

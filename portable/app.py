@@ -111,9 +111,12 @@ def launch(root: Path, family: str | None = None) -> subprocess.Popen:
         # MaxSpin.exe owns its standalone log, including direct starts.
         return subprocess.Popen(command, env=environment, cwd=working_directory)
     with standalone_lock(root) as lock, session_log(root/'Logs') as log:
-        environment['MAX_SPIN_LOCK_FD'] = str(lock)
+        environment.pop('MAX_SPIN_LOCK_FD', None)
+        if lock is not None:
+            environment['MAX_SPIN_LOCK_FD'] = str(lock)
         write_log_header(log)
-        return subprocess.Popen(command, env=environment, cwd=working_directory, pass_fds=(lock,),
+        return subprocess.Popen(command, env=environment, cwd=working_directory,
+                                pass_fds=(lock,) if lock is not None else (),
                                 stdin=subprocess.DEVNULL, stdout=log, stderr=log)
 
 

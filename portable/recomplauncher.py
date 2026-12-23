@@ -248,8 +248,10 @@ def prepare(root, data, game):
     platform, _, manifest = _payload_files(root, progress=checking)
     if platform != PLATFORM:
         raise ValueError('Install the Max Spin download for this operating system.')
+    first = not (data/'game/source.json').exists()
     assets = import_copy(root, data, game)
-    if write_initial_graphics(data):
+    created = write_initial_graphics(data)
+    if first or created:
         # Only Play tells us which launcher UI the player used.
         atomic_write(data/FIRST_PLAY, OWNER)
     # Cached programs are disposable. A newer build may replace the GPU

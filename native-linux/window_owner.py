@@ -98,7 +98,9 @@ def query_video_size(build_dir, executable, environment):
 
 
 class PersistentWindow:
-    def __init__(self, build_dir, environment, video_executable=None):
+    def __init__(self, build_dir, environment, video_executable=None, *, lock_fd=None):
+        # Keep the session exclusive even if the supervisor dies before its children.
+        self.pass_fds = (lock_fd,) if os.name == 'posix' and lock_fd is not None else ()
         self.environment = environment.copy()
         self.environment.pop('TOPSPIN_PARENT_X11_WINDOW', None)
         # A newly launched supervisor must resolve newly saved preferences,
@@ -147,7 +149,7 @@ class PersistentWindow:
         self.environment['SDL_VIDEODRIVER'] = 'x11'
         try:
             self.owner = subprocess.Popen([str(self.executable)], stdin=subprocess.PIPE,
-                                          stdout=subprocess.PIPE, env=self.environment)
+                                          stdout=subprocess.PIPE, env=self.environment, pass_fds=self.pass_fds)
             data = bytearray()
             deadline = time.monotonic() + 15
             with selectors.DefaultSelector() as selector:
@@ -189,12 +191,12 @@ class PersistentWindow:
 
     def run(self, command, environment):
         if not self.enabled:
-            return subprocess.run(command, env=environment).returncode
+            return subprocess.run(command, env=environment, pass_fds=self.pass_fds).returncode
         # This close comes from the user's owner window, not an image handoff.
         closing = self.close_status()
         if closing is not None:
             return closing
-        child = subprocess.Popen(command, env=environment)
+        child = subprocess.Popen(command, env=environment, pass_fds=self.pass_fds)
         try:
             while True:
                 try:

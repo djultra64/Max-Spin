@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import os
 from pathlib import Path
+import tempfile
 import threading
 
 from PySide6.QtCore import QCoreApplication, QDir, QEvent, QThread, QTimer, Qt, Signal, Slot
@@ -362,8 +363,16 @@ class InstallWindow(QWidget):
         if current:
             directory = Path(current).parent
         elif destination:
-            directory = self.payload.parent
-            if not os.access(directory, os.W_OK):
+            # An AppImage's mount and its parent can both be temporary.
+            image = os.environ.get('APPIMAGE')
+            if image:
+                directory = Path(image).parent.resolve()
+            elif os.environ.get('APPDIR'):
+                directory = Path.home()
+            else:
+                directory = self.payload.parent
+            if (directory.is_relative_to(Path(tempfile.gettempdir()).resolve())
+                    or not directory.is_dir() or not os.access(directory, os.W_OK)):
                 directory = Path.home()
         else:
             directory = self.payload

@@ -1,5 +1,6 @@
 """Portable installation and launch, with no machine-wide changes. djultra64."""
 from contextlib import contextmanager
+import errno
 import hashlib
 import importlib
 import importlib.util
@@ -408,7 +409,10 @@ def write_log_header(log):
 
 @contextmanager
 def standalone_lock(root, inherited=None):
-    """Hold the same Linux lock from log rotation through the last worker."""
+    """Share a Linux lock with the supervisor, window host and workers.
+
+    Yield None on filesystems without flock. The supervisor logs that once.
+    """
     import fcntl
     path = Path(root)/'Cache/MaxSpin.lock'
     _plain_parents(path)
@@ -426,6 +430,11 @@ def standalone_lock(root, inherited=None):
             fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError as error:
             raise ValueError('Max Spin is already running.') from error
+        except OSError as error:
+            if error.errno not in (errno.ENOLCK, errno.EOPNOTSUPP, errno.ENOTSUP, errno.ENOSYS):
+                raise
+            yield None
+            return
         yield fd
     finally:
         # Do not LOCK_UN here. The child's inherited descriptor keeps the lock.

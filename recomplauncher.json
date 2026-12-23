@@ -73,8 +73,7 @@
       "file": [{ "path": "{data}/Settings/graphics.ini" }],
       "ensure": {
         "version": "1", "resolution_height": "720", "aa": "guest",
-        "filter2d": "original", "frame_cap": "60", "window_mode": "windowed",
-        "language": "english"
+        "filter2d": "original", "frame_cap": "60", "window_mode": "windowed"
       }
     },
     {

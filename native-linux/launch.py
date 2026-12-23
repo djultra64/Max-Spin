@@ -182,7 +182,7 @@ def freeze_render_preferences(environment, session):
     environment['TOPSPIN_SESSION_RENDER_INI'] = str(path)
 
 
-def supervise(image, build_dir, assets, saves):
+def supervise(image, build_dir, assets, saves, *, lock_fd=None):
     # Never import caller-supplied IN/OUT, including snapshots from a past run.
     child_env = os.environ.copy()
     select_prompt_cache(build_dir, child_env)
@@ -201,11 +201,14 @@ def supervise(image, build_dir, assets, saves):
         session_root.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix='topspin-launch-', dir=session_root) as directory:
         freeze_render_preferences(child_env, Path(directory))
-        return _supervise_session(image, build_dir, assets, saves, child_env, initial_command, directory, initial_family, csv_prefix)
+        return _supervise_session(image, build_dir, assets, saves, child_env, initial_command,
+                                  directory, initial_family, csv_prefix, lock_fd)
 
-def _supervise_session(image, build_dir, assets, saves, child_env, initial_command, directory, initial_family, csv_prefix):
+def _supervise_session(image, build_dir, assets, saves, child_env, initial_command, directory,
+                       initial_family, csv_prefix, lock_fd):
     imported = None
-    with PersistentWindow(build_dir, child_env, video_executable=Path(initial_command[0])) as window:
+    with PersistentWindow(build_dir, child_env, video_executable=Path(initial_command[0]),
+                          lock_fd=lock_fd) as window:
         child_env = window.environment
         if window.session_height is not None:
             # Saving a new INI affects the next supervisor session, not the
@@ -304,12 +307,16 @@ def main(argv=None):
     try:
         lock = nullcontext()
         root = os.environ.get('MAX_SPIN_PORTABLE_ROOT')
-        if root and not os.environ.get('RECOMPLAUNCHER_DATA'):
+        standalone = root and not os.environ.get('RECOMPLAUNCHER_DATA')
+        if standalone:
             sys.path.insert(0, str(HERE.parent))
             from portable.install import standalone_lock
             lock = standalone_lock(root, os.environ.pop('MAX_SPIN_LOCK_FD', None))
-        with lock:
-            return launch_session(args)
+        with lock as lock_fd:
+            if standalone and lock_fd is None:
+                print('[LAUNCH] Warning: file locking unavailable. Avoid running multiple copies of Max Spin.',
+                      file=sys.stderr, flush=True)
+            return launch_session(args, lock_fd)
     except (KeyError, ValueError, OSError) as error:
         print(f'[LAUNCH] {error}', file=sys.stderr)
         return 2
@@ -317,7 +324,7 @@ def main(argv=None):
         return 130
 
 
-def launch_session(args):
+def launch_session(args, lock_fd):
     build_dir = args.build_dir.resolve()
     print(f'[BUILD] {build_dir.name!r}; fixed for this session', flush=True)
     assets = args.assets.resolve()
@@ -333,7 +340,7 @@ def launch_session(args):
     # image handoff. Keep it alive until the persistent window has closed.
     with asset_session(assets, args.characters.absolute(),
                        temporary_root=cache / 'session-tmp') as selected_assets:
-        return supervise(args.image, build_dir, selected_assets, args.saves.resolve())
+        return supervise(args.image, build_dir, selected_assets, args.saves.resolve(), lock_fd=lock_fd)
 
 
 if __name__ == '__main__':
