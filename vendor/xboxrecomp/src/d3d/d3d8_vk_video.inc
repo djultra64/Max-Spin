@@ -87,17 +87,17 @@ static int video_upload(void)
         return 0;
     if (!video.fresh) return 1;
     const VkDeviceSize bytes = (VkDeviceSize)video.width * video.height * 4;
-    if (bytes > vk.stage.size) return 0;
-    const VkDeviceSize at = ring_take(&vk.stage, bytes, 16);
+    if (bytes > vk.work->stage.size) return 0;
+    const VkDeviceSize at = ring_take(&vk.work->stage, bytes, 16);
     if (!vk.frame_open) return 0;
-    memcpy(vk.stage.map + at, video.argb, (size_t)bytes);
+    memcpy(vk.work->stage.map + at, video.argb, (size_t)bytes);
     VkBufferImageCopy region = {
         .bufferOffset = at,
         .imageSubresource = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1 },
         .imageExtent = { video.width, video.height, 1 } };
     image_layout(vk.cmd, video.source, VK_IMAGE_ASPECT_COLOR_BIT,
                  VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
-    vkCmdCopyBufferToImage(vk.cmd, vk.stage.buf, video.source,
+    vkCmdCopyBufferToImage(vk.cmd, vk.work->stage.buf, video.source,
                            VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &region);
     sn_touch(video.source);
     image_layout(vk.cmd, video.source, VK_IMAGE_ASPECT_COLOR_BIT,

@@ -38,7 +38,7 @@ typedef struct {
     PcPipeEntry *buckets[PC_PIPE_BUCKETS];
     PcPipeEntry *oldest, *newest;
     size_t count;
-    uint64_t recording;
+    uint64_t recording, completed;
     int retried;
 } PcPipelineCache;
 
@@ -92,7 +92,7 @@ static inline void pc_pipeline_trim_idle(PcPipelineCache *cache,size_t keep,void
     PcPipeEntry *cursor=cache->oldest;
     while(cache->count>keep && cursor){
         PcPipeEntry *item=cursor;
-        if(item->recorded==cache->recording) break;
+        if(item->recorded>=cache->completed) break;
         cursor=item->newer;
         if(item->borrowed) continue;
         PcPipeEntry **at=&cache->buckets[pc_pipe_bucket(&item->key)];
@@ -108,11 +108,17 @@ static inline void pc_pipeline_trim_idle(PcPipelineCache *cache,size_t keep,void
     }
 }
 
-/* The renderer waits for its single submission before recording again. */
-static inline void pc_pipeline_retire(PcPipelineCache *cache,size_t keep,void (*drop)(VkPipeline))
+/* A zero-based recording index becomes idle only when the corresponding
+ * fence retires. A later recording can already have rebound the same pipe. */
+static inline void pc_pipeline_submitted(PcPipelineCache *cache)
 {
     ++cache->recording;
     cache->retried=0;
+}
+
+static inline void pc_pipeline_retire(PcPipelineCache *cache,size_t keep,void (*drop)(VkPipeline))
+{
+    if (cache->completed < cache->recording) ++cache->completed;
     pc_pipeline_trim_idle(cache,keep,drop);
 }
 #endif

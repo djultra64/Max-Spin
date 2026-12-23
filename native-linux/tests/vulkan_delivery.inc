@@ -4,7 +4,10 @@
 
 static struct {
     VkSemaphore acquired, ready, images[32];
-    VkFence fence;
+    VkFence fence[2];
+    VkSemaphore in_use[2];
+    unsigned serial[2];
+    int host_wait[2];
     uint32_t index;
     unsigned queued, waited, delivered, early, semaphores, freed;
     int expect_host, reject_present, reject_caps, reject_semaphore, lose_device;
@@ -35,8 +38,21 @@ WSI_WRAP(VkResult, vkQueueSubmit, (VkQueue q,uint32_t n,const VkSubmitInfo *si,V
     if(resize_test.active && delivery.acquired) {
         CHECK(n==1 && si[0].waitSemaphoreCount==1 && si[0].pWaitSemaphores[0]==delivery.acquired,
               "window submission did not wait for its acquired image");
-        CHECK(!delivery.fence, "previous submission never finished");
-        delivery.fence=fence;
+        const char *depth=getenv("RECOMP_FRAMES_IN_FLIGHT");
+        const unsigned slots=depth && !strcmp(depth,"2") ? 2u : 1u;
+        unsigned free_slot=slots;
+        for(unsigned i=0;i<slots;++i) {
+            CHECK(!delivery.fence[i] || (delivery.fence[i]!=fence &&
+                  delivery.in_use[i]!=delivery.acquired),"reused a pending fence or acquire semaphore");
+            if(!delivery.fence[i]) free_slot=i;
+        }
+        CHECK(free_slot<slots,"more pending submissions than slots");
+        if(free_slot<slots) {
+            delivery.fence[free_slot]=fence;
+            delivery.in_use[free_slot]=delivery.acquired;
+            delivery.serial[free_slot]=delivery.queued+1;
+            delivery.host_wait[free_slot]=delivery.expect_host;
+        }
         delivery.acquired=VK_NULL_HANDLE;
         delivery.ready=si[0].signalSemaphoreCount==1?si[0].pSignalSemaphores[0]:VK_NULL_HANDLE;
         CHECK((delivery.ready!=VK_NULL_HANDLE)==!delivery.expect_host,
@@ -74,11 +90,12 @@ WSI_WRAP(VkResult, vkQueueSubmit, (VkQueue q,uint32_t n,const VkSubmitInfo *si,V
 WSI_WRAP(VkResult, vkWaitForFences, (VkDevice dev,uint32_t n,const VkFence *fences,VkBool32 all,
                                     uint64_t timeout))
 {
-    if(resize_test.active && n && delivery.fence && delivery.fence==fences[0]) {
-        if(delivery.delivered<delivery.queued) ++delivery.early;
-        CHECK((delivery.delivered<delivery.queued)==delivery.expect_host,
-              "host fence wait in the wrong position");
-        delivery.fence=VK_NULL_HANDLE;
+    if(resize_test.active) for(unsigned j=0;j<n;++j) for(unsigned i=0;i<2;++i) {
+        if(!delivery.fence[i] || delivery.fence[i]!=fences[j]) continue;
+        int early=delivery.delivered<delivery.serial[i];
+        if(early) ++delivery.early;
+        CHECK(early==delivery.host_wait[i],"host fence wait in the wrong position");
+        delivery.fence[i]=VK_NULL_HANDLE;
         ++delivery.waited;
     }
     return __real_vkWaitForFences(dev,n,fences,all,timeout);

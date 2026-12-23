@@ -3243,8 +3243,18 @@ void nv2a_pb_exec_method(uint32_t subch, uint32_t method, uint32_t param)
      * submits it. */
     if ((!subch && (method == 0x1D70 || method == 0x0110 || method == 0x17D0 ||
                     method == NV097_FLIP_INCREMENT_WRITE || method == NV097_FLIP_STALL)) ||
-        (subch == 5 && method == 0x0310) || (method == 0x0100 && param))
+        (subch == 5 && method == 0x0310) || (method == 0x0100 && param)) {
         texture_boundary();
+#ifdef XBOXRECOMP_VISUAL_EXPORT
+        /* A flip is a scanout acknowledgement. Its resolve is still being
+         * recorded for Present. Explicit GPU fences and reports also need
+         * commands up to this exact point submitted before publishing. */
+        const int fence = (!subch && (method == 0x1D70 || method == 0x0110 ||
+                                      method == 0x17D0)) ||
+                          (subch == 5 && method == 0x0310);
+        if (!pc_vk_guest_complete(fence)) return;
+#endif
+    }
     if (subch == 0 && method == 0x1D70)
         xbox_Nv2aSemaphoreRelease(param);
     if (subch == 5 && method == 0x0310)

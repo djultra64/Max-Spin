@@ -499,6 +499,7 @@ static void *run_guest(void *unused) {
 /* Flush diagnostic output on both a user quit and a failed worker. The
  * supervisor must receive the failure before it can start another image. */
 static void host_stop(int status) {
+    pc_vk_shutdown();
     pc_frame_stats_report(TOPSPIN_XBE_NAME);
     topspin_host_input_shutdown();
     uint64_t elapsed=SDL_GetTicksNS();

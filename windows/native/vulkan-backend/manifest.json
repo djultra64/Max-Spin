@@ -17,8 +17,8 @@
       "result_sha256": "f5e2eb9730a240ef0175978f105b95cface3781b392003ecd5e02e1b0e492b4d"
     },
     "src/d3d/d3d8_vk.c": {
-      "baseline_sha256": "ab23268397b8b244c2f26504a5f0139704e394b7a8d203e1a35b4dd40fa03703",
-      "result_sha256": "bf61606728af95f671ae19ecc7c5d78e7ae9ce1b799965da334d12da3d3f87d6"
+      "baseline_sha256": "b75991bde3dd6004a27e720464cc402a19480b51c19944b43d42f0c168469d85",
+      "result_sha256": "428bc66dad2c15442c3dc85212e607af296cf53a758a6ff68ed7c1b265de3a2e"
     }
   }
 }
