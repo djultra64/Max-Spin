@@ -62,7 +62,22 @@ char *topspin_windows_getenv(const char *name) {
     free(fresh);
     return entry->value;
 }
-void topspin_windows_backtrace(void) {void *frames[24];USHORT count=CaptureStackBackTrace(0,24,frames,NULL);for(USHORT i=0;i<count;i++)fprintf(stderr,"[STACK] %p\n",frames[i]);}
+#ifndef TOPSPIN_XBE_NAME
+#define TOPSPIN_XBE_NAME "unknown"
+#endif
+/* Offsets inside this program match its symbols whatever address it loaded at. */
+void topspin_windows_backtrace(void) {
+ void *frames[24];USHORT count=CaptureStackBackTrace(0,24,frames,NULL);
+ uintptr_t base=(uintptr_t)GetModuleHandleW(NULL);DWORD size=0;
+ const IMAGE_DOS_HEADER *dos=(const IMAGE_DOS_HEADER*)base;
+ if(dos->e_magic==IMAGE_DOS_SIGNATURE)size=((const IMAGE_NT_HEADERS64*)(base+dos->e_lfanew))->OptionalHeader.SizeOfImage;
+ fprintf(stderr,"[STACK] image=%s module=%p\n",TOPSPIN_XBE_NAME,(void*)base);
+ for(USHORT i=0;i<count;i++){
+  uintptr_t offset=(uintptr_t)frames[i]-base;
+  if(offset<size)fprintf(stderr,"[STACK] %p +%llx\n",frames[i],(unsigned long long)offset);
+  else fprintf(stderr,"[STACK] %p outside this program\n",frames[i]);
+ }
+}
 int topspin_windows_register_guest_code(void) {
  const unsigned char *base=(const unsigned char*)GetModuleHandleW(NULL);
  const IMAGE_DOS_HEADER *dos=(const IMAGE_DOS_HEADER*)base;

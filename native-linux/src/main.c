@@ -203,6 +203,13 @@ static int handle_fault(uintptr_t host,void *context) {
     fprintf(stderr,"[FAULT] host=%p guest=%08llx pc=%llx esp=%08x eax=%08x ecx=%08x edx=%08x\n",
             (void*)host,(unsigned long long)delta,(unsigned long long)HOST_PC(context),
             g_esp,g_eax,g_ecx,g_edx);
+#ifdef _WIN32
+    uintptr_t module=(uintptr_t)GetModuleHandleW(NULL);
+    fprintf(stderr,"[FAULT] image=%s module=%p pc_offset=%llx\n",TOPSPIN_XBE_NAME,(void*)module,
+            (unsigned long long)((uintptr_t)HOST_PC(context)-module));
+#else
+    fprintf(stderr,"[FAULT] image=%s\n",TOPSPIN_XBE_NAME);
+#endif
     return 0;
 }
 #ifdef _WIN32
@@ -214,7 +221,13 @@ static LONG CALLBACK fault_handler(EXCEPTION_POINTERS *exception) {
 }
 #else
 static void fault_handler(int sig,siginfo_t *info,void *context) {
-    if(!handle_fault((uintptr_t)info->si_addr,context)) _exit(128+sig);
+    if(handle_fault((uintptr_t)info->si_addr,context)) return;
+    /* The process is ending. If the damaged stack stops the backtrace, the
+     * alarm still ends it. A second fault here ends it immediately. */
+    signal(SIGALRM,SIG_DFL); alarm(3);
+    void *trace[32]; int count=backtrace(trace,32);
+    backtrace_symbols_fd(trace,count,STDERR_FILENO);
+    _exit(128+sig);
 }
 #endif
 
@@ -592,6 +605,8 @@ int main(int argc,char **argv) {
     setenv("RECOMP_RUNTIME_QUIET",getenv("TOPSPIN_MANUAL_DIAGNOSTICS")&&!strcmp(getenv("TOPSPIN_MANUAL_DIAGNOSTICS"),"1")?"0":"1",0);
 #endif
 #ifndef _WIN32
+    /* The first call loads the unwinder. Do it here, not inside a fault. */
+    void *warm_up[1]; (void)backtrace(warm_up,1);
     struct sigaction sa={0}; sa.sa_sigaction=fault_handler; sa.sa_flags=SA_SIGINFO; sigemptyset(&sa.sa_mask);
     sigaddset(&sa.sa_mask,SIGUSR2);
     sigaction(SIGSEGV,&sa,NULL); sigaction(SIGBUS,&sa,NULL);
