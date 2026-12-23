@@ -1,0 +1,8 @@
+blank_issues_enabled: true
+contact_links:
+  - name: Troubleshooting guide
+    url: https://github.com/djultra64/Max-Spin/blob/main/docs/troubleshooting.md
+    about: Known problems and quick checks for setup, graphics, controllers and saves.
+  - name: Which disc do I need?
+    url: https://github.com/djultra64/Max-Spin/blob/main/docs/install.md#checking-the-disc
+    about: Only the USA edition for the original Xbox (MS-053) works. Compare the size and checksum here.
