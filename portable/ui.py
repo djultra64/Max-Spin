@@ -5,7 +5,7 @@ import os
 from pathlib import Path
 import threading
 
-from PySide6.QtCore import QCoreApplication, QDir, QEvent, QThread, Qt, Signal, Slot
+from PySide6.QtCore import QCoreApplication, QDir, QEvent, QThread, QTimer, Qt, Signal, Slot
 from PySide6.QtWidgets import (
     QApplication, QButtonGroup, QComboBox, QDialog, QHBoxLayout, QLabel, QLineEdit,
     QProgressBar, QPushButton, QStackedWidget, QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget,
@@ -299,6 +299,9 @@ class InstallWindow(QWidget):
         self.retry_button.setEnabled(False)
         self.play_button = self._button('play', self.play)
         self.play_button.setEnabled(False)
+        self.game = None
+        self.play_timer = QTimer(self)
+        self.play_timer.timeout.connect(self.poll_game)
         for button in (self.cancel_button, self.retry_button, self.play_button):
             actions.addWidget(button)
         progress_layout.addLayout(actions)
@@ -480,13 +483,32 @@ class InstallWindow(QWidget):
         self.pages.setCurrentIndex(0)
 
     def play(self):
-        if self.installed_root is None:
+        if self.installed_root is None or not self.play_button.isEnabled():
             return
+        self.play_button.setEnabled(False)
         try:
-            self.launcher(self.installed_root)
+            self.game = self.launcher(self.installed_root)
         except (ValueError, OSError) as error:
             self._fixed(self.progress_heading, 'launch_failed_heading')
             self._failure('launch_failed', str(error))
+            self.play_button.setEnabled(True)
+            return
+        self._fixed(self.progress_heading, 'ready_heading')
+        self._fixed(self.status_label, 'completed')
+        self.play_timer.start(250 if self.game is not None and os.name == 'posix' else 3000)
+
+    def poll_game(self):
+        # The Windows supervisor reports its own startup failures.
+        if self.game is not None and os.name == 'posix':
+            status = self.game.poll()
+            if status is None:
+                return
+            if status:
+                self._fixed(self.progress_heading, 'launch_failed_heading')
+                self._external(self.status_label, f'Max Spin stopped. See Logs/MaxSpin.log. Exit code: {status}')
+        self.game = None
+        self.play_timer.stop()
+        self.play_button.setEnabled(True)
 
     def closeEvent(self, event):
         if self.worker is not None and self.worker.isRunning():

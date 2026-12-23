@@ -1,4 +1,5 @@
 """Portable installation and launch, with no machine-wide changes. djultra64."""
+from contextlib import contextmanager
 import hashlib
 import importlib
 import importlib.util
@@ -401,6 +402,32 @@ def write_log_header(log):
             c.isalnum() or c in '.+-_' for c in version):
         log.write(f'RecompLauncher {version}\n'.encode('ascii'))
     log.flush()
+
+
+@contextmanager
+def standalone_lock(root, inherited=None):
+    """Hold the same Linux lock from log rotation through the last worker."""
+    import fcntl
+    path = Path(root)/'Cache/MaxSpin.lock'
+    _plain_parents(path)
+    path.parent.mkdir(mode=0o700, exist_ok=True)
+    if inherited is None:
+        fd = os.open(path, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600)
+    else:
+        fd = int(inherited)
+        if fd < 3 or not os.path.samestat(os.fstat(fd), path.lstat()):
+            raise ValueError('La instalación está incompleta.')
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            raise ValueError(f'Expected a regular file at {path}')
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError as error:
+            raise ValueError('Max Spin is already running.') from error
+        yield fd
+    finally:
+        # Do not LOCK_UN here. The child's inherited descriptor keeps the lock.
+        os.close(fd)
 
 
 def launch_command(root, platform=None, *, data=None, assets=None):

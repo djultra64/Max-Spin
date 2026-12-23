@@ -242,12 +242,16 @@ _EXACT['European edition detected. Select Top Spin USA (MS-053).'] = (
     'Esta es la edición europea. Selecciona la ISO de Top Spin (USA) (En,Fr,De) para Xbox original (MS-053).')
 _EXACT['Xbox ISO must be a regular file'] = TEXT['error_bad_iso']
 _EXACT['Checking the saved copy'] = ('Checking the saved copy', 'Comprobando la copia guardada')
+_EXACT['Max Spin is already running.'] = ('Max Spin is already running.', 'Max Spin ya está en ejecución.')
 _EXACT['The prepared game is missing. Run Easy Setup again.'] = (
     'The prepared game is missing. Run Easy Setup again.',
     'Falta el juego preparado. Vuelve a ejecutar la instalación sencilla (Easy Setup).')
 
 # Messages followed by a file or nested detail: prefix -> (English, Spanish).
 _PREFIXES = {
+    'Max Spin stopped. See Logs/MaxSpin.log. Exit code: ': (
+        'Max Spin stopped. See Logs/MaxSpin.log. Exit code: ',
+        'Max Spin se detuvo. Consulta Logs/MaxSpin.log. Código de salida: '),
     'Not enough space (required / available): ': (
         'Not enough space (required / available): ', 'Falta espacio (necesario / disponible): '),
     'Expected a regular file at ': ('Expected a regular file at ', 'Se esperaba un archivo normal en '),
