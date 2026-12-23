@@ -5,8 +5,109 @@
 #include <pthread.h>
 #include <stdatomic.h>
 #include <stddef.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+
+/* Durations are between accepted host presents, including any gap due to
+ * skipped frames. Split by request as well as phase so a 60 Hz replay can
+ * never hide behind the 30 Hz budget. Only the host and executor share the
+ * counters. The guest merely publishes a playback flag. */
+enum { LIVE, SCENE30, REPLAY, STARTUP, PHASE_COUNT, OVERFLOW = 400 };
+typedef struct {
+    uint64_t bins[OVERFLOW+1], n;
+} FrameHistogram;
+typedef struct {
+    FrameHistogram frame, exec, fence;
+    uint64_t maximum, late, over50, shaders, pipelines;
+} FrameSummary;
+
+static FrameSummary summary[PHASE_COUNT][8];
+static pthread_mutex_t summary_lock = PTHREAD_MUTEX_INITIALIZER;
+static atomic_int in_replay;
+
+void pc_frame_stats_set_phase(int replay)
+{
+    atomic_store_explicit(&in_replay, replay != 0, memory_order_relaxed);
+}
+
+static void observe_duration(FrameHistogram *h, uint64_t ns)
+{
+    /* Upper edges 0.25 .. 100 ms, then one open-ended bucket. */
+    uint64_t index = ns ? (ns-1)/250000 : 0;
+    ++h->bins[index < OVERFLOW ? index : OVERFLOW];
+    ++h->n;
+}
+
+static double percentile(const FrameHistogram *h, unsigned pct)
+{
+    if (!h->n) return 0;
+    uint64_t rank = (h->n * pct + 99)/100;
+    for (unsigned i=0; i<OVERFLOW; ++i) {
+        if (rank <= h->bins[i]) return (i+1)*0.25;
+        rank -= h->bins[i];
+    }
+    return 100.25; /* overflow sentinel, max remains exact */
+}
+
+static void print_summary(const char *image)
+{
+    static const char *const phase[] = {"live", "scene30", "replay", "startup"};
+    for (unsigned i=0; i<PHASE_COUNT; ++i) for (unsigned j=1; j<=7; ++j) {
+        const FrameSummary *s = &summary[i][j];
+        if (!s->frame.n && !s->shaders && !s->pipelines) continue;
+        fprintf(stderr, "[FRAME-SUMMARY] mode=%s phase=%s requested_ms=%.2f n=%llu "
+                "p50=%.2f p95=%.2f p99=%.2f max=%.2f late=%llu over50ms=%llu "
+                "exec_p95=%.2f fence_p95=%.2f shaders=%llu pipelines=%llu\n",
+                image, phase[i], j*1000.0/60, (unsigned long long)s->frame.n,
+                percentile(&s->frame,50), percentile(&s->frame,95),
+                percentile(&s->frame,99), s->maximum/1e6,
+                (unsigned long long)s->late, (unsigned long long)s->over50,
+                percentile(&s->exec,95), percentile(&s->fence,95),
+                (unsigned long long)s->shaders, (unsigned long long)s->pipelines);
+    }
+    fflush(stderr);
+}
+
+void pc_frame_stats_report(const char *image)
+{
+    pthread_mutex_lock(&summary_lock);
+    print_summary(image);
+    pthread_mutex_unlock(&summary_lock);
+}
+
+void pc_frame_stats_present(const char *image, uint64_t now, uint32_t interval,
+                            uint64_t exec_ns, uint64_t fence_ns, uint32_t shaders,
+                            uint32_t pipelines, int accepted)
+{
+    static uint64_t start, last, reported;
+    if (!start) start = reported = now;
+    if (!interval || interval > 7) interval = 1;
+    unsigned phase = now-start < UINT64_C(3000000000) ? STARTUP :
+        atomic_load_explicit(&in_replay, memory_order_relaxed) ? REPLAY :
+        interval == 2 ? SCENE30 : LIVE;
+    pthread_mutex_lock(&summary_lock);
+    FrameSummary *s = &summary[phase][interval];
+    s->shaders += shaders;
+    s->pipelines += pipelines;
+    if (accepted) {
+        if (last && now > last) {
+            uint64_t dt = now-last;
+            observe_duration(&s->frame, dt);
+            observe_duration(&s->exec, exec_ns);
+            observe_duration(&s->fence, fence_ns);
+            if (dt > s->maximum) s->maximum = dt;
+            s->late += dt > interval * UINT64_C(1000000000)/60 + 1500000;
+            s->over50 += dt > 50000000;
+        }
+        last = now;
+    }
+    if (now-reported >= UINT64_C(60000000000)) {
+        reported = now;
+        print_summary(image);
+    }
+    pthread_mutex_unlock(&summary_lock);
+}
 
 extern _Thread_local uint32_t g_eax, g_ecx, g_edx, g_esp;
 extern ptrdiff_t g_xbox_mem_offset;

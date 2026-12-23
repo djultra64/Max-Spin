@@ -380,6 +380,8 @@ static struct {
     VkSemaphore      swap_ready[SWAP_IMAGES];
     int              must_replace_swap;
     uint32_t         swap_n;
+    char             gpu_name[VK_MAX_PHYSICAL_DEVICE_NAME_SIZE];
+    VkPresentModeKHR present_mode;
     VkExtent2D       swap_ext;
     VkExtent2D       swap_drawable;  /* request before compositor constraints */
     int              refreshed_suboptimal;
@@ -891,6 +893,29 @@ static void pass_end(void)
 #include "driver_present_timing.inc"
 static uint64_t g_fence_wait_ticks, g_acquire_ticks, g_present_ticks;   /* time spent waiting for the GPU, for the 2 s line */
 static PcPresentStats g_queue_stats;
+static uint64_t frame_fence_ticks;
+
+uint64_t pc_vk_frame_timing(uint32_t *shaders, uint32_t *pipelines)
+{
+    static uint32_t last_shaders, last_pipelines;
+    static LARGE_INTEGER frequency;
+    if (!frequency.QuadPart) {
+        const char *mode = !vk.swap ? (vk.window_requested ? "unavailable" : "offscreen") :
+            vk.present_mode == VK_PRESENT_MODE_MAILBOX_KHR ? "MAILBOX" :
+            vk.present_mode == VK_PRESENT_MODE_IMMEDIATE_KHR ? "IMMEDIATE" : "FIFO";
+        fprintf(stderr, "[FRAME-SUMMARY] gpu=%s res=%ux%u present_mode=%s\n",
+                vk.gpu_name, vk.tw, vk.th, mode);
+        QueryPerformanceFrequency(&frequency);
+    }
+    *shaders = vk.spv_misses - last_shaders;
+    *pipelines = vk.pipes_made - last_pipelines;
+    last_shaders = vk.spv_misses;
+    last_pipelines = vk.pipes_made;
+    uint64_t ticks = frame_fence_ticks;
+    frame_fence_ticks = 0;
+    return frequency.QuadPart ? (uint64_t)(ticks * (1e9 / frequency.QuadPart)) : 0;
+}
+
 /* Submits that have completed. Every submit waits on its fence, so a command
  * recorded before submit n has finished once this is n or more. */
 static uint64_t g_submits_done;
@@ -941,8 +966,10 @@ static void frame_finish(void)
                                                MAXSPIN_FENCE_TIMEOUT_NS))) return;
         int dpt_b_ok=QueryPerformanceCounter(&b);
         dpt_ticks(DPT_FENCE,dpt_a_ok&&dpt_b_ok,dpt_a_ok?a.QuadPart:0,dpt_b_ok?b.QuadPart:0);
-        if (dpt_a_ok && dpt_b_ok)
+        if (dpt_a_ok && dpt_b_ok) {
             g_fence_wait_ticks += (uint64_t)(b.QuadPart - a.QuadPart);
+            frame_fence_ticks += (uint64_t)(b.QuadPart - a.QuadPart);
+        }
     }
     vk.submit_pending=0;
     g_submits_done++;
@@ -5477,6 +5504,7 @@ static void swapchain_make(void)
             vk.swap = VK_NULL_HANDLE;
             vk.swap_n = 0;
         } else {
+            vk.present_mode = ci.presentMode;
             vk.swap_ext = ci.imageExtent;
             vk.swap_drawable = drawable;
             vk.refreshed_suboptimal = 0;
@@ -5577,6 +5605,7 @@ static int device_make(void)
     }
     vkGetDeviceQueue(vk.dev, vk.qfam, 0, &vk.queue);
     if(af && !strcmp(af,"1"))LOG("max anisotropy %.1fx for eligible 2D RGB mip chains",vk.max_anisotropy);
+    snprintf(vk.gpu_name, sizeof vk.gpu_name, "%s", props.deviceName);
     LOG("%s, Vulkan %u.%u.%u%s", props.deviceName, VK_VERSION_MAJOR(props.apiVersion),
         VK_VERSION_MINOR(props.apiVersion), VK_VERSION_PATCH(props.apiVersion),
         vk.surface ? "" : " (no window: off screen)");

@@ -127,6 +127,8 @@ int pc_vk_select_display(uint32_t color);
  * An identity curve bypasses the color pass. */
 void pc_vk_set_display_curve(const uint8_t rgb[768]);
 PcVkResult pc_vk_present(PcVkFrame *frame);
+/* Render owner only. Consume this frame's fence waits and compile counts. */
+uint64_t pc_vk_frame_timing(uint32_t *shaders, uint32_t *pipelines);
 /* Optional and synchronous. A stale frame can never return newer pixels. */
 int pc_vk_read_rgba(const PcVkFrame *frame, PcVkPixels *pixels);
 

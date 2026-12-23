@@ -321,6 +321,12 @@ static void present(void) {
     if(result==PC_VK_FAILED){fputs("[PRESENT] Vulkan frame failed\n",stderr);return;}
     uint64_t now=SDL_GetTicksNS();
     uint64_t frame=atomic_fetch_add(&frames,1)+1;
+    uint64_t exec_ns;
+    uint32_t interval=nv2a_pb_frame_timing(&exec_ns), shaders, pipelines;
+    uint64_t fence_ns=pc_vk_frame_timing(&shaders,&pipelines);
+    pc_frame_stats_present(TOPSPIN_XBE_NAME,now,interval?interval:(guest_present_interval()&7u),
+                           exec_ns,fence_ns,shaders,pipelines,
+                           result==PC_VK_QUEUED || result==PC_VK_OFFSCREEN);
     if(result==PC_VK_QUEUED){
         atomic_fetch_add(&queued_frames,1);
         atomic_store(&host_window_presented,1);
@@ -493,6 +499,7 @@ static void *run_guest(void *unused) {
 /* Flush diagnostic output on both a user quit and a failed worker. The
  * supervisor must receive the failure before it can start another image. */
 static void host_stop(int status) {
+    pc_frame_stats_report(TOPSPIN_XBE_NAME);
     topspin_host_input_shutdown();
     uint64_t elapsed=SDL_GetTicksNS();
     topspin_timing_trace_poll(elapsed,1);

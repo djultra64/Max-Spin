@@ -423,6 +423,30 @@ static uint16_t s_cmb_c_known;
 static volatile LONG s_flip_hz_override;
 void xbox_Nv2aSetFlipHz(int hz) { InterlockedExchange(&s_flip_hz_override, hz > 0 ? hz : 0); }
 
+/* Executor-only, sampled by the synchronous host Present callback. The
+ * request is visible here even when the miniport takes the full IRQ path. */
+static uint32_t frame_interval;
+static LARGE_INTEGER flip_frequency, flip_left;
+static uint64_t flip_exec_ns;
+
+static void flip_wait_enter(void)
+{
+    LARGE_INTEGER now;
+    flip_exec_ns = 0;
+    if (!flip_frequency.QuadPart) QueryPerformanceFrequency(&flip_frequency);
+    if (flip_left.QuadPart && flip_frequency.QuadPart && QueryPerformanceCounter(&now))
+        flip_exec_ns = (uint64_t)((now.QuadPart - flip_left.QuadPart) *
+                                  (1e9 / flip_frequency.QuadPart));
+}
+
+uint32_t nv2a_pb_frame_timing(uint64_t *exec_ns)
+{
+    *exec_ns = flip_exec_ns;
+    uint32_t interval = frame_interval;
+    frame_interval = 0;
+    return interval;
+}
+
 static void flip_pace(void)
 {
     static int env_hz = -1;
@@ -3189,6 +3213,7 @@ void nv2a_pb_exec_method(uint32_t subch, uint32_t method, uint32_t param)
 
     if (method == 0x0100 && param != 0) {
         extern void nv2a_pb_stall(void);
+        if (!subch && (param & 31u) == 1u) frame_interval = (param >> 5) & 7u;
         kernel_nv2a_software_method(subch, method, param);
         nv2a_pb_stall();                   /* and wait for it, as the GPU does */
     }
@@ -3441,12 +3466,15 @@ void nv2a_pb_exec_method(uint32_t subch, uint32_t method, uint32_t param)
              * A busy scanout buffer cannot be reused until that ack arrives.
              * Publish releases already read before stopping the executor. */
             xbox_Nv2aReleasePump(1);
+            flip_wait_enter();
             nv2a_flip_wait();
             s_gpu.flip_read=(nv2a_flip_surface()>>24)&7u;
         } else {
+            flip_wait_enter();
             flip_pace();
             s_gpu.flip_read = s_gpu.flip_write;
         }
+        QueryPerformanceCounter(&flip_left);
         /* And this is a completed swap, which is what a title's own swap
          * counter counts -- see xbox_Nv2aFrameCounterFlip. */
         xbox_Nv2aFrameCounterFlip();
