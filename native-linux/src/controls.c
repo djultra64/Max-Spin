@@ -102,6 +102,96 @@ void topspin_controls_finish_events(void)
 #endif
 }
 
+/* Settings/controls.ini sits next to the graphics.ini both launchers name.
+ * One key=value per line. A missing file, unknown key or invalid value leaves
+ * the built-in default. TOPSPIN_KEY_* and TOPSPIN_BIND_* are read afterwards,
+ * so they keep priority. Own work: djultra64. */
+static char *trimmed(char *text)
+{
+    while(*text&&isspace((unsigned char)*text))text++;
+    char *end=text+strlen(text);
+    while(end>text&&isspace((unsigned char)end[-1]))*--end=0;
+    return text;
+}
+
+static int percentage(const char *text,int limit,int *out)
+{
+    int value=0;
+    if(!*text||strlen(text)>3)return 0;
+    for(;*text;text++){if(*text<'0'||*text>'9')return 0;value=value*10+(*text-'0');}
+    if(value>limit)return 0;
+    *out=value;
+    return 1;
+}
+
+static int control_setting(InputHostConfig *cfg,const char *key,const char *value,int *known)
+{
+    int percent;
+    *known=1;
+    if(!strcmp(key,"rumble_percent")){
+        if(!percentage(value,100,&percent))return 0;
+        cfg->rumble_percent=percent;return 1;
+    }
+    if(!strcmp(key,"deadzone_left_percent")||!strcmp(key,"deadzone_right_percent")){
+        if(!percentage(value,50,&percent))return 0;
+        if(key[9]=='l')cfg->padmap.deadzone_left=(uint8_t)percent;
+        else cfg->padmap.deadzone_right=(uint8_t)percent;
+        return 1;
+    }
+    for(unsigned a=0;a<TOPSPIN_ACTION_COUNT;a++)
+        if(!strcmp(key,topspin_action_name((TopSpinAction)a)))
+            /* An empty value would leave the action without a key. */
+            return *value&&topspin_action_bind_key(&actions,(TopSpinAction)a,value);
+    *known=0;
+    return 0;
+}
+
+static void load_control_settings(InputHostConfig *cfg)
+{
+    char path[4096],text[16385];
+    const char *graphics=getenv("TOPSPIN_GRAPHICS_INI"),*name=graphics;
+    if(!graphics||!*graphics)return;
+    for(const char *p=graphics;*p;p++){
+        if(*p=='/')name=p+1;
+#ifdef _WIN32
+        if(*p=='\\')name=p+1;
+#endif
+    }
+    int size=snprintf(path,sizeof(path),"%.*scontrols.ini",(int)(name-graphics),graphics);
+    if(size<0||(size_t)size>=sizeof(path))return;
+    FILE *file=fopen(path,"rb");
+    if(!file)return;
+    size_t used=fread(text,1,sizeof(text),file);
+    int failed=ferror(file);
+    fclose(file);
+    if(failed||used==sizeof(text)){
+        fprintf(stderr,"[INPUT] controls.ini: cannot read it or it is too large; using defaults\n");
+        return;
+    }
+    text[used]=0;
+    unsigned applied=0,ignored=0;
+    char *line=text;
+    if(!strncmp(line,"\xef\xbb\xbf",3))line+=3;
+    while(line){
+        char *next=strchr(line,'\n');
+        if(next)*next++=0;
+        char *key=trimmed(line),*value=strchr(key,'=');
+        line=next;
+        if(!*key||*key=='#'||*key==';')continue;
+        int known=0;
+        if(value){
+            *value++=0;
+            key=trimmed(key);value=trimmed(value);
+            if(control_setting(cfg,key,value,&known)){applied++;continue;}
+        }
+        if(ignored++<32)
+            fprintf(stderr,known?"[INPUT] controls.ini: invalid value for %.40s; using the default\n":
+                                 "[INPUT] controls.ini: unknown key %.40s ignored\n",key);
+    }
+    fprintf(stderr,"[INPUT] controls.ini: %u setting(s) applied, %u ignored; rumble %d%%, dead zones %d%%/%d%%\n",
+            applied,ignored,cfg->rumble_percent,cfg->padmap.deadzone_left,cfg->padmap.deadzone_right);
+}
+
 void topspin_controls_start(void) {
     InputHostConfig cfg;
     xbox_HostInputDefaults(&cfg);
@@ -151,6 +241,7 @@ void topspin_controls_start(void) {
     input_bindings_parse(&cfg.keys,INPUT_DPAD_LEFT,"Left");
     input_bindings_parse(&cfg.keys,INPUT_DPAD_RIGHT,"Right");
     topspin_actions_defaults(&actions);
+    load_control_settings(&cfg);
     /* Explicit image context is only a starting context. A verified pause/UI
      * transition must call topspin_controls_context before custom match/UI
      * bindings are advertised as complete in all scenes. */
