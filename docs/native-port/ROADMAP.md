@@ -2,14 +2,15 @@
 
 ## Versión 0.3.0
 
-El objetivo es mantener 60 FPS. Falta comparar en Windows y Linux el ritmo
-original y el automático de Game USA en las repeticiones y entre puntos,
-con `[SCENE-RATE]`, `[FRAME-SUMMARY]` y la observación del propietario.
-La introducción a 60 FPS sigue en diagnóstico. Quedan pendientes los perfiles
-de Training y Online y la evaluación del reparto de la decodificación y el
-dibujo entre hilos para las repeticiones de varias cámaras. Siguen abiertos
-la geometría en Raphael, el recorrido completo de Carrera y el juego en
-francés y alemán.
+El juego en vivo va a 60 imágenes por segundo. Las repeticiones y las escenas
+entre puntos conservan las 30 del original. Está planificado subir su ritmo con
+una interpolación en el lado del PC, sin añadir pasos al título. No tiene
+versión ni fecha. La introducción a 60 sigue en diagnóstico.
+
+Faltan por comprobar en juego el final de las escenas y repeticiones, el
+contorno de los recortes y la parada rara de la imagen, además de 120 Hz y una
+consola portátil en Game Mode. Siguen abiertos la geometría en Raphael, el
+recorrido completo de Carrera, Online y el juego en francés y alemán.
 
 ## Versión intermedia 0.2.0
 

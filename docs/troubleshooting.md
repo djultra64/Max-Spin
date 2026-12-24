@@ -140,18 +140,27 @@ If Max Spin displays a disc error after the menu opened, keep the
 distinguish a failed music read or cache copy from a later interruption while
 switching to Stop.
 
+### The picture stops and never comes back
+
+In very rare cases v0.2.2 and older could miss a signal from the renderer and
+stop drawing for good, for example in the main menu. The window could still be
+closed. The cause found in the code is corrected in v0.3.0. If it happens in v0.3.0
+or newer, close the window, keep `MaxSpin.log` and report the screen you were on
+and how long you had been playing.
+
 ### The game runs slowly or stutters
 
 Try 1280 × 720 with SSAA off first. Some stutter is normal the first time a
-scene appears, or after clearing the shader cache, while shaders are prepared.
+scene appears, or after clearing the shader cache, while shaders are prepared. The
+first scene of a match can stop for several tenths of a second.
 If it continues, include the [`[FRAME-SUMMARY]` lines](#frame-summary) in your
 report and say which scene was slow.
 
 ### Replays or scenes between points run at 30 FPS
 
 This is normal. The original game plays replays, match intros and scenes
-between points at 30 images per second, and Max Spin keeps that rate. The
-`cinematic_fps` setting has no visible effect in a match.
+between points at 30 images per second, and Max Spin keeps that rate. Live play
+runs at 60. The `cinematic_fps` setting has no visible effect in a match.
 
 If a replay looks slower or faster than it should, include its `[MOTION]` line
 and the [frame summaries](#frame-summary) with your report.
@@ -173,6 +182,16 @@ Select the controller family manually in Graphics Options. For Nintendo,
 Confirm on the bottom face button should show **B**, and Cancel on the right
 face button should show **A**. In a report, include the controller model,
 selected family, physical button pressed, displayed label and resulting action.
+
+With a keyboard, some prompts keep the controller symbols of the original game.
+`MaxSpin.log` then contains the line below, once each time you go from a
+controller to the keyboard or start another part of the game. It only means that
+there is no picture for the key. The keys work, and no report is needed. If it
+appears while you only use a controller, please report the controller model.
+
+```text
+[MENU-PROMPTS] ERROR: active input has no supported physical prompt projection (keyboard/non-face bindings remain pending)
+```
 
 ### A key or stick setting does not apply
 
@@ -203,7 +222,7 @@ no such line.
 ### Frame summary
 
 ```text
-[FRAME-SUMMARY] mode=<image> phase=<live|scene|replay|intro|scene30|startup> requested_ms=<x> n=<frames> p50=<ms> p95=<ms> p99=<ms> max=<ms> late=<count> over50ms=<count> ...
+[FRAME-SUMMARY] mode=<image> phase=<name> requested_ms=<x> n=<frames> p50=<ms> p95=<ms> p99=<ms> max=<ms> late=<count> over50ms=<count> ...
 ```
 
 Max Spin records how long frames took and writes a summary for each part of
@@ -213,7 +232,7 @@ part started, so the last one is the most complete. A separate
 
 | Field | Meaning |
 | --- | --- |
-| `phase` | `live` covers normal play. In Game, `scene` covers scenes between points and `replay` covers replays. `intro` identifies the experimental intro. `startup` covers the first seconds of a mode and `scene30` covers other 30 FPS requests. |
+| `phase` | In a match, `live` is play, `reaction` the scenes between points, `replay` the replays, `intro` the match intro, `wipe` the screen wipes and `paused` the pause menu. `startup`, `load`, `input_wait`, `transition` and `suspended` cover the time around them. Other parts of the game only write `unknown`. `all` adds everything up. |
 | `requested_ms` | Time per frame the game asked for. 16.67 is 60 FPS and 33.33 is 30 FPS. |
 | `n` | Number of frames measured. |
 | `p50`, `p95`, `p99`, `max` | 50%, 95% and 99% of frames took this long or less. `max` is the slowest frame. |
@@ -223,8 +242,10 @@ part started, so the last one is the most complete. A separate
 | `fence_p95` | Time spent waiting for the GPU. 95% of frames took this long or less. |
 | `shaders`, `pipelines` | Graphics programs that had to be prepared while playing. High numbers can explain stutter on a first run. |
 
-The Game worker writes one line at the start of each replay or scene between
-points, and one at its end:
+### Replays and scenes
+
+A match writes one line at the start of each replay or scene between points, and
+one at its end:
 
 ```text
 [SCENE-RATE] <replay|scene> 30 reason=<hold|original> seq=<n> interval=2
@@ -294,6 +315,199 @@ a line, and the end of the match another with the totals:
 
 To compare with the original images, start Max Spin with `TOPSPIN_SCENE_HOLD=0`.
 The lines then say `mode=count`, and nothing is left out.
+
+## Diagnostic switches
+
+Max Spin reads these environment variables when it starts. You do not need any
+of them to play. Set one, repeat the problem, and remove it afterwards. A
+variable applies to that launch and to every part of the game.
+
+```powershell
+$env:TOPSPIN_SCENE_HOLD = '0'; .\MaxSpin.exe
+```
+
+```sh
+TOPSPIN_SCENE_HOLD=0 ./MaxSpin.sh
+```
+
+In PowerShell the variable stays set until you close that window. These are the
+ones a bug report may ask for:
+
+| Variable | Default | Use |
+| --- | --- | --- |
+| `RECOMP_CUTOUT_AA` | `1` | Edges of plants, seats and fences with SSAA 2×2. `0` original, `3` mixed edges without the new outlines, `2` includes the players, for testing. |
+| `RECOMP_FIGURE_DENSITY` | `6` | How many times larger the spectators may be drawn. `0` keeps the original size, `2` to `6` set the limit. |
+| `TOPSPIN_CAREER_MAP` | `1` | `0` turns off the 16:9 corrections of the Career world map. |
+| `TOPSPIN_SCENE_HOLD` | `1` | `0` shows the images in which a player is missing or out of place at a camera change, as the original game does. |
+| `TOPSPIN_PVIDEO` | `1` | `0` turns off the video plane of the opening movie. |
+| `TOPSPIN_CONTROLLER_FAMILY` | saved choice | `auto`, `xbox`, `playstation` or `nintendo` button prompts. |
+| `TOPSPIN_BIND_<ACTION>` `TOPSPIN_KEY_<ACTION>` | not set | Controller button or key for one action. See [controls](controls.md#remapping-controller-buttons). |
+| `RECOMP_FRAMES_IN_FLIGHT` | `1` | `2` prepares a frame while the GPU finishes the previous one. Experimental. Needs about 132 MiB more. |
+| `RECOMP_RT_BUDGET_MB` | automatic | Graphics memory for drawing surfaces, from 16 to 65536 MiB. Automatic is a quarter of the video memory, at least 256 MiB. The limit is 1536 MiB, or 2048 MiB for a canvas above 2160 lines. |
+| `TOPSPIN_REPLAY_TRACE` | `0` | `1` adds the detailed lines about cameras and players in replays. |
+| `TOPSPIN_INPUT_STATUS` | `0` | `1` records focus, controllers and the first button press. |
+| `TOPSPIN_SCENE_TRACE` | `0` | `1` records the menu scene and the dialogs above it. |
+
+The rest are for development. Where a row names several variables, their
+defaults follow the same order, or one default covers them all. Some reports
+only appear in source builds, because installed copies always keep the log short.
+Some captures need a path that starts with `/` and only work on Linux.
+
+<details>
+<summary>Parts that are on, for comparison (<code>0</code> turns each one off)</summary>
+
+| Variable | Default | Use |
+| --- | --- | --- |
+| `TOPSPIN_NATIVE_SCANOUT` `TOPSPIN_NATIVE_VBLANK` `TOPSPIN_NATIVE_FRAME_REQUESTS` | `1` | PC display queue, its clock and the direct delivery of frame requests. |
+| `TOPSPIN_NATIVE_SUBMIT` `TOPSPIN_COMMAND_WAIT` | `1` | PC command submission, and waiting for work without polling. |
+| `TOPSPIN_NATIVE_GEOMETRY` `TOPSPIN_NATIVE_VERTEX_UPLOAD` `TOPSPIN_NATIVE_MATERIAL_STATE` `TOPSPIN_NATIVE_TEXTURES` `TOPSPIN_NATIVE_MATERIALS` | `1` | PC paths for geometry, vertex data, material state, texture updates and the prepared shaders. |
+| `TOPSPIN_NATIVE_INPUT` `TOPSPIN_MENU_NATIVE_ACTIONS` `TOPSPIN_NATIVE_RUMBLE` | `1` | Direct controller input, menu actions and vibration. |
+| `TOPSPIN_NATIVE_PORTS` | `1` | Controller connections through SDL. `live` adds removal notices and `0` uses the original USB path. |
+| `TOPSPIN_NATIVE_MUSIC` | `1` | Reads music from the installed copy. |
+| `TOPSPIN_NATIVE720` `TOPSPIN_MENU_NATIVE720` | `1` | The game's own 720p mode. The second name only affects the menu. |
+| `TOPSPIN_LOADING_LAYOUT` `TOPSPIN_RUI_FONT_ASPECT` `TOPSPIN_ENV_MOVIE_LAYOUT` | `1` | 16:9 layout of loading pictures, menu text and menu clips. |
+| `TOPSPIN_FLIP_SYNC` | `1` | Original wait between a finished frame and the next. |
+| `RECOMP_TEXTURE_EPOCH` | `1` | Checks an unchanged compressed texture once per batch of drawing commands. |
+| `RECOMP_MAX_ANISOTROPY` | `1` | Anisotropic filtering at the highest level of the GPU. |
+| `RECOMP_GPU_TIMING` | `1` | GPU times in the log. |
+| `RECOMP_RT_FAILURE_TRACE` | `1` | Up to eight lines when a drawing surface cannot be created. |
+| `RECOMP_GPU_PREEMPT` | `1` | Holds the game for a moment when the renderer falls behind. |
+| `RECOMP_GUEST_TURN_PRIO` | `1` | Urgent game threads get their turn first. |
+| `RECOMP_TICK_THREAD` | `1` | Separate thread for the game's millisecond clock. |
+| `RECOMP_PRECISE_SLEEP` `RECOMP_APU_SLICE_PACE` | `1` | Short sleeps and audio pacing. Linux only. |
+| `RECOMP_WIN32_TIMER_TAIL` | `1` | Fine adjustment at the end of the 60 Hz wait. Windows only. |
+| `RECOMP_APU_MIXDOWN_ALL` | `1` | Mixes every sound channel instead of the first two. |
+
+</details>
+
+<details>
+<summary>Timing</summary>
+
+| Variable | Default | Use |
+| --- | --- | --- |
+| `RECOMP_VBLANK_HZ` `RECOMP_FLIP_HZ` | `60` | Display clock and frame pace of the game. Changing them changes its speed. |
+| `RECOMP_TIMER_DEADLINE_WAIT` | `1` in matches | Waits for the next display clock tick with a timer. |
+| `RECOMP_PRESENT_HOST_WAIT` | `0` | `1` waits for the GPU on the CPU before showing a frame. |
+| `RECOMP_PRESENT_VSYNC` | `0` | `1` asks for one more wait for the display. |
+| `RECOMP_PRESENT_PACING` | `0` | `1` reports every two seconds how evenly frames were sent. |
+| `TOPSPIN_SCENE_RATE` | from settings | `original` or `60`. Only changes the reason in `[SCENE-RATE]`. Replays and scenes stay at 30. |
+| `TOPSPIN_SCENE_RATE_INTRO` | `0` | `1` together with the 60 setting turns on an unfinished match-intro test. |
+| `TOPSPIN_DRIVER_PRESENT_TIMING` | `0` | `1` adds the time spent in graphics driver calls to the frame file. |
+| `TOPSPIN_FRAME_CSV` | not set | File for the time of each frame. |
+| `TOPSPIN_TIMING_TRACE` `TOPSPIN_TIMING_START_SECONDS` `TOPSPIN_TIMING_DURATION_SECONDS` | not set, `25`, `2` | Timing trace file, its start and its length. |
+| `TOPSPIN_CPU_PROFILE` | not set | File for a CPU profile. Needs the timing trace. |
+| `TOPSPIN_SCHEDULER_TRACE` `TOPSPIN_SCHEDULER_START_MS` `TOPSPIN_SCHEDULER_DURATION_MS` | not set, `25000`, `2000` | File with late wake-ups of the system scheduler. |
+| `TOPSPIN_PHYSICS_TRACE` `TOPSPIN_PHYSICS_TRACE_START_SECONDS` `TOPSPIN_PHYSICS_TRACE_END_SECONDS` | not set, `14`, `40` | File with the simulation steps of a match. |
+| `TOPSPIN_GPU_PREEMPT_TIMING` | `0` | `1` adds the holds for the GPU to the physics trace. |
+| `TOPSPIN_RENDER_TRACE` `TOPSPIN_INTERVAL_EVENTS` `TOPSPIN_RENDER_TRACE_START_SECONDS` `TOPSPIN_RENDER_TRACE_END_SECONDS` | not set, not set, `14`, `40` | Files with rendered frames and their intervals. |
+| `TOPSPIN_GUEST_TURN_TRACE` | `0` | `1` reports how game threads take turns. Windows only. |
+| `TOPSPIN_REVIEW_ROUTE` `TOPSPIN_REVIEW_1080` | `0` | `1` marks a comparison session in three parts and refuses most other switches on this page. The second name uses a 1080p window, on Windows. |
+
+</details>
+
+<details>
+<summary>Graphics captures and reports</summary>
+
+| Variable | Default | Use |
+| --- | --- | --- |
+| `RECOMP_VK_VALIDATE` | not set | Any value turns on the Vulkan validation layer, if it is installed. |
+| `RECOMP_WINDOW_SHOT` `RECOMP_WINDOW_SHOT_FRAME` | not set, `20` | Saves the window to this file at the given frame. |
+| `TOPSPIN_CAPTURE_PREFIX` `TOPSPIN_CAPTURE_SECONDS` `TOPSPIN_CAPTURE_FRAMES` | not set | Saves images at the given seconds or frames. |
+| `TOPSPIN_CAPTURE_REQUEST_FILE` `TOPSPIN_CAPTURE_RT_ADDRESS` `TOPSPIN_CAPTURE_PB_HISTORY` | not set | Captures on request, of one drawing surface, or with the last draws. |
+| `TOPSPIN_REPLAY_RENDER_CAPTURE` | `0` | `1` records the surfaces of a replay with the capture prefix. |
+| `TOPSPIN_REPLAY_SAMPLE_PREFIX` `TOPSPIN_REPLAY_SAMPLE_START_SECONDS` `TOPSPIN_REPLAY_SAMPLE_END_SECONDS` | not set, `60`, `85` | Records replay samples. |
+| `TOPSPIN_BLACK_WATCH_PREFIX` `TOPSPIN_BLACK_WATCH_START` `TOPSPIN_BLACK_WATCH_END` | not set, `10`, `100` | Looks for black frames between two times in seconds. |
+| `TOPSPIN_CROWD_CAPTURE` `TOPSPIN_CROWD_CAPTURE_PREFIX` `TOPSPIN_CROWD_CAPTURE_MIN_FRAME` `TOPSPIN_CROWD_CAPTURE_INTERVAL_FRAMES` `TOPSPIN_CROWD_CAPTURE_MATCH_HAIR` | `0`, not set, `1000`, `60`, `0` | Captures spectator figures. `1` turns it on. |
+| `RECOMP_CROWD_CAPTURE_PREFIX` `RECOMP_CROWD_CAPTURE_MAX` `RECOMP_CROWD_CAPTURE_MIN_FLIP` | not set, `1`, `400` | Captures the draws of spectator figures. |
+| `RECOMP_STADIUM_CAPTURE_PREFIX` `RECOMP_STADIUM_CAPTURE_MODE` `RECOMP_STADIUM_CAPTURE_POINT` `RECOMP_STADIUM_CAPTURE_MIN_FLIP` | not set, not set, `310,40`, `500` | Captures draws of the stadium. With the mode `point` the place is `490,70` unless you give one. |
+| `RECOMP_POINT_CAPTURE_PREFIX` `RECOMP_POINT_CAPTURE_POINT` `RECOMP_POINT_CAPTURE_MIN_FLIP` | not set, `615,50`, `1000` | Captures every draw that covers one point. |
+| `RECOMP_HAIR_CAPTURE_PREFIX` `RECOMP_HAIR_CAPTURE_MIN_FLIP` | not set, `1000` | Captures the draws of the hair. |
+| `TOPSPIN_HAIR_PASS_TRACE` `TOPSPIN_HAIR_PASS_TRACE_MIN_COUNTER` | `0`, `0` | `1` reports the hair passes. |
+| `TOPSPIN_CROWD_POSE_TRACE` `TOPSPIN_INTERP_PROBE` `TOPSPIN_VIDEO_TRACE` `TOPSPIN_MOVIE_TRACE` | `0` | `1` reports spectator poses, the difference between replay steps, the video layout or the movie draws. |
+| `TOPSPIN_LOD_TRACE` | not set | File with the level of detail of the players. |
+| `TOPSPIN_MINIPORT_TRACE` `TOPSPIN_SHADOW_TRACE` | not set | Any value reports graphics driver calls or shadow surfaces. |
+| `TOPSPIN_MOVIE_CAPTURE_PREFIX` `TOPSPIN_MOVIE_CAPTURE_SIZE` `TOPSPIN_MOVIE_CAPTURE_MIN_MS` | not set, `640x350`, `0` | Captures a menu clip. |
+| `RECOMP_FRAME_TRACE` `RECOMP_FRAME_TRACE_METHODS` | not set | Logs one whole frame once the named file exists. The second name adds every command. |
+| `RECOMP_PB_BATCH_DUMP` `RECOMP_PB_PROBE` `RECOMP_PB_HISTORY` `RECOMP_PB_SURFACE_TRACE` | not set | Reports the draws of given frames, the triangles over given points, the last draws and the drawing surfaces. |
+| `RECOMP_PB_SKIP_TEX` `RECOMP_SKIP_RT_SAMPLE` `RECOMP_TEX_ONLY` `RECOMP_TEX_FORMATS` `RECOMP_TEX_STATE` `RECOMP_PAL_DUMP` | not set | Leaves out draws or reports the textures they use. |
+| `RECOMP_NO_COMBINERS` `RECOMP_NO_DEPTH` `RECOMP_NO_STENCIL` `RECOMP_FORCE_ALPHA_BLEND` `RECOMP_VSH_NO_REUSE` | not set | Any value turns off one part of the drawing, forces blending, or stops reusing vertex results. |
+| `RECOMP_COMBINER_DUMP` `RECOMP_VSH_DUMP` `RECOMP_VSH_TRACE` `RECOMP_CLEAR_TRACE` `RECOMP_REPORT_TRACE` `RECOMP_TOPSPIN_BODY_DIAGNOSTIC` | not set | Writes generated shaders, vertex programs, clears or visibility tests to the log. `magenta` in the last one paints the players' bodies. |
+| `RECOMP_TEXTURE_PACKS` `RECOMP_TEXTURE_ROOT` `RECOMP_TEXTURE_CACHE_MB` `RECOMP_TEXTURE_SYNC` `RECOMP_TEXTURE_TRACE` `RECOMP_TEXTURE_SHA_C` | not set, not set, `512`, `0`, `0`, not set | Replacement textures from the runtime library. Max Spin does not use them. |
+| `RECOMP_TEXTURE_DUMP_DIR` `RECOMP_TEXTURE_DUMP_LIMIT` | not set, `2000` | Saves textures to a folder. |
+| `TOPSPIN_VISUAL_SCENE_LIFECYCLE` `TOPSPIN_VISUAL_SCENE_SNAPSHOT` `TOPSPIN_VISUAL_SCENE_RECORD` `TOPSPIN_VISUAL_ACTOR_BINDING` `TOPSPIN_VISUAL_PB_LINEAGE` | `0` | Scene recording for renderer research. Installed copies remove them. |
+
+</details>
+
+<details>
+<summary>Input, Player Creator and Career</summary>
+
+| Variable | Default | Use |
+| --- | --- | --- |
+| `RECOMP_PAD_SCRIPT` `RECOMP_PAD_SCRIPT_FORMAT` `RECOMP_SCRIPT_ANCHOR` | not set | Timed button presses for tests, in milliseconds or `seconds`, counted from a file being opened. |
+| `RECOMP_PAD_SCRIPT_KEYS` `RECOMP_PAD_SCRIPT_VIRTUAL` | not set | Sends the script as keys or as a virtual controller. |
+| `RECOMP_PAD_PRESS` `RECOMP_PAD_LIVE` | not set | Repeats one button, or reads presses from a file while the game runs. |
+| `RECOMP_PAD_MIN_HOLD_MS` | `120` | Shortest time a press lasts on the original USB path. |
+| `RECOMP_PAD_PORT` `RECOMP_USB_PADS` `RECOMP_USB_HC` `RECOMP_USB_NDP` | `1`, automatic | Layout of the emulated USB ports. Setting any of them returns to the USB path. |
+| `RECOMP_USB_TRACE` `RECOMP_USB_STATS` `RECOMP_PAD_REPORT_TRACE` `RECOMP_INPUT_DIAG` `RECOMP_RUMBLE_LOG` | not set | USB and controller reports. The first two also return to the USB path. |
+| `TOPSPIN_DIAGNOSTIC_VIRTUAL_PAD` `TOPSPIN_TEST_SCRIPT_INITIAL_ONLY` | `0` | Virtual controller for tests, and a script for the first program only. |
+| `TOPSPIN_MENU_INPUT_TRACE` `TOPSPIN_CAREER_TRACE` | not set | Files with menu input and Career changes. |
+| `TOPSPIN_CREATOR_INPUT_DIAGNOSTICS` `TOPSPIN_CREATOR_UI_DIAGNOSTICS` `TOPSPIN_CREATOR_MATERIAL_DIAGNOSTICS` | `0` | `1` reports input, screens or materials of the Player Creator. |
+| `TOPSPIN_CREATOR_MATERIAL_READ_TRACE` `TOPSPIN_CREATOR_MATERIAL_READ_PREFIX` `TOPSPIN_CREATOR_MODEL_CHECKPOINT` `TOPSPIN_CREATOR_MODEL_OBSERVE` `TOPSPIN_CREATOR_CASE_CAPTURE` | not set | Records of the Player Creator for development. |
+| `TOPSPIN_PRIVATE_APPEARANCE_IMPORT` `TOPSPIN_PRIVATE_APPEARANCE_CANONICAL_IMPORT` `TOPSPIN_PRIVATE_APPEARANCE_DIAGNOSTIC` | not set | Development tests of player appearances. |
+
+</details>
+
+<details>
+<summary>Runtime, memory and sound</summary>
+
+| Variable | Default | Use |
+| --- | --- | --- |
+| `TOPSPIN_MANUAL_DIAGNOSTICS` | `0` | `1` writes more detail in source builds. |
+| `RECOMP_KERNEL_LOG_BUDGET` | `0` | Lines about system calls. `200` when `RECOMP_RUNTIME_QUIET` is `0`. |
+| `XBOX_LOG_LEVEL` | `2` | Detail of the system log, from `0` (errors) to `4` (everything). |
+| `RECOMP_TRACE_BUDGET` `RECOMP_TRACE_ARGS` `RECOMP_TRACE_DEREF` `RECOMP_TRACE_PROFILE` | `400000`, not set | Function traces in builds that include them. |
+| `RECOMP_KERNEL_WATCH` `RECOMP_KERNEL_WATCH_ALL` `RECOMP_KE_TRACE` `RECOMP_IRQL_TRACE` `RECOMP_CS_TRACE_CRT` `RECOMP_CS_WATCH` `RECOMP_CRYPTO_TRACE` `RECOMP_FILE_READ_TRACE` `RECOMP_PHYS_MAP_TRACE` `RECOMP_PTIMER_TRACE` | not set | Reports of memory words, events, locks, signatures, file reads and clocks. |
+| `RECOMP_WATCH` `RECOMP_WATCH_RAW` `RECOMP_PEEK` `RECOMP_PEEK_CHAIN` `RECOMP_POKE` `RECOMP_TRAP_NULL` `RECOMP_FORCE_RETURN` | not set | Watches, prints or changes game memory. For debugging only. |
+| `RECOMP_NV2A_TRACE` `RECOMP_NV2A_REG_TRACE` `RECOMP_NV2A_REG_WATCH` `RECOMP_PGRAPH_SWM_TRACE` `RECOMP_FENCE_TRACE` `RECOMP_PB_SCAN` `RECOMP_PB_EXEC_VERBOSE` `RECOMP_PB_UNHANDLED_ALL` `RECOMP_PB_DUMP_SKIP` `RECOMP_PB_DUMP_XFER` `RECOMP_FIND_NAN` `RECOMP_FIND_QUAD` | not set | Reports of graphics registers and commands. |
+| `RECOMP_PB_REPORT_MS` `RECOMP_PB_PREFETCH` `RECOMP_PB_SKIP_HISTORY` | `10000`, `8192`, `3` | Report interval, bytes read ahead and entries kept by the command reader. |
+| `RECOMP_PB_NO_CALL` `RECOMP_PB_NO_STALL` `RECOMP_FENCE_ON_SUBMIT` `RECOMP_TRANS_INLINE_DRAW` `RECOMP_NO_PTIMER` | not set | Any value returns to an older behavior of the command reader or its timer. |
+| `RECOMP_ASYNC_IO` `RECOMP_HEAP_RECLAIM` `RECOMP_EXT_VMA` `RECOMP_CS_MODE` `RECOMP_WORKERS` | not set | Other ways to handle files, memory, locks and threads. |
+| `RECOMP_GUEST_LOCK` | `0` | `1` lets one game thread run at a time with an older lock. Linux only. |
+| `RECOMP_CMDLINE` `RECOMP_DSP_ACK` `RECOMP_FMV_HOST` `RECOMP_FMV_DUMP` | not set | Start arguments, sound processor replies and movie playback of the runtime library. |
+| `RECOMP_APU_TRACE` `RECOMP_APU_LEVEL` `RECOMP_APU_PCM` `RECOMP_APU_VOICE_PCM` `RECOMP_APU_MIXDOWN` `RECOMP_APU_DSP_ACK` | not set | Reports, recordings and mixing of the sound. |
+| `RECOMP_RENDER_SCALE` | `2` | Used only when no resolution was chosen. Max Spin always chooses one. |
+
+</details>
+
+<details>
+<summary>Set by Max Spin itself (do not change them)</summary>
+
+| Variable | Default | Use |
+| --- | --- | --- |
+| `RECOMP_PB_EXEC` `RECOMP_VBLANK` `RECOMP_USB` `RECOMP_AC97_READY` `RECOMP_RGBA_TARGETS` `RECOMP_GUEST_AA1` `RECOMP_GUEST_TARGETS` `RECOMP_TITLE_KEVENTS` `RECOMP_CONTIG_RECLAIM` `RECOMP_NO_FENCE_CATCHUP` `RECOMP_NO_FENCE_FOLLOW` `RECOMP_PAD_HOST` | `1` | Runtime settings that the game needs. |
+| `RECOMP_RUNTIME_QUIET` `RECOMP_WATCHDOG_SECS` | `1`, `0` | Short log, and no time limit. |
+| `RECOMP_VIDEO_WIDESCREEN` `RECOMP_VIDEO_MODE` `RECOMP_LANGUAGE` | `1`, `720p`, from settings | Display mode and language given to the game. |
+| `RECOMP_EXECUTOR_INVOKE` `RECOMP_SYNTHETIC_PHYSICAL_NAMESPACE` `TOPSPIN_CAREER_SAVE_VERSION` `TOPSPIN_CREATOR_MATERIAL_COHERENCE` | `1` | Needed to save a player. |
+| `RECOMP_SHADER_CACHE` `TOPSPIN_GRAPHICS_INI` `TOPSPIN_SESSION_RENDER_INI` `TOPSPIN_MENU_PC_DIR` `TOPSPIN_MENU_PROMPTS_DIR` `TOPSPIN_PROMPTS_ROOT` `TOPSPIN_PROMPTS_IMAGE` `TOPSPIN_SPRITE_UI_CACHE` `TOPSPIN_UI_LAYOUT_DIR` | inside the copy | Where the settings, shaders and menu resources are. |
+| `TOPSPIN_INTERNAL_HEIGHT` `TOPSPIN_RENDER_SCALE` `TOPSPIN_SESSION_INTERNAL_HEIGHT` | from settings | Resolution of a session. RecompLauncher copies ignore values given by hand. |
+| `TOPSPIN_PERSISTENT_WINDOW` `TOPSPIN_PARENT_X11_WINDOW` `TOPSPIN_WINDOW_WIDTH` `TOPSPIN_WINDOW_HEIGHT` `TOPSPIN_VIDEO_CONFIG_QUERY` `MAX_SPIN_PARENT_HWND` `MAX_SPIN_QUIT_EVENT` | per session | The shared window and its closing. |
+| `TOPSPIN_LAUNCH_PAGE_IN` `TOPSPIN_LAUNCH_PAGE_OUT` `TOPSPIN_WORKER_GENERATION` `TOPSPIN_HANDOFF_CLOCK` `TOPSPIN_REVIEW_LEG` `TOPSPIN_CONTROLLER_SESSION_FILE` | per session | What one part of the game passes to the next. |
+| `MAX_SPIN_PORTABLE_ROOT` `MAX_SPIN_PYTHON` `MAX_SPIN_LOCK_FD` `MAX_SPIN_CHARACTER_SESSION` `MAX_SPIN_CHARACTER_ASSETS` `MAX_SPIN_CHARACTER_MANIFEST_SHA256` | per session | The installed copy, its lock and the athlete packages. |
+| `RECOMPLAUNCHER` `RECOMPLAUNCHER_DATA` `RECOMPLAUNCHER_MODE` `RECOMPLAUNCHER_PAD` `RECOMPLAUNCHER_VERSION` | from RecompLauncher | Data folder, Big Picture, connected controller and version. You can set [the data folder](recomplauncher.md#command-line-and-packaging) yourself. |
+| `RECOMP_HEADLESS` `RECOMP_INPUT_VIRTUAL_PADS` | not set | Runs without a window or with virtual controllers. Installed copies remove both. |
+
+</details>
+
+<details>
+<summary>Building from source</summary>
+
+| Variable | Default | Use |
+| --- | --- | --- |
+| `TOPSPIN_SDK_ROOT` `TOPSPIN_NATIVE_BUILD_DIR` | the source folder | Other folders for the runtime source and the build. |
+| `TOPSPIN_SHADOW_SURFACES` | `1` | `0` draws shadows without their own surfaces in `run.sh`. |
+| `RECOMP_GUEST_CORES` `RECOMP_NO_W_CLIP` `RECOMP_EXECUTOR_QOS` `RECOMP_GUEST_QOS` `RECOMP_YIELD_DEPRESS` | no effect | In the runtime source for other systems or renderers. The Windows and Linux builds do not read them. |
+
+</details>
 
 ## Reporting a problem
 

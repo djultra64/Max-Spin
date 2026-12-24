@@ -2,21 +2,49 @@
 
 ## Versión 0.3.0
 
-Por indicación del propietario, en esta versión no se ejecutó una campaña de
-pruebas automáticas en Linux ni en Windows. Los cambios se revisaron leyendo
-el código y, en los archivos modificados que lo permitían, con una
-comprobación de sintaxis. Eso no demuestra su comportamiento. La
-verificación en juego le corresponde al propietario. Los resultados de
-versiones anteriores que aparecen más abajo no acreditan 0.3.0.
+Los resultados de versiones anteriores que aparecen más abajo no acreditan
+0.3.0. Estos proceden de sesiones de juego automáticas con versiones de
+desarrollo de 0.3.0, en un equipo por sistema.
 
-Resultado: {{VALIDATION_RESULT}}
+| | Linux | Windows |
+| --- | --- | --- |
+| Equipo | Radeon RX 9070 XT | GeForce RTX 2060 de 6 GB, Ryzen 5 5600X |
+| Salida | 3840 × 2160 a 60 Hz, sin pantalla real | 1920 × 1080 a 60 Hz, pantalla completa |
+| Ajuste y lienzo | 2160p con SSAA 2×2, 7680 × 4320 | 1080p con SSAA 2×2, 3840 × 2160 |
+| Tiempo de juego | 18,6 y 10,5 minutos | 26,5 y 18,5 minutos |
+| Imágenes en vivo, última sesión | 3868, p95 17,00 ms, p99 17,50 ms, 0,08 % tarde | 11 072, p95 17,00 ms, p99 17,00 ms, 0,72 % tarde |
+| Repeticiones, última sesión | p95 34,25 ms (30 por segundo) | p95 33,75 ms (30 por segundo) |
+| Primera escena | parada de 0,35 s | parada de 0,79 s |
+| Creador de jugadores | 15 muestras, sin `out of memory` | 25 muestras, sin `out of memory` y con una reserva rechazada |
+| Guardar, reiniciar y cargar el jugador | correcto | correcto |
+| Mapa de Carrera | proyección, lámina negra y título correctos | correcto |
+| Ventanas de repetición | sin saltos en el borde derecho | sin saltos en cinco |
+| Cierre | correcto | correcto |
+
+Una imagen llega tarde cuando supera en 1,5 ms o más el intervalo pedido.
+
+En Windows, el menú principal se quedó parado una vez entre 16 arranques. En
+esa misma sesión, el jugador cercano faltaba en una imagen antes del saque
+en los tres cambios que se miraron. Los dos fallos se corrigieron después.
+
+Estos cambios son posteriores a las sesiones y no tienen todavía un resultado en
+juego: la imagen repetida al final de escenas y repeticiones, el contorno de
+los recortes ampliados y el orden de la posición de lectura de la GPU. Este
+último superó una prueba del modelo de orden, sin juego.
+
+No se han comprobado el sonido, un mando físico, 120 Hz, una consola portátil en
+Game Mode, una pantalla real y el asistente en Linux, francés y alemán, dobles,
+otras canchas, un partido o torneo completo, una temporada de Carrera ni Online.
 
 Quedan estas comprobaciones, por separado en cada sistema:
 
 | Caso | Resultado esperado |
 | --- | --- |
+| Final de escenas y repeticiones. Ver al menos cuatro escenas entre puntos y dos repeticiones hasta el final. | Ningún jugador falta ni salta en una imagen. En `[SCENE-HOLD]`, `wrong=0`, `missed=0`, y `asked` igual a `repeated`. |
+| Recortes con SSAA 2×2. Mirar de cerca plantas y vallas, y comparar con `RECOMP_CUTOUT_AA=3`. | Bordes más rectos, sin halos ni huecos. |
+| Menú principal. Abrirlo y dejarlo en marcha en muchos arranques. | La imagen no se detiene. Un resultado limpio no demuestra que el fallo haya desaparecido. |
 | Creador de jugadores. Elegir hombre, generar al menos 21 muestras de ADN sin salir de la pantalla y pasar a Salon y Sculpt. | Una línea `[HEAP] reserve <n> refused (...)` y ninguna `out of memory`. |
-| Ritmo. Comparar un partido de Exhibición o Carrera con `cinematic_fps=original` y `60`. Incluir escenas entre puntos y al menos cuatro repeticiones completas del mismo partido, una de ellas con vista secundaria. La primera de cada partido va a 30 FPS. | Misma duración, velocidad, cortes y partículas, y un sonido por impacto. Contrastar `[SCENE-RATE]` con `phase=replay` y `phase=scene` en `[FRAME-SUMMARY]`. Para evaluar 60 FPS hacen falta una línea `[SCENE-RATE] replay 60` (o `scene 60` en las escenas) y muestras con `requested_ms=16.67` y tiempos cercanos a ese intervalo. Si solo aparece 33,33 ms, falta comprobar la ruta de 60 FPS. |
+| Ritmo. Jugar un partido de Exhibición con escenas entre puntos y varias repeticiones, una de ellas con ventana secundaria. | `phase=live` con `requested_ms=16.67`, y `phase=replay` y `phase=reaction` con 33,33. En `[MOTION]`, `speed` cercano a 1. |
 | Idioma. Iniciar en alemán y en francés, y guardar un jugador. | Textos y carga en el idioma elegido (`LoadGer00.jpg` en alemán) y guardado completo. |
 | Controles. Cambiar teclas, vibración y zonas muertas en `controls.ini`. | Los cambios valen en menús y partido. Un valor inválido deja una línea en el registro. |
 | Primer inicio desde Big Picture tras una preparación nueva. | Pantalla completa. Después se respeta el modo guardado. |
