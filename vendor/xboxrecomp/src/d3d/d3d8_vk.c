@@ -1179,11 +1179,9 @@ static void frame_begin(void)
     vk.frame++;
 }
 
-/* Dynamic state and set recorded in the current pass by bind_draw, the only
- * place that sets them there. Every pass starts with nothing known. */
+/* Dynamic state recorded in the current pass by bind_draw, the only place
+ * that sets it there. Every pass starts with nothing known. */
 static struct {
-    VkDescriptorSet set;
-    uint32_t offsets[3];
     int bias_known, blend_known, stencil_known;
     float bias[2], blend[4];
     uint32_t stencil[3];
@@ -4337,15 +4335,10 @@ static int bind_draw(uint32_t vs, uint8_t layout, uint8_t instanced, VkPrimitive
             memcpy(known->samplers, samplers, sizeof samplers);
         }
     }
-    if (pass_state.set != vk.bound_set || memcmp(pass_state.offsets, vk.dyn_off, sizeof vk.dyn_off)) {
-        gpu_work.set_binds++;
-        vkCmdBindDescriptorSets(vk.cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, vk.pl, 0, 1,
-                                &vk.bound_set, 3, vk.dyn_off);
-        pass_state.set = vk.bound_set;
-        memcpy(pass_state.offsets, vk.dyn_off, sizeof vk.dyn_off);
-    } else {
-        gpu_work.state_skips++;
-    }
+    /* Every draw binds its own offsets, also when they did not change. */
+    gpu_work.set_binds++;
+    vkCmdBindDescriptorSets(vk.cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, vk.pl, 0, 1,
+                            &vk.bound_set, 3, vk.dyn_off);
 
     if (vk.scissor_dirty) {
         VkRect2D sc = draw_scissor();
