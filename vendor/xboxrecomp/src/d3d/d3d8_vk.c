@@ -2809,7 +2809,7 @@ static int help_available(void)
 static void shader_job_run(HelpJob *job)
 {
     ShaderJob *j = (ShaderJob *)job;
-    VkShaderModuleCreateInfo ci = { VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO };
+    VkShaderModuleCreateInfo ci = { .sType = VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO };
     const uint64_t t0 = usec_now();
     size_t bytes;
     uint32_t *cached = vkc_spirv_load(j->text, j->len, 0, &bytes);
@@ -4198,7 +4198,7 @@ static int tex_to_rgba(const VkTex *t, uint8_t *dst)
 
 static int tex_to_rgba_in(const VkTex *t, uint8_t *dst)
 {
-    uint32_t fmt = (uint32_t)t->format, w = t->width, h = t->height, x, y;
+    uint32_t fmt = (uint32_t)t->format, w = t->width, h = t->height, y;
     uint32_t *argb = (uint32_t *)dst;       /* converted in place, then reordered */
     const uint8_t *src = t->sys;
     uint8_t *lin = NULL;
@@ -5515,7 +5515,7 @@ int d3d8_Nv2aProgramDraw(uint32_t hash,const char *hlsl,uint32_t used,const floa
                         const float *verts,uint32_t nv,const uint16_t *indices,uint32_t ni)
 {
     PcVkMesh m={vk.points?PC_VK_POINTS:PC_VK_TRIANGLES,hash,used,hlsl,constants,revision,
-        zscale,{texscale?texscale[0]:1.0f,texscale?texscale[1]:1.0f},verts,nv,indices,ni};
+        zscale,{texscale?texscale[0]:1.0f,texscale?texscale[1]:1.0f},verts,nv,indices,ni,0};
     return pc_vk_draw_mesh(&m);
 }
 

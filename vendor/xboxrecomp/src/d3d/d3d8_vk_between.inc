@@ -44,7 +44,7 @@ static int between_images(const RtColor *c)
     between.w = c->raster_width;
     between.h = c->raster_height;
     between.format = c->color_format;
-    VkFramebufferCreateInfo fi = { VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO };
+    VkFramebufferCreateInfo fi = { .sType = VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO };
     if (!image_make_layers_budget(between.w, between.h, 1, 1, 0, between.format, RT_COLOR_USAGE,
                                   VK_IMAGE_ASPECT_COLOR_BIT, &between.color, &between.color_mem,
                                   &between.color_view, rt_available(), NULL) ||
@@ -139,7 +139,7 @@ int pc_vk_draw_between(PcVkBetweenBank bank)
             inside = k.u.pass.fb == c->fb;
             if (!inside) continue;
             if (again++) {
-                VkMemoryBarrier b = { VK_STRUCTURE_TYPE_MEMORY_BARRIER };
+                VkMemoryBarrier b = { .sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER };
                 b.srcAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT | VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT;
                 b.dstAccessMask = b.srcAccessMask | VK_ACCESS_COLOR_ATTACHMENT_READ_BIT |
                                   VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_READ_BIT;

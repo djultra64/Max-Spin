@@ -253,7 +253,7 @@ static void held_record(const HeldCommand *c)
 {
     switch (c->kind) {
     case HELD_PASS: {
-        VkRenderPassBeginInfo rp = { VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO };
+        VkRenderPassBeginInfo rp = { .sType = VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO };
         rp.renderPass = c->u.pass.pass;
         rp.framebuffer = c->u.pass.fb;
         rp.renderArea = c->u.pass.area;
