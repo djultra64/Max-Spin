@@ -38,11 +38,11 @@
 
 enum { BT_DRAWS = 2560, BT_BANKS = 1024, BT_WINDOW = 32, BT_NONE = 0xffff, BT_WORLDS = 12,
        BT_PAUSE = 16,                   /* most steps left out after failed attempts */
-       BT_CALM = 6,                     /* steps left out after the title was late by itself */
+       BT_CALM = 6,                     /* steps left out after the title or the clock was late by itself */
        BT_STEADY = 8,                   /* pictures shown in a row that forget them */
        BT_TIMES = 8,
        BT_NEAR = 30, BT_FAR = 150,      /* cm that a draw can move in a step, see between_settle */
-       BT_LATE = 4000000,               /* ns after its slot until the title's present must be done */
+       BT_LATE = 4000000,               /* ns from its slot until the title's present must be done */
        BT_SILENT = 30,                  /* other images that end a passage */
        BT_REFRESH = 16666667,           /* ns */
        BT_GRACE = 3000000,              /* ns after the refresh: later is not halfway any more */
@@ -75,10 +75,11 @@ static struct {
     uint32_t calm, pause, next_pause, steady, empty;
     /* For the line of the current passage. */
     uint32_t phase, sequence, steps, attempted, shown, limited, other, overran, redone, again, lone, cast;
-    uint32_t own, camera, failed, timed, most_us, present_us, delayed, stiff, after_us;
+    uint32_t own, camera, failed, timed, most_us, present_us, delayed, stiff, after_us, clock;
     int placed, adrift;                 /* the last step named the shot; the camera is not known since then */
     int ended;                          /* the title's picture was delayed: none for the rest of it */
     uint64_t slot;                      /* of the title's picture that an attempt was made before, or 0 */
+    uint64_t released;                  /* when the title's picture was let go */
     unsigned waits;                     /* pc_vk_between_delayed before it */
     int drawn;                          /* and the second one went to the GPU, after the title's had finished */
     uint64_t cpu_sum, title_sum, second_sum;
@@ -601,18 +602,18 @@ static void between_line(void)
 {
     if (mid.steps) {
         fprintf(stderr, "[BETWEEN] %s sequence=%u steps=%u attempted=%u shown=%u limit=%u (%s) other=%u (%s) "
-                "overran=%u delayed=%u own=%u camera=%u (again=%u lone=%u players=%u) redone=%u shadow=%u "
+                "overran=%u delayed=%u clock=%u own=%u camera=%u (again=%u lone=%u players=%u) redone=%u shadow=%u "
                 "mean_us cpu=%u gpu=%u+%u max_us total=%u present=%u after_slot=%u\n",
                 between_passage(mid.phase, mid.sequence), mid.sequence, mid.steps, mid.attempted,
                 mid.shown, mid.limited, mid.limit_why ? mid.limit_why : "none", mid.other,
-                mid.why ? mid.why : "none", mid.overran, mid.delayed, mid.own, mid.camera, mid.again, mid.lone,
+                mid.why ? mid.why : "none", mid.overran, mid.delayed, mid.clock, mid.own, mid.camera, mid.again, mid.lone,
                 mid.stiff, mid.redone, mid.cast,
                 between_us(mid.cpu_sum, mid.timed), between_us(mid.title_sum, mid.timed),
                 between_us(mid.second_sum, mid.timed), mid.most_us, mid.present_us, mid.after_us);
     }
     mid.steps = mid.attempted = mid.shown = mid.limited = mid.other = mid.overran = mid.redone = mid.again = mid.lone = 0;
     mid.own = mid.camera = mid.timed = mid.most_us = mid.present_us = mid.failed = mid.empty = 0;
-    mid.cast = mid.delayed = mid.stiff = mid.after_us = 0;
+    mid.cast = mid.delayed = mid.stiff = mid.after_us = mid.clock = 0;
     mid.cpu_sum = mid.title_sum = mid.second_sum = 0;
     mid.why = mid.limit_why = NULL;
 }
@@ -782,14 +783,24 @@ static void between_try(BetweenStep *old, BetweenStep *now)
     guest_turn_return(left);
 }
 
-/* The title's picture that an attempt was made before has been presented. */
+/* The title's picture that an attempt was made before has been presented. The
+ * attempt was over before the slot, or between_try has already said otherwise.
+ * If the display clock lets the picture go later than that, the clock has moved
+ * and stays there, as it also does in live play: nothing waited for the attempt.
+ * What counts is the time from then on. The next steps are left out until the
+ * new slots are known. */
 static void between_presented(void)
 {
     const uint64_t now = pc_commands_now(), slot = mid.slot;
+    const uint64_t from = mid.released > slot ? mid.released : slot;
     mid.slot = 0;
     if (now > slot && (now - slot) / 1000 > mid.after_us) mid.after_us = (uint32_t)((now - slot) / 1000);
     if (pc_vk_between_delayed() != mid.waits) between_delayed("its work was waited for");
-    else if (mid.drawn && now > slot + BT_LATE) between_delayed("the next present was late");
+    else if (mid.drawn && now > from + BT_LATE) between_delayed("the next present was late");
+    else if (from > slot + BT_MARGIN) {
+        ++mid.clock;
+        mid.calm = BT_CALM;
+    }
 }
 
 /* The line of one step: what was done, and everything against it. room_us is

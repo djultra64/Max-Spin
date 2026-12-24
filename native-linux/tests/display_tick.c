@@ -1,6 +1,7 @@
 /* A single PC display pulse with the rest of the machine idle. djultra64.
  * The optional reference uses the same memory, time, interrupt and event. */
 #include "pc_frame_queue.h"
+#include "even_tick.h"
 #include <stddef.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -211,6 +212,48 @@ static void reject_unknown(void)
 
 #include "display_submit.inc"
 
+#ifndef REFERENCE_ONLY
+/* The clock as the renderer expects it, against ticks delivered at known times. */
+static void check_even_tick(void)
+{
+    const uint64_t period = 16666667, ms = 1000000;
+    EvenTick e = {0};
+    uint64_t at = 1000*ms;
+    even_tick_step(&e,0,at,period);
+    CHECK(e.time == at);
+    /* Ticks delivered late now and then do not move it. */
+    for (unsigned i=0;i<64;++i) {
+        at += period;
+        even_tick_step(&e,1,at+(i%4 ? 3*ms : 0),period);
+        CHECK(e.time >= at && e.time-at < ms);
+    }
+    /* The clock moves on by 5 ms and stays: known with the fourth tick. */
+    at += 5*ms;
+    for (unsigned i=0;i<12;++i) {
+        at += period;
+        even_tick_step(&e,1,at,period);
+        CHECK(e.time <= at && (i<3 || at-e.time < 10000));
+    }
+    /* The same, with delays on top of it. */
+    at += 4*ms;
+    for (unsigned i=0;i<16;++i) {
+        at += period;
+        even_tick_step(&e,1,at+(i%3)*ms/2,period);
+        CHECK(i<3 || (e.time+ms/10 >= at && e.time < at+ms/2));
+    }
+    /* An early tick, a missing one and a pause are taken as they are. */
+    at += period-2*ms;
+    even_tick_step(&e,1,at,period);
+    CHECK(e.time == at);
+    at += 2*period;
+    even_tick_step(&e,0,at,period);
+    CHECK(e.time == at);
+    at += 3*period;
+    even_tick_step(&e,1,at,period);
+    CHECK(e.time == at && !e.late[0] && !e.late[1] && !e.late[2]);
+}
+#endif
+
 int main(void)
 {
     g_xbox_mem_offset = (ptrdiff_t)(uintptr_t)memory;
@@ -220,6 +263,7 @@ int main(void)
     CHECK(topspin_frame_queue_init(1));
     if (!topspin_display_init(OWNER) || !service) return 2;
     reject_unknown();
+    check_even_tick();
 #endif
     check_requests();
     unsigned long long legacy = 0;
