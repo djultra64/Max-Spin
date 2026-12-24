@@ -18,7 +18,15 @@ static uint32_t random32(void)
 ptrdiff_t xbox_GetMemoryOffset(void) { return (ptrdiff_t)memory; }
 void xbox_Nv2aReleasePump(int at_put) { assert(!at_put); ++pumps; }
 VpliBridge *vpli_enabled_bridge;
-uint32_t vpli_read_header_impl(uint32_t at,VpliRawRead read_word) { return read_word(at); }
+static int modelling;
+static void title_step(void);
+uint32_t vpli_read_header_impl(uint32_t at,VpliRawRead read_word)
+{
+    if (modelling) title_step();
+    uint32_t word=read_word(at);
+    if (modelling) title_step();
+    return word;
+}
 uint32_t vpli_read_argument_impl(uint32_t at,VpliRawRead read_word)
 { ++observed; return read_word(at); }
 void nv2a_pb_exec_report(void) { abort(); }
@@ -46,10 +54,48 @@ static void check_position(void)
     ++samples;
 }
 
+/* Direct3D's wait for one fence, as the title does it: arm the spare slots
+ * behind the fence when GET is 0x2400 bytes or more before it, look again, and
+ * sleep when GET is still 0x2000 or more before it. Only a method 5 that the
+ * walk reads after the arming ends that sleep. */
+enum { RING=0x3000, RING_END=0xc000, SUB=0xd000 };
+static struct {
+    uint32_t pos,first,cursor,lap;      /* this fence, the oldest one held back, the write cursor */
+    unsigned step,arm,look;
+    int armed,asleep,event;
+} title;
+static uint32_t distance(void)
+{
+    uint32_t get=shown,pos=title.pos;
+    if (get<RING || get>=RING_END) get=title.first;
+    if (get<=title.cursor) get+=title.lap;
+    if (pos<=title.cursor) pos+=title.lap;
+    return pos>get?pos-get:0;
+}
+static void slots(uint32_t at,uint32_t a,uint32_t b,uint32_t c,uint32_t d)
+{
+    uint32_t *slot=memory+(at+0x10)/4;
+    slot[0]=a; slot[1]=b; slot[2]=c; slot[3]=d;
+}
+static void title_step(void)
+{
+    const unsigned now=title.step++;
+    if (now==title.arm && distance()>=0x2400) {
+        title.armed=1; title.event=0;
+        slots(title.pos,0x40110,0,0x40100,5);
+    }
+    if (now==title.look && title.armed) {
+        if (distance()>=0x2000) title.asleep=1;
+        else slots(title.pos,0x40100,0,0x40100,0);
+    }
+}
+
 void nv2a_pb_exec_method(uint32_t subch,uint32_t method,uint32_t word)
 {
     ++individual;
-    if (s_get_reg) check_position();
+    if (modelling) {
+        if (method==0x100 && word==5) title.event=1;
+    } else if (s_get_reg) check_position();
     if (method==0x100 && word) nv2a_pb_stall();
     append_one(actual,&used,method,word);
     (void)subch;
@@ -196,6 +242,117 @@ static void read_position(void)
     run(start,start+0x1000,0,start+0x1000);
     assert(shown==77);
 }
+
+static void fill(uint32_t at,uint32_t end,uint32_t bytes)
+{
+    while (at<end) {
+        uint32_t n=end-at<bytes?end-at:bytes;
+        memset(memory+at/4,0,n);
+        memory[at/4]=header(0x120,n/4-1);
+        at+=n;
+    }
+}
+static void fence(uint32_t at,uint32_t reference)
+{
+    memory[at/4]=(1u<<18)|(5u<<13)|0x310; memory[at/4+1]=reference;
+    memory[at/4+2]=(1u<<18)|0x1d70;       memory[at/4+3]=reference;
+    slots(at,0x41d90,0,0x41d90,0);
+}
+/* LIVE is the code under test. The others are earlier behaviour: the walk's
+ * own address after a run, and nothing but that. */
+enum { LIVE, RAW_END, END_ONLY };
+/* One walk with the title arming and looking at two given points. Those are
+ * before and after every header read and every publication. Returns 0 for no
+ * sleep, 1 for a sleep the event ended, 2 for one without end. */
+static int wait_once(int mode,uint32_t start,const uint32_t *put,unsigned puts_count,
+                     unsigned arm,unsigned look)
+{
+    uint32_t at=start;
+    slots(title.pos,0x41d90,0,0x41d90,0);
+    title.step=0; title.arm=arm; title.look=look;
+    title.armed=title.asleep=title.event=0;
+    shown=start; used=0;
+    nv2a_pb_publish_get(mode==END_ONLY?NULL:&shown);
+    for (unsigned i=0;i<puts_count;++i) do {
+        int halted;
+        at=nv2a_pb_run(at,put[i],&halted);
+        assert(halted || at==put[i]);
+        for (int pass=0;pass<2;++pass) {        /* the second finds the method busy */
+            title_step();
+            if (mode==LIVE) {
+                nv2a_pb_publish_end(at);
+                assert(shown==(s_sub_active?s_sub_return:at));
+            } else shown=at;
+        }
+        title_step();
+    } while (at!=put[i]);
+    assert(!s_sub_active && !s_pend.count);
+    nv2a_pb_publish_get(NULL);
+    return title.asleep?title.event?1:2:0;
+}
+/* Every order of the title's two looks against the walk. The low-bits check
+ * between them is left out, which only allows more orders. */
+static void wait_orders(int mode,uint32_t start,const uint32_t *put,unsigned puts_count,
+                        unsigned result[3])
+{
+    result[0]=result[1]=result[2]=0;
+    assert(!wait_once(mode,start,put,puts_count,UINT32_MAX,UINT32_MAX));
+    const unsigned steps=title.step;
+    for (unsigned arm=0;arm<steps;++arm)
+        for (unsigned look=arm;look<steps;++look)
+            ++result[wait_once(mode,start,put,puts_count,arm,look)];
+}
+static void fence_wait(void)
+{
+    VpliBridge observer={0};
+    unsigned result[3];
+    vpli_enabled_bridge=&observer;
+    modelling=1;
+
+    /* The largest packet there is, right before the fence. */
+    title.first=0x5000; title.pos=0x8020; title.lap=0x9000;
+    fill(RING,0x5000,0x400); fence(0x5000,0x103);
+    fill(0x5020,0x6020,0x400); fill(0x6020,0x8020,0x2000); fence(0x8020,0x105);
+    fill(0x8040,0x9040,0x400);
+    const uint32_t whole[]={0x9040}, split[]={0x7000,0x8038,0x9040};
+    title.cursor=0x9040;
+    wait_orders(END_ONLY,RING,whole,1,result);
+    assert(result[2]);                          /* the freeze */
+    wait_orders(LIVE,RING,whole,1,result);
+    assert(result[0] && result[1] && !result[2]);
+    wait_orders(LIVE,RING,split,3,result);
+    assert(result[0] && result[1] && !result[2]);
+
+    /* After it a subroutine outside the ring that stops twice. */
+    fill(0x8040,0x8440,0x400);
+    memory[0x8440/4]=SUB|2u;
+    fill(0x8444,0x9044,0x400);
+    memory[SUB/4]=memory[SUB/4+4]=(1u<<18)|0x100;
+    memory[SUB/4+1]=memory[SUB/4+5]=7;
+    fill(SUB+8,SUB+16,8);
+    memory[SUB/4+6]=0x20000;
+    const uint32_t call[]={0x9044};
+    title.cursor=0x9044;
+    wait_orders(RAW_END,RING,call,1,result);
+    assert(result[2]);
+    wait_orders(LIVE,RING,call,1,result);
+    assert(result[0] && result[1] && !result[2]);
+
+    /* The fence on the other side of the wrap. */
+    title.first=0x9000; title.pos=0x5000; title.lap=0x8000;
+    fill(0x8000,0x9000,0x400); fence(0x9000,0x103); fill(0x9020,0xb000,0x400);
+    memory[0xb000/4]=RING|1u;
+    fill(RING,0x5000,0x400); fence(0x5000,0x105); fill(0x5020,0x6000,0x400);
+    const uint32_t wrapped[]={0x6000};
+    title.cursor=0x6000;
+    wait_orders(END_ONLY,0x8000,wrapped,1,result);
+    assert(result[2]);
+    wait_orders(LIVE,0x8000,wrapped,1,result);
+    assert(result[0] && result[1] && !result[2]);
+
+    modelling=0;
+    vpli_enabled_bridge=NULL;
+}
 int main(void)
 {
     assert(!pc_geometry_install(NULL));
@@ -205,6 +362,7 @@ int main(void)
     partitions();
     control_flow();
     read_position();
-    puts("PASS 8192 split packets, wrap, call, return, stall, read position, cursor reset, accounting and bounds");
+    fence_wait();
+    puts("PASS 8192 split packets, wrap, call, return, stall, read position, fence wait, cursor reset, accounting and bounds");
     return 0;
 }

@@ -460,8 +460,7 @@ volatile uint32_t g_pb_words;
  * that still reads a GET 0x2000 bytes back wrote its method before the walk
  * reads the slot. It never passes the header about to be read, so commands not
  * yet read stay protected. In a subroutine it does not move, so it stays
- * in the ring.
- * The executor's thread writes the exact position when the run ends. */
+ * in the ring. nv2a_pb_publish_end writes the exact position after a run. */
 #define PB_GET_STEP 0x400u
 static volatile uint32_t *s_get_reg;
 
@@ -473,9 +472,27 @@ void nv2a_pb_publish_get(volatile uint32_t *reg)
 static inline void show_position(uint32_t va)
 {
     uint32_t at = va & 0x0FFFFFFFu;
+    volatile _Atomic uint32_t *get = (volatile _Atomic uint32_t *)s_get_reg;
     /* Behind the register (a jump back) wraps to a large distance too. */
-    if (s_get_reg && at - *s_get_reg >= PB_GET_STEP)
-        atomic_exchange((volatile _Atomic uint32_t *)s_get_reg, at);
+    if (get && at - atomic_load_explicit(get, memory_order_relaxed) >= PB_GET_STEP)
+        atomic_exchange(get, at);
+}
+
+/* The position between runs, on every pass of the executor. A software method
+ * can stop a run inside a subroutine. The subroutine's own address is outside
+ * the ring, where Direct3D falls back to the oldest fence not yet completed:
+ * far behind the walk while releases are held back, so it could again sleep on
+ * a fence already passed. The ring has been read up to the word after the
+ * CALL, so that is the position. Returns nonzero when the register changed. */
+int nv2a_pb_publish_end(uint32_t at)
+{
+    volatile _Atomic uint32_t *get = (volatile _Atomic uint32_t *)s_get_reg;
+    if (s_sub_active)
+        at = s_sub_return & 0x0FFFFFFFu;
+    if (!get || atomic_load_explicit(get, memory_order_relaxed) == at)
+        return 0;
+    atomic_exchange(get, at);
+    return 1;
 }
 
 /* One original parser body, two compile-time observation policies. */

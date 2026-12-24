@@ -1733,13 +1733,16 @@ static DWORD WINAPI nv2a_ack_thread(LPVOID param)
              * on one of them for ever (31 frames into Battle's match type). */
             if (s_run_pos == p)
                 xbox_Nv2aReleasePump(1);
-            uint32_t published_get=s_run_pos ? s_run_pos : pc_commands_position(put);
-            /* The walk has already moved GET most of the way (show_position in
-             * nv2a_pb_scan.c). Progress is measured against the last pass. */
-            int get_changed=*get!=published_get || s_get_written!=(published_get&0x0FFFFFFFu);
-            if (get_changed)InterlockedExchange((volatile LONG *)get,(LONG)published_get);
-            s_get_written = *get & 0x0FFFFFFFu;
-            if(get_changed)xbox_Nv2aProgressNotify();
+            /* GET stays in the ring while a subroutine is stopped. Progress is
+             * the executor's own position, which moves inside one as well. */
+            extern int nv2a_pb_publish_end(uint32_t at);
+            static uint32_t s_pos_noted;
+            uint32_t position=s_run_pos ? s_run_pos : pc_commands_position(put);
+            int moved=nv2a_pb_publish_end(position);
+            if (position!=s_pos_noted) moved=1;
+            s_pos_noted=position;
+            s_get_written = pc_commands_position(get) & 0x0FFFFFFFu;
+            if(moved)xbox_Nv2aProgressNotify();
 
             {
                 static int on_submit = -1;
