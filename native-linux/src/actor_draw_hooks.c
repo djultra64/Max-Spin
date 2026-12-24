@@ -5,7 +5,7 @@
 #ifndef RECOMP_GENERATED_CODE
 #define RECOMP_GENERATED_CODE
 #endif
-#include "actor_binding_cpu_guard.h"
+#include "guest_thread_cpu.h"
 #include <string.h>
 static VadbCollector*collector;
 int vadb_hooks_install(VadbCollector*c){if(collector||!c||!c->initialized||!c->config.enabled)return 0;collector=c;return 1;}
@@ -27,7 +27,7 @@ static void call_original(unsigned va,void(*original)(void)){
   }
   topspin_pb_observe_scope_leave();
  }
- vab_cpu_restore(&before);original();VabGuestCpu after;vab_cpu_save(&after);scoped=topspin_pb_observe_scope_enter();
+ guest_thread_restore(&before);original();VabGuestCpu after;vab_cpu_save(&after);scoped=topspin_pb_observe_scope_enter();
  if(scoped){switch(va){
   case 0x862b0:if(entered)vadb_mesh_ctor_end(collector,object,ticket,after.gpr[0]);break;
   case 0x74b90:if(collector->scope==1&&caller==0xf1a6c)vadb_owner_count(collector,caller,after.gpr[0]);break;
@@ -36,7 +36,7 @@ static void call_original(unsigned va,void(*original)(void)){
   case 0x857c0:if(entered)vadb_model_end(collector);break;
   case 0x86a00:if(entered)vadb_mesh_end(collector);break;
   case 0x74520:if(entered)vadb_upload_end(collector);break;
- }topspin_pb_observe_scope_leave();}vab_cpu_restore(&after);
+ }topspin_pb_observe_scope_leave();}guest_thread_restore(&after);
 }
 #define WRAP(name,address) extern void name##_vadb_original(void);void name(void){call_original(address,name##_vadb_original);}
 WRAP(sub_000862B0,0x862b0)
