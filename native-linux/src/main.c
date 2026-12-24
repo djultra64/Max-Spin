@@ -307,6 +307,7 @@ static int handle_fault(uintptr_t host,void *context) {
     uintptr_t module=(uintptr_t)GetModuleHandleW(NULL);
     fprintf(stderr,"[FAULT] image=%s module=%p pc_offset=%llx\n",TOPSPIN_XBE_NAME,(void*)module,
             (unsigned long long)((uintptr_t)HOST_PC(context)-module));
+    fflush(stderr);
 #endif
     return 0;
 }
@@ -836,7 +837,11 @@ int main(int argc,char **argv) {
         fprintf(stderr,"This binary requires %s; received %s\n",TOPSPIN_XBE_NAME,name);
         return 2;
     }
+#ifdef _WIN32
+    topspin_windows_buffer_log();
+#else
     setvbuf(stdout,NULL,_IOLBF,0); setvbuf(stderr,NULL,_IOLBF,0);
+#endif
 #ifndef _WIN32
     if(!xbox_posix_save_configure(save_dir)) {
         host_fatal("Cannot select Max Spin saves. Check UserData/.4d530035.current and its generation.");

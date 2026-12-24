@@ -12,6 +12,7 @@
 #include <errno.h>
 #include <stdarg.h>
 #include <aclapi.h>
+#include <signal.h>
 #undef getenv /* the forced include maps it; this file needs the CRT one */
 extern void guest_turn_set_code(const void*,size_t);
 static HWND drawable;
@@ -24,6 +25,38 @@ FILE *topspin_windows_fopen(const char *p,const char *m) {
  wchar_t *path=wide(p),*mode=wide(m);FILE *f=path&&mode?_wfopen(path,mode):NULL;free(path);free(mode);return f;
 }
 int topspin_windows_setenv(const char*n,const char*v,int overwrite) {if(!overwrite&&getenv(n))return 0;return _putenv_s(n,v);}
+/* A redirected stderr is unbuffered here, and the C runtime then writes it one
+ * character at a time: a report of a few lines held its thread for milliseconds.
+ * Collect the text and write it out ten times a second, at every fflush, and
+ * before the process ends or fails. */
+static DWORD WINAPI log_writer(LPVOID unused) {
+    (void)unused;
+    for (;;) {
+        Sleep(100);
+        fflush(stderr);
+    }
+}
+static void log_abort(int number) {
+    (void)number;
+    fflush(stderr);
+}
+static LONG WINAPI log_failure(EXCEPTION_POINTERS *exception) {
+    (void)exception;
+    fflush(stderr);
+    return EXCEPTION_CONTINUE_SEARCH;
+}
+void topspin_windows_buffer_log(void) {
+    if (setvbuf(stderr, NULL, _IOFBF, 1u << 16)) return;
+    HANDLE thread = CreateThread(NULL, 0, log_writer, NULL, 0, NULL);
+    if (!thread) {
+        setvbuf(stderr, NULL, _IONBF, 0);
+        return;
+    }
+    SetThreadDescription(thread, L"Log writer");
+    CloseHandle(thread);
+    signal(SIGABRT, log_abort);
+    SetUnhandledExceptionFilter(log_failure);
+}
 /* MaxSpin.exe passes the workers their paths as UTF-16. The CRT's getenv answers
  * in the ANSI code page, but argv, the path wrappers and wide() expect UTF-8, so
  * an install folder outside ASCII stopped the title at startup. Intern each
