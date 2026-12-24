@@ -192,7 +192,7 @@ static int reduce_image(uint32_t width, uint32_t height)
     if (reduce.width == width && reduce.height == height) return 1;
     if (reduce.refused_width == width && reduce.refused_height == height) return 0;
     if (reduce.image) {
-        frame_drain();
+        frame_drain_for(DRAIN_RESIZE);
         if (vk.device_failed) return 0;
         reduce_image_drop();
     }

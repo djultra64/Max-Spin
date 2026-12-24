@@ -117,24 +117,21 @@ static void sn_destroy_image(VkDevice device,VkImage image,const VkAllocationCal
 #define vkCmdCopyBufferToImage(...) (vsj_backend_raw(VSJ_RAW_UPLOAD,__func__,__LINE__),vkCmdCopyBufferToImage(__VA_ARGS__))
 #define vkCmdBlitImage(...) (vsj_backend_raw(VSJ_RAW_BLIT,__func__,__LINE__),vkCmdBlitImage(__VA_ARGS__))
 
-/* Work recorded since the last two-second line. Render owner only. djultra64. */
+/* Work recorded for the presentation in progress. Render owner only: it goes
+ * into that presentation's record when pc_vk_present returns. djultra64. */
 enum { COPY_STAGE, COPY_FEEDBACK, COPY_MIGRATE, COPY_PACK, COPY_READ, COPY_REASONS };
 enum { FLUSH_OTHER, FLUSH_RING, FLUSH_RESERVE, FLUSH_EVICT, FLUSH_READ, FLUSH_REASONS };
-enum { DRAIN_ONE_SLOT, DRAIN_CAPTURE, DRAIN_SNAPSHOT, DRAIN_OVERLAY, DRAIN_WINDOW, DRAIN_REASONS };
-enum { GPU_TIMES = 512 };
+enum { DRAIN_ONE_SLOT, DRAIN_CAPTURE, DRAIN_SNAPSHOT, DRAIN_OVERLAY, DRAIN_WINDOW,
+       DRAIN_NO_SIGNAL, DRAIN_RESIZE, DRAIN_REASONS };
 typedef struct {
-    uint32_t presents, submissions, queries_lost;
-    uint32_t draws, verified, passes, barriers, clears;
+    /* Every counter up to upload_bytes is a sum (gpu_work_add). */
+    uint32_t submissions, draws, verified, passes, barriers, clears;
     uint32_t pipeline_binds, set_binds, set_writes, set_hits, state_skips, constant_hits;
     uint32_t copies[COPY_REASONS], flushes[FLUSH_REASONS], drains[DRAIN_REASONS];
-    uint32_t evictions, samples;
-    uint64_t upload_bytes, peak_targets, compile_ns;
-    uint64_t first_id, last_id, worst_id, worst_ns;
-    uint64_t stage_ns[PC_VK_GPU_STAGES];
-    uint32_t us[GPU_TIMES];         /* measured presentations */
+    uint32_t evictions, reduce_failures;
+    uint64_t upload_bytes, peak_targets;
 } GpuWork;
 static GpuWork gpu_work;
-static struct { uint64_t presents, queries_lost, flushes, evictions; } gpu_total;
 #define vkCmdPipelineBarrier(...) (gpu_work.barriers++,vkCmdPipelineBarrier(__VA_ARGS__))
 #define vkCmdBeginRenderPass(...) (gpu_work.passes++,vkCmdBeginRenderPass(__VA_ARGS__))
 
@@ -397,7 +394,9 @@ enum { FRAME_SLOTS = 2 };
 /* Timestamps of one submission: before its uploads, after them, after its
  * draws, then a pair around each separately timed span. */
 enum { STAMP_BEGIN, STAMP_UPLOADED, STAMP_END, GPU_STAMPS, GPU_SPANS = 16,
-       GPU_QUERIES = GPU_STAMPS + 2 * GPU_SPANS };
+       GPU_QUERIES = GPU_STAMPS + 2 * GPU_SPANS,
+       /* One recording in GPU_PASS_EVERY also times its first render passes. */
+       GPU_PASSES = 128, GPU_PASS_EVERY = 64 };
 typedef struct {
     VkCommandPool pool;
     VkCommandBuffer cmd, cmd_up;
@@ -416,6 +415,9 @@ typedef struct {
     int stamped, span_open;         /* this recording has queries, open pair or -1 */
     unsigned spans, spans_lost;
     uint8_t span_stage[GPU_SPANS];
+    int passes_timed, pass_open;    /* open pair, or -1 */
+    unsigned passes, passes_lost;
+    uint16_t pass_size[GPU_PASSES][2];
 } FrameSlot;
 
 static struct {
@@ -877,13 +879,33 @@ static void frame_drain(void);
  * Results are read after the normal fence wait and never cause a wait. The
  * event ring is the only part another thread may touch, and only after the
  * render owner stopped. Own work: djultra64. */
-enum { GPU_FRAMES = 8, GPU_EVENTS = 256 };
+enum { GPU_FRAMES = 8, GPU_EVENTS = 256, GPU_TIMES = 512 };
+typedef struct {
+    uint32_t passes, lost, width, height;   /* timed ones, and the size of the longest */
+    uint64_t ns, worst_ns;
+} GpuPasses;
 typedef struct {
     PcVkFrameEvent event;
     uint64_t retired_ns;            /* when its last retirement was observed */
     uint32_t retired;               /* submissions that finished */
     int closed;                     /* its pc_vk_present returned */
+    GpuWork work;                   /* complete once closed */
+    GpuPasses passes;
 } GpuFrame;
+/* Presentations whose outcome is complete, since the last two-second lines.
+ * One enters whole, with its own work, times and identity, or not yet. */
+static struct {
+    uint32_t presents, unsubmitted, unmeasured, measured, samples, queries_lost;
+    uint64_t compile_ns, first_id, last_id, worst_id, worst_ns;
+    uint64_t stage_ns[PC_VK_GPU_STAGES];
+    GpuWork work;
+    GpuPasses passes;
+    uint32_t us[GPU_TIMES];         /* the first measured ones */
+} gpu_sum;
+static struct { uint64_t presents, queries_lost, flushes, evictions; } gpu_total;
+/* Records, sums and the producing end of the event ring. Held briefly, never
+ * across a wait or a print. Taken after submit_lock, never before it. */
+static pthread_mutex_t gpu_lock = PTHREAD_MUTEX_INITIALIZER;
 static GpuFrame gpu_frames[GPU_FRAMES];
 static uint64_t gpu_frame;          /* being recorded, modulo GPU_FRAMES */
 static uint64_t gpu_present_id;     /* pc_vk_identify_present, used once */
@@ -959,8 +981,12 @@ static void gpu_recording_begin(void)
     slot->stamped = slot->queries != VK_NULL_HANDLE;
     slot->spans = slot->spans_lost = 0;
     slot->span_open = -1;
+    slot->passes = slot->passes_lost = 0;
+    slot->pass_open = -1;
+    slot->passes_timed = slot->stamped && vk.frame % GPU_PASS_EVERY == 0;
     if (!slot->stamped) return;
-    vkCmdResetQueryPool(vk.cmd_up, slot->queries, 0, GPU_QUERIES);
+    vkCmdResetQueryPool(vk.cmd_up, slot->queries, 0,
+                        slot->passes_timed ? GPU_QUERIES + 2 * GPU_PASSES : GPU_QUERIES);
     vkCmdWriteTimestamp(vk.cmd_up, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, slot->queries, STAMP_BEGIN);
 }
 
@@ -989,6 +1015,31 @@ static void gpu_span_begin(PcVkGpuStage stage)
                         GPU_STAMPS + 2u * (unsigned)slot->span_open);
 }
 
+/* Around the render passes that draw the title's picture. */
+static void gpu_pass_begin(uint32_t width, uint32_t height)
+{
+    FrameSlot *slot = vk.work;
+    if (!slot->passes_timed) return;
+    if (slot->passes == GPU_PASSES) {
+        slot->passes_lost++;
+        return;
+    }
+    slot->pass_open = (int)slot->passes++;
+    slot->pass_size[slot->pass_open][0] = (uint16_t)width;
+    slot->pass_size[slot->pass_open][1] = (uint16_t)height;
+    vkCmdWriteTimestamp(vk.cmd, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, slot->queries,
+                        GPU_QUERIES + 2u * (unsigned)slot->pass_open);
+}
+
+static void gpu_pass_end(void)
+{
+    FrameSlot *slot = vk.work;
+    if (slot->pass_open < 0) return;
+    vkCmdWriteTimestamp(vk.cmd, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, slot->queries,
+                        GPU_QUERIES + 2u * (unsigned)slot->pass_open + 1u);
+    slot->pass_open = -1;
+}
+
 static void gpu_recording_end(void)
 {
     gpu_span_end();
@@ -1001,12 +1052,14 @@ static void gpu_submitted(uint64_t before_ns)
 {
     FrameSlot *slot = vk.work;
     PcVkFrameEvent *event = &gpu_frames[gpu_frame % GPU_FRAMES].event;
+    pthread_mutex_lock(&gpu_lock);
     slot->presentation = gpu_frame;
     slot->submitted_ns = before_ns;
     event->submissions++;
     event->recording = vk.frame;
     event->submission = slot->serial;
     event->slot = (uint32_t)(slot - vk.slots);
+    pthread_mutex_unlock(&gpu_lock);
     gpu_work.submissions++;
     gpu_work.upload_bytes += slot->stage.at;
 }
@@ -1052,28 +1105,93 @@ static int gpu_slot_times(const FrameSlot *slot, const uint64_t *at, uint64_t ob
     return stamp_ns(end, total);
 }
 
-static void gpu_event_retired(GpuFrame *frame)
+static void gpu_work_add(GpuWork *sum, const GpuWork *part)
+{
+    _Static_assert(offsetof(GpuWork, upload_bytes) % sizeof(uint32_t) == 0, "counters only");
+    uint32_t *to = (uint32_t *)sum;
+    const uint32_t *from = (const uint32_t *)part;
+    for (size_t i = 0; i < offsetof(GpuWork, upload_bytes) / sizeof *to; ++i) to[i] += from[i];
+    sum->upload_bytes += part->upload_bytes;
+    if (part->peak_targets > sum->peak_targets) sum->peak_targets = part->peak_targets;
+}
+
+/* Add a finished presentation to the sums, once: closed, and with every
+ * submission it made retired. */
+static void gpu_settle(const GpuFrame *frame)
+{
+    const PcVkFrameEvent *event = &frame->event;
+    if (!gpu_sum.presents++) gpu_sum.first_id = event->present_id;
+    gpu_sum.last_id = event->present_id;
+    gpu_sum.compile_ns += event->compile_ns;
+    gpu_work_add(&gpu_sum.work, &frame->work);
+    gpu_total.presents++;
+    for (unsigned i = 0; i < FLUSH_REASONS; ++i) gpu_total.flushes += frame->work.flushes[i];
+    gpu_total.evictions += frame->work.evictions;
+    if (!event->submissions) {
+        gpu_sum.unsubmitted++;
+        return;
+    }
+    gpu_sum.queries_lost += event->queries_lost;
+    gpu_total.queries_lost += event->queries_lost;
+    gpu_sum.passes.passes += frame->passes.passes;
+    gpu_sum.passes.lost += frame->passes.lost;
+    gpu_sum.passes.ns += frame->passes.ns;
+    if (frame->passes.worst_ns > gpu_sum.passes.worst_ns) {
+        gpu_sum.passes.worst_ns = frame->passes.worst_ns;
+        gpu_sum.passes.width = frame->passes.width;
+        gpu_sum.passes.height = frame->passes.height;
+    }
+    if (event->gpu_ns == PC_VK_NS_UNKNOWN) {
+        gpu_sum.unmeasured++;
+        return;
+    }
+    gpu_sum.measured++;
+    for (unsigned i = 0; i < PC_VK_GPU_STAGES; ++i)
+        gpu_sum.stage_ns[i] += event->gpu_stage_ns[i];
+    if (event->gpu_ns >= gpu_sum.worst_ns) {
+        gpu_sum.worst_ns = event->gpu_ns;
+        gpu_sum.worst_id = event->present_id;
+    }
+    if (gpu_sum.samples == GPU_TIMES) return;
+    const uint64_t us = event->gpu_ns / 1000u;
+    gpu_sum.us[gpu_sum.samples++] = us > UINT32_MAX ? UINT32_MAX : (uint32_t)us;
+}
+
+static void gpu_event_retired(const GpuFrame *frame)
 {
     PcVkFrameEvent event = frame->event;
     event.kind = PC_VK_EVENT_RETIRED;
     event.time_ns = frame->retired_ns;
     gpu_event(&event);
-    gpu_work.queries_lost += event.queries_lost;
-    gpu_total.queries_lost += event.queries_lost;
-    if (event.gpu_ns == PC_VK_NS_UNKNOWN) return;
-    if (event.gpu_ns >= gpu_work.worst_ns) {
-        gpu_work.worst_ns = event.gpu_ns;
-        gpu_work.worst_id = event.present_id;
-    }
-    if (gpu_work.samples == GPU_TIMES) return;
-    const uint64_t us = event.gpu_ns / 1000u;
-    gpu_work.us[gpu_work.samples++] = us > UINT32_MAX ? UINT32_MAX : (uint32_t)us;
-    for (unsigned i = 0; i < PC_VK_GPU_STAGES; ++i)
-        gpu_work.stage_ns[i] += event.gpu_stage_ns[i];
+    gpu_settle(frame);
 }
 
-/* After the slot's fence. The results are already there or not at all. */
-static void gpu_retired(FrameSlot *slot, uint64_t wait_ns)
+/* The passes of a recording whose own times are valid. `limit` is its length. */
+static VkResult gpu_passes_read(const FrameSlot *slot, GpuPasses *out, uint64_t limit_ns)
+{
+    uint64_t at[2 * GPU_PASSES], ns;
+    out->lost += slot->passes_lost;
+    if (!slot->passes) return VK_SUCCESS;
+    const VkResult read = vkGetQueryPoolResults(vk.dev, slot->queries, GPU_QUERIES, 2u * slot->passes,
+                                                sizeof at, at, sizeof at[0], VK_QUERY_RESULT_64_BIT);
+    for (unsigned i = 0; i < slot->passes; ++i) {
+        if (read != VK_SUCCESS || !stamp_ns((at[2 * i + 1] - at[2 * i]) & vk.stamp_mask, &ns) || ns > limit_ns) {
+            out->lost++;
+            continue;
+        }
+        out->passes++;
+        out->ns += ns;
+        if (ns < out->worst_ns) continue;
+        out->worst_ns = ns;
+        out->width = slot->pass_size[i][0];
+        out->height = slot->pass_size[i][1];
+    }
+    return read;
+}
+
+/* After the slot's fence. The results are already there or not at all. The
+ * caller holds gpu_lock. */
+static VkResult gpu_retire(FrameSlot *slot, uint64_t wait_ns)
 {
     GpuFrame *frame = &gpu_frames[slot->presentation % GPU_FRAMES];
     PcVkFrameEvent *event = &frame->event;
@@ -1090,7 +1208,9 @@ static void gpu_retired(FrameSlot *slot, uint64_t wait_ns)
     if (read == VK_SUCCESS && gpu_slot_times(slot, at, observed_ns, &total, stage)) {
         ns_add(&event->gpu_ns, total);
         for (unsigned i = 0; i < PC_VK_GPU_STAGES; ++i) ns_add(&event->gpu_stage_ns[i], stage[i]);
+        if (slot->passes_timed) read = gpu_passes_read(slot, &frame->passes, total);
     } else {
+        frame->passes.lost += slot->passes + slot->passes_lost;
         event->queries_lost += count;       /* also when they were not requested */
         event->gpu_ns = PC_VK_NS_UNKNOWN;
         for (unsigned i = 0; i < PC_VK_GPU_STAGES; ++i)
@@ -1099,6 +1219,14 @@ static void gpu_retired(FrameSlot *slot, uint64_t wait_ns)
     frame->retired_ns = observed_ns;
     if (++frame->retired == event->submissions && frame->closed)
         gpu_event_retired(frame);
+    return read;
+}
+
+static void gpu_retired(FrameSlot *slot, uint64_t wait_ns)
+{
+    pthread_mutex_lock(&gpu_lock);
+    const VkResult read = gpu_retire(slot, wait_ns);
+    pthread_mutex_unlock(&gpu_lock);
     if (read == VK_ERROR_DEVICE_LOST) device_ok(read, "read GPU times");
 }
 
@@ -1109,6 +1237,8 @@ static PcVkResult gpu_present_close(PcVkResult result)
     GpuFrame *frame = &gpu_frames[gpu_frame % GPU_FRAMES];
     PcVkFrameEvent queued;
 
+    if (rt_gpu_bytes > gpu_work.peak_targets) gpu_work.peak_targets = rt_gpu_bytes;
+    pthread_mutex_lock(&gpu_lock);
     frame->event.present_id = gpu_present_id;
     frame->event.version = PC_VK_FRAME_EVENT_VERSION;
     frame->event.result = (int32_t)result;
@@ -1122,14 +1252,13 @@ static PcVkResult gpu_present_close(PcVkResult result)
         queued.gpu_stage_ns[i] = PC_VK_NS_UNKNOWN;
     gpu_event(&queued);
 
-    if (!gpu_work.presents++) gpu_work.first_id = queued.present_id;
-    gpu_work.last_id = queued.present_id;
-    gpu_work.compile_ns += queued.compile_ns;
-    gpu_total.presents++;
+    frame->work = gpu_work;
     frame->closed = 1;
-    if (queued.submissions && frame->retired == queued.submissions)
-        gpu_event_retired(frame);
+    if (!queued.submissions) gpu_settle(frame);
+    else if (frame->retired == queued.submissions) gpu_event_retired(frame);
     memset(&gpu_frames[++gpu_frame % GPU_FRAMES], 0, sizeof *frame);
+    pthread_mutex_unlock(&gpu_lock);
+    memset(&gpu_work, 0, sizeof gpu_work);
     return result;
 }
 
@@ -1139,32 +1268,48 @@ static int order_us(const void *a, const void *b)
     return (x > y) - (x < y);
 }
 
-/* The two-second lines. Averages are per presentation, except the times of
- * each GPU stage, which are per measured presentation. */
+/* The two-second lines, over the presentations settled since the last ones.
+ * Averages are per presentation, except the times of each GPU stage, which are
+ * per measured presentation. Percentiles are nearest-rank, as in
+ * pc_present_stats.h. */
 static void gpu_work_lines(void)
 {
-    GpuWork *w = &gpu_work;
-    const double n = w->presents ? w->presents : 1, m = w->samples ? w->samples * 1e6 : 1;
+    static struct { uint64_t presents, queries_lost, flushes, evictions; } total;
+    __typeof__(gpu_sum) sum;
 
-    qsort(w->us, w->samples, sizeof w->us[0], order_us);
-#define GPU_RANK(p) (w->samples ? w->us[(w->samples - 1u) * (p) / 100u] / 1000.0 : 0.0)
+    pthread_mutex_lock(&gpu_lock);
+    sum = gpu_sum;
+    memset(&gpu_sum, 0, sizeof gpu_sum);
+    memcpy(&total, &gpu_total, sizeof total);
+    pthread_mutex_unlock(&gpu_lock);
+    if (!sum.presents) return;
+    const GpuWork *w = &sum.work;
+    const double n = sum.presents, m = sum.measured ? sum.measured * 1e6 : 1;
+
+    qsort(sum.us, sum.samples, sizeof sum.us[0], order_us);
+#define GPU_RANK(p) (sum.samples ? sum.us[(sum.samples * (p) - 1u) / 100u] / 1000.0 : 0.0)
     fprintf(stderr, "  [GPU-FRAME] time: presents=%u ids=%llu..%llu slots=%u samples=%u gpu_ms p50=%.2f p95=%.2f "
             "max=%.2f worst_id=%llu upload=%.2f draw=%.2f copy=%.2f compose=%.2f output=%.2f compile_ms=%.1f "
-            "queries_lost=%u events_lost=%llu total_presents=%llu total_queries_lost=%llu\n",
-            w->presents, (unsigned long long)w->first_id, (unsigned long long)w->last_id, vk.slot_count,
-            w->samples, GPU_RANK(50u), GPU_RANK(95u), (double)w->worst_ns / 1e6, (unsigned long long)w->worst_id,
-            w->stage_ns[PC_VK_GPU_UPLOAD] / m, w->stage_ns[PC_VK_GPU_DRAW] / m,
-            w->stage_ns[PC_VK_GPU_STAGED_COPY] / m, w->stage_ns[PC_VK_GPU_COMPOSE] / m,
-            w->stage_ns[PC_VK_GPU_OUTPUT] / m, w->compile_ns / 1e6, w->queries_lost,
+            "queries_lost=%u events_lost=%llu total_presents=%llu total_queries_lost=%llu "
+            "measured=%u unmeasured=%u unsubmitted=%u passes_timed=%u passes_lost=%u pass_ms=%.3f "
+            "pass_max=%.3f pass_max_size=%ux%u\n",
+            sum.presents, (unsigned long long)sum.first_id, (unsigned long long)sum.last_id, vk.slot_count,
+            sum.samples, GPU_RANK(50u), GPU_RANK(95u), (double)sum.worst_ns / 1e6, (unsigned long long)sum.worst_id,
+            sum.stage_ns[PC_VK_GPU_UPLOAD] / m, sum.stage_ns[PC_VK_GPU_DRAW] / m,
+            sum.stage_ns[PC_VK_GPU_STAGED_COPY] / m, sum.stage_ns[PC_VK_GPU_COMPOSE] / m,
+            sum.stage_ns[PC_VK_GPU_OUTPUT] / m, sum.compile_ns / 1e6, sum.queries_lost,
             (unsigned long long)atomic_load_explicit(&gpu_event_lost, memory_order_relaxed),
-            (unsigned long long)gpu_total.presents, (unsigned long long)gpu_total.queries_lost);
+            (unsigned long long)total.presents, (unsigned long long)total.queries_lost,
+            sum.measured, sum.unmeasured, sum.unsubmitted, sum.passes.passes, sum.passes.lost,
+            sum.passes.passes ? (double)sum.passes.ns / 1e6 / sum.passes.passes : 0.0,
+            (double)sum.passes.worst_ns / 1e6, sum.passes.width, sum.passes.height);
 #undef GPU_RANK
     fprintf(stderr, "  [GPU-FRAME] work: submits=%.2f draws=%.1f verified=%.1f passes=%.1f barriers=%.1f clears=%.1f "
             "pipelines=%.1f binds=%.1f sets=%.1f set_hits=%.1f state_skips=%.1f constant_hits=%.1f upload_kib=%.1f "
             "copies stage=%u feedback=%u migrate=%u pack=%u read=%u "
             "flushes other=%u ring=%u reserve=%u evict=%u read=%u "
-            "drains slot=%u capture=%u snapshot=%u overlay=%u window=%u "
-            "evictions=%u peak_mib=%llu/%llu total_flushes=%llu total_evictions=%llu\n",
+            "drains slot=%u capture=%u snapshot=%u overlay=%u window=%u nosignal=%u resize=%u "
+            "evictions=%u reduce_failed=%u peak_mib=%llu/%llu total_flushes=%llu total_evictions=%llu\n",
             w->submissions / n, w->draws / n, w->verified / n, w->passes / n, w->barriers / n, w->clears / n,
             w->pipeline_binds / n, w->set_binds / n, w->set_writes / n, w->set_hits / n,
             w->state_skips / n, w->constant_hits / n, (double)w->upload_bytes / 1024.0 / n,
@@ -1173,10 +1318,10 @@ static void gpu_work_lines(void)
             w->flushes[FLUSH_OTHER], w->flushes[FLUSH_RING], w->flushes[FLUSH_RESERVE],
             w->flushes[FLUSH_EVICT], w->flushes[FLUSH_READ],
             w->drains[DRAIN_ONE_SLOT], w->drains[DRAIN_CAPTURE], w->drains[DRAIN_SNAPSHOT],
-            w->drains[DRAIN_OVERLAY], w->drains[DRAIN_WINDOW], w->evictions,
+            w->drains[DRAIN_OVERLAY], w->drains[DRAIN_WINDOW], w->drains[DRAIN_NO_SIGNAL],
+            w->drains[DRAIN_RESIZE], w->evictions, w->reduce_failures,
             (unsigned long long)(w->peak_targets >> 20), (unsigned long long)(rt_budget >> 20),
-            (unsigned long long)gpu_total.flushes, (unsigned long long)gpu_total.evictions);
-    memset(w, 0, sizeof *w);
+            (unsigned long long)total.flushes, (unsigned long long)total.evictions);
 }
 
 static void frame_begin(void)
@@ -1244,6 +1389,7 @@ static void pass_begin(void)
     rp.framebuffer = rt_active ? rt_active->fb : vk.fb;
     rp.renderArea.extent.width = rt_active ? rt_active->raster_width : vk.tw;
     rp.renderArea.extent.height = rt_active ? rt_active->raster_height : vk.th;
+    gpu_pass_begin(rp.renderArea.extent.width, rp.renderArea.extent.height);
     vkCmdBeginRenderPass(vk.cmd, &rp, VK_SUBPASS_CONTENTS_INLINE);
     /* The shaders produce Direct3D clip space, y up. A viewport with a
      * negative height turns that the right way for Vulkan. */
@@ -1251,7 +1397,6 @@ static void pass_begin(void)
     vp.width = (float)rp.renderArea.extent.width; vp.height = -(float)rp.renderArea.extent.height;
     vp.minDepth = 0.0f; vp.maxDepth = 1.0f;
     vkCmdSetViewport(vk.cmd, 0, 1, &vp);
-    if (rt_gpu_bytes > gpu_work.peak_targets) gpu_work.peak_targets = rt_gpu_bytes;
     vk.in_pass = 1;
     memset(&pass_state, 0, sizeof pass_state);
     vk.bound_pipe = VK_NULL_HANDLE;
@@ -1297,6 +1442,7 @@ static void pass_end(void)
 {
     if (vk.in_pass) {
         vkCmdEndRenderPass(vk.cmd);
+        gpu_pass_end();
         vk.in_pass = 0;
     }
 }
@@ -1498,6 +1644,17 @@ static void frame_drain(void)
     if (vk.work) frame_finish(vk.work);
 }
 
+/* The same, with its reason when there is something to wait for. */
+static void frame_drain_for(unsigned reason)
+{
+    for (unsigned i = 0; i < vk.slot_count; ++i)
+        if (vk.slots[i].serial) {
+            gpu_work.drains[reason]++;
+            break;
+        }
+    frame_drain();
+}
+
 static void frame_submit_wait(VkSemaphore wait)
 {
     frame_enqueue(wait,VK_NULL_HANDLE);
@@ -1509,10 +1666,7 @@ static void frame_submit_wait(VkSemaphore wait)
 static int frame_flush(unsigned reason)
 {
     if (vk.device_failed) return 0;
-    if (vk.frame_open) {
-        gpu_work.flushes[reason]++;
-        gpu_total.flushes++;
-    }
+    if (vk.frame_open) gpu_work.flushes[reason]++;
     frame_submit_wait(VK_NULL_HANDLE);
     return !vk.device_failed && g_submits_done == g_submits_issued;
 }
@@ -1682,6 +1836,12 @@ static int rt_claim(RtLife *life,uint32_t addr)
     return replaced;
 }
 
+/* After every charge: an eviction can lower the total before the next pass. */
+static void rt_note_peak(void)
+{
+    if (rt_gpu_bytes > gpu_work.peak_targets) gpu_work.peak_targets = rt_gpu_bytes;
+}
+
 static uint64_t rt_available(void)
 {
     if(!rt_budget) {
@@ -1802,7 +1962,6 @@ static int rt_evict(const RtColor *keep,const RtDepth *keep_depth)
     vsj_backend_untracked(); /* a scene capture cannot follow a lost target */
     if (!frame_flush(FLUSH_EVICT)) return 0; /* The GPU may still be using this target. */
     gpu_work.evictions++;
-    gpu_total.evictions++;
     {
         static unsigned reclaimed;
         if(reclaimed++<8 || !(reclaimed&(reclaimed-1)))
@@ -1943,7 +2102,7 @@ static int rt_snapshot(RtColor *c)
     c->feedback.width=c->tex.width;c->feedback.height=c->tex.height;c->feedback.format=c->tex.format;
     c->feedback_normalized=c->feedback;
     c->feedback_normalized.format=c->normalized.format?c->normalized.format:c->tex.format;
-    c->feedback_charge=charge;rt_gpu_bytes+=charge;
+    c->feedback_charge=charge;rt_gpu_bytes+=charge;rt_note_peak();
     c->feedback_written=UINT64_MAX; /* never copied */
     if (!rt_transfer_begin()) return 0;
     image_layout(vk.cmd,c->feedback.img,VK_IMAGE_ASPECT_COLOR_BIT,
@@ -2172,7 +2331,7 @@ retry_new:
             if(next_depths!=rt_depths){free(rt_depths);rt_depths=next_depths;rt_depth_cap=depth_cap;}
             rt_depths[rt_depth_n++]=fresh_z;
         }
-        rt_colors[rt_color_n++]=c;rt_gpu_bytes+=color_charge+depth_charge;
+        rt_colors[rt_color_n++]=c;rt_gpu_bytes+=color_charge+depth_charge;rt_note_peak();
         c->life.charge=color_charge;
         if(fresh_z) fresh_z->life.charge=depth_charge;
         rt_clear_new(c,fresh_z);
@@ -2266,6 +2425,7 @@ int d3d8_vk_rt_bind_pitched(unsigned stage,uint32_t addr,uint32_t w,uint32_t h,u
         if(active_depth->zformat!=2 || (rt_active->desc.format&0xf000u)
            || active_depth->w!=w || active_depth->h!=h || active_depth->pitch!=pitch
            || pitch!=w*4u || !rt_snapshot_packed_depth(active_depth)) return -1;
+        rt_note_peak();
         gpu_work.copies[COPY_PACK]+=active_depth->packed->written!=packed;
         vsj_backend_untracked();
         vk.tex[stage]=&active_depth->packed->tex;
@@ -5345,7 +5505,8 @@ static void trace_raster(int queued)
     const uint32_t rw = c ? c->raster_width : vk.tw;
     const uint32_t rh = c ? c->raster_height : vk.th;
     const uint32_t key[] = { c != NULL, logical_w, logical_h, rw, rh, vk.tw, vk.th,
-                             ww, wh, rect.x, rect.y, rect.width, rect.height };
+                             ww, wh, rect.x, rect.y, rect.width, rect.height,
+                             queued ? (uint32_t)output_kind : OUTPUT_NONE };
     static uint32_t last[sizeof key / sizeof key[0]];
     static uint64_t changes, last_report;
     if (!memcmp(last, key, sizeof key)) return;
@@ -5511,6 +5672,7 @@ static PcVkResult canvas_present(void)
                 blit.srcOffsets[1] = (VkOffset3D){(int32_t)out_width, (int32_t)out_height, 1};
             } else {
                 output_kind = OUTPUT_LINEAR;
+                gpu_work.reduce_failures++;
             }
             if (vk.device_failed) return PC_VK_FAILED;
         }
@@ -5564,7 +5726,7 @@ static PcVkResult canvas_present(void)
     VkSemaphore ready = have ? vk.swap_ready[image] : VK_NULL_HANDLE;
     frame_enqueue(have ? vk.work->acquired : VK_NULL_HANDLE,ready);
     if (!vk.work->serial || vk.device_failed) return PC_VK_FAILED;
-    if (!ready) frame_drain();
+    if (!ready) frame_drain_for(DRAIN_NO_SIGNAL);
     if (vk.device_failed) return PC_VK_FAILED;
     if (!vk.window_requested) trace_raster(0);
     if (have) {
@@ -5594,9 +5756,8 @@ static PcVkResult canvas_present(void)
          * snapshots/WSI leases and captures require a fully fenced cut. */
         if (ready && (vk.slot_count == 1 || shot || vk.work->capture || sn_enabled ||
                       s_have_overlay || (r != VK_SUCCESS && r != VK_SUBOPTIMAL_KHR))) {
-            gpu_work.drains[vk.slot_count == 1 ? DRAIN_ONE_SLOT : shot || vk.work->capture ? DRAIN_CAPTURE :
-                            sn_enabled ? DRAIN_SNAPSHOT : s_have_overlay ? DRAIN_OVERLAY : DRAIN_WINDOW]++;
-            frame_drain();
+            frame_drain_for(vk.slot_count == 1 ? DRAIN_ONE_SLOT : shot || vk.work->capture ? DRAIN_CAPTURE :
+                            sn_enabled ? DRAIN_SNAPSHOT : s_have_overlay ? DRAIN_OVERLAY : DRAIN_WINDOW);
         }
         if (vk.device_failed) return PC_VK_FAILED;
         if (shot && s_shot_pending) {
@@ -6407,7 +6568,7 @@ static void swapchain_make(void)
     if (!drawable.width || !drawable.height)
         return;
     if (old) {
-        frame_drain();
+        frame_drain_for(DRAIN_RESIZE);
         if (vk.device_failed) return;
         VkResult waited = vkDeviceWaitIdle(vk.dev);
         if (!scene_wsi_wait_ok(waited) || waited != VK_SUCCESS) {
@@ -6940,7 +7101,7 @@ static int resources_make(void)
             return 0;
         if (vk.stamp_mask) {
             const VkQueryPoolCreateInfo qpci = { .sType = VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO,
-                .queryType = VK_QUERY_TYPE_TIMESTAMP, .queryCount = GPU_QUERIES };
+                .queryType = VK_QUERY_TYPE_TIMESTAMP, .queryCount = GPU_QUERIES + 2 * GPU_PASSES };
             if (vkCreateQueryPool(vk.dev, &qpci, NULL, &slot->queries) != VK_SUCCESS)
                 slot->queries = VK_NULL_HANDLE;     /* counted as lost, never fatal */
         }
