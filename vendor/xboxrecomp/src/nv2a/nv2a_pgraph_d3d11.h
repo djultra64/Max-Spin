@@ -79,6 +79,10 @@ int pgraph_d3d11_set_texture_ready(uint32_t guest_addr, const void *data,
 int pgraph_d3d11_set_texture_mips_ready(uint32_t guest_addr,const void *data,
     uint32_t width,uint32_t height,uint32_t nv2a_format,uint32_t levels);
 
+/* PB decoder only. The epoch is zero for mutable and untracked sources. */
+int pgraph_d3d11_set_guest_texture(uint32_t guest_addr,const void *data,
+    uint32_t width,uint32_t height,uint32_t nv2a_format,uint32_t levels,uint64_t epoch);
+
 /* Bind an indexed image without folding its palette address into the texture
  * address. On expansion the optional ARGB dump belongs to the caller. */
 int pgraph_d3d11_set_indexed_texture_ready(uint32_t guest_addr,const void *indices,

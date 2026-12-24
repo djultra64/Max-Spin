@@ -107,7 +107,7 @@
  
  /* ================================================================
   * Draw Integration
-@@ -1362,7 +1362,7 @@
+@@ -1379,7 +1379,7 @@
      return g_nv2a_mode ? &g_combiner_state : NULL;
  }
  
@@ -116,7 +116,7 @@
  BOOL d3d8_combiners_prepare_draw(void)
  {
      ID3D11DeviceContext *ctx;
-@@ -1442,7 +1442,7 @@
+@@ -1459,7 +1459,7 @@
  
      return TRUE;
  }

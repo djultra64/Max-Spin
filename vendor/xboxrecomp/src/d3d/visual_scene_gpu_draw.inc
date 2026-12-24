@@ -39,9 +39,9 @@ int d3d8_vk_scene_resolved_draw_validate(const D3D8SceneGpuDraw*s){
  return 1;
 }
 int d3d8_vk_scene_resolved_draw(void*out,uint32_t cap,uint32_t*bytes){
- if(!out||!bytes||cap<sizeof(D3D8SceneGpuDraw)||!scene_ready()||!vk.frame_open||!vk.bound_set||!vk.ubo.map||
-    (uint64_t)vk.dyn_off[0]+sizeof(NV2APSConstants)>vk.ubo.size||
-    (uint64_t)vk.dyn_off[2]+12*sizeof(float)>vk.ubo.size)return 0;
+ if(!out||!bytes||cap<sizeof(D3D8SceneGpuDraw)||!scene_ready()||!vk.frame_open||!vk.bound_set||!vk.work->ubo.map||
+    (uint64_t)vk.dyn_off[0]+sizeof(NV2APSConstants)>vk.work->ubo.size||
+    (uint64_t)vk.dyn_off[2]+12*sizeof(float)>vk.work->ubo.size)return 0;
  PcPipeEntry*entry=sgd_pipeline(sgd_handle_pipeline(vk.bound_pipe));if(!entry)return 0;
  const PipeKey*k=&entry->key;D3D8SceneGpuDraw s={0};
  s.version=D3D8_SCENE_GPU_DRAW_VERSION;s.bytes=sizeof s;s.ps_bytes=sizeof(NV2APSConstants);s.depth_format=vk.depth_fmt;
@@ -60,8 +60,8 @@ int d3d8_vk_scene_resolved_draw(void*out,uint32_t cap,uint32_t*bytes){
  s.depth_bias[0]=vk.polygon_units;
  if(rt_active&&((rt_active->desc.format>>4)&15u)==1)s.depth_bias[0]*=16777215.0f/65535.0f;
  s.depth_bias[1]=0.0f;s.depth_bias[2]=vk.polygon_slope;memcpy(s.blend,vk.blend_color,sizeof s.blend);
- memcpy(s.ps_constants,vk.ubo.map+vk.dyn_off[0],sizeof(NV2APSConstants));
- memcpy(s.frame_constants,vk.ubo.map+vk.dyn_off[2],sizeof s.frame_constants);
+ memcpy(s.ps_constants,vk.work->ubo.map+vk.dyn_off[0],sizeof(NV2APSConstants));
+ memcpy(s.frame_constants,vk.work->ubo.map+vk.dyn_off[2],sizeof s.frame_constants);
  if(!d3d8_vk_scene_resolved_draw_validate(&s))return 0;
  entry->borrowed=1; /* snapshots borrow original handles beyond the submit fence */
  memcpy(out,&s,sizeof s);*bytes=sizeof s;return 1;

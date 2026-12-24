@@ -83,7 +83,7 @@ static int rt_packed_depth_pipeline(void)
         .pColorBlendState=&blend,.pDynamicState=&dynamic,
         .layout=vk.packed_depth_pl,.renderPass=vk.packed_depth_pass
     };
-    if(vkCreateGraphicsPipelines(vk.dev,vk.pcache,1,&pipe,NULL,&vk.packed_depth_pipe)==VK_SUCCESS)
+    if(create_cached_pipeline(&pipe,&vk.packed_depth_pipe)==VK_SUCCESS)
         return 1;
 fail:
     vkDestroyPipeline(vk.dev,vk.packed_depth_pipe,NULL);

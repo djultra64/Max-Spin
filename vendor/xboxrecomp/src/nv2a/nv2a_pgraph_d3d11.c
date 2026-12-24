@@ -16,6 +16,7 @@
 #if defined(XBOXRECOMP_HAVE_VULKAN)
 #include "d3d/d3d8_sprite_xbr.h"
 #include "../kernel/nv2a_vsh_interp.h"
+#include "../kernel/resource_epoch_api.h"
 static PgraphUiTextureAdmissionCallback s_ui_texture_admission;
 void pgraph_d3d11_set_ui_texture_admission_callback(PgraphUiTextureAdmissionCallback callback){s_ui_texture_admission=callback;}
 #endif
@@ -970,7 +971,10 @@ static int g_pack_bound[4];
 static uint32_t g_bound_mip_levels[4];
 int pgraph_d3d11_try_surface_texture(uint32_t addr,uint32_t w,uint32_t h,uint32_t fmt,uint32_t pitch)
 {
-    if(!texture_alias_callback || !w || !h || !getenv("RECOMP_GUEST_TARGETS")) return 0;
+    static int guest_targets = -1;
+    if (!texture_alias_callback || !w || !h) return 0;
+    if (guest_targets < 0) guest_targets = getenv("RECOMP_GUEST_TARGETS") != NULL;
+    if (!guest_targets) return 0;
     int result=texture_alias_callback((unsigned)g_bind_stage,addr,w,h,fmt,pitch);
     if(result) {
         g_pack_bound[g_bind_stage]=0;
@@ -1011,6 +1015,8 @@ typedef struct {
     uint8_t *indexed_source;
     uint64_t last_use;
 #if defined(XBOXRECOMP_HAVE_VULKAN)
+    uint64_t validated_epoch, allocation_epoch, completed;
+    const void *validated_source;
     PcVkTexture *tex;
 #else
     IDirect3DTexture8 *tex;
@@ -1020,6 +1026,24 @@ typedef struct {
 static ReadyTexture s_ready_tex[READY_TEX_CACHE];
 static unsigned s_ready_tex_count;
 static uint64_t s_ready_tex_use;
+
+#define READY_TEX_HINTS 512u
+/* The hint selects a candidate. A hit still matches the full validated layout
+ * and refreshes the texels. Slot reuse and hash collisions fall back to lookup. */
+static uint16_t s_ready_tex_hint[READY_TEX_HINTS];
+
+static unsigned ready_texture_hint_slot(uint32_t addr)
+{
+    return ((addr >> 7) ^ (addr >> 16) ^ addr) & (READY_TEX_HINTS - 1);
+}
+
+static int ready_texture_matches(const ReadyTexture *entry, uint32_t addr,
+    uint32_t format, uint32_t width, uint32_t height, uint32_t levels, uint32_t palette)
+{
+    return entry->tex && entry->addr == addr && entry->format == format &&
+           entry->width == width && entry->height == height &&
+           entry->levels == levels && entry->palette_addr == palette;
+}
 
 static void ready_texture_remove(ReadyTexture *entry)
 {
@@ -1050,6 +1074,7 @@ static void ready_texture_cache_clear(void)
 {
     while(s_ready_tex_count) ready_texture_remove(&s_ready_tex[--s_ready_tex_count]);
     s_ready_tex_use=0;
+    memset(s_ready_tex_hint, 0, sizeof s_ready_tex_hint);
     g_bind_stage=0;
     memset(g_bound_mip_levels,0,sizeof g_bound_mip_levels);
     memset(g_pack_bound,0,sizeof g_pack_bound);
@@ -1425,7 +1450,7 @@ static int ready_indexed_pixels(ReadyTexture *entry,const ReadyPalette *palette,
 
 static int ready_bind_texture(uint32_t guest_addr,const void *data,
     uint32_t width,uint32_t height,uint32_t nv2a_format,uint32_t levels,
-    const ReadyPalette *palette)
+    const ReadyPalette *palette,uint64_t epoch)
 {
     unsigned stage=(unsigned)g_bind_stage;
     uint32_t palette_addr=palette?palette->addr:0;
@@ -1439,26 +1464,33 @@ static int ready_bind_texture(uint32_t guest_addr,const void *data,
     IDirect3DDevice8 *dev=xbox_GetD3DDevice();
     if(!dev) return 0;
 #endif
+    const unsigned hint_slot = ready_texture_hint_slot(guest_addr);
+    const unsigned hint = s_ready_tex_hint[hint_slot];
+    ReadyTexture *entry = hint ? &s_ready_tex[hint - 1] : NULL;
+    if (entry && !ready_texture_matches(entry, guest_addr, nv2a_format,
+                                         width, height, levels, palette_addr))
+        entry = NULL;
     uint32_t bpp;
     int compressed;
-    uint32_t bytes=ready_chain_bytes(nv2a_format,width,height,levels,&compressed,&bpp);
+    uint32_t bytes = entry ? entry->bytes :
+        ready_chain_bytes(nv2a_format, width, height, levels, &compressed, &bpp);
     if(!bytes) goto unbind;
     /* The GPU owns the most recent contents of a render-target alias. */
     int alias=palette?0:pgraph_d3d11_try_surface_texture(guest_addr,width,height,nv2a_format,0);
     if(alias) return alias>0;
 
-    /* Timestamp ties in a millisecond used to evict the same slot repeatedly.
-     * Count binds instead. Fill a vacant entry before displacing a live one. */
-    ReadyTexture *entry=NULL,*oldest=&s_ready_tex[0],*vacant=NULL;
-    for(unsigned i=0;i<s_ready_tex_count;++i) {
-        ReadyTexture *it=s_ready_tex+i;
-        if(!it->tex) { vacant=it;continue; }
-        if(it->addr==guest_addr && it->format==nv2a_format && it->width==width &&
-           it->height==height && it->levels==levels && it->palette_addr==palette_addr) {
-            entry=it;
-            break;
+    ReadyTexture *oldest = s_ready_tex, *vacant = NULL;
+    if (!entry) {
+        for (unsigned i = 0; i < s_ready_tex_count; ++i) {
+            ReadyTexture *it = s_ready_tex + i;
+            if (!it->tex) { vacant = it; continue; }
+            if (ready_texture_matches(it, guest_addr, nv2a_format,
+                                      width, height, levels, palette_addr)) {
+                entry = it;
+                break;
+            }
+            if (it->last_use < oldest->last_use) oldest = it;
         }
-        if(it->last_use<oldest->last_use) oldest=it;
     }
     int fresh=!entry;
     if(fresh) {
@@ -1494,7 +1526,22 @@ static int ready_bind_texture(uint32_t guest_addr,const void *data,
     }
     if(data) {
 #if defined(XBOXRECOMP_HAVE_VULKAN)
-        changed=pc_vk_texture_update(entry->tex,data,bytes,s_ready_tex_force);
+        /* Only the PB consumer can supply a nonzero epoch. Recheck the
+         * entire live allocation even on a hint hit. Free/reuse, an intervening
+         * GPU drain or a write through another API invalidates the shortcut. */
+        uint32_t base, size;
+        uint64_t allocation = 0, completed = pc_vk_completed_submissions();
+        if (!epoch || palette || s_ready_tex_force || bytes < 4096 ||
+            !xbox_ContiguousEpoch(guest_addr,bytes,&base,&size,&allocation) || !allocation)
+            epoch = 0;
+        if (!epoch || entry->validated_epoch != epoch || entry->validated_source != data ||
+            entry->allocation_epoch != allocation || entry->completed != completed) {
+            changed=pc_vk_texture_update(entry->tex,data,bytes,s_ready_tex_force);
+            entry->validated_epoch = epoch;
+            entry->validated_source = data;
+            entry->allocation_epoch = allocation;
+            entry->completed = completed;
+        }
 #else
         uint64_t sig=ready_chain_sig(data,nv2a_format,width,height,levels);
         if(fresh || palette || s_ready_tex_force || entry->sig!=sig) {
@@ -1525,6 +1572,7 @@ static int ready_bind_texture(uint32_t guest_addr,const void *data,
     dev->lpVtbl->SetTextureStageState(dev,stage,13,3);
     dev->lpVtbl->SetTextureStageState(dev,stage,14,3);
 #endif
+    s_ready_tex_hint[hint_slot] = (uint16_t)(entry - s_ready_tex + 1);
     if(palette && palette->dump) *palette->dump=expanded;
     else free(expanded);
     return 1;
@@ -1537,7 +1585,13 @@ unbind:
 int pgraph_d3d11_set_texture_mips_ready(uint32_t guest_addr,const void *data,
     uint32_t width,uint32_t height,uint32_t nv2a_format,uint32_t levels)
 {
-    return ready_bind_texture(guest_addr,data,width,height,nv2a_format,levels,NULL);
+    return ready_bind_texture(guest_addr,data,width,height,nv2a_format,levels,NULL,0);
+}
+
+int pgraph_d3d11_set_guest_texture(uint32_t guest_addr,const void *data,
+    uint32_t width,uint32_t height,uint32_t nv2a_format,uint32_t levels,uint64_t epoch)
+{
+    return ready_bind_texture(guest_addr,data,width,height,nv2a_format,levels,NULL,epoch);
 }
 
 int pgraph_d3d11_set_indexed_texture_ready(uint32_t guest_addr,const void *indices,
@@ -1552,7 +1606,7 @@ int pgraph_d3d11_set_indexed_texture_ready(uint32_t guest_addr,const void *indic
         return 0;
     }
     const ReadyPalette pal={palette_addr,entries,palette,dump};
-    return ready_bind_texture(guest_addr,indices,width,height,D3DFMT_LIN_A8R8G8B8,1,&pal);
+    return ready_bind_texture(guest_addr,indices,width,height,D3DFMT_LIN_A8R8G8B8,1,&pal,0);
 }
 
 /* Wrap, mirror and border as the title asked. Every bind used to leave both

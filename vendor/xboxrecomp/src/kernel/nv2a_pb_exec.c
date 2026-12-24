@@ -38,6 +38,7 @@
 #include "nv2a_vsh_cpu.h"                 /* shared vertex-program HLSL adapter */
 #include "pc_geometry.h"
 #include "pc_texture_bindings.h"
+#include "pc_commands.h"
 #include "pc_material_state.h"
 #include "pc_vertex_upload.h"
 
@@ -423,6 +424,30 @@ static uint16_t s_cmb_c_known;
 static volatile LONG s_flip_hz_override;
 void xbox_Nv2aSetFlipHz(int hz) { InterlockedExchange(&s_flip_hz_override, hz > 0 ? hz : 0); }
 
+/* Executor-only, sampled by the synchronous host Present callback. The
+ * request is visible here even when the miniport takes the full IRQ path. */
+static uint32_t frame_interval;
+static LARGE_INTEGER flip_frequency, flip_left;
+static uint64_t flip_exec_ns;
+
+static void flip_wait_enter(void)
+{
+    LARGE_INTEGER now;
+    flip_exec_ns = 0;
+    if (!flip_frequency.QuadPart) QueryPerformanceFrequency(&flip_frequency);
+    if (flip_left.QuadPart && flip_frequency.QuadPart && QueryPerformanceCounter(&now))
+        flip_exec_ns = (uint64_t)((now.QuadPart - flip_left.QuadPart) *
+                                  (1e9 / flip_frequency.QuadPart));
+}
+
+uint32_t nv2a_pb_frame_timing(uint64_t *exec_ns)
+{
+    *exec_ns = flip_exec_ns;
+    uint32_t interval = frame_interval;
+    frame_interval = 0;
+    return interval;
+}
+
 static void flip_pace(void)
 {
     static int env_hz = -1;
@@ -475,6 +500,22 @@ static int pb_exec_verbose(void)
     if (on < 0)
         on = getenv("RECOMP_PB_EXEC_VERBOSE") != NULL;
     return on;
+}
+
+/* Only nv2a_pb_exec_report consumes the position sample. Match the explicit
+ * probes in nv2a_trace_requested even when normal progress logging is quiet. */
+static int vertex_report_enabled(void)
+{
+    static int enabled = -1;
+    if (enabled < 0) {
+        enabled = pb_exec_verbose() || !runtime_quiet_enabled() ||
+            getenv("RECOMP_NV2A_TRACE") || getenv("RECOMP_PB_SCAN") ||
+            getenv("RECOMP_PB_REPORT_MS") || getenv("RECOMP_PEEK") ||
+            getenv("RECOMP_PEEK_CHAIN") || getenv("RECOMP_FIND_NAN") ||
+            getenv("RECOMP_FIND_QUAD") || getenv("RECOMP_TEX_STATE") ||
+            getenv("RECOMP_PB_UNHANDLED_ALL");
+    }
+    return enabled;
 }
 
 static uint32_t s_dump_requested;
@@ -1207,6 +1248,45 @@ static uint32_t ready_texture_levels(const Texture *t)
     }
     return levels;
 }
+/* The decoder owns this counter. Never infer content stability from an
+ * address alone. Limit sharing to original block-compressed assets in one
+ * command run. Direct CPU uploads, movies, palette expansion and render
+ * targets have separate producers and always take their normal paths. */
+static uint64_t texture_epoch = 1;
+void nv2a_pb_texture_boundary(void)
+{
+    if (texture_epoch) ++texture_epoch; /* wrap permanently disables reuse */
+}
+
+static uint64_t guest_texture_epoch(const Texture *t)
+{
+    static int enabled = -1;
+    if (enabled < 0) {
+        const char *option = getenv("RECOMP_TEXTURE_EPOCH");
+        const char *submit = getenv("TOPSPIN_NATIVE_SUBMIT");
+        enabled = (!option || strcmp(option,"0")) && (!submit || *submit != '0') &&
+                  !getenv("RECOMP_FENCE_ON_SUBMIT") && !getenv("RECOMP_PB_NO_STALL");
+    }
+    if (!enabled || !d3d8_format_dxt_block_bytes(t->color)) return 0;
+
+    /* A release can also become visible later, at any 256-header pump
+     * (nv2a_pb_segment.inc), at GET publication, or on the way into a
+     * software stall/flip. Split even when a pump had no pending work. */
+    extern volatile uint32_t g_pb_words;
+    static uint32_t pump, ticket;
+    static uint64_t progress;
+    const uint32_t batch = g_pb_words >> 8, published = pc_commands_ticket();
+    if (!published) return 0; /* no native notifications yet, or ticket wrap */
+    const uint64_t acknowledged = xbox_Nv2aProgressEpoch();
+    if (batch != pump || ticket != published || progress != acknowledged) {
+        nv2a_pb_texture_boundary();
+        pump = batch;
+        ticket = published;
+        progress = acknowledged;
+    }
+    return texture_epoch;
+}
+
 static void bind_texture_ready(const Texture *t)
 {
     const uint8_t *mem = (const uint8_t *)xbox_GetMemoryOffset();
@@ -1275,8 +1355,8 @@ static void bind_texture_ready(const Texture *t)
             || !w || !h || w > 4096 || h > 4096) {
         uint32_t levels=ready_texture_levels(t);
         if(!levels){pgraph_d3d11_set_texture_ready(0,NULL,0,0,0);return;}
-        pgraph_d3d11_set_texture_mips_ready(t->offset,mem+t->offset,
-                                           linear_row_texels(t),h,t->color,levels);
+        pgraph_d3d11_set_guest_texture(t->offset,mem+t->offset,linear_row_texels(t),
+                                       h,t->color,levels,guest_texture_epoch(t));
         return;
     }
 
@@ -1288,19 +1368,27 @@ static void bind_texture_ready(const Texture *t)
          * rewritten each time it is expanded again, so the file is its latest
          * state. With a mask, every texture whose address matches under it
          * goes to <file>-<address>.bmp. */
-        const char *e = getenv("RECOMP_PAL_DUMP");
-        static int done;
-        char *comma, *slash = NULL;
-        uint32_t want = e ? (uint32_t)strtoul(e, &slash, 0) : 0;
-        uint32_t mask = (slash && *slash == '~') ? (uint32_t)strtoul(slash + 1, NULL, 0) : 0xFFFFFFFFu;
-        if (e && (comma = strchr(e, ',')) != NULL
-                && (t->offset & mask) == (want & mask)) {
+        static int configured = -1, done;
+        static char path[600];
+        static uint32_t want, mask;
+        if (configured < 0) {
+            const char *e = getenv("RECOMP_PAL_DUMP");
+            const char *comma = e ? strchr(e, ',') : NULL;
+            configured = comma != NULL;
+            if (configured) {
+                char *end;
+                want = (uint32_t)strtoul(e, &end, 0);
+                mask = *end == '~' ? (uint32_t)strtoul(end + 1, NULL, 0) : 0xFFFFFFFFu;
+                snprintf(path, sizeof path, "%s", comma + 1);
+            }
+        }
+        if (configured && (t->offset & mask) == (want & mask)) {
             char name[600];
             FILE *f;
             if (mask == 0xFFFFFFFFu)
-                snprintf(name, sizeof name, "%s", comma + 1);
+                snprintf(name, sizeof name, "%s", path);
             else
-                snprintf(name, sizeof name, "%s-%08X.bmp", comma + 1, t->offset);
+                snprintf(name, sizeof name, "%s-%08X.bmp", path, t->offset);
             f = fopen(name, "wb");
             if (f) {
                 uint8_t hdr[54];
@@ -2060,7 +2148,7 @@ static void draw_primitive(void)
     /* How many batches carry coordinates at all, and what range they span.
      * A pipeline that decodes perfectly and draws nothing is indistinguishable
      * from one that never ran, unless the vertices themselves are measured. */
-    {
+    if (vertex_report_enabled()) {
         float p[4];
         if (fetch_attr(&s_gpu.attr[0], s_gpu.idx[0], p)) {
             if (p[0] != 0.0f || p[1] != 0.0f || p[2] != 0.0f) {
@@ -2593,7 +2681,7 @@ prepare_screen_vertices:
                     if(s_gpu.prim==1) pgraph_d3d11_set_point_mode(0,0);
                 }
             }
-            {
+            if (pb_exec_verbose()) {
                 /* Which attribute slots the title actually populated. Texture
                  * coordinates read zero out of slot 9, so either they are in
                  * another slot or they never arrive as an array at all, and
@@ -3179,6 +3267,18 @@ void nv2a_pb_exec_method(uint32_t subch, uint32_t method, uint32_t param)
      * the NV04 pattern colour it reads back from PATT_COLOR0. Run in order,
      * so a fence completes when the executor passes it, not when the title
      * submits it. */
+    if ((!subch && (method == 0x1D70 || method == 0x0110 || method == 0x17D0 ||
+                    method == NV097_FLIP_INCREMENT_WRITE || method == NV097_FLIP_STALL)) ||
+        (subch == 5 && method == 0x0310) || (method == 0x0100 && param)) {
+        nv2a_pb_texture_boundary();
+#ifdef XBOXRECOMP_VISUAL_EXPORT
+        /* RELEASE and PATT_COLOR0 publish the decoder's position. WAIT is
+         * ordered by the decoder, GET_REPORT uses the CPU z-pass counter,
+         * and software methods and flips have their own acknowledgements.
+         * None of these reads back a Vulkan image. */
+        if (!pc_vk_guest_complete()) return;
+#endif
+    }
     if (subch == 0 && method == 0x1D70)
         xbox_Nv2aSemaphoreRelease(param);
     if (subch == 5 && method == 0x0310)
@@ -3189,6 +3289,7 @@ void nv2a_pb_exec_method(uint32_t subch, uint32_t method, uint32_t param)
 
     if (method == 0x0100 && param != 0) {
         extern void nv2a_pb_stall(void);
+        if (!subch && (param & 31u) == 1u) frame_interval = (param >> 5) & 7u;
         kernel_nv2a_software_method(subch, method, param);
         nv2a_pb_stall();                   /* and wait for it, as the GPU does */
     }
@@ -3288,7 +3389,9 @@ void nv2a_pb_exec_method(uint32_t subch, uint32_t method, uint32_t param)
         uint8_t *mem = (uint8_t *)xbox_GetMemoryOffset();
         uint32_t at = dma_resolve(param & 0x00FFFFFFu);
         uint64_t stamp = (uint64_t)s_gpu.reports++ * 1000u;
-        if (getenv("RECOMP_REPORT_TRACE")) {
+        static int trace_reports = -1;
+        if (trace_reports < 0) trace_reports = getenv("RECOMP_REPORT_TRACE") != NULL;
+        if (trace_reports) {
             static unsigned shown;
             if (shown++ < 32)
                 fprintf(stderr, "  [REPORT] param=%08X resolved=%08X count=%u\n",
@@ -3441,12 +3544,15 @@ void nv2a_pb_exec_method(uint32_t subch, uint32_t method, uint32_t param)
              * A busy scanout buffer cannot be reused until that ack arrives.
              * Publish releases already read before stopping the executor. */
             xbox_Nv2aReleasePump(1);
+            flip_wait_enter();
             nv2a_flip_wait();
             s_gpu.flip_read=(nv2a_flip_surface()>>24)&7u;
         } else {
+            flip_wait_enter();
             flip_pace();
             s_gpu.flip_read = s_gpu.flip_write;
         }
+        QueryPerformanceCounter(&flip_left);
         /* And this is a completed swap, which is what a title's own swap
          * counter counts -- see xbox_Nv2aFrameCounterFlip. */
         xbox_Nv2aFrameCounterFlip();

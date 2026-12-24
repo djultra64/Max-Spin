@@ -1440,10 +1440,10 @@ static void bridge_ExQueryNonVolatileSetting(void)
     g_eax = (uint32_t)st;
 }
 
-/* HalReturnToFirmware(Routine) - the title asking to reboot or quit.
- *
- * It never returns on hardware. Returning here would let the game run on past
- * a decision to quit, which reads as a hang rather than an exit. */
+static void (*bridge_pre_exit)(void);
+void xbox_SetPreExitCallback(void (*callback)(void)) { bridge_pre_exit = callback; }
+
+/* HalReturnToFirmware must never resume the title after a reboot or quit. */
 static void bridge_HalReturnToFirmware(void)
 {
     uint32_t routine = STACK_ARG(0);
@@ -1533,7 +1533,7 @@ static void bridge_HalReturnToFirmware(void)
             fprintf(stderr, "  [KERNEL] waited %dms for the video to finish\n",
                     waited);
     }
-
+    if (bridge_pre_exit) bridge_pre_exit();
     if (handoff_status) ExitProcess((DWORD)handoff_status);
     else xbox_HalReturnToFirmware(routine);
 }

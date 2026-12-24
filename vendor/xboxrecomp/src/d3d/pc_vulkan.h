@@ -53,6 +53,12 @@ typedef struct {
 } PcVkMaterial;
 
 int pc_vk_ready(void);
+/* Check whether the executor can publish a CPU-side progress marker.
+ * Only the host shutdown gate can run concurrently with the render owner. */
+int pc_vk_guest_complete(void);
+int pc_vk_stopping(void);
+void pc_vk_shutdown(void);
+uint64_t pc_vk_completed_submissions(void);
 int pc_vk_clear(const PcVkRect *region,uint32_t flags,uint32_t argb,float depth,uint32_t stencil);
 int pc_vk_set_material(const PcVkMaterial *material);
 void pc_vk_set_fog(uint32_t enabled,uint32_t argb);
@@ -127,6 +133,8 @@ int pc_vk_select_display(uint32_t color);
  * An identity curve bypasses the color pass. */
 void pc_vk_set_display_curve(const uint8_t rgb[768]);
 PcVkResult pc_vk_present(PcVkFrame *frame);
+/* Render owner only. Consume this frame's fence waits and compile counts. */
+uint64_t pc_vk_frame_timing(uint32_t *shaders, uint32_t *pipelines);
 /* Optional and synchronous. A stale frame can never return newer pixels. */
 int pc_vk_read_rgba(const PcVkFrame *frame, PcVkPixels *pixels);
 

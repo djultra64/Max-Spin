@@ -196,10 +196,15 @@ static int write_file(const char *path, const void *head, size_t hn, const void 
     FILE *f;
     int ok;
 
-    snprintf(tmp, sizeof tmp, "%s.%d.tmp", path, (int)vkc_getpid());
+    int n = snprintf(tmp, sizeof tmp, "%s.%d.tmp", path, (int)vkc_getpid());
+    if (n < 0 || (size_t)n >= sizeof tmp) return 0;
     f = vkc_file(tmp,1);
-    if (!f)
-        return 0;
+    if (!f) {
+        /* A killed writer can leave this PID's exclusive temporary file. */
+        vkc_commit(0, tmp, path);
+        f = vkc_file(tmp,1);
+        if (!f) return 0;
+    }
     ok = fwrite(head, 1, hn, f) == hn && fwrite(body, 1, bn, f) == bn;
     ok = (fclose(f) == 0) && ok;
     return vkc_commit(ok,tmp,path);
@@ -297,9 +302,11 @@ int vkc_pipeline_header_ok(const VkcDevice *dev, const void *data, size_t size)
         && !memcmp((const uint8_t *)data + 16, dev->uuid, 16);
 }
 
-static void pipe_path(char *out, size_t n)
+int vkc_pipeline_path(char *out, size_t capacity)
 {
-    snprintf(out, n, "%s/pipelines.bin", s.dir);
+    if (!s.on || !out || !capacity) return 0;
+    int n = snprintf(out, capacity, "%s/pipelines.bin", s.dir);
+    return n > 0 && (size_t)n < capacity;
 }
 
 static int same_device(const VkcDevice *a, const VkcDevice *b)
@@ -316,9 +323,8 @@ void *vkc_pipeline_load(const VkcDevice *dev, size_t *size)
     size_t n;
 
     *size = 0;
-    if (!s.on || !dev)
+    if (!dev || !vkc_pipeline_path(path, sizeof path))
         return NULL;
-    pipe_path(path, sizeof path);
     file = (uint8_t *)read_file(path, sizeof h + PIPE_MAX, &n);
     if (!file)
         return NULL;
@@ -342,9 +348,14 @@ void *vkc_pipeline_load(const VkcDevice *dev, size_t *size)
 int vkc_pipeline_store(const VkcDevice *dev, const void *data, size_t size)
 {
     char path[1200];
+    return vkc_pipeline_path(path, sizeof path) && vkc_pipeline_store_at(path, dev, data, size);
+}
+
+int vkc_pipeline_store_at(const char *path, const VkcDevice *dev, const void *data, size_t size)
+{
     PipeHeader h;
 
-    if (!s.on || size > PIPE_MAX || !vkc_pipeline_header_ok(dev, data, size))
+    if (!path || size > PIPE_MAX || !vkc_pipeline_header_ok(dev, data, size))
         return 0;
     memset(&h, 0, sizeof h);
     memcpy(h.magic, PIPE_MAGIC, 8);
@@ -352,6 +363,5 @@ int vkc_pipeline_store(const VkcDevice *dev, const void *data, size_t size)
     h.bytes = (uint32_t)size;
     h.payload = vkc_hash64(data, size, VKC_HASH_SEED);
     h.dev = *dev;
-    pipe_path(path, sizeof path);
     return write_file(path, &h, sizeof h, data, size);
 }

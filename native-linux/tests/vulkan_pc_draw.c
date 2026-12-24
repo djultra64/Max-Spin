@@ -269,6 +269,7 @@ static void pipeline_pressure(void)
     VkPipeline first=pc_pipeline_get(&cache,&k,make_token);
     PcPipeEntry *borrowed=cache.oldest->newer; /* token 3 */
     borrowed->borrowed=1;
+    pc_pipeline_submitted(&cache);
     pc_pipeline_retire(&cache,PC_PIPE_RESIDENT,retire_token);
     require_probe(retired==257 && cache.count==PC_PIPE_RESIDENT && alive[1] && !alive[2] && alive[3] &&
                   pc_pipeline_get(&cache,&k,make_token)==first,"fenced eviction preserves recently used state");
@@ -278,6 +279,7 @@ static void pipeline_pressure(void)
     pc_pipeline_trim_idle(&cache,0,retire_token);
     require_probe(cache.count==3 && alive[1] && alive[3] && alive[PIPE_VARIANTS+1],
                   "pressure preserves new, rebound and borrowed handles");
+    pc_pipeline_submitted(&cache);
     pc_pipeline_retire(&cache,0,retire_token);
     require_probe(cache.count==1 && cache.oldest==borrowed && cache.newest==borrowed && alive[3],
                   "scene handle survives retirement of other pipelines");
