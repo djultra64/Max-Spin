@@ -384,8 +384,8 @@ static void between_settle(const BetweenStep *old, BetweenStep *now)
         for (uint32_t j = 0; j < old->n; ++j) {
             if (old->draw[j].key != d->key) continue;
             ++equal;
-            const double far = between_moved(old, &old->draw[j], now, d);
-            if (far < best) best = far, d->pair = (uint16_t)j;
+            const double distance_cm = between_moved(old, &old->draw[j], now, d);
+            if (distance_cm < best) best = distance_cm, d->pair = (uint16_t)j;
         }
         if (d->pair != BT_NONE) ++mid.again;
         else if (moved <= BT_FAR && (d->actor || equal == 1)) d->pair = pair;
