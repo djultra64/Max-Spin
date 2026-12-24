@@ -3891,6 +3891,42 @@ static VkRect2D draw_scissor(void)
     return (VkRect2D){ {(int32_t)left, (int32_t)top}, {right - left, bottom - top} };
 }
 
+/* Descriptor sets already written in this recording, by the exact handles in
+ * them. A set lives until its slot's pool is reset, and every image it names
+ * outlives the recording, so the serial of the recording is the whole
+ * lifetime check. A full neighbourhood only costs a new set, as before.
+ * Own work: djultra64. */
+enum { SET_CACHE = 4096, SET_PROBES = 8 };
+typedef struct {
+    uint64_t recording;
+    VkDescriptorSet set;
+    VkImageView views[STAGES];
+    VkSampler samplers[STAGES];
+} SetEntry;
+static SetEntry set_cache[SET_CACHE];
+
+/* The entry of these handles, or a free one with no set, or NULL. */
+static SetEntry *set_find(const VkImageView views[STAGES], const VkSampler samplers[STAGES])
+{
+    uint64_t hash = UINT64_C(0x9E3779B97F4A7C15);
+    for (unsigned i = 0; i < STAGES; ++i) {
+        hash = (hash ^ (uint64_t)(uintptr_t)views[i]) * UINT64_C(0xD6E8FEB86659FD93);
+        hash = (hash ^ hash >> 32 ^ (uint64_t)(uintptr_t)samplers[i]) * UINT64_C(0xD6E8FEB86659FD93);
+    }
+    hash ^= hash >> 32;
+    for (unsigned i = 0; i < SET_PROBES; ++i) {
+        SetEntry *entry = &set_cache[(hash + i) % SET_CACHE];
+        if (entry->recording != vk.frame) {
+            entry->set = VK_NULL_HANDLE;
+            return entry;
+        }
+        if (!memcmp(entry->views, views, sizeof entry->views)
+            && !memcmp(entry->samplers, samplers, sizeof entry->samplers))
+            return entry;
+    }
+    return NULL;
+}
+
 /* Everything but the vertex data: pipeline, descriptor set, dynamic state.
  * The caller has taken its ring space already and is inside the pass. */
 static int bind_draw(uint32_t vs, uint8_t layout, uint8_t instanced, VkPrimitiveTopology topo)
@@ -3918,7 +3954,7 @@ static int bind_draw(uint32_t vs, uint8_t layout, uint8_t instanced, VkPrimitive
     /* A missing shader may use the fixed material. A device which has
      * signalled loss must not record a fallback draw into this pass. */
     if (vk.device_failed) return 0;
-    int i, same = vk.bound_set != VK_NULL_HANDLE;
+    int i, same = vk.bound_set != VK_NULL_HANDLE, replaced = 0;
 
     if(!ps&&has_cube){
         static unsigned reported;if(reported++<8)LOG("cube shader unavailable; refusing incompatible2D fallback");
@@ -3970,7 +4006,7 @@ static int bind_draw(uint32_t vs, uint8_t layout, uint8_t instanced, VkPrimitive
         VkTex *t = vk.tex[i];
         if (t && t->img) {
             views[i] = sx_view(t,i);
-            if(views[i]!=t->view)vsj_backend_untracked();
+            if(views[i]!=t->view){vsj_backend_untracked();replaced=1;}
             t->used_frame = vk.frame;
         } else {
             const NV2ACombinerState*cs=d3d8_combiners_binding(NULL);
@@ -3985,6 +4021,15 @@ static int bind_draw(uint32_t vs, uint8_t layout, uint8_t instanced, VkPrimitive
                                  depth_sample?0:vk.tss[i][18]);
         if (views[i] != vk.set_views[i] || samplers[i] != vk.set_samplers[i])
             same = 0;
+    }
+    /* A replacement view has its own lifetime and is never looked up. */
+    SetEntry *known = same || replaced ? NULL : set_find(views, samplers);
+    if (known && known->set) {
+        memcpy(vk.set_views, views, sizeof views);
+        memcpy(vk.set_samplers, samplers, sizeof samplers);
+        vk.bound_set = known->set;
+        gpu_work.set_hits++;
+        same = 1;
     }
     if (!same) {
         VkDescriptorSetAllocateInfo ai = { VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO };
@@ -4036,6 +4081,12 @@ static int bind_draw(uint32_t vs, uint8_t layout, uint8_t instanced, VkPrimitive
         }
         vkUpdateDescriptorSets(vk.dev, 3 + 2 * STAGES, w, 0, NULL);
         vk.bound_set = set;
+        if (known) {
+            known->recording = vk.frame;
+            known->set = set;
+            memcpy(known->views, views, sizeof views);
+            memcpy(known->samplers, samplers, sizeof samplers);
+        }
     }
     gpu_work.set_binds++;
     vkCmdBindDescriptorSets(vk.cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, vk.pl, 0, 1,
@@ -6618,6 +6669,7 @@ int pc_vk_open_canvas(uint32_t width, uint32_t height)
     if (vk.device_failed) return 0;
     memset(&vk, 0, sizeof vk);
     memset(gpu_frames, 0, sizeof gpu_frames);
+    memset(set_cache, 0, sizeof set_cache);
     vk.lw = width;
     vk.lh = height;
     vk.scale = s_scaling ? s_render_scale : 1;
