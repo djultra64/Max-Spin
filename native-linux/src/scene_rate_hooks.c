@@ -22,6 +22,7 @@ extern void __real_sub_001006C0(void);
 extern void __real_sub_000F5C60(void);
 extern void __real_sub_00143DE0(void);
 extern void __real_sub_00143C30(void);
+extern void __real_sub_00162830(void);
 extern void __real_sub_000853C0(void);
 extern void __real_sub_001462C0(void);
 extern void __real_sub_00079C40(void);
@@ -41,15 +42,22 @@ extern void __real_sub_0013E4F0(void);
 static int ready, requested, allow_intro;
 static double refresh = 60;             /* vertical blanks in a second */
 
+/* What an update did. A step advanced the replay or the clock of the scene, as
+ * the title itself counts them. Without a clock to watch it is unseen. */
+enum { STEP, PAUSED, HELD, UNSEEN, KINDS };
+
 /* Only the guest update thread owns these objects. The loader thread must
  * never inherit its caller's match or intro scope. */
 static _Thread_local struct {
     PcFramePhase phase;
     uint32_t app, sequence;
-    /* Original steps: updates that advanced the replay or the scene. */
-    uint32_t steps, held, paused, late, director, seeks, stops, keys;
-    int64_t first, last, rest, lost;    /* monotonic ns */
-    int broken, stepped, seen;
+    uint32_t updates, count[KINDS];
+    uint32_t closed;                    /* steps with another update after them */
+    uint32_t late, director, seeks, stops, indices;
+    int64_t first, last, lost;          /* starts of updates, ns of this process */
+    int64_t rest[KINDS];                /* time in which nothing was due */
+    int kind;                           /* of the last update */
+    int stepped, clock, seen;
     float from, to, step;               /* replay cursor */
 } match;
 static _Thread_local struct {
@@ -153,21 +161,27 @@ static void begin_phase(PcFramePhase phase, uint32_t app)
             name(),requested ? "hold" : "original",match.sequence,word(INTERVAL) & 7u);
 }
 
+/* All of it is measured between starts of updates on the clock of this process.
+ * It tells how the match was asked to move and not what reached the display. */
 static void end_phase(void)
 {
     if (!match.phase) return;
     topspin_motion_end();
-    /* The time between the first and the last step belongs to steps-1 of them. */
-    const double due = match.steps > 1 ? (match.steps-1)*step_ns() : 0;
-    const double played = (double)(match.last-match.first-match.rest);
+    const double due = match.closed*step_ns(), elapsed = (double)(match.last-match.first);
+    const double played = elapsed-(double)(match.rest[PAUSED]+match.rest[HELD]+match.rest[UNSEEN]);
+    char speed[24] = "unknown", cursor[64] = "none";
+    if (match.count[STEP] > 1 && due > 0 && played > 0) snprintf(speed,sizeof speed,"%.3f",due/played);
+    if (match.seen)
+        snprintf(cursor,sizeof cursor,"%.3f..%.3f/%.3f",match.from,match.to,match.step);
     if (topspin_motion_line())
-        fprintf(stderr,"[MOTION] end %s seq=%u steps=%u due_ms=%.0f played_ms=%.0f rest_ms=%.0f"
-                " speed=%.3f late=%u lost_ms=%.1f held=%u paused=%u director=%u keys=%u seeks=%u"
-                " stops=%u step=%.1f cursor=%.3f..%.3f\n",
-                name(),match.sequence,match.steps,due/1e6,played/1e6,match.rest/1e6,
-                due > 0 && played > 0 ? due/played : 1.0,match.late,match.lost/1e6,match.held,
-                match.paused,match.director,match.keys,match.seeks,match.stops,match.step,
-                match.from,match.to);
+        fprintf(stderr,"[MOTION] end %s seq=%u basis=update-start updates=%u steps=%u due_ms=%.0f"
+                " elapsed_ms=%.0f paused_ms=%.0f held_ms=%.0f unseen_ms=%.0f speed=%s late=%u"
+                " lost_ms=%.1f held=%u paused=%u unseen=%u director=%u indices=%u seeks=%u"
+                " stops=%u cursor=%s\n",
+                name(),match.sequence,match.updates,match.count[STEP],due/1e6,elapsed/1e6,
+                match.rest[PAUSED]/1e6,match.rest[HELD]/1e6,match.rest[UNSEEN]/1e6,speed,
+                match.late,match.lost/1e6,match.count[HELD],match.count[PAUSED],
+                match.count[UNSEEN],match.director,match.indices,match.seeks,match.stops,cursor);
     memset(&match,0,sizeof match);
     pc_frame_stats_set_phase(PC_FRAME_LIVE);
 }
@@ -223,29 +237,25 @@ static int director(uint32_t app, uint32_t d)
     return word(app+0x499c) == d && object(d,0xb0,0x236774) && word(d+4) == app;
 }
 
-/* After an update. now is the time at which it started. An update in which the
- * title did not advance, for a pause or between two takes, has no content: of
- * the time from the last step to the next one only a step was played. */
-static void account(int64_t now, int rest)
+/* After an update. now is the time at which it started. The time up to here is
+ * what the one before it stayed on. A pause or a hold is excused for a single
+ * period and no more, so a stall counts wherever it falls. */
+static void account(int64_t now, int kind)
 {
-    match.paused += rest;
-    if (!match.stepped) {
-        ++match.held;
-        match.broken = 1;
-        return;
-    }
-    if (!match.steps) match.first = now;
-    else {
-        const int64_t gap = now-match.last, whole = (int64_t)step_ns();
-        if (match.broken) match.rest += gap > whole ? gap-whole : 0;
-        else if (gap > whole+whole/4) {
+    if (match.updates) {
+        const int64_t whole = (int64_t)step_ns();
+        const int64_t gap = now > match.last ? now-match.last : 0;
+        if (gap > whole+whole/4) {
             ++match.late;
             match.lost += gap-whole;
         }
-    }
-    match.broken = 0;
+        if (match.kind == STEP) ++match.closed;
+        else match.rest[match.kind] += gap < whole ? gap : whole;
+    } else match.first = now;
     match.last = now;
-    ++match.steps;
+    match.kind = kind;
+    ++match.count[kind];
+    ++match.updates;
 }
 
 void topspin_scene_frame(void)
@@ -258,15 +268,31 @@ void topspin_scene_frame(void)
     const int64_t now = (int64_t)SDL_GetTicksNS();
     const int rest = paused(app);
     const uint32_t sequence = match.sequence;
-    match.stepped = 0;
+    match.stepped = match.clock = 0;
     topspin_motion_update(app);
     __real_sub_000ED720();
     topspin_motion_updated();
     /* A start or an end may have been dispatched inside this very update. */
     if (!match.phase || !application(app) || app != match.app) return;
-    if (match.phase == PC_FRAME_SCENE) match.stepped = !rest;
     if (match.sequence != sequence && !match.stepped) return;
-    account(now,rest);
+    account(now,match.stepped ? STEP : rest ? PAUSED :
+            match.phase == PC_FRAME_SCENE && !match.clock ? UNSEEN : HELD);
+}
+
+/* The engine of a scene moves its timeline here, and the timeline counts each
+ * step it really takes. Observed, never changed. */
+void __wrap_sub_00162830(void)
+{
+    const uint32_t engine = g_ecx, sequence = match.sequence;
+    uint32_t timeline = 0, before = 0, after = 0, same = 0;
+    const int known = match.phase == PC_FRAME_SCENE && engine < UINT32_MAX-0x70 &&
+                      topspin_motion_read(engine+0x70,&timeline) && timeline &&
+                      timeline < UINT32_MAX-0xc && topspin_motion_read(timeline+0xc,&before);
+    __real_sub_00162830();
+    if (!known || match.sequence != sequence || !topspin_motion_read(engine+0x70,&same) ||
+        same != timeline || !topspin_motion_read(timeline+0xc,&after)) return;
+    match.clock = 1;
+    if (after == before+1) match.stepped = 1;
 }
 
 /* The scene is drawn first and the rules draw the first overlay. */
@@ -328,7 +354,7 @@ void __wrap_sub_001006C0(void)
     match.step = scalar(r+0xa98);
     match.stepped = match.to != before;
     if (match.stepped) topspin_motion_step(before,match.to);
-    match.keys += word(r+0xa9c) != index;
+    match.indices += word(r+0xa9c) != index;
     match.stops += word(r+0xaa0) != 2;
 }
 

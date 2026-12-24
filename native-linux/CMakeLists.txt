@@ -409,7 +409,7 @@ function(topspin_add_image image target_name)
         # The first two lines only observe. The third serves the opt-in loading path,
         # and 143EB0 also tells which camera the match hands to the renderer.
         foreach(hook IN ITEMS 001006C0 000F5C60 00143DE0 000853C0
-                              001462C0 00079C40 001B4CD0 00143C30
+                              001462C0 00079C40 001B4CD0 00143C30 00162830
                               0015AA70 000ED020 00016437 0001563A 00143EB0 0014C6D0 0013E4F0)
             target_link_options(${target_name} PRIVATE "-Wl,--wrap=sub_${hook}")
         endforeach()
