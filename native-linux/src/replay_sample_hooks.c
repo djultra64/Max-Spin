@@ -22,11 +22,11 @@ static void snapshot_cpu(void)
   state.fp_control=g_fp_control_word;state.fp_cc=g_fp_cc;state.fp_cmp=g_fp_cmp;state.host_round=fegetround();state.direction_flag=g_df;
   topspin_replay_sample_capture_cpu(&state);
 }
+/* No record has the last index, so a word that cannot be read selects none. */
 static uint32_t word(uint32_t va)
 {
  uint32_t n=0;
- if(va>=0x10000u&&va<=0x03fffffcu)memcpy(&n,(const void*)((uintptr_t)g_xbox_mem_offset+va),4);
- return n;
+ return topspin_motion_read(va,&n)?n:UINT32_MAX;
 }
 void sub_000FFBC0(void)
 {

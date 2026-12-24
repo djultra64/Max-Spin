@@ -316,7 +316,8 @@ void __wrap_sub_001006C0(void)
 /* Shots, cuts and cues of a replay. Counted against its steps. */
 void sub_000EFF40(void)
 {
-    if (match.phase == PC_FRAME_REPLAY && caller(0xed64f,4) && director(match.app,g_ecx)) {
+    if (match.phase == PC_FRAME_REPLAY && application(match.app) && caller(0xed64f,4) &&
+        director(match.app,g_ecx)) {
         ++match.director;
         topspin_motion_director();
     }

@@ -15,7 +15,7 @@ extern size_t xbox_GetMappedSize(void);
 extern size_t g_xbox_total_ram;
 
 enum {
-    PLAYERS = 2, SLOTS = 10,
+    PLAYERS = 2, SLOTS = 4,             /* one or two bodies for each player */
     VIEWS = 6,                          /* the main one, then the director's cameras */
     BEFORE = 16, AFTER = 16, RING = BEFORE + 1 + AFTER,
     DUMPS = 8, LINES = 4000,            /* in one worker, one dump in a sequence */
@@ -26,10 +26,11 @@ enum {
  * the title, in the order in which a body passes them. */
 typedef struct {
     uint16_t rect[4], inner[4];         /* cleared, and drawn inside its border */
-    uint16_t enabled, asked, visible, started, refused, rebuilt, drawn;
+    uint16_t enabled, known;            /* known: its enable byte could be read */
+    uint16_t asked, visible, started, refused, rebuilt, drawn;
     uint8_t tier[SLOTS];                /* tier + 1, 0 if none was chosen */
     uint8_t leaves[SLOTS], attached[SLOTS], gated[SLOTS], broken[SLOTS];
-    uint8_t traversals;
+    uint8_t traversals, unread;         /* passes seen, and passes given up */
 } ViewTrace;
 
 typedef struct {
@@ -38,6 +39,7 @@ typedef struct {
     uint32_t index;
     uint16_t first, second, applied;    /* recorded endpoints and result */
     uint16_t roots;
+    uint8_t tracks;                     /* bodies for each player, latched */
     uint8_t stepped, sampled, spacing, shot, director;
     uint8_t expected, returned;         /* views, by bit */
     float root[SLOTS][3];
@@ -55,7 +57,7 @@ typedef struct {
 } Presence;
 
 typedef struct {
-    uint32_t enabled, drawn, gone[CAUSES], blink[CAUSES], flash;
+    uint32_t enabled, drawn, unknown, gone[CAUSES], blink[CAUSES], flash;
     uint32_t tier, tier_flap, leaf_flap, rebuilt, gated, broken;
     uint32_t longest;                   /* updates of the longest blink */
     uint8_t tiers;                      /* bit = tier drawn */
@@ -79,6 +81,7 @@ static _Thread_local struct {
     uint16_t whole[4];                  /* the rectangle that ends the insets */
     /* traversal of the bodies */
     uint32_t owner, manager[SLOTS];
+    unsigned tracks;                    /* of the traversal in progress */
     int view, gathered, subject, current, attachment;
     uint32_t lines, suppressed, dumped;
 } m;
@@ -86,7 +89,8 @@ static _Thread_local struct {
 /* One sequence. */
 static _Thread_local struct {
     uint32_t id, phase, first, last, updates, rendered, shots;
-    uint32_t excess, unowned, traversals, moved;
+    uint32_t excess, skipped, traversals, moved;
+    uint32_t bones_skipped;
     uint32_t records, samples, out_of_range, early_end, late_start, jumps;
     float jump_max;
     Camera camera[VIEWS];
@@ -101,6 +105,13 @@ static int ram(uint32_t p, uint32_t n)
 {
     uint64_t end = (uint64_t)p + n;
     return p >= 0x10000 && !(p & 3) && end <= g_xbox_total_ram && end <= xbox_GetMappedSize();
+}
+
+/* The array of n items of the given size at p, without wrapping around. */
+static int span(uint32_t p, uint32_t n, uint32_t size)
+{
+    const uint64_t bytes = (uint64_t)n*size;
+    return n && bytes <= UINT32_MAX && ram(p,(uint32_t)bytes);
 }
 
 static const uint8_t *address(uint32_t p)
@@ -120,6 +131,13 @@ static float scalar(uint32_t p)
     float v;
     memcpy(&v, address(p), sizeof v);
     return v;
+}
+
+int topspin_motion_read(uint32_t va, uint32_t *out)
+{
+    if (!ram(va,4)) return 0;
+    *out = word(va);
+    return 1;
 }
 
 void topspin_motion_connect(void)
@@ -315,42 +333,53 @@ void topspin_motion_director(void)
     if (s.id && m.now.director < UINT8_MAX) ++m.now.director;
 }
 
+/* Singles have one track for each player and doubles two. The owner has room
+ * for no more, so any other count is a layout this trace does not know. */
 static unsigned tracks(void)
 {
-    uint32_t n = ram(0x41346c,4) ? word(0x41346c) : 0;
-    return n <= SLOTS/PLAYERS ? n : 0;
+    const uint32_t n = ram(0x41346c,4) ? word(0x41346c) : 0;
+    return n == 1 || n == 2 ? n : 0;
 }
 
-/* Enable bytes shared by every view: descriptor+48, player 10h, track 34h. */
-static uint16_t enabled_mask(uint32_t descriptor)
+/* Enable bytes shared by every view: descriptor+48, player 10h, track 34h.
+ * Returns the bodies whose byte could be read. The others are not disabled,
+ * they are unknown. */
+static uint16_t enabled_mask(uint32_t descriptor, unsigned n, uint16_t *enabled)
 {
-    const unsigned n = tracks();
-    uint16_t mask = 0;
+    uint16_t known = 0;
+    *enabled = 0;
     if (!n || !ram(descriptor,0x4c)) return 0;
     const uint32_t table = word(descriptor+0x48);
-    if (!ram(table,PLAYERS*0x10)) return 0;
+    if (!span(table,PLAYERS,0x10)) return 0;
     for (unsigned p=0; p<PLAYERS; ++p) {
         const uint32_t list = word(table+p*0x10+4);
-        if (!ram(list,n*0x34)) continue;
-        for (unsigned t=0; t<n; ++t)
-            if (*address(list+t*0x34)) mask |= (uint16_t)(1u << (p*n+t));
+        if (!span(list,n,0x34)) continue;
+        for (unsigned t=0; t<n; ++t) {
+            const uint16_t bit = (uint16_t)(1u << (p*n+t));
+            known |= bit;
+            if (*address(list+t*0x34)) *enabled |= bit;
+        }
     }
-    return mask;
+    return known;
 }
 
+/* Records live in a ring: base, capacity, next one to write and how many are
+ * filled. Only those hold a record, the rest of the ring is old data. */
 static int record_mask(uint32_t r, uint32_t index, uint16_t *mask)
 {
-    const uint32_t count = word(r+0xec), base = word(r+0xe8);
-    uint32_t slot = word(r+0xf0)-word(r+0xf4)+index;
-    if ((int32_t)slot < 0) slot += count;
-    if (!count || count > 0x10000 || slot >= count || !ram(base,count*0x54)) return 0;
+    const uint32_t base = word(r+0xe8), capacity = word(r+0xec);
+    const uint32_t head = word(r+0xf0), fill = word(r+0xf4);
+    if (!capacity || capacity > 0x10000 || fill > capacity || head > capacity ||
+        index >= fill || !span(base,capacity,0x54)) return 0;
+    const uint32_t slot = (head+capacity-fill+index)%capacity;
     memcpy(mask,address(base+slot*0x54+0x12),sizeof *mask);
     return 1;
 }
 
 void topspin_motion_sample(uint32_t r, uint32_t first, uint32_t second)
 {
-    if (!s.id || !ram(r,0xb10) || word(r) != 0x237c1c) return;
+    if (!s.id || s.phase != PC_TAG_PHASE_REPLAY || !ram(m.app,0x647c) ||
+        word(m.app+0x6418) != r || !ram(r,0xb10) || word(r) != 0x237c1c) return;
     UpdateTrace *u = &m.now;
     uint16_t a = 0, b = 0;
     if (first == second) ++s.records;
@@ -364,7 +393,7 @@ void topspin_motion_sample(uint32_t r, uint32_t first, uint32_t second)
     u->spacing = (uint8_t)(word(r+0xa88)+1);
     u->first = a & 0x7ff;
     u->second = b & 0x7ff;
-    u->applied = enabled_mask(word(r+0x10));
+    enabled_mask(word(r+0x10),tracks(),&u->applied);
     u->sampled = 1;
     /* Interpolation needs both ends, so a body leaves early or enters late. */
     if (first != second) {
@@ -405,7 +434,7 @@ static void observe_cameras(uint32_t app)
     }
     if (d && *address(d+0xac)) {
         const uint32_t list = word(d+0x30), count = word(d+0x2c);
-        if (count && count <= 64 && ram(list,count*0xa0)) for (uint32_t i=0; i<count; ++i) {
+        if (count <= 64 && span(list,count,0xa0)) for (uint32_t i=0; i<count; ++i) {
             const uint32_t entry = list+i*0xa0;
             if (!*address(entry) || !*address(entry+1)) continue;
             ++views;
@@ -513,9 +542,12 @@ void topspin_motion_leave(uint32_t pc)
 
 /* F0527 clears the place of a camera, F0716 sets the part it draws and F07A2
  * goes back to the whole image. */
-void topspin_motion_view(uint32_t pc, const uint32_t rect[4], uint32_t entry)
+void topspin_motion_view(uint32_t esp, uint32_t entry)
 {
-    if (!m.rendering) return;
+    uint32_t rect[4];
+    if (!m.rendering || !ram(esp,0x14)) return;
+    const uint32_t pc = word(esp);
+    memcpy(rect,address(esp+4),sizeof rect);
     if (pc == 0xf0527) {
         const uint32_t d = director(m.app), list = d ? word(d+0x30) : 0;
         const uint32_t offset = entry-list;
@@ -533,17 +565,38 @@ void topspin_motion_view(uint32_t pc, const uint32_t rect[4], uint32_t entry)
 
 static ViewTrace *view(void) { return m.view >= 0 ? &m.now.view[m.view] : NULL; }
 
+/* The object that owns the bodies keeps two groups of two managers. */
+enum { OWNER = 0x1bc, MANAGERS = 0x50, GROUP = 0xb0, TRACK = 0x58 };
+_Static_assert(MANAGERS + (PLAYERS-1)*GROUP + (SLOTS/PLAYERS-1)*TRACK + 4 <= OWNER,
+               "every manager lies inside the checked owner");
+
+/* Nothing about the bodies of this view can be told from this pass. */
+static void skip(ViewTrace *v)
+{
+    ++s.skipped;
+    if (v && v->unread < UINT8_MAX) ++v->unread;
+    m.owner = 0;
+    m.subject = m.current = -1;
+}
+
 /* The traversal updates its transforms first. Read them at its first request. */
 static void gather(ViewTrace *v)
 {
-    const unsigned n = tracks();
+    const unsigned n = m.tracks;
     if (m.gathered) return;
     m.gathered = 1;
-    v->enabled = enabled_mask(word(m.owner+0x10));
+    if (tracks() != n) {
+        skip(v);
+        return;
+    }
+    v->known = enabled_mask(word(m.owner+0x10),n,&v->enabled);
     for (unsigned p=0; p<PLAYERS; ++p) for (unsigned t=0; t<n; ++t) {
-        const uint32_t manager = word(m.owner+0x50+p*0xb0+t*0x58);
+        const uint32_t manager = word(m.owner+MANAGERS+p*GROUP+t*TRACK);
         const unsigned slot = p*n+t;
-        if (!ram(manager,0x11c)) continue;
+        if (!ram(manager,0x11c)) {
+            v->known &= (uint16_t)~(1u << slot);
+            continue;
+        }
         m.manager[slot] = manager;
         /* Every view of an image must find a body in the same place. */
         if (!(m.now.roots & (1u << slot))) {
@@ -560,10 +613,13 @@ void topspin_motion_actors(uint32_t owner, int begin)
     m.owner = 0;
     m.subject = m.current = -1;
     if (!s.id || !m.rendering || !begin) return;
-    if (!v || !tracks() || !ram(owner,0x1bc) || word(owner) != 0x236940) {
-        ++s.unowned;
+    const unsigned n = tracks();
+    if (!v || !n || (m.now.tracks && m.now.tracks != n) || !ram(owner,OWNER) ||
+        word(owner) != 0x236940) {
+        skip(v);
         return;
     }
+    m.tracks = m.now.tracks = (uint8_t)n;
     ++s.traversals;
     if (v->traversals < UINT8_MAX) ++v->traversals;
     memset(m.manager,0,sizeof m.manager);
@@ -575,7 +631,7 @@ void topspin_motion_actors(uint32_t owner, int begin)
 void topspin_motion_actor(uint32_t object, int begin)
 {
     ViewTrace *v = view();
-    if (!m.owner || !v) return;
+    if (!v || !m.owner) return;
     if (!begin) {
         if (m.current < 0) return;
         /* Later draws of this view belong to nobody in particular. */
@@ -586,6 +642,7 @@ void topspin_motion_actor(uint32_t object, int begin)
         return;
     }
     gather(v);
+    if (!m.owner) return;
     const uint32_t manager = ram(object,0x20) ? word(object+0x1c) : 0;
     m.current = -1;
     m.attachment = 1;
@@ -603,6 +660,7 @@ void topspin_motion_tier(uint32_t pc, uint32_t position, uint32_t tier)
     ViewTrace *v = view();
     if (!m.owner || !v || (pc != 0x790db && pc != 0x79afb && pc != 0x79c5d)) return;
     gather(v);
+    if (!m.owner) return;
     m.subject = -1;
     for (unsigned i=0; i<SLOTS; ++i)
         if (m.manager[i] && m.manager[i]+0x10 == position) m.subject = (int)i;
@@ -652,17 +710,29 @@ void topspin_motion_leaf(uint32_t drawable, uint32_t context)
 }
 
 /* The bones that a mesh of a body sends: a 40h matrix for each index, 30h of
- * it uploaded. None of those numbers may be infinite or invalid. */
-void topspin_motion_palette(uint32_t palette, uint32_t indices, uint32_t count)
+ * it uploaded. None of those numbers may be infinite or invalid. The palette,
+ * its indices and their count are the arguments above the return address. */
+void topspin_motion_palette(uint32_t esp)
 {
     ViewTrace *v = view();
-    if (!m.owner || !v || m.current < 0 || !count || count > 64 ||
-        !ram(indices & ~3u,count*2+4)) return;
+    if (!m.owner || !v || m.current < 0) return;
+    const uint32_t palette = ram(esp,16) ? word(esp+4) : 0;
+    const uint32_t indices = palette ? word(esp+8) : 0;
+    const uint32_t count = palette ? word(esp+12) : 0;
+    if (!count || count > 64 || (indices & 1) || !ram(indices & ~3u,count*2+4)) {
+        ++s.bones_skipped;
+        return;
+    }
     for (uint32_t i=0; i<count; ++i) {
         uint16_t bone;
         memcpy(&bone,address(indices+i*2),sizeof bone);
-        const uint32_t at = palette+bone*0x40u;
-        int bad = !ram(at,0x30);
+        const uint64_t place = (uint64_t)palette+bone*0x40u;
+        const uint32_t at = (uint32_t)place;
+        int bad = 0;
+        if (place > UINT32_MAX || !ram(at,0x30)) {
+            ++s.bones_skipped;
+            return;
+        }
         for (unsigned k=0; !bad && k<12; ++k) bad = (word(at+k*4) & 0x7f800000u) == 0x7f800000u;
         if (!bad) continue;
         add(&v->broken[m.current]);
@@ -700,6 +770,12 @@ static void body(unsigned camera, unsigned slot, const ViewTrace *v)
     Presence *p = &s.presence[camera][slot];
     BodyCounts *c = &s.body[camera][slot];
     const unsigned bit = 1u << slot;
+    /* Without its place in the owner nothing here is an absence. */
+    if (v->unread || !(v->known & bit)) {
+        ++c->unknown;
+        memset(p,0,sizeof *p);
+        return;
+    }
     if (v->enabled & bit) ++c->enabled;
     c->gated += v->gated[slot];
     if (v->broken[slot]) {
@@ -768,7 +844,7 @@ static void examine(void)
 {
     const uint32_t h = s.history;
     UpdateTrace *u = &m.now;
-    const unsigned n = tracks()*PLAYERS;
+    const unsigned n = u->tracks*PLAYERS;
     ++s.rendered;
     for (unsigned v=0; v<VIEWS; ++v) {
         const ViewTrace *w = &u->view[v];
@@ -778,7 +854,7 @@ static void examine(void)
             ++c->returned;
             memcpy(c->rect,w->rect,sizeof c->rect);
             memcpy(c->inner,w->inner,sizeof c->inner);
-            if (!w->traversals) {
+            if (!w->traversals && !w->unread) {
                 ++c->empty;
                 anomaly(ANOMALY_VIEW);
             }
@@ -819,9 +895,9 @@ static void report(void)
 {
     if (!topspin_motion_line()) return;
     fprintf(stderr,"[REPLAY-TRACE] end %s seq=%u first=%u last=%u updates=%u rendered=%u shots=%u"
-            " traversals=%u unowned=%u excess=%u moved=%u records=%u samples=%u out_of_range=%u"
+            " traversals=%u skipped=%u bones_skipped=%u excess=%u moved=%u records=%u samples=%u out_of_range=%u"
             " early_end=%u late_start=%u jumps=%u jump_max=%.3f anomalies=%04X\n",
-            name(),s.id,s.first,s.last,s.updates,s.rendered,s.shots,s.traversals,s.unowned,s.excess,
+            name(),s.id,s.first,s.last,s.updates,s.rendered,s.shots,s.traversals,s.skipped,s.bones_skipped,s.excess,
             s.moved,s.records,s.samples,s.out_of_range,s.early_end,s.late_start,s.jumps,
             s.jump_max > 0 ? s.jump_max : 0.0f,s.reasons);
     /* A scene is quiet unless something in it was wrong. */
@@ -838,12 +914,12 @@ static void report(void)
         for (unsigned k=0; k<SLOTS; ++k) {
             const BodyCounts *b = &s.body[v][k];
             /* A body that was asked for and never drawn has its row too. */
-            if ((!b->enabled && !b->drawn) || !topspin_motion_line()) continue;
-            fprintf(stderr,"[REPLAY-TRACE] body seq=%u view=%u actor=%u enabled=%u drawn=%u"
+            if ((!b->enabled && !b->drawn && !b->unknown) || !topspin_motion_line()) continue;
+            fprintf(stderr,"[REPLAY-TRACE] body seq=%u view=%u actor=%u enabled=%u drawn=%u unknown=%u"
                     " absent=%u/%u/%u/%u/%u blink=%u/%u/%u/%u/%u longest=%u flash=%u"
                     " tiers=%02X tier_changes=%u tier_flap=%u meshes=%u-%u attached=%u-%u"
                     " mesh_flap=%u gated=%u rebuilt=%u palette=%u\n",
-                    s.id,v,k+1,b->enabled,b->drawn,
+                    s.id,v,k+1,b->enabled,b->drawn,b->unknown,
                     b->gone[CAUSE_RECORD],b->gone[CAUSE_UNSEEN],b->gone[CAUSE_CULL],
                     b->gone[CAUSE_REFUSED],b->gone[CAUSE_EMPTY],
                     b->blink[CAUSE_RECORD],b->blink[CAUSE_UNSEEN],b->blink[CAUSE_CULL],

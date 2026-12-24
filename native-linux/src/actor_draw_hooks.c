@@ -49,6 +49,6 @@ extern void sub_00146320_vadb_original(void);
 void sub_00146320(void){topspin_motion_actor(g_ecx,1);call_original(0x146320,sub_00146320_vadb_original);topspin_motion_actor(0,0);}
 WRAP(sub_000857C0,0x857c0)
 WRAP(sub_00086A00,0x86a00)
-/* Palette, index and count arguments of one mesh, above the return address. */
+/* The bones of one mesh. */
 extern void sub_00074520_vadb_original(void);
-void sub_00074520(void){uint32_t a[3];if(g_esp>=0x10000u&&g_esp<=0x03fffff0u){memcpy(a,(const void*)XBOX_PTR(g_esp+4),sizeof a);topspin_motion_palette(a[0],a[1],a[2]);}call_original(0x74520,sub_00074520_vadb_original);}
+void sub_00074520(void){topspin_motion_palette(g_esp);call_original(0x74520,sub_00074520_vadb_original);}

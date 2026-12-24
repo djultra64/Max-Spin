@@ -10,7 +10,7 @@
 /* frame_capture.h also imports the graphics ABI; title CPU hooks need only
  * this argument-free event publication API. */
 extern void topspin_frame_capture_replay_view(void);
-extern void topspin_motion_view(uint32_t return_pc, const uint32_t rect[4], uint32_t entry);
+extern void topspin_motion_view(uint32_t esp, uint32_t entry);
 extern _Thread_local uint32_t g_esp, g_ecx, g_eax, g_esi;
 extern void __real_sub_0018338A(void);
 extern ptrdiff_t g_xbox_mem_offset;
@@ -177,18 +177,14 @@ int topspin_game_video_selected_size(const char *,uint32_t out[2]);
 extern void __real_sub_0006D150(void);
 void __wrap_sub_0006D150(void)
 {
+    /* F0330 keeps the entry of the camera in ESI around both calls. */
+    topspin_motion_view(g_esp,g_esi);
     /* Diagnostic publication carries no guest pointer to the GPU thread.
      * The capture API is default-off and bounded; a user-driven session owns
      * its eventual successful-Present image and matching command history. */
     if(g_esp>=0x10000u && g_esp<=0x03ffffecu) {
         uint32_t caller;
         memcpy(&caller,(void*)((uintptr_t)g_xbox_mem_offset+g_esp),4);
-        if(caller==0x000F0527u || caller==0x000F0716u || caller==0x000F07A2u) {
-            uint32_t rect[4];
-            memcpy(rect,(void*)((uintptr_t)g_xbox_mem_offset+g_esp+4),sizeof rect);
-            /* F0330 keeps the entry of the camera in ESI around both calls. */
-            topspin_motion_view(caller,rect,g_esi);
-        }
         if(caller==0x000F0527u) {
             topspin_frame_capture_replay_view();
             const char *trace=getenv("TOPSPIN_REPLAY_RENDER_CAPTURE");
