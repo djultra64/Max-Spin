@@ -30,7 +30,9 @@ typedef struct {
     int64_t wanted;                 /* where the clock should be, from its start */
     int64_t spent;                  /* recent movement, forgotten slowly */
     uint64_t last_flip, resume;
-    uint32_t off_grid;              /* one bit for each of the last flips */
+    uint64_t grid, other;           /* a refresh, and one off that grid */
+    unsigned agree;                 /* images in a row on the grid of the other */
+    uint32_t off_grid;              /* one bit for each of the last images */
     unsigned samples, settled, failures, pauses, corrections;
     int64_t correction;             /* the last one, until its effect has been seen */
     PcScanoutState state;
@@ -75,24 +77,67 @@ static inline int64_t pc_scanout_stop(PcScanoutLock *lock, PcScanoutState state,
     return lock->wanted = shift_ns;
 }
 
+/* From the refresh at one time to the one closest to another. */
+static inline int64_t pc_scanout_off(uint64_t grid, uint64_t time, int64_t refresh)
+{
+    const int64_t rest = (int64_t)(time - grid) % refresh;
+    return rest > refresh / 2 ? rest - refresh : rest < -(refresh / 2) ? rest + refresh : rest;
+}
+
+/* The refresh that showed an image. A driver was seen to report one image in
+ * eight 1/2 or 1/3 of a refresh too early at 30 images per second, most of them
+ * before the image was even finished. The next refresh is the only one that
+ * fits those. *wrong tells such a time from a good one. Without a fixed refresh
+ * most times are off any grid. Then they are taken as they are, and the clock
+ * is left alone until that is over. */
+static inline uint64_t pc_scanout_grid(PcScanoutLock *lock, uint64_t flip, uint64_t ready, int *wrong)
+{
+    *wrong = flip < ready;
+    if (!lock->refresh) return flip;
+    if (!lock->grid) {
+        if (!*wrong) lock->grid = flip;
+        return flip;
+    }
+    const int64_t near = lock->refresh / 16, off = pc_scanout_off(lock->grid, flip, lock->refresh);
+    const int away = off > near || off < -near;
+    lock->off_grid = lock->off_grid << 1 | (uint32_t)away;
+    if (!away) {
+        if (flip > lock->grid) lock->grid = flip;
+        lock->agree = 0;
+    } else if (!*wrong) {           /* a new grid, after a change of the display mode */
+        const int64_t apart = lock->agree ? pc_scanout_off(lock->other, flip, lock->refresh) : 0;
+        lock->agree = apart <= near && apart >= -near ? lock->agree + 1 : 1;
+        lock->other = flip;
+        if (lock->agree == 12) {
+            lock->grid = flip;
+            lock->agree = 0;
+            lock->off_grid = 0;
+            return flip;
+        }
+    }
+    unsigned count = 0;
+    for (uint32_t bits = lock->off_grid; bits; bits &= bits - 1u) ++count;
+    if (count > 20 && lock->state > PC_SCANOUT_OFF && lock->state <= PC_SCANOUT_PAUSED) {
+        lock->state = PC_SCANOUT_VARIABLE;
+        lock->samples = lock->settled = 0;
+        lock->correction = 0;
+    } else if (count <= 4 && lock->state == PC_SCANOUT_VARIABLE) lock->state = PC_SCANOUT_WAITING;
+    if (!away || lock->state == PC_SCANOUT_VARIABLE) return flip;
+    *wrong = 1;
+    return flip + (uint64_t)(off < 0 ? -off : lock->refresh - off);
+}
+
 /* One image that reached the display. ready is when it could have been shown,
  * image_shift how far the clock had been moved when it was presented and shift
  * how far it is now. Returns where the clock should go. */
 static inline int64_t pc_scanout_flip(PcScanoutLock *lock, uint64_t flip, uint64_t ready,
                                       int64_t image_shift, int64_t shift)
 {
+    if (lock->state == PC_SCANOUT_VARIABLE) return lock->wanted = shift;
     if (lock->state == PC_SCANOUT_OFF || lock->state > PC_SCANOUT_PAUSED) return lock->wanted;
     if (flip <= lock->last_flip) return lock->wanted;   /* reported out of order */
     const int64_t gap = lock->last_flip ? (int64_t)(flip - lock->last_flip) : 0;
     lock->last_flip = flip;
-    if (gap && gap < 10 * lock->refresh) {
-        const int64_t rest = gap % lock->refresh;
-        const int64_t off = rest < lock->refresh - rest ? rest : lock->refresh - rest;
-        unsigned count = 0;
-        lock->off_grid = lock->off_grid << 1 | (off > lock->refresh / 8);
-        for (uint32_t bits = lock->off_grid; bits; bits &= bits - 1u) ++count;
-        if (count > 8) return pc_scanout_stop(lock, PC_SCANOUT_VARIABLE, shift);
-    }
     lock->spent -= gap / 100;
     if (lock->spent < 0) lock->spent = 0;
     if (lock->state == PC_SCANOUT_PAUSED) {

@@ -283,7 +283,7 @@ driver can tell when each image reached the display, two more places in the log
 say so. The first is a line every two seconds:
 
 ```text
-[FRAME-PACING] queued=<n> ... screen=<x>/s shown=<n> unseen=<n> screen_interval_ms p50=<ms> p95=<ms> max=<ms> delay_ms mean=<ms> max=<ms> held=<n> unasked=<n> clock=<state> shift_ms=<ms> corrections=<n>
+[FRAME-PACING] queued=<n> ... screen=<x>/s shown=<n> unseen=<n> screen_interval_ms p50=<ms> p95=<ms> max=<ms> delay_ms mean=<ms> max=<ms> held=<n> unasked=<n> corrected=<n> clock=<state> shift_ms=<ms> corrections=<n>
 ```
 
 | Field | Meaning |
@@ -293,8 +293,9 @@ say so. The first is a line every two seconds:
 | `screen_interval_ms` | Time between two images on the display. |
 | `delay_ms` | From handing over an image to the refresh that shows it. Late images make the game feel slow to react even at 60 FPS. |
 | `held` | Images that were ready in time for one refresh and were shown at a later one. |
+| `corrected` | Images whose time from the driver was not at a refresh, some of them before the image was finished. The next refresh is taken instead. |
 | `unasked` | Images without a request for their time, because too many results were pending. |
-| `clock` | `steering` means that Max Spin keeps its 60 Hz clock in step with the display, so that no image waits longer than it has to. `rate` means the display does not run at a multiple of 60 Hz, `variable` that it has no fixed refresh, and `no_effect` that moving the clock did not help. In these cases the clock runs on its own. `waiting` and `paused` are short, and `off` means that it was not asked for. |
+| `clock` | `steering` means that Max Spin keeps its 60 Hz clock in step with the display, so that no image waits longer than it has to. `rate` means the display does not run at a multiple of 60 Hz, `variable` that it has no fixed refresh at the moment, and `no_effect` that moving the clock did not help. In these cases the clock runs on its own. `waiting` and `paused` are short, and `off` means that it was not asked for. |
 | `shift_ms`, `corrections` | How far the clock was moved since the start, and how often it took back a whole refresh. |
 
 The second is at the end of each long `[FRAME-PACING] mode=...` line: `displayed`

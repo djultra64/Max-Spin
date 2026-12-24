@@ -15,7 +15,8 @@ SOURCE = r'''
 #include "kernel/pc_frame_clock.h"
 
 /* scene: 0 one image too many in the queue, 1 images that take a time of their
- * own after a refresh, 2 no fixed refresh, 3 images shown as soon as they are ready */
+ * own after a refresh, 2 no fixed refresh, 3 images shown as soon as they are ready,
+ * 4 half the rate for a while, with some times reported too early, as a driver did */
 int main(int argc, char **argv) {
     const int scene = atoi(argv[1]), depth = atoi(argv[3]);
     const double refresh = atof(argv[2]);
@@ -34,26 +35,32 @@ int main(int argc, char **argv) {
         const int64_t shift = pc_frame_shift;
         const uint64_t ready = due + 3000000 + (uint64_t)(i % 5) * 200000;
         double earliest = (double)ready + 1200000, flip;
-        if (scene >= 2) flip = earliest + (scene == 2 ? (double)CHANCE(9000000) : 0);
+        if (scene == 2 || scene == 3) flip = earliest + (scene == 2 ? (double)CHANCE(9000000) : 0);
         else {
             flip = ((double)(uint64_t)(earliest / refresh) + 1) * refresh;
             if (scene == 1) flip += refresh;
             if (i < 60 && flip < last + refresh / 2) flip = last + refresh;
-            if (i == 60) flip += depth * refresh;           /* a stall filled the queue */
+            if (i == (scene == 4 ? 2000 : 60)) flip += depth * refresh;           /* a stall filled the queue */
             else while (flip < last + refresh / 2) flip += refresh;
         }
-        if (i > 60 && flip > last + 1.5 * refresh) ++doubled;
+        const int half = scene == 4 && i > 200 && i < 2000;
+        if (i > 60 && flip > last + 1.5 * refresh && !half && i != 2000) ++doubled;
         last = flip;
         image[i].flip = flip;
+        if (scene == 4 && i > 200 && i < 1990 && i % 4 < 2) image[i].flip -= refresh / (i % 4 ? 2 : 3);
         image[i].ready = ready;
         image[i].shift = shift;
         slack = (int64_t)flip - (int64_t)ready;
-        if (i > 240 && slack > (int64_t)refresh) ++slow;
+        if (i > (scene == 4 ? 2180 : 240) && slack > (int64_t)refresh) ++slow;
         /* The result of an image arrives a few images later. */
-        if (i >= LATE)
-            pc_frame_shift_wanted = pc_scanout_flip(&lock, (uint64_t)image[i - LATE].flip,
-                image[i - LATE].ready, image[i - LATE].shift, shift);
+        if (i >= LATE) {
+            int wrong;
+            const uint64_t shown = pc_scanout_grid(&lock, (uint64_t)image[i - LATE].flip, image[i - LATE].ready, &wrong);
+            if (!wrong || lock.state == PC_SCANOUT_VARIABLE)
+                pc_frame_shift_wanted = pc_scanout_flip(&lock, shown, image[i - LATE].ready, image[i - LATE].shift, shift);
+        }
         due = pc_frame_clock_next(&clock, due, due) + pc_frame_clock_steer(&clock);
+        if (half) due = pc_frame_clock_next(&clock, due, due) + pc_frame_clock_steer(&clock);
     }
     printf("%s %u %u %.3f %.3f %u\n", pc_scanout_state(lock.state), doubled, slow, (double)slack / 1e6,
            (double)pc_frame_shift / 1e6, lock.corrections);
@@ -114,3 +121,11 @@ def test_a_display_that_follows_the_images_stops_it(simulate):
     state, _, _, _, shift, _ = simulate(3, 1e9 / 60)
     assert state == 'no_effect'
     assert abs(shift) < 34
+
+
+@pytest.mark.parametrize('depth', [0, 1, 2])
+def test_times_that_cannot_be_true_do_not_stop_it(simulate, depth):
+    state, doubled, slow, slack, _, _ = simulate(4, 1e9 / 60, depth)
+    assert (state, slow) == ('steering', 0)
+    assert doubled == 0
+    assert 1.2 < slack < 6

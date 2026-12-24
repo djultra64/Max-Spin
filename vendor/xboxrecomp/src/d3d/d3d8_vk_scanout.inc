@@ -30,7 +30,7 @@ static struct {
     /* Since the last line. */
     PcPresentStats gaps;
     uint64_t delay_sum, delay_max, since;
-    uint32_t shown, unseen, held, unasked;
+    uint32_t shown, unseen, held, unasked, corrected;
     FILE *trace;                    /* RECOMP_SCANOUT_TRACE names a file with one row per image */
 } scanout;
 
@@ -112,7 +112,7 @@ static void scanout_device(void)
     scanout.device = scanout_size && scanout_domains && scanout_refresh && scanout_times && scanout_clocks;
     const char *trace = getenv("RECOMP_SCANOUT_TRACE");
     if (scanout.device && trace && *trace && (scanout.trace = fopen(trace, "a")) != NULL)
-        fputs("serial,present_id,queued_ns,ready_ns,flip_ns,shift_ns,wanted_ns\n", scanout.trace);
+        fputs("serial,present_id,queued_ns,ready_ns,flip_ns,shift_ns,wanted_ns,told_ns\n", scanout.trace);
     /* Proven on Windows only. RECOMP_SCANOUT_CLOCK overrides either default. */
     const char *option = getenv("RECOMP_SCANOUT_CLOCK");
 #ifdef _WIN32
@@ -244,15 +244,23 @@ static void scanout_result(uint64_t serial, uint64_t flip)
     if (!serial || scanout.frames[i].serial != serial) return;
     scanout.frames[i].serial = 0;
     if (scanout.waiting) scanout.waiting--;
+    const uint64_t told = flip;
+    int wrong = 0;
+    if (flip == PC_VK_NS_UNKNOWN) flip = 0;
+    if (flip) {
+        flip = pc_scanout_grid(&scanout.lock, flip, scanout.frames[i].ready, &wrong);
+        scanout.corrected += flip != told;
+        if (flip < scanout.frames[i].queued) flip = scanout.frames[i].queued;   /* the call returned late */
+    }
     if (scanout.trace)
-        fprintf(scanout.trace, "%llu,%llu,%llu,%llu,%llu,%lld,%lld\n", (unsigned long long)serial,
+        fprintf(scanout.trace, "%llu,%llu,%llu,%llu,%llu,%lld,%lld,%llu\n", (unsigned long long)serial,
                 (unsigned long long)scanout.frames[i].present_id, (unsigned long long)scanout.frames[i].queued,
                 (unsigned long long)scanout.frames[i].ready, (unsigned long long)flip,
-                (long long)scanout.frames[i].shift, (long long)scanout.lock.wanted);
+                (long long)scanout.frames[i].shift, (long long)scanout.lock.wanted, (unsigned long long)told);
     PcVkFrameEvent event = { .version = PC_VK_FRAME_EVENT_VERSION, .result = PC_VK_QUEUED,
                              .present_id = scanout.frames[i].present_id, .time_ns = PC_VK_NS_UNKNOWN,
                              .waited_ns = PC_VK_NS_UNKNOWN };
-    if (!flip || flip == PC_VK_NS_UNKNOWN || flip < scanout.frames[i].queued) {
+    if (!flip) {
         scanout.unseen++;
         event.kind = PC_VK_EVENT_UNSEEN;
     } else {
@@ -266,7 +274,7 @@ static void scanout_result(uint64_t serial, uint64_t flip)
         scanout.held += scanout.lock.refresh
             && event.waited_ns > (uint64_t)(scanout.lock.refresh + pc_scanout_margin(&scanout.lock) / 2);
         pc_present_observe(&scanout.gaps, 1, (int64_t)flip);
-        if (scanout.steer)
+        if (scanout.steer && (!wrong || scanout.lock.state == PC_SCANOUT_VARIABLE))
             pc_scanout_flip(&scanout.lock, flip, ready, scanout.frames[i].shift, scanout.shift);
     }
     pthread_mutex_lock(&gpu_lock);
@@ -330,13 +338,13 @@ static void scanout_text(char *text, size_t size)
     const double seconds = scanout.since && now > scanout.since ? (double)(now - scanout.since) / 1e9 : 0;
     const PcPresentReport gaps = pc_present_finish(&scanout.gaps);
     snprintf(text, size, " screen=%.1f/s shown=%u unseen=%u screen_interval_ms p50=%.2f p95=%.2f max=%.2f"
-             " delay_ms mean=%.2f max=%.2f held=%u unasked=%u clock=%s shift_ms=%.2f corrections=%u",
+             " delay_ms mean=%.2f max=%.2f held=%u unasked=%u corrected=%u clock=%s shift_ms=%.2f corrections=%u",
              seconds > 0 ? scanout.shown / seconds : 0, scanout.shown, scanout.unseen,
              (double)gaps.p50 / 1e6, (double)gaps.p95 / 1e6, (double)gaps.high / 1e6,
              scanout.shown ? (double)scanout.delay_sum / scanout.shown / 1e6 : 0, (double)scanout.delay_max / 1e6,
-             scanout.held, scanout.unasked, scanout.steer ? pc_scanout_state(scanout.lock.state) : "off",
+             scanout.held, scanout.unasked, scanout.corrected, scanout.steer ? pc_scanout_state(scanout.lock.state) : "off",
              (double)scanout.shift / 1e6, scanout.lock.corrections);
     scanout.since = now;
     scanout.delay_sum = scanout.delay_max = 0;
-    scanout.shown = scanout.unseen = scanout.held = scanout.unasked = 0;
+    scanout.shown = scanout.unseen = scanout.held = scanout.unasked = scanout.corrected = 0;
 }
