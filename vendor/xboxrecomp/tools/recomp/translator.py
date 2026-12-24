@@ -14,7 +14,9 @@ Produces compilable C code using recomp_types.h macros.
 import bisect
 import json
 import glob
+import itertools
 import os
+import re
 import struct
 import sys
 
@@ -409,6 +411,10 @@ _FLAG_WRITERS = frozenset({
     "btr", "btc", "cmpxchg", "xadd", "popf", "popfd", "sahf", "comiss",
     "ucomiss", "comisd", "ucomisd", "fcomi", "fcomip", "fucomi", "fucomip",
 })
+_CARRY_FREE_CONDITIONS = frozenset({
+    "e", "z", "ne", "nz", "s", "ns", "o", "no", "p", "pe", "np", "po",
+    "l", "nge", "ge", "nl", "le", "ng", "g", "nle",
+})
 
 
 
@@ -476,6 +482,8 @@ class FunctionTranslator:
         self.coalesced_function_starts = set()
         self.protected_function_starts = set()
         self.jump_table_entry_starts = set()
+        self.branch_entry_starts = set()
+        self.rejoined_function_starts = set()
         self._recovered_cfg = {}
         self._ownership_ready = False
 
@@ -1049,6 +1057,335 @@ class FunctionTranslator:
             self.jump_table_entry_starts.add(target)
 
         return self.jump_table_entry_starts
+
+    def rejoin_split_instructions(self):
+        """Give a routine back the code behind a start inside its own last
+        instruction.
+
+        A call read out of data can name an address in the middle of an
+        instruction. The routine that owns the instruction then ends there,
+        and its translation returns to C without having returned in the guest:
+        no stub, no message, only a wrong stack. Top Spin has two, a TCP
+        routine of its network library and one of Boot's D3DX.
+
+        The routine's own flow decoding across the address proves the start
+        false. Require a real frame at the top and a complete result, and
+        read on to the next start.
+        """
+        starts = sorted(set(self.func_db) - self.owned_function_starts)
+        for start in starts:
+            info = self.func_db[start]
+            end = info.get("end", start)
+            index = bisect.bisect_left(starts, end) - 1
+            false_start = starts[index]
+            if (info.get("detection_method") not in ("prologue", "prologue_alt")
+                    or start in self._recovered_cfg or false_start <= start):
+                continue
+            if not any(insn.address < false_start < insn.end_address == end
+                       for insn in self._reachable_code(start, end)):
+                continue
+            upper = next((
+                other for other in starts[index + 1:]
+                if self.func_db[other].get("detection_method")
+                != "tail_jump_alias"), None)
+            if upper is None or (self.func_db[upper].get("section")
+                                 != info.get("section")):
+                continue
+            instructions = self._reachable_code(start, upper)
+            if not self._entry_is_whole(instructions, ()):
+                continue
+            recovered = self._recover_cfg(
+                start, upper, {insn.address for insn in instructions}, set())
+            self._recovered_cfg[start] = {
+                "end": max(insn.end_address for insn in instructions),
+                "instructions": instructions,
+                "jump_tables": recovered[1],
+            }
+            self.rejoined_function_starts.add(start)
+        return self.rejoined_function_starts
+
+    def discover_branch_entries(self):
+        """Give a callable entry to each direct branch that leaves its body
+        for code no function starts at.
+
+        The function list holds one extent per entry, and two shapes put a
+        branch target outside every entry while its code is in plain sight:
+
+        * A false start cuts a routine in two. Top Spin's Career opens a
+          tournament through 0x0003C950, whose early exit is its own shared
+          epilogue at 0x0003CA55. The block before that epilogue follows a
+          ret and opens with a push, so it was listed as a function, and the
+          exit then pointed into the middle of it.
+        * A secondary entry (a table entry, a CRT handler) runs from the
+          middle of a routine to its end, and loops back above itself.
+
+        The lifter calls such a target by name, and with no body behind the
+        name the program stops there. Recover the code reachable from the
+        target, up to the end of the body it lies in, as a function of its
+        own. That adds bodies only: no existing extent changes, and
+        translate_batch_split writes them after all the others.
+
+        Only branches in reachable code count, and only from a body that is
+        whole itself or opens with a frame: a table decoded as code has
+        branches too, but it does not hold together. A target inside a routine
+        must be one of the instructions that routine is translated from. One
+        in bytes no routine covers must be an instruction of the stream that
+        starts where the last routine ends. Code that opens a frame needs
+        neither: data before it can put both streams out of step. Every accepted
+        entry must be whole (see _entry_is_whole) and must not read flags its
+        branch left behind. Entries may branch to each other, so the whole
+        set is settled together. What fails stays unresolved and still stops
+        loudly: nearly all of it is data that decodes as branches.
+
+        Run after discover_jump_table_entries, whose arms are bodies too.
+        """
+        extents = {}
+        reachable = {}
+        for start, info in self.func_db.items():
+            if start in self.owned_function_starts:
+                continue
+            recovered = self._recovered_cfg.get(start)
+            end = recovered["end"] if recovered else info.get("end", start)
+            if end <= start:
+                continue
+            extents[start] = end
+            if recovered:
+                reachable[start] = recovered["instructions"]
+            else:
+                reachable[start] = self._reachable_code(start, end)
+        starts = sorted(extents)
+        # Secondary entries and switch arms lie inside other routines, so
+        # they do not say where a routine ends.
+        routines = [start for start in starts
+                    if start not in self.jump_table_entry_starts
+                    and self.func_db[start].get("detection_method")
+                    != "tail_jump_alias"]
+        ends = list(itertools.accumulate(
+            (extents[start] for start in routines), max))
+        code = {}
+
+        def boundaries(start, end):
+            raw = self._read_func_bytes(start, end)
+            return {insn.address for insn in
+                    (self.disasm.disassemble_function(raw, start, end)
+                     if raw else ())}
+
+        def limit(target):
+            """Where code at target must end, or None when it is not code."""
+            # push ebp; mov ebp, esp   or   push ebp; lea ebp, [esp - n]
+            opens_frame = (self._read_func_bytes(target, target + 4) or b""
+                           ).startswith((b"\x55\x8b\xec", b"\x55\x8d\x6c\x24"))
+            index = bisect.bisect_right(routines, target) - 1
+            if index >= 0 and target < extents[routines[index]]:
+                start = routines[index]
+                end = extents[start]
+                if start not in code:
+                    recovered = self._recovered_cfg.get(start)
+                    code[start] = (
+                        {insn.address for insn in recovered["instructions"]}
+                        if recovered else boundaries(start, end))
+                return end if opens_frame or target in code[start] else None
+            section = next((
+                item for item in _config._SECTIONS
+                if (item.is_code
+                    and item.va <= target < item.va + item.raw_size)), None)
+            if section is None:
+                return None
+            end = section.va + section.raw_size
+            following = bisect.bisect_right(starts, target)
+            if following < len(starts):
+                end = min(end, starts[following])
+            gap = max(section.va, ends[index]) if index >= 0 else section.va
+            if gap not in code:
+                following = bisect.bisect_right(routines, target)
+                code[gap] = boundaries(gap, min(
+                    [section.va + section.raw_size]
+                    + routines[following:following + 1]))
+            return end if opens_frame or target in code[gap] else None
+
+        found = {}
+        branchers = {}
+        refused = set()
+        work = sorted(reachable.items())
+        while work:
+            source, instructions = work.pop()
+            own = {insn.address for insn in instructions}
+            for insn in instructions:
+                target = insn.jump_target if insn.is_branch else None
+                if (target is None or target in own
+                        or target in refused or target in extents
+                        or target in self.owned_function_starts):
+                    continue
+                branchers.setdefault(target, set()).add(source)
+                if target in found:
+                    continue
+                upper = limit(target)
+                recovered = (self._recover_cfg(target, upper, set(), set())
+                             if upper is not None else None)
+                if (recovered is None or not recovered[0]
+                        or recovered[0][0].mnemonic == "int3"
+                        or self._entry_reads_flags(target)):
+                    refused.add(target)
+                    continue
+                found[target] = recovered
+                reachable[target] = recovered[0]
+                work.append((target, recovered[0]))
+
+        framed = {start for start in routines
+                  if self.func_db[start].get("detection_method")
+                  in ("prologue", "prologue_alt")}
+        # Entries lean on each other, so drop the ones that fail until the
+        # rest stands.
+        while True:
+            whole = {}
+
+            def is_whole(start):
+                if start not in whole:
+                    whole[start] = self._entry_is_whole(
+                        reachable[start], found)
+                return whole[start]
+
+            failed = [target for target in found
+                      if not (is_whole(target)
+                              and any(is_whole(source) or source in framed
+                                      for source in branchers[target]
+                                      if source in extents
+                                      or source in found))]
+            if not failed:
+                break
+            for target in failed:
+                del found[target]
+
+        for target, (instructions, jump_tables, _) in sorted(found.items()):
+            end = max(insn.end_address for insn in instructions)
+            index = bisect.bisect_right(starts, target) - 1
+            section = (self.func_db[starts[index]].get("section", "")
+                       if index >= 0 else "")
+            self.func_db[target] = {
+                "_addr": target,
+                "start": f"0x{target:08X}",
+                "end": end,
+                "size": end - target,
+                "name": self.label_db.get(target, f"sub_{target:08X}"),
+                "section": section,
+                "confidence": 0.9,
+                "detection_method": "branch_entry",
+                "num_instructions": len(instructions),
+                "has_prologue": False,
+                "calls_to": [],
+                "called_by": [],
+            }
+            self._recovered_cfg[target] = {
+                "end": end,
+                "instructions": instructions,
+                "jump_tables": jump_tables,
+            }
+            self.branch_entry_starts.add(target)
+        return self.branch_entry_starts
+
+    def _reachable_code(self, start, end):
+        """Instructions of one body reachable from its entry, including the
+        arms of switches whose table lies outside it."""
+        arms = set()
+        while True:
+            recovered = self._recover_cfg(start, end, arms, set())
+            if recovered is None:
+                return []
+            instructions = recovered[0]
+            tables = sorted({
+                insn.operands[0].mem_disp for insn in instructions
+                if (insn.mnemonic == "jmp" and insn.jump_target is None
+                    and insn.operands and insn.operands[0].type == "mem"
+                    and insn.operands[0].mem_index
+                    and not insn.operands[0].mem_base)})
+            more = set()
+            for table, following in zip(tables, tables[1:] + [None]):
+                limit = table + 4 * 256
+                if following is not None:
+                    limit = min(limit, following)
+                more.update(target for target in
+                            self._read_bounded_jump_table(table, start, limit)
+                            if target < end)
+            if more <= arms:
+                return instructions
+            arms |= more
+
+    def _entry_is_whole(self, instructions, pending):
+        """Return whether code recovered at a branch target is complete.
+
+        Every branch and call must reach decoded code, a generated body or a
+        pending entry. Every path must end in a return or a jump, in the int3
+        the compiler puts after a call that does not return, or at the first
+        byte of another body, which translate_function then continues into.
+        """
+        by_address = {insn.address: insn for insn in instructions}
+        end = max((insn.end_address for insn in instructions), default=0)
+
+        def has_body(address):
+            if address in pending:
+                return True
+            info = self.func_db.get(address)
+            return (info is not None
+                    and address not in self.owned_function_starts
+                    and info.get("end", address) > address)
+
+        after_call = {insn.end_address for insn in instructions
+                      if insn.is_call}
+        for insn in instructions:
+            destination = (insn.call_target if insn.is_call
+                           else insn.jump_target)
+            if destination is not None and not (
+                    (insn.is_branch and destination in by_address)
+                    or has_body(destination)):
+                return False
+            if insn.is_terminator or insn.end_address in by_address:
+                continue
+            if insn.mnemonic == "int3" and insn.address in after_call:
+                continue
+            if (insn.end_address == end and has_body(end)
+                    and not self._entry_reads_flags(end)):
+                continue
+            return False
+        return bool(instructions)
+
+    def _entry_reads_flags(self, addr, max_insns=256):
+        """Whether code entered at addr may read flags set before it.
+
+        Follows unconditional jumps, into other bodies too. Anything it
+        cannot decide counts as a read.
+        """
+        carry_only = False
+        seen = set()
+        while addr not in seen and len(seen) < max_insns:
+            seen.add(addr)
+            raw = self._read_func_bytes(addr, addr + 16)
+            decoded = self.disasm.disassemble_function(
+                raw, addr, addr + len(raw)) if raw else []
+            if not decoded:
+                return True
+            insn = decoded[0]
+            mnemonic = insn.mnemonic
+            if insn.is_call or insn.is_ret:
+                return False
+            if insn.is_jump:
+                if insn.jump_target is None:
+                    return False
+                addr = insn.jump_target
+                continue
+            if (mnemonic in _FLAG_READERS or insn.is_cond_jump
+                    or mnemonic.startswith(("set", "cmov", "fcmov"))):
+                if mnemonic in ("jecxz", "jcxz", "loop"):
+                    return True
+                if not carry_only:
+                    return True
+                condition = re.sub(r"^(j|set|f?cmov)", "", mnemonic)
+                return not (condition in _CARRY_FREE_CONDITIONS)
+            if mnemonic in ("inc", "dec"):
+                carry_only = True       # writes every flag but CF
+            elif mnemonic in _FLAG_WRITERS:
+                return False
+            addr = insn.end_address
+        return True
 
     def _arm_is_whole(self, target, instructions):
         """Return whether a recovered arm can run as a function of its own.
@@ -2721,6 +3058,8 @@ class BatchTranslator:
             self.translator.discover_static_indirect_targets()
         self.translator.discover_cfg_ownership()
         self.translator.discover_jump_table_entries()
+        self.translator.rejoin_split_instructions()
+        self.translator.discover_branch_entries()
 
     def get_functions_by_category(self, categories=None, exclude_categories=None):
         """
@@ -3047,8 +3386,14 @@ class BatchTranslator:
 
         # Split translations into chunks and write .c files
         generated_files = [header_path]
-        chunks = [translations[i:i+chunk_size]
-                  for i in range(0, len(translations), chunk_size)]
+        # Entries recovered from branches get chunks of their own at the end, so
+        # that finding one more leaves every other generated body in its file.
+        late = getattr(self.translator, "branch_entry_starts", ())
+        chunks = []
+        for group in ([t for t in translations if t[0] not in late],
+                      [t for t in translations if t[0] in late]):
+            chunks += [group[i:i+chunk_size]
+                       for i in range(0, len(group), chunk_size)]
 
         # Remove chunk files a previous, larger run left behind. Projects glob
         # gen/*.c into their build, so a stale chunk keeps compiling: it still
