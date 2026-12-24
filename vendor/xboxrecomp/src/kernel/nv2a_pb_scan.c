@@ -416,10 +416,13 @@ void nv2a_pb_stall(void)
         s_stall_request = 1;
 }
 
-/* A word of the stream (a guest address in the contiguous window). */
+/* A word of the stream (a guest address in the contiguous window). Atomic,
+ * because Direct3D rewrites the spare words behind a fence after submitting
+ * them. The order against that write comes from show_position. */
 uint32_t nv2a_pb_read(uint32_t va)
 {
-    return *(const uint32_t *)((const uint8_t *)xbox_GetMemoryOffset() + va);
+    const uint8_t *at = (const uint8_t *)xbox_GetMemoryOffset() + va;
+    return atomic_load_explicit((const volatile _Atomic uint32_t *)at, memory_order_relaxed);
 }
 
 /* Decode one run of the push buffer, [va, end_va), handing every method to
@@ -444,6 +447,56 @@ volatile uint32_t g_pb_live_va;
 /* Words the walk has consumed, ever: how far past a fence's release it has
  * read, for the prefetch model (xbox_Nv2aReleasePump). */
 volatile uint32_t g_pb_words;
+
+/* The title's own view of the read position: the DMA_GET register, once the
+ * executor has handed it over. Direct3D decides from it whether to sleep. To
+ * wait for a fence it writes a software method into the spare slots behind the
+ * fence, reads GET again, and if GET is still 0x2000 bytes or more before the
+ * fence it sleeps, with no timeout, until that method raises an interrupt. GET
+ * used to move only when a whole run had ended, after the run's releases had
+ * already completed the fence. The title could then see a finished fence next
+ * to a GET from before the run, take slots the walk had long passed for
+ * commands still ahead, and sleep for ever.
+ *
+ * So GET follows the walk, at most PB_GET_STEP behind the header being read.
+ * The exchange is a full barrier and comes before that header is read: a title
+ * that still reads a GET 0x2000 bytes back wrote its method before the walk
+ * reads the slot. It never passes the header about to be read, so commands not
+ * yet read stay protected. In a subroutine it does not move, so it stays
+ * in the ring. nv2a_pb_publish_end writes the exact position after a run. */
+#define PB_GET_STEP 0x400u
+static volatile uint32_t *s_get_reg;
+
+void nv2a_pb_publish_get(volatile uint32_t *reg)
+{
+    s_get_reg = reg;
+}
+
+static inline void show_position(uint32_t va)
+{
+    uint32_t at = va & 0x0FFFFFFFu;
+    volatile _Atomic uint32_t *get = (volatile _Atomic uint32_t *)s_get_reg;
+    /* Behind the register (a jump back) wraps to a large distance too. */
+    if (get && at - atomic_load_explicit(get, memory_order_relaxed) >= PB_GET_STEP)
+        atomic_exchange(get, at);
+}
+
+/* The position between runs, on every pass of the executor. A software method
+ * can stop a run inside a subroutine. The subroutine's own address is outside
+ * the ring, where Direct3D falls back to the oldest fence not yet completed:
+ * far behind the walk while releases are held back, so it could again sleep on
+ * a fence already passed. The ring has been read up to the word after the
+ * CALL, so that is the position. Returns nonzero when the register changed. */
+int nv2a_pb_publish_end(uint32_t at)
+{
+    volatile _Atomic uint32_t *get = (volatile _Atomic uint32_t *)s_get_reg;
+    if (s_sub_active)
+        at = s_sub_return & 0x0FFFFFFFu;
+    if (!get || atomic_load_explicit(get, memory_order_relaxed) == at)
+        return 0;
+    atomic_exchange(get, at);
+    return 1;
+}
 
 /* One original parser body, two compile-time observation policies. */
 #define PB_SEGMENT_NAME pb_segment_plain

@@ -56,6 +56,8 @@ static uint32_t PB_SEGMENT_NAME(uint32_t va, uint32_t end_va, uint32_t *jump_va)
      * stray jump or a PUT that moved backwards must not walk off it. */
     while (va != end_va && words < 0x100000u
            && va >= XBOX_CONTIG_BASE && va < XBOX_CONTIG_BASE + XBOX_CONTIG_WINDOW) {
+        if (!s_sub_active)
+            show_position(va);                  /* before the header is read */
         uint32_t w = PB_READ_HEADER(va);
 #ifdef XBOXRECOMP_VISUAL_EXPORT
         if (s_tag_enabled) {

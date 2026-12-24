@@ -48,9 +48,12 @@ uint32_t pc_commands_fence(uint32_t base)
     PcCommandRead read_register = atomic_load_explicit(&reader, memory_order_acquire);
     if (!read_register) return 0;
     /* Non-temporal CPU writes also have to precede publication. The title's
-     * cache flush has no other persistent effect on the PC register page. */
+     * cache flush has no other persistent effect on the PC register page.
+     * A full fence, not only a store fence: Direct3D's wait for a fence calls
+     * this between writing a command into the ring and reading the executor's
+     * position back, and that read must not go ahead of the write. */
 #if defined(__x86_64__) || defined(_M_X64)
-    _mm_sfence();
+    _mm_mfence();
 #else
     atomic_thread_fence(memory_order_seq_cst);
 #endif
