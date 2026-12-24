@@ -46,20 +46,67 @@ static inline uint64_t pc_frame_clock_next(PcFrameClock *clock, uint64_t now, ui
     return now + (step - late);
 }
 
-/* How far the grid was moved to stay in step with the display, and how far it
- * should be, in units of the clock since the start. Only the timer thread
- * moves it, one small step for each tick: 0.5 ms later at most, or 0.13 ms
- * earlier, so that no tick is lost or doubled. */
+/* The grid may be moved to take back an image that waits in the graphics
+ * driver. It is a displacement of a clock that otherwise keeps its own time:
+ * never before that clock, and never more than PC_FRAME_SHIFT_PERIODS behind
+ * it, whatever is asked for. Only the timer thread moves it, one small step
+ * for each tick: 1/32 of a period later at most, or 1/64 earlier, so that no
+ * tick is lost or doubled. A target is only good for PC_FRAME_SHIFT_LEASE
+ * ticks. If nobody renews it, the clock stays where it is by then. */
+enum { PC_FRAME_SHIFT_PERIODS = 6, PC_FRAME_SHIFT_LEASE = 30 };
 static _Atomic int64_t pc_frame_shift_wanted, pc_frame_shift;
+static _Atomic uint32_t pc_frame_shift_lease;
+/* Published for each tick: the first one, their number, the next deadline. */
+static _Atomic uint64_t pc_frame_first, pc_frame_ticks, pc_frame_deadline;
+static _Atomic uint64_t pc_frame_period, pc_frame_ideal;
 
-static inline uint64_t pc_frame_clock_steer(const PcFrameClock *clock)
+static inline int64_t pc_frame_shift_step(uint64_t period, int64_t shift, int64_t wanted)
 {
+    const int64_t limit = (int64_t)period * PC_FRAME_SHIFT_PERIODS;
+    const int64_t later = (int64_t)(period / 32u), earlier = (int64_t)(period / 64u);
+    if (wanted > limit) wanted = limit;
+    if (wanted < 0) wanted = 0;
+    const int64_t step = wanted - shift;
+    return step > later ? later : step < -earlier ? -earlier : step;
+}
+
+static inline int64_t pc_frame_clock_steer(const PcFrameClock *clock)
+{
+    uint32_t lease = atomic_load_explicit(&pc_frame_shift_lease, memory_order_acquire);
+    /* A target withdrawn at this moment must stay withdrawn. */
+    if (!lease || !atomic_compare_exchange_strong(&pc_frame_shift_lease, &lease, lease - 1u)) return 0;
     const int64_t shift = atomic_load_explicit(&pc_frame_shift, memory_order_relaxed);
-    const int64_t later = (int64_t)(clock->period / 32u), earlier = (int64_t)(clock->period / 128u);
-    int64_t step = atomic_load_explicit(&pc_frame_shift_wanted, memory_order_relaxed) - shift;
-    if (step > later) step = later;
-    if (step < -earlier) step = -earlier;
+    const int64_t step = pc_frame_shift_step(clock->period, shift,
+        atomic_load_explicit(&pc_frame_shift_wanted, memory_order_relaxed));
     if (step) atomic_store_explicit(&pc_frame_shift, shift + step, memory_order_relaxed);
-    return (uint64_t)step;          /* added modulo 2^64 */
+    return step;
+}
+
+/* A delivered tick. Returns the deadline of the next one. */
+static inline uint64_t pc_frame_clock_tick(PcFrameClock *clock, uint64_t now, uint64_t due)
+{
+    const uint64_t next = pc_frame_clock_next(clock, now, due) + (uint64_t)pc_frame_clock_steer(clock);
+    const uint64_t ticks = atomic_load_explicit(&pc_frame_ticks, memory_order_relaxed) + 1u;
+    if (ticks == 1u) {
+        atomic_store_explicit(&pc_frame_first, due, memory_order_relaxed);
+        atomic_store_explicit(&pc_frame_period, clock->period, memory_order_relaxed);
+    }
+    atomic_store_explicit(&pc_frame_ideal, ticks * clock->period +
+        (uint64_t)((double)ticks * ((double)clock->remainder / (double)clock->denominator)), memory_order_relaxed);
+    atomic_store_explicit(&pc_frame_ticks, ticks, memory_order_relaxed);
+    atomic_store_explicit(&pc_frame_deadline, next, memory_order_release);
+    return next;
+}
+
+/* How far the grid will have been moved after so many more ticks. */
+static inline int64_t pc_frame_shift_after(unsigned ticks)
+{
+    int64_t shift = atomic_load_explicit(&pc_frame_shift, memory_order_relaxed);
+    const uint64_t period = atomic_load_explicit(&pc_frame_period, memory_order_relaxed);
+    const uint32_t lease = atomic_load_explicit(&pc_frame_shift_lease, memory_order_acquire);
+    const int64_t wanted = atomic_load_explicit(&pc_frame_shift_wanted, memory_order_relaxed);
+    if (period)
+        for (unsigned i = 0; i < ticks && i < lease; ++i) shift += pc_frame_shift_step(period, shift, wanted);
+    return shift;
 }
 #endif

@@ -1307,7 +1307,8 @@ static void publish_next_flip(uint32_t context, const volatile uint32_t *q)
     uint64_t at=0;
     if (q && tick_time && tick_context==context && tick_serial==q[SERIAL]) {
         const uint32_t slot=FIRST_SLOT+SLOT_WORDS*(q[READ_INDEX]&1u), wait=q[slot+1]-tick_serial;
-        if (q[slot] && wait && wait<=8) at=tick_even+period(wait)+(uint64_t)(next_shift-tick_shift);
+        if (q[slot] && wait && wait<=8)
+            at=tick_even+period(wait)+(uint64_t)(pc_display_shift_after(wait-1u)-tick_shift);
     }
     atomic_store_explicit(&next_flip,at,memory_order_release);
 }
