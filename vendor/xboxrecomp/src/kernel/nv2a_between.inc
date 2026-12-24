@@ -49,7 +49,8 @@ static int between_mode(void)
     static int mode = -1;
     if (mode < 0) {
         const char *value = getenv("TOPSPIN_INTERP");
-        mode = !value ? 0 : !strcmp(value, "pan") ? 1 : !strcmp(value, "1") ? 2 : 0;
+        mode = !value || !pgraph_d3d11_between_available() ? 0 :
+               !strcmp(value, "pan") ? 1 : !strcmp(value, "1") ? 2 : 0;
         if (mode) {
             for (unsigned i = 0; i < 2; ++i)
                 if (!(mid.step[i] = calloc(1, sizeof *mid.step[i]))) mode = 0;
@@ -60,7 +61,8 @@ static int between_mode(void)
     return mode;
 }
 
-/* The two passages concerned. */
+/* The two passages concerned: pictures of the intro shown for two refreshes,
+ * and the first scene that the match tags, which is the walk-on. */
 static int between_wanted(const PcFrameTag *t)
 {
     return t->phase == PC_TAG_PHASE_INTRO ||

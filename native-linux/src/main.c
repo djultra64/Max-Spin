@@ -786,7 +786,8 @@ static void *run_guest(void *unused) {
     if(startup==PC_VK_QUEUED)
         atomic_store(&host_window_presented,1);
     pgraph_d3d11_init(); pgraph_d3d11_set_frame_end_callback(present);
-    pgraph_d3d11_set_between_callback(present_between);
+    /* Only matches have the two passages that TOPSPIN_INTERP concerns. */
+    if(!strcmp(TOPSPIN_XBE_NAME,"TopSpin(Game).xbe")) pgraph_d3d11_set_between_callback(present_between);
 #if TOPSPIN_FRAMEWORK_VIDEO_PROFILE == 2
     if (!topspin_overlay_start(present_idle_movie))
         fputs("[VIDEO] video composition unavailable, continuing without the intro plane\n",stderr);

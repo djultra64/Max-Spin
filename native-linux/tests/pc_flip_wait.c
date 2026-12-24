@@ -82,7 +82,9 @@ int main(void)
 #endif
     /* With a deadline: nobody acknowledges yet, so the time decides. */
     const int64_t due = now_ns() + 12000000;
-    assert(nv2a_flip_wait_until((uint64_t)due) == 1 && now_ns() >= due && now_ns() < due + 50000000);
+    assert(nv2a_flip_wait_until((uint64_t)due) == 1);
+    const int64_t late = now_ns() - due;
+    assert(late >= 0 && late < 50000000);
     assert(nv2a_flip_wait_until(0) == 1);
     for (int i=0; i<ROUNDS; i++) {
         assert(nv2a_flip_stalled());
@@ -110,8 +112,8 @@ int main(void)
     }
     qsort(latency, ROUNDS, sizeof(*latency), compare);
     printf("PASS %d handoffs, no early return, shutdown woke waiter, paired scheduler releases. "
-           "Wake delay in us p50=%lld p95=%lld p99=%lld\n",ROUNDS,
+           "Wake delay in us p50=%lld p95=%lld p99=%lld deadline=%lld\n",ROUNDS,
            (long long)latency[ROUNDS/2]/1000,(long long)latency[ROUNDS*95/100]/1000,
-           (long long)latency[ROUNDS*99/100]/1000);
+           (long long)latency[ROUNDS*99/100]/1000,(long long)late/1000);
     return 0;
 }

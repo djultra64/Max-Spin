@@ -1854,6 +1854,7 @@ void pgraph_d3d11_set_between_callback(int (*callback)(int present))
 {
     s_between_callback = callback;
 }
+int pgraph_d3d11_between_available(void) { return s_between_callback != NULL; }
 int pgraph_d3d11_between(int present)
 {
     return s_between_callback ? s_between_callback(present) : 0;
