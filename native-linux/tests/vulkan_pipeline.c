@@ -27,10 +27,11 @@ static struct {
 } live[PC_PIPE_RESIDENT + 64];
 static unsigned created, dropped, cached_calls, retry_calls, binds, submits, fence_epoch = 1;
 static unsigned notices, rejected, fault_next, follow_with_loss;
+static unsigned fault_key;              /* only pipelines of this kind of draw, 0 for any */
 static VkResult injected;
 static int lose_shader, lose_fence, reject_material;
 static unsigned module_calls;
-static unsigned compiler_calls, compiles;
+static unsigned compiler_calls, compiles, reject_compiles;
 static uint64_t module_hash=UINT64_C(14695981039346656037);
 static double compiler_ms;
 shaderc_compiler_t __real_shaderc_compiler_initialize(void);
@@ -45,6 +46,11 @@ shaderc_compilation_result_t __wrap_shaderc_compile_into_spv(shaderc_compiler_t 
     size_t size,shaderc_shader_kind kind,const char *name,const char *main,shaderc_compile_options_t opts)
 {
     struct timespec a,b;
+    pthread_mutex_lock(&counts);
+    const int reject = reject_compiles != 0;
+    if (reject) --reject_compiles;
+    pthread_mutex_unlock(&counts);
+    if (reject) return NULL;
     timespec_get(&a,TIME_UTC);
     shaderc_compilation_result_t result=__real_shaderc_compile_into_spv(sc,source,size,kind,name,main,opts);
     timespec_get(&b,TIME_UTC);
@@ -80,7 +86,9 @@ VKAPI_ATTR VkResult VKAPI_CALL __wrap_vkCreateGraphicsPipelines(
     pthread_mutex_lock(&counts);
     if (cache) ++cached_calls;
     else ++retry_calls;
-    const int fail = fault_next != 0;
+    const VkStencilOpState *stencil = info->pDepthStencilState ? &info->pDepthStencilState->front : NULL;
+    const int fail = fault_next != 0 && (!fault_key || (stencil &&
+        ((unsigned)stencil->failOp == (fault_key & 7) && (unsigned)stencil->depthFailOp == (fault_key >> 3 & 7))));
     if (fail) {
         --fault_next;
         ++rejected;
@@ -398,6 +406,36 @@ static void helpers(void)
     printf("helpers: pipelines=%u programs=%u painted=%u\n", created, compiles, painted);
 }
 
+/* What cannot be made at all gets the substitute it has without helpers, in the
+ * same picture. The colors can differ, the painted pixels cannot. */
+static void helpers_refusal(void)
+{
+    static uint32_t whole[64 * 32], failed[64 * 32], after[64 * 32], clear;
+    unsigned missing = 0;
+    memcpy(&clear, (const uint8_t[]){0x11,0x22,0x33,0xff}, 4);
+    reject_compiles = PROGRAMS;
+    verify(kinds_picture(0, failed) && !reject_compiles && !notices && pc_vk_ready(),
+           "a picture whose shaders were all rejected on helpers");
+    const unsigned modules = module_calls;
+    verify(kinds_picture(0, whole) && module_calls == modules + PROGRAMS,
+           "the next picture makes each rejected shader again, once");
+    for (unsigned i = 0; i < 64 * 32; ++i) missing += (whole[i] != clear) != (failed[i] != clear);
+    verify(!missing, "every draw of a rejected shader is painted with the substitute");
+    /* A refusal on the helper and again in place, for one pipeline. The draw is
+     * tried once more when it is recorded, as each later draw of its kind. */
+    injected = VK_ERROR_INITIALIZATION_FAILED;
+    fault_key = 2 * KINDS + 5;
+    fault_next = 2;
+    verify(kinds_picture(2 * KINDS, after) && !fault_next && !notices && pc_vk_ready() &&
+           !memcmp(whole, after, sizeof whole), "a pipeline refused twice is still in the picture");
+    fault_key = 0;
+    /* Stencil state and program repeat after 192 kinds: 12 of these are new. */
+    const unsigned before = cached_calls;
+    verify(kinds_picture(3 * KINDS, after) && !memcmp(whole, after, sizeof whole) &&
+           cached_calls == before + 12, "later pictures are complete");
+    printf("helpers-refusal: pipelines=%u modules=%u refused=%u\n", created, module_calls, rejected);
+}
+
 static void helpers_loss(void)
 {
     static uint32_t none[64 * 32];
@@ -457,6 +495,7 @@ int main(int argc,char **argv)
     }
     else if (!strcmp(argv[1], "helpers")) helpers();
     else if (!strcmp(argv[1], "helpers-loss")) helpers_loss();
+    else if (!strcmp(argv[1], "helpers-refusal")) helpers_refusal();
     else if (!strcmp(argv[1], "material-failure")) material_failure();
     else if (!strcmp(argv[1], "pressure")) pressure(0);
     else if (!strcmp(argv[1], "fence-loss")) pressure(1);

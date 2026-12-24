@@ -392,7 +392,7 @@ typedef struct {
 #define DPOOL_SETS 8192 /* descriptor sets per frame before a flush */
 /* Each HLSL text made into a module this run, by two hashes of it and its
  * stage: the same text gets the same module. Twice MAX_SHADERS, never full. */
-typedef struct { uint64_t key, check; uint32_t id; } ShaderSeen;
+typedef struct { uint64_t key, check; uint32_t id, in_place; } ShaderSeen; /* in_place: a helper failed */
 #define SEEN_SLOTS (2 * MAX_SHADERS)
 
 /* Upload and draw command buffers form one submission. Present signals
@@ -1414,6 +1414,7 @@ static void frame_begin(void)
         return;
     if (held.active) draws_release();   /* a recording that was given up */
     textures_finish();
+    if (vk.device_failed) return;
     /* Rotate only after a deferred window submission. A synchronous
      * flush can restart the same slot, including inside ring_take(). */
     if (vk.work->serial) {
@@ -2737,7 +2738,7 @@ static ShaderSeen *shader_seen(const char *hlsl, size_t len, int vertex)
 
     for (i = 0; i < SEEN_SLOTS; i++) {
         ShaderSeen *e = &vk.seen[(key + i) % SEEN_SLOTS];
-        if (!e->id) {
+        if (!e->id && !e->in_place) {
             e->key = key;
             e->check = check;
             return e;
@@ -2777,33 +2778,37 @@ typedef struct {
     const char *name;
     ShaderSeen *seen;
     uint32_t id;
-    int compiled, rejected;
+    int compiled;
     VkResult status;
     uint64_t us;
+    char message[240];                  /* what the compiler says about a rejected text */
 } ShaderJob;
 typedef struct {
     HelpJob job;
     PipeKey key;
     VkRenderPass pass;
     ShaderJob *shader;                  /* its pixel shader, if that is missing too */
+    int optional;                       /* as cut_optional */
     VkPipeline pipe;
     VkResult status;
     uint64_t us;
 } PipeJob;
-enum { SHADER_JOBS = 128, PIPE_JOBS = 512 };
+enum { SHADER_JOBS = 128, PIPE_JOBS = 512, PIPES_REFUSED = 16 };
 static ShaderJob shader_jobs[SHADER_JOBS];
 static PipeJob pipe_jobs[PIPE_JOBS];
 static unsigned shader_jobs_n, pipe_jobs_n;
-/* Something could not be made. Its replacements are chosen where a draw is
- * recorded, so from then on everything is made there, in turn. */
-static int helpers_refused;
+/* What a helper could not make is only made on the executor from then on: a
+ * shader is marked in vk.seen, a pipeline here. With too many of those, every
+ * pipeline is made there. */
+static PipeKey pipes_refused[PIPES_REFUSED];
+static unsigned pipes_refused_n;
 static struct { uint32_t shaders, pipelines, textures, held; uint64_t texture_bytes, wait_us; } first_use;
 
 /* Only inside a pass, where the draws that use the result can be held back.
  * The scene diagnostics follow single commands and keep the direct order. */
 static int help_available(void)
 {
-    return help.threads && vk.in_pass && !helpers_refused && !sn_enabled && !vsj_backend_enabled();
+    return help.threads && vk.in_pass && pipes_refused_n < PIPES_REFUSED && !sn_enabled && !vsj_backend_enabled();
 }
 
 static void shader_job_run(HelpJob *job)
@@ -2828,7 +2833,7 @@ static void shader_job_run(HelpJob *job)
             : NULL;
         j->compiled = 1;
         if (!res || shaderc_result_get_compilation_status(res) != shaderc_compilation_status_success) {
-            j->rejected = 1;
+            snprintf(j->message, sizeof j->message, "%s", res ? shaderc_result_get_error_message(res) : "no result");
         } else {
             ci.codeSize = shaderc_result_get_length(res);
             ci.pCode = (const uint32_t *)shaderc_result_get_bytes(res);
@@ -2842,10 +2847,21 @@ static void shader_job_run(HelpJob *job)
     j->us = usec_now() - t0;
 }
 
+/* The fixed programs are the substitutes, or have a substitute that is chosen
+ * when they fail: the caller must know at once. */
+static int shader_fixed(const char *text)
+{
+#define MATCH_TEXT(name, vs, label) if (text == name) return 1;
+    PC_FIXED_SHADERS(MATCH_TEXT)
+#undef MATCH_TEXT
+    return 0;
+}
+
 /* The id a pixel shader will have, or 0 to make it here and now. */
 static uint32_t shader_later(const char *hlsl, size_t len, const char *name, ShaderSeen *seen)
 {
-    if (!seen || shader_jobs_n == SHADER_JOBS || !help_available() || !shader_compiler()) return 0;
+    if (!seen || seen->in_place || shader_jobs_n == SHADER_JOBS || shader_fixed(hlsl) ||
+        !help_available() || !shader_compiler()) return 0;
     char *text = malloc(len + 1);
     if (!text) return 0;
     memcpy(text, hlsl, len);
@@ -3137,7 +3153,7 @@ static CutVariant cut_variants[MAX_SHADERS + 1][CUT_OUTLINES];
 /* Kinds of draws to print: those that can be improved, and the others. */
 enum { CUT_SHADER_RESERVE = 256, CUT_KINDS = 32 };
 static int cut_optional;                    /* the pipeline being made has an ordinary substitute */
-static VkPipeline cut_rest;                 /* the second draw of the mesh being recorded, if any */
+static VkPipeline cut_first, cut_rest;      /* of a mesh that is drawn twice; cut_rest is 0 otherwise */
 static int cut_half(void);
 
 static int cut_setting(void)
@@ -3728,7 +3744,7 @@ static VkPipeline pipeline_make_for(const PipeKey *k, VkRenderPass pass)
 static void pipe_job_run(HelpJob *job)
 {
     PipeJob *j = (PipeJob *)job;
-    if (j->shader) help_wait(&j->shader->job);
+    if (j->shader && !help_wait(&j->shader->job)) return;
     const uint64_t t0 = usec_now();
     if (vk.shaders[j->key.ps - 1])
         j->status = pipeline_create(&j->key, j->pass, create_helped_pipeline, &j->pipe);
@@ -3750,9 +3766,11 @@ static VkPipeline pipeline_make(const PipeKey *k)
 
     for (unsigned i = 0; i < shader_jobs_n; ++i)
         if (shader_jobs[i].id == k->ps) shader = &shader_jobs[i];
-    if (pipe_jobs_n == PIPE_JOBS || !help_available()) {
-        if (shader) help_wait(&shader->job);
-        return pipeline_make_for(k, pass);
+    int here = pipe_jobs_n == PIPE_JOBS || !help_available();
+    for (unsigned i = 0; i < pipes_refused_n && !here; ++i) here = !memcmp(&pipes_refused[i], k, sizeof *k);
+    if (here) {
+        if (shader && !help_wait(&shader->job)) return VK_NULL_HANDLE;
+        return vk.shaders[k->ps - 1] ? pipeline_make_for(k, pass) : VK_NULL_HANDLE;
     }
     PipeJob *j = &pipe_jobs[pipe_jobs_n++];
     memset(j, 0, sizeof *j);
@@ -3760,6 +3778,7 @@ static VkPipeline pipeline_make(const PipeKey *k)
     j->key = *k;
     j->pass = pass;
     j->shader = shader;
+    j->optional = cut_optional;
     j->status = VK_ERROR_UNKNOWN;
     held.active = 1;
     kept.broken = 1;                    /* names pipelines that do not exist yet */
@@ -3772,16 +3791,87 @@ static VkPipeline pipeline_get(const PipeKey *k)
     return pc_pipeline_get(&vk.pipelines,k,pipeline_make);
 }
 
+static VkRenderPass held_pass;
+static VkPipeline pipeline_make_held(const PipeKey *k) { return pipeline_make_for(k, held_pass); }
+
+/* What a recorded pipeline command binds, VK_NULL_HANDLE to leave its draw out.
+ * A finished job keeps its result until its place is used again, so this also
+ * holds for a command recorded directly after an early release. */
+static VkPipeline held_pipeline(const HeldPipeline *p)
+{
+    const PipeJob *job = pipe_pending(p->pipe), *other = pipe_pending(p->other);
+    const VkPipeline pipe = job ? job->pipe : p->pipe;
+    if (pipe && (!p->other || !other || other->pipe)) return pipe;
+    if (p->second || !p->pass || vk.device_failed) return VK_NULL_HANDLE;
+    PipeKey k = p->ordinary;
+    if (!vk.shaders[k.ps - 1]) k.ps = p->plain;
+    if (!k.ps) return VK_NULL_HANDLE;
+    held_pass = p->pass;
+    return pc_pipeline_get(&vk.pipelines, &k, pipeline_make_held);
+}
+
+/* Shutdown came first: nothing is submitted any more, and helpers may still
+ * use the jobs and their memory. */
+static void recording_abandon(void)
+{
+    held.active = 0;
+    held.count = 0;
+    vk.ready = vk.frame_open = 0;
+    vk.device_failed = 1;
+}
+
+/* The next draw of its kind makes the shader again on the executor, with the
+ * substitutes that belong there. Nothing may go on naming this id. */
+static void shader_job_failed(ShaderJob *j)
+{
+    static unsigned told;
+    if (told++ < 6)
+        LOG("%s could not be made by a helper (%d) %s", j->name, (int)j->status, j->message);
+    if (j->status == VK_ERROR_DEVICE_LOST) device_ok(j->status, "create shader module");
+    j->seen->id = 0;
+    j->seen->in_place = 1;
+    for (unsigned i = 0; i < COMB_SLOTS; ++i)
+        if (vk.combs[i].shader == j->id) vk.combs[i].size = vk.combs[i].shader = 0;
+    for (unsigned i = 0; i <= MAX_SHADERS; ++i)
+        for (unsigned o = 0; o < CUT_OUTLINES; ++o)
+            for (unsigned p = 0; p < CUT_PROGRAMS; ++p)
+                if (cut_variants[i][o].shader[p] == j->id) {
+                    cut_variants[i][o].shader[p] = 0;
+                    cut_count.variants--;
+                }
+}
+
+/* Made again here, or left to the substitute of each of its draws. */
+static void pipe_job_failed(PipeJob *j)
+{
+    if (j->status == VK_ERROR_DEVICE_LOST) device_ok(j->status, "create drawing pipeline");
+    if (vk.device_failed || !vk.shaders[j->key.ps - 1]) return;
+    const int optional = cut_optional;
+    cut_optional = j->optional;
+    j->pipe = pipeline_make_for(&j->key, j->pass);
+    cut_optional = optional;
+    if (!j->pipe && pipes_refused_n < PIPES_REFUSED) pipes_refused[pipes_refused_n++] = j->key;
+    static unsigned told;
+    if (told++ < 6)
+        LOG("a helper could not make a pipeline (%d), %s", (int)j->status,
+            j->pipe ? "made on the drawing thread" : j->optional ? "the ordinary edges are used" : "refused again");
+    static int off;
+    if (pipes_refused_n == PIPES_REFUSED && !off++)
+        LOG("%u pipelines refused on helpers: all are made on the drawing thread from now on", pipes_refused_n);
+}
+
 /* Wait for what the held-back commands need and record them. */
 static void draws_release(void)
 {
     const uint64_t t0 = usec_now();
-    int skip = 0;
 
     if (!held.active) return;
     for (unsigned i = 0; i < shader_jobs_n; ++i) {
         ShaderJob *j = &shader_jobs[i];
-        help_wait(&j->job);
+        if (!help_wait(&j->job)) {
+            recording_abandon();
+            return;
+        }
         free(j->text);
         if (j->compiled) {
             vk.spv_misses++;
@@ -3790,32 +3880,19 @@ static void draws_release(void)
             vk.spv_hits++;
             vk.spv_load_us += j->us;
         }
-        if (j->status == VK_SUCCESS) continue;
-        LOG("%s could not be made by a helper (%d)", j->name, (int)j->status);
-        if (j->status == VK_ERROR_DEVICE_LOST) device_ok(j->status, "create shader module");
-        /* Nothing may go on naming this id. The next draw of its kind makes it
-         * again in place, with the fallbacks that belong there. */
-        j->seen->id = 0;
-        helpers_refused = 1;
+        if (j->status != VK_SUCCESS) shader_job_failed(j);
     }
     for (unsigned i = 0; i < pipe_jobs_n; ++i) {
         PipeJob *j = &pipe_jobs[i];
-        help_wait(&j->job);
+        if (!help_wait(&j->job)) {
+            recording_abandon();
+            return;
+        }
         if (j->status == VK_SUCCESS) {
             vk.pipes_made++;
             vk.pipes_us += j->us;
-        } else {
-            helpers_refused = 1;
-            if (j->status == VK_ERROR_DEVICE_LOST) device_ok(j->status, "create drawing pipeline");
-            else if (!vk.device_failed && vk.shaders[j->key.ps - 1]) j->pipe = pipeline_make_for(&j->key, j->pass);
-        }
+        } else pipe_job_failed(j);
         pc_pipeline_settle(&vk.pipelines, &j->key, j->pipe);
-    }
-    if (helpers_refused && shader_jobs_n) {
-        memset(vk.combs, 0, sizeof vk.combs);
-        memset(vk.surface_ps, 0, sizeof vk.surface_ps);
-        memset(cut_variants, 0, sizeof cut_variants);
-        vk.last_comb = 0;
     }
     first_use.shaders += shader_jobs_n;
     first_use.pipelines += pipe_jobs_n;
@@ -3824,21 +3901,16 @@ static void draws_release(void)
     gpu_build_us += usec_now() - t0;
 
     held.active = 0;
-    for (size_t i = 0; i < held.count && !vk.device_failed; ++i) {
-        HeldCommand *c = &held.list[i];
-        if (c->kind == HELD_PIPELINE) {
-            PipeJob *j = pipe_pending(c->u.pipeline);
-            if (j) c->u.pipeline = j->pipe;
-            skip = !c->u.pipeline;
-            if (skip) continue;
-        }
-        if (skip && (c->kind == HELD_DRAW || c->kind == HELD_DRAW_INDEXED)) continue;
-        held_record(c);
-    }
+    for (size_t i = 0; i < held.count && !vk.device_failed; ++i) held_record(&held.list[i]);
     held.count = 0;
     shader_jobs_n = pipe_jobs_n = 0;
     /* A pass can go on after this. It may have a job's address bound. */
     vk.bound_pipe = VK_NULL_HANDLE;
+}
+
+void pc_vk_finish_draws(void)
+{
+    if (vk.ready && !vk.device_failed) draws_release();
 }
 
 /* ── The cache on disk ─────────────────────────────────────────────────── */
@@ -3947,11 +4019,16 @@ static void cache_snapshot(int final)
     if (!vkc_pipeline_path(job->path, sizeof job->path) ||
         vkGetPipelineCacheData(vk.dev, vk.pcache, &job->size, NULL) != VK_SUCCESS || !job->size)
         goto failed;
+    job->size += job->size / 4 + 65536;     /* helpers can add to it meanwhile */
     job->bytes = malloc(job->size);
     if (!job->bytes) goto failed;
-    if (vkGetPipelineCacheData(vk.dev, vk.pcache, &job->size, job->bytes) != VK_SUCCESS) {
+    const VkResult copied = vkGetPipelineCacheData(vk.dev, vk.pcache, &job->size, job->bytes);
+    if (copied != VK_SUCCESS) {
         free(job->bytes);
-        goto failed;
+        if (copied != VK_INCOMPLETE) goto failed;
+        /* It grew even more. Not a failure: another try after the next pause. */
+        vk.pcache_last_new = GetTickCount64();
+        return;
     }
     job->device = vk.pcache_dev;
     job->previous = vk.pcache_hash;
@@ -4281,7 +4358,10 @@ static void textures_finish(void)
     const uint64_t t0 = usec_now();
     while (texture_jobs) {
         TexJob *j = texture_jobs;
-        help_wait(&j->job);
+        if (!help_wait(&j->job)) {
+            recording_abandon();
+            return;
+        }
         texture_jobs = j->next;
         free(j);
     }
@@ -4998,6 +5078,9 @@ static int bind_draw(uint32_t vs, uint8_t layout, uint8_t instanced, VkPrimitive
     VkPipeline pipe;
     VkImageView views[STAGES];
     VkSampler samplers[STAGES];
+    /* Room for every pipeline of this draw: one that has to be made here must
+     * not depend on a shader that a helper is still compiling. */
+    if (held.active && (pipe_jobs_n > PIPE_JOBS - 4 || !help_available())) draws_release();
     for(unsigned st=0;st<STAGES;st++) {
         VkTex *t=vk.tex[st];
         d3d8_combiners_set_texture_info(st,t?t->format:0,t?t->width:0,t?t->height:0,
@@ -5087,11 +5170,16 @@ static int bind_draw(uint32_t vs, uint8_t layout, uint8_t instanced, VkPrimitive
     if (!pipe) pipe = pipeline_get(&k);
     if (!pipe)
         return 0;
+    cut_first = pipe;
     gpu_work.draws++;
     gpu_work.verified += (unsigned)draws_verified();
-    if (pipe != vk.bound_pipe) {
-        gpu_work.pipeline_binds++;
-        put_pipeline(pipe);
+    /* In the held list, each draw has its own substitute. */
+    if (held.active || pipe != vk.bound_pipe) {
+        const uint32_t plain = programmed && !has_cube
+            ? (vk.tex[0] && vk.tex[0]->img ? vk.ps_tex : vk.ps_notex) : 0;
+        const HeldPipeline command = { pipe, cut_rest, rt_active ? rt_active->pass : vk.pass, k, plain, 0 };
+        gpu_work.pipeline_binds += pipe != vk.bound_pipe;
+        put_draw_pipeline(&command);
         vk.bound_pipe = pipe;
     }
 
@@ -5488,7 +5576,7 @@ static PcVkMeshResult record_mesh(const PcVkMesh *m)
             /* The canvas pixels of a blended cutout that write no depth. */
             gpu_work.draws++;
             gpu_work.pipeline_binds++;
-            put_pipeline(cut_rest);
+            put_draw_pipeline(&(HeldPipeline){ .pipe = cut_rest, .other = cut_first, .second = 1 });
             vk.bound_pipe = cut_rest;
             put_draw_indexed(submitted);
         }

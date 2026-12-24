@@ -94,6 +94,9 @@ PcVkMeshResult pc_vk_prepared_vertex(uint32_t hash,uint32_t attributes,
                                     const uint32_t (*program)[4],uint32_t capacity);
 void pc_vk_set_point_mode(int enabled,float size);
 PcVkMeshResult pc_vk_draw_mesh(const PcVkMesh *mesh);
+/* Records the draws that still wait for a new shader or pipeline, if any. For
+ * a moment when the caller would wait anyway. Render thread only. */
+void pc_vk_finish_draws(void);
 
 /* A second picture from the draws of the one just finished, with other vertex
  * constants. It is drawn into images of its own and then replaces the canvas

@@ -4,8 +4,9 @@
  * its pipelines created and its textures decoded within one picture. On the
  * executor, one after another, that kept a picture on screen for up to half a
  * second. Helpers do these jobs side by side while the executor goes on with
- * the picture. The picture is only submitted once all of them are finished:
- * nothing is left out and nothing is drawn differently.
+ * the picture. The picture is only submitted once all of them are finished.
+ * What a helper could not make is made again on the executor, and where that
+ * fails too the draw gets the same substitute as without helpers.
  *
  * The draw commands cannot name a pipeline that does not exist yet. From the
  * first missing one, they are held back in a list, which is recorded into the
@@ -120,26 +121,29 @@ static void help_add(HelpJob *job)
 /* Whoever waits does other jobs meanwhile: the executor for the picture, and
  * a helper whose pipeline needs a shader that another one is compiling. Only
  * pipelines wait, and only for shaders added before them, which some thread
- * has then taken and will finish: shaders wait for nothing. The executor can
- * also do everything alone once shutdown has stopped the helpers. */
-static void help_wait(HelpJob *job)
+ * has then taken and will finish: shaders wait for nothing. Zero once shutdown
+ * has begun: no new job is started then, and this one may never be done. */
+static int help_wait(HelpJob *job)
 {
     pthread_mutex_lock(&help.lock);
-    while (!job->done) {
+    while (!job->done && !help.stopping) {
         HelpJob *other = help_take();
         if (other) help_run(other);
         else pthread_cond_wait(&help.done, &help.lock);
     }
+    const int done = job->done;
     pthread_mutex_unlock(&help.lock);
+    return done;
 }
 
 /* No helper may be inside the driver when the process goes away. Queued jobs
- * stay for the executor, if it still wants them. */
+ * are not started any more: the picture they belong to is never submitted. */
 static void help_stop(ULONGLONG deadline)
 {
     if (!help.threads || !shutdown_lock_until(&help.lock, deadline)) return;
     help.stopping = 1;
     pthread_cond_broadcast(&help.work);
+    pthread_cond_broadcast(&help.done);
     while (help.running && GetTickCount64() < deadline) {
         pthread_mutex_unlock(&help.lock);
         Sleep(1);
@@ -154,13 +158,24 @@ typedef enum { HELD_PASS, HELD_PASS_END, HELD_VIEWPORT, HELD_SCISSOR, HELD_PIPEL
                HELD_BIAS, HELD_BLEND, HELD_STENCIL, HELD_VERTICES, HELD_INDICES, HELD_DRAW,
                HELD_DRAW_INDEXED, HELD_CLEAR, HELD_CLEAR_COLOR, HELD_CLEAR_DEPTH, HELD_COPY,
                HELD_BLIT, HELD_MEMORY_BARRIER, HELD_IMAGE_BARRIER, HELD_TIMESTAMP } HeldKind;
+/* The pipeline of the next draws. While a helper is making one, the address of
+ * its job stands for it. An improved outline can need two draws, and both only
+ * replace the ordinary one together. If any part cannot be had, the first draw
+ * takes `ordinary` and the second one is left out. */
+typedef struct {
+    VkPipeline pipe, other;             /* other: of the second draw, if there is one */
+    VkRenderPass pass;                  /* what `ordinary` is made for; none: no substitute */
+    PipeKey ordinary;
+    uint32_t plain;                     /* fixed program if the shader of `ordinary` failed, 0: refuse */
+    int second;
+} HeldPipeline;
 typedef struct {
     HeldKind kind;
     union {
         struct { VkRenderPass pass; VkFramebuffer fb; VkRect2D area; } pass;
         VkViewport viewport;
         VkRect2D scissor;
-        VkPipeline pipeline;
+        HeldPipeline pipeline;
         struct { VkPipelineLayout layout; VkDescriptorSet set; uint32_t count, offsets[3], id; } set;
         struct { float constant, slope; } bias;
         float blend[4];
@@ -181,6 +196,7 @@ static struct {
     HeldCommand *list;
     size_t count, cap;
     int active;
+    int skip;                           /* the pipeline last recorded has no replacement */
 } held;
 
 /* The commands of the current picture, kept for a second picture halfway to
@@ -221,6 +237,7 @@ static void kept_recording(void)
 }
 
 static void draws_release(void);
+static VkPipeline held_pipeline(const HeldPipeline *p);
 
 /* The draw command buffer, for everything but the functions below. */
 static VkCommandBuffer draw_cmd(void)
@@ -263,7 +280,12 @@ static void held_record(const HeldCommand *c)
     case HELD_PASS_END: vkCmdEndRenderPass(vk.cmd); break;
     case HELD_VIEWPORT: vkCmdSetViewport(vk.cmd, 0, 1, &c->u.viewport); break;
     case HELD_SCISSOR: vkCmdSetScissor(vk.cmd, 0, 1, &c->u.scissor); break;
-    case HELD_PIPELINE: vkCmdBindPipeline(vk.cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, c->u.pipeline); break;
+    case HELD_PIPELINE: {
+        const VkPipeline pipe = held_pipeline(&c->u.pipeline);
+        held.skip = !pipe;
+        if (pipe) vkCmdBindPipeline(vk.cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipe);
+        break;
+    }
     case HELD_SET:
         vkCmdBindDescriptorSets(vk.cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, c->u.set.layout, 0, 1, &c->u.set.set,
                                 c->u.set.count, c->u.set.count ? c->u.set.offsets : NULL);
@@ -277,8 +299,8 @@ static void held_record(const HeldCommand *c)
         break;
     case HELD_VERTICES: vkCmdBindVertexBuffers(vk.cmd, 0, 1, &c->u.buffer.buf, &c->u.buffer.at); break;
     case HELD_INDICES: vkCmdBindIndexBuffer(vk.cmd, c->u.buffer.buf, c->u.buffer.at, VK_INDEX_TYPE_UINT16); break;
-    case HELD_DRAW: vkCmdDraw(vk.cmd, c->u.draw.count, c->u.draw.instances, 0, 0); break;
-    case HELD_DRAW_INDEXED: vkCmdDrawIndexed(vk.cmd, c->u.draw.count, 1, 0, 0, 0); break;
+    case HELD_DRAW: if (!held.skip) vkCmdDraw(vk.cmd, c->u.draw.count, c->u.draw.instances, 0, 0); break;
+    case HELD_DRAW_INDEXED: if (!held.skip) vkCmdDrawIndexed(vk.cmd, c->u.draw.count, 1, 0, 0, 0); break;
     case HELD_CLEAR: vkCmdClearAttachments(vk.cmd, c->u.clear.count, c->u.clear.att, 1, &c->u.clear.rect); break;
     case HELD_CLEAR_COLOR: {
         const VkImageSubresourceRange all = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1 };
@@ -330,7 +352,8 @@ static void put_pass(VkRenderPass pass, VkFramebuffer fb, VkRect2D area)
 static void put_pass_end(void) { DRAW_PUT(HELD_PASS_END, ); }
 static void put_viewport(const VkViewport *v) { DRAW_PUT(HELD_VIEWPORT, c_->u.viewport = *v;); }
 static void put_scissor(const VkRect2D *r) { DRAW_PUT(HELD_SCISSOR, c_->u.scissor = *r;); }
-static void put_pipeline(VkPipeline p) { DRAW_PUT(HELD_PIPELINE, c_->u.pipeline = p;); }
+static void put_draw_pipeline(const HeldPipeline *p) { DRAW_PUT(HELD_PIPELINE, c_->u.pipeline = *p;); }
+static void put_pipeline(VkPipeline p) { put_draw_pipeline(&(HeldPipeline){ .pipe = p }); }
 static void put_set(VkPipelineLayout layout, VkDescriptorSet set, uint32_t count, const uint32_t *offsets)
 {
     DRAW_PUT(HELD_SET, c_->u.set.layout = layout; c_->u.set.set = set; c_->u.set.count = count; c_->u.set.id = kept.id;

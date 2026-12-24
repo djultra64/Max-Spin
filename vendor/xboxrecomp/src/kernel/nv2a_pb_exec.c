@@ -4496,6 +4496,8 @@ void nv2a_pb_exec_method(uint32_t subch, uint32_t method, uint32_t param)
              * A busy scanout buffer cannot be reused until that ack arrives.
              * Publish releases already read before stopping the executor. */
             xbox_Nv2aReleasePump(1);
+            /* Not after the wait: the image is due as soon as it ends. */
+            pc_vk_finish_draws();
             frame_stage(PC_FRAME_STAGE_STALLED, 0);
             flip_wait_enter();
             if (between_mode()) between_show(&staged, &flip_left);
