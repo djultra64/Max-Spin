@@ -1497,6 +1497,31 @@ static void pass_begin(void)
     vk.scissor_dirty = 1;
 }
 
+/* For the log of the second picture. */
+static void seen_drawn(unsigned flags)
+{
+    const RtColor *c=rt_active;
+    if((flags&1u) && !c->depth_only)
+        seen_add(c->tex.img,c->desc.color,c->raster_width,c->raster_height,0,SEEN_INTO);
+    if((flags&2u) && c->depth)
+        seen_add(c->depth->img,c->depth->addr,c->raster_width,c->raster_height,1,SEEN_INTO);
+}
+static void seen_sampled(void)
+{
+    const unsigned what=rt_active && rt_active->displayed?SEEN_DISPLAYED:SEEN_OTHER;
+    for(unsigned i=0;i<STAGES;i++) {
+        const VkTex *t=vk.tex[i];
+        if(!t || !t->borrowed) continue;
+        for(unsigned j=0;j<rt_color_n;j++)
+            if(rt_colors[j]->tex.img==t->img || rt_colors[j]->feedback.img==t->img)
+                seen_add(t->img,rt_colors[j]->desc.color,t->width,t->height,
+                         rt_colors[j]->tex.img!=t->img?2:0,what);
+        for(unsigned j=0;j<rt_depth_n;j++)
+            if(rt_depths[j]->img==t->img || (rt_depths[j]->packed && rt_depths[j]->packed->tex.img==t->img))
+                seen_add(t->img,rt_depths[j]->addr,t->width,t->height,rt_depths[j]->img==t->img?1:3,what);
+    }
+}
+
 static void sn_targets(unsigned flags){
  /* Every draw and clear: which surface copies are now behind. */
  if(!rt_active && (flags&1u)) rt_display_resolved=0;
@@ -1504,6 +1529,7 @@ static void sn_targets(unsigned flags){
   uint64_t now=++rt_serial;
   if(flags&1u)rt_active->life.written=now;
   if((flags&2u)&&rt_active->depth)rt_active->depth->life.written=now;
+  if(seen.wanted&&kept.on)seen_drawn(flags);
  }
  if(!sn_enabled)return;
  if(flags&1u)sn_touch(rt_active?(rt_active->depth_only?VK_NULL_HANDLE:rt_active->tex.img):vk.color);
@@ -2246,6 +2272,8 @@ static void rt_feedback_resolve(void)
     if(i==STAGES) return;
     vsj_backend_untracked();
     kept_copy(&c->feedback_copied);
+    if(seen.wanted && kept.on)
+        seen_add(c->feedback.img,c->desc.color,c->raster_width,c->raster_height,2,SEEN_INTO);
     rt_layout(c,VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
     image_layout(vk.cmd,c->feedback.img,VK_IMAGE_ASPECT_COLOR_BIT,
                  VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
@@ -2886,7 +2914,7 @@ static uint32_t shader_later(const char *hlsl, size_t len, const char *name, Sha
     j->id = seen->id = ++vk.shader_n;
     vk.shaders[j->id - 1] = VK_NULL_HANDLE;
     held.active = 1;
-    kept.broken = 1;                    /* names pipelines that do not exist yet */
+    kept.broken = "new pipeline";       /* names pipelines that do not exist yet */
     help_add(&j->job);
     return j->id;
 }
@@ -3791,7 +3819,7 @@ static VkPipeline pipeline_make(const PipeKey *k)
     j->optional = cut_optional;
     j->status = VK_ERROR_UNKNOWN;
     held.active = 1;
-    kept.broken = 1;                    /* names pipelines that do not exist yet */
+    kept.broken = "new pipeline";       /* names pipelines that do not exist yet */
     help_add(&j->job);
     return (VkPipeline)(uintptr_t)j;
 }
@@ -5279,6 +5307,7 @@ static int bind_draw(uint32_t vs, uint8_t layout, uint8_t instanced, VkPrimitive
             memcpy(known->samplers, samplers, sizeof samplers);
         }
     }
+    if (seen.wanted && kept.on) seen_sampled();
     /* Every draw binds its own offsets, also when they did not change. */
     gpu_work.set_binds++;
     put_set(vk.pl, vk.bound_set, 3, vk.dyn_off);

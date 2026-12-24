@@ -204,10 +204,43 @@ static struct {
 static struct {
     HeldCommand *list;
     size_t count, cap, end;             /* end: where the title's picture was finished */
-    int wanted, begun, on, broken;
+    int wanted, begun, on;
+    const char *broken;                 /* why the list cannot be used, or NULL */
     int canvas;                         /* the canvas holds the second picture */
     uint32_t id;                        /* PcVkMesh.replay_id of the draw being recorded */
 } kept;
+
+/* For the log: runs of draws into a surface (into), and of draws that sample
+ * one, in the displayed surface or in another. In order. */
+enum { SEEN_INTO, SEEN_DISPLAYED, SEEN_OTHER, SEEN_RUNS = 4096 };
+static struct {
+    struct { VkImage img; uint32_t addr, w, h, count; uint8_t what, depth; } run[SEEN_RUNS];
+    unsigned n;
+    int wanted, lost;
+} seen;
+
+static void seen_add(VkImage img, uint32_t addr, uint32_t w, uint32_t h, int depth, unsigned what)
+{
+    if (!img) return;
+    /* A draw alternates between its own surface and those it samples. */
+    for (unsigned i = seen.n; i-- > 0 && seen.n - i <= 16; )
+        if (seen.run[i].img == img) {
+            if (seen.run[i].what != what) break;
+            ++seen.run[i].count;
+            return;
+        }
+    if (seen.n == SEEN_RUNS) {
+        seen.lost = 1;
+        return;
+    }
+    seen.run[seen.n].img = img;
+    seen.run[seen.n].addr = addr;
+    seen.run[seen.n].w = w;
+    seen.run[seen.n].h = h;
+    seen.run[seen.n].depth = (uint8_t)depth;
+    seen.run[seen.n].what = (uint8_t)what;
+    seen.run[seen.n++].count = 1;
+}
 
 static void kept_add(const HeldCommand *c)
 {
@@ -216,7 +249,7 @@ static void kept_add(const HeldCommand *c)
         HeldCommand *grown = realloc(kept.list, cap * sizeof *grown);
         if (!grown) {
             kept.on = 0;
-            kept.broken = 1;
+            kept.broken = "no memory";
             return;
         }
         kept.list = grown;
@@ -229,7 +262,7 @@ static void kept_add(const HeldCommand *c)
  * a recording, its earlier content is gone when the draws are used again. */
 static void kept_copy(uint64_t *recording)
 {
-    if (kept.on && *recording == vk.frame) kept.broken = 1;
+    if (kept.on && *recording == vk.frame) kept.broken = "surface copied twice";
     *recording = vk.frame;
 }
 
@@ -239,8 +272,10 @@ static void kept_recording(void)
     kept.on = kept.wanted && !kept.begun;
     if (kept.on) {
         kept.count = kept.end = 0;
-        kept.broken = 0;
-    } else kept.broken = 1;
+        kept.broken = NULL;
+        seen.n = 0;
+        seen.lost = 0;
+    } else kept.broken = kept.wanted ? "picture divided" : "not kept";
     kept.begun = 1;
 }
 

@@ -22,7 +22,11 @@
  * What moves: the matrix of each draw paired with the same draw of the step
  * before is averaged with it, and so are the bones of skinned ones. A draw
  * without a pair follows the camera, whose half step comes from the paired
- * ones. Text, lighting, textures and rewritten vertices are the new step's. */
+ * ones. Text, lighting, textures and rewritten vertices are the new step's.
+ *
+ * TOPSPIN_INTERP_LOG=1 writes a line for every step, with everything that
+ * speaks against a picture before it and not only the first of it. It also
+ * looks at replays, which get no picture in between. */
 #include "../d3d/pc_vulkan.h"
 
 enum { BT_DRAWS = 2560, BT_BANKS = 1024, BT_WINDOW = 32, BT_NONE = 0xffff, BT_WORLDS = 3,
@@ -61,8 +65,10 @@ static struct {
     uint32_t own, camera, failed, timed, most_us, present_us;
     uint64_t cpu_sum, title_sum, second_sum;
     const char *why, *limit_why;
+    struct { unsigned pairs, visible, fit; double move; } camera_of;    /* of the last search */
 } mid = { .cpu = 1000000, .present = 1000000 };
 static int between_on;                  /* the current picture's draws are recorded */
+static int between_log;
 
 static int between_mode(void)
 {
@@ -72,6 +78,9 @@ static int between_mode(void)
         mode = !value || !pgraph_d3d11_between_available() ? 0 :
                !strcmp(value, "pan") ? 1 : !strcmp(value, "1") ? 2 : 0;
         if (mode) {
+            const char *log = getenv("TOPSPIN_INTERP_LOG");
+            between_log = log && !strcmp(log, "1");
+            pc_vk_between_log(between_log);
             for (unsigned i = 0; i < 2; ++i)
                 if (!(mid.step[i] = calloc(1, sizeof *mid.step[i]))) mode = 0;
             fprintf(stderr, "[BETWEEN] %s\n", !mode ? "no memory" : mode == 1 ? "camera pan before a match" :
@@ -86,7 +95,8 @@ static int between_mode(void)
 static int between_wanted(const PcFrameTag *t)
 {
     return t->phase == PC_TAG_PHASE_INTRO ||
-           (between_mode() == 2 && t->phase == PC_TAG_PHASE_REACTION && t->sequence == 1);
+           (between_mode() == 2 && t->phase == PC_TAG_PHASE_REACTION && (t->sequence == 1 || between_log)) ||
+           (between_log && t->phase == PC_TAG_PHASE_REPLAY);
 }
 
 /* A mesh as the renderer is about to receive it. */
@@ -225,6 +235,7 @@ static int between_camera(const BetweenStep *old, const BetweenStep *now)
     unsigned pairs = 0, best = 0, seen_by_best = 0;
     double move = 0;
     memset(uses, 0, sizeof uses);
+    memset(&mid.camera_of, 0, sizeof mid.camera_of);
     for (uint32_t i = 0; i < now->n; ++i) {
         const BetweenDraw *d = &now->draw[i];
         double m[4][4];
@@ -234,6 +245,7 @@ static int between_camera(const BetweenStep *old, const BetweenStep *now)
         ++pairs;
         ++uses[d->bank];
     }
+    mid.camera_of.pairs = pairs;
     if (pairs < 24) {
         mid.why = "few pairs";
         return 0;
@@ -284,6 +296,9 @@ static int between_camera(const BetweenStep *old, const BetweenStep *now)
         for (unsigned r = 0; r < 4; ++r)
             for (unsigned c = 0; c < 4; ++c) mid.half[r][c] = 0.5 * (whole[r][c] + (r == c));
     }
+    mid.camera_of.visible = seen_by_best;
+    mid.camera_of.fit = best;
+    mid.camera_of.move = move;
     if (best < 12 || best * 2 < seen_by_best) {
         mid.why = "camera";
         if (!mid.failed) fprintf(stderr, "[BETWEEN] pairs=%u visible=%u fit=%u draws=%u\n", pairs, seen_by_best, best, now->n);
@@ -342,6 +357,12 @@ static int between_bank(uint32_t id, const float **rows)
     return 1;
 }
 
+static const char *between_passage(uint32_t phase, uint32_t sequence)
+{
+    return phase == PC_TAG_PHASE_INTRO ? "pan" : phase == PC_TAG_PHASE_REPLAY ? "replay" :
+           sequence == 1 ? "walk-on" : "scene";
+}
+
 static uint32_t between_us(uint64_t sum, uint32_t n) { return n ? (uint32_t)(sum / n / 1000) : 0; }
 
 /* One line for each passage. steps = shown + limit + other. */
@@ -350,7 +371,7 @@ static void between_line(void)
     if (mid.steps) {
         fprintf(stderr, "[BETWEEN] %s sequence=%u steps=%u attempted=%u shown=%u limit=%u (%s) other=%u (%s) "
                 "overran=%u own=%u camera=%u mean_us cpu=%u gpu=%u+%u max_us total=%u present=%u\n",
-                mid.phase == PC_TAG_PHASE_INTRO ? "pan" : "walk-on", mid.sequence, mid.steps, mid.attempted,
+                between_passage(mid.phase, mid.sequence), mid.sequence, mid.steps, mid.attempted,
                 mid.shown, mid.limited, mid.limit_why ? mid.limit_why : "none", mid.other,
                 mid.why ? mid.why : "none", mid.overran, mid.own, mid.camera,
                 between_us(mid.cpu_sum, mid.timed), between_us(mid.title_sum, mid.timed),
@@ -468,6 +489,41 @@ static void between_try(BetweenStep *old, BetweenStep *now)
     guest_turn_return(left);
 }
 
+/* The line of one step: what was done, and everything against it. room_us is
+ * what is left until the refresh before the slot. */
+static void between_step_line(BetweenStep *old, BetweenStep *now, const PcFrameTag *tag, const char *done,
+                              int held, int64_t room, const char *list, const char *surfaces)
+{
+    const char *keep = mid.why, *camera = "none";
+    unsigned paired = 0, skinned = 0;
+    for (uint32_t i = 0; i < now->n; ++i) now->draw[i].pair = BT_NONE;
+    if (old->n && now->n) {
+        between_pair(old, now);
+        const uint32_t failed = mid.failed++;       /* no second line about the camera */
+        camera = between_camera(old, now) ? "ok" : mid.why;
+        mid.failed = failed;
+    }
+    for (uint32_t i = 0; i < now->n; ++i) {
+        paired += now->draw[i].pair != BT_NONE;
+        skinned += now->draw[i].kind == IP_SKINNED;
+    }
+    mid.why = keep;
+    fprintf(stderr, "[BETWEEN-STEP] %s sequence=%u update=%u done=\"%s\" interval=%u views=%u draws=%u skinned=%u "
+            "paired=%u banks=%u against=%s%s%s%s%s%s%s camera=\"%s\" pairs=%u visible=%u fit=%u move=%.4f "
+            "room_us=%lld gpu_us=%llu list=\"%s\"",
+            between_passage(now->phase, now->sequence), now->sequence, now->update, done,
+            tag->valid & PC_TAG_HAS_INTERVAL ? tag->interval : 0, tag->valid & PC_TAG_HAS_VIEW_COUNT ? tag->view_count : 0,
+            now->n, skinned, paired, now->banks,
+            held ? "held," : "", !old->n ? "first," : "", old->full || now->full ? "full," : "", now->cut ? "cut," : "",
+            !now->placed || !old->placed ? "shot-unknown," : now->shot != old->shot ? "shot," : "",
+            old->n && (old->sequence != now->sequence || now->update - old->update != 1) ? "gap," : "",
+            tag->flags & PC_TAG_MIXED ? "mixed," : "",
+            camera, mid.camera_of.pairs, mid.camera_of.visible, mid.camera_of.fit, mid.camera_of.move,
+            (long long)room, (unsigned long long)pc_vk_recent_gpu_ns() / 1000,
+            list);
+    fprintf(stderr, " surfaces=%s\n", *surfaces ? surfaces : "none");
+}
+
 /* The new picture is complete and waits for its display slot. */
 static void between_show(const PcFrameTag *tag)
 {
@@ -483,13 +539,21 @@ static void between_show(const PcFrameTag *tag)
         }
         mid.empty = 0;
         ++mid.steps;
+        const uint32_t shown = mid.shown, limited = mid.limited;
+        const PcFrameCallbacks *host = pc_frame_callbacks();
+        const uint64_t slot = between_log && host->next_flip ? host->next_flip() : 0;
+        const int64_t room = slot ? ((int64_t)(slot - pc_commands_now()) - BT_REFRESH) / 1000 : -1000000;
+        const uint32_t drawn = now->n;
+        char surfaces[640];
+        const char *list = between_log ? pc_vk_between_check(surfaces, sizeof surfaces) : NULL;
         const char *why = NULL;
         /* The host repeats the image before instead of this one, or shows
          * neither. What nobody sees is not the older half of the next pair. */
         if (!pgraph_d3d11_between(0)) {
             now->n = 0;
             why = "held";
-        } else if (!two) why = "interval";
+        } else if (now->phase == PC_TAG_PHASE_REPLAY) why = "replay";
+        else if (!two) why = "interval";
         else if (!old->n) why = "first";
         else if (old->full || now->full) why = "too many draws";
         else if (now->cut) why = "cut";
@@ -501,6 +565,13 @@ static void between_show(const PcFrameTag *tag)
             mid.why = why;
         } else if (!nv2a_flip_stalled()) between_limit("title's image late", 0);
         else between_try(old, now);
+        if (between_log) {
+            const int held = !now->n;
+            now->n = drawn;
+            between_step_line(old, now, tag, mid.shown != shown ? "shown" : mid.limited != limited ?
+                              mid.limit_why ? mid.limit_why : "limit" : mid.why ? mid.why : "none", held, room, list, surfaces);
+            if (held) now->n = 0;
+        }
     } else if (mid.steps && ++mid.empty >= BT_SILENT) between_line();
     /* This step is the older one of the next pair. */
     mid.step[0] = now;

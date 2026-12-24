@@ -123,6 +123,12 @@ void pc_vk_keep_draws(int keep);
  * must be finished; 0 for no limit. */
 PcVkBetweenResult pc_vk_draw_between(PcVkBetweenBank bank, uint64_t latest_ns, PcVkBetweenCost *cost);
 const char *pc_vk_between_refusal(void);        /* why the last one was not drawn */
+/* For a log. The order in which the picture drew into and sampled the surfaces
+ * that it changed after a use is only noted with the log on. check: what stops
+ * these draws from being used again, "ok" if nothing does; that order goes to
+ * `surfaces`. Changes nothing. */
+void pc_vk_between_log(int on);
+const char *pc_vk_between_check(char *surfaces, uint32_t size);
 /* GPU time of recent presents, 0 if unknown. */
 uint64_t pc_vk_recent_gpu_ns(void);
 

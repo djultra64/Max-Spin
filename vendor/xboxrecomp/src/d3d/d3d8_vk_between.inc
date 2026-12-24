@@ -129,6 +129,62 @@ static int between_usable(const RtColor *c, unsigned *sets, int *empty)
     return passes && *sets;
 }
 
+/* What of the title's picture stops a second one, or NULL. */
+static const char *between_against(const RtColor *c, unsigned *sets, int *empty)
+{
+    if (!vk.ready || vk.device_failed || !vk.frame_open || !rt_display_resolved || !c || !c->depth || c->depth_only)
+        return "no picture";
+    if (sn_enabled || vsj_backend_enabled()) return "observers";
+    if (kept.broken) return kept.broken;
+    if (!kept.on || held.active) return "incomplete list";
+    const int usable = between_usable(c, sets, empty);
+    if (usable <= 0) return usable ? "depth not cleared" : "no draws";
+    if (vk.work->ubo.at + (VkDeviceSize)*sets * (192 * 16 + vk.ubo_align) > vk.work->ubo.size)
+        return "no constant space";
+    /* A surface drawn again after a draw had sampled it no longer holds what
+     * that draw showed. */
+    for (unsigned i = 0; i < rt_color_n; ++i)
+        if (rt_colors[i]->sampled == vk.frame && rt_colors[i]->sampled_state != rt_colors[i]->life.written)
+            return "surface reused";
+    for (unsigned i = 0; i < rt_depth_n; ++i)
+        if (rt_depths[i]->sampled == vk.frame && rt_depths[i]->sampled_state != rt_depths[i]->life.written)
+            return "depth reused";
+    return NULL;
+}
+
+void pc_vk_between_log(int on) { seen.wanted = on; }
+
+/* Each surface that was drawn into after a draw had sampled it, with its runs:
+ * d draws into it, s and o draws that sample it in the displayed surface and in
+ * another one. Kind: c color, z depth, f copy of the drawn surface, p packed
+ * depth. */
+const char *pc_vk_between_check(char *surfaces, uint32_t size)
+{
+    unsigned sets, used = 0;
+    int empty;
+    if (!size) return "no space";
+    *surfaces = 0;
+    for (unsigned i = 0; i < seen.n && used + 80 < size; ++i) {
+        unsigned first = 0, uses = 0, again = 0;
+        while (seen.run[first].img != seen.run[i].img) ++first;
+        if (first != i) continue;
+        for (unsigned j = i; j < seen.n; ++j) {
+            if (seen.run[j].img != seen.run[i].img) continue;
+            again += uses && seen.run[j].what == SEEN_INTO;
+            uses += seen.run[j].what != SEEN_INTO;
+        }
+        if (!again && !(uses > 1 && seen.run[i].depth > 1)) continue;
+        used += (unsigned)snprintf(surfaces + used, size - used, "%s%c%08x:%ux%u:", used ? "," : "",
+                                   "czfp"[seen.run[i].depth & 3], seen.run[i].addr, seen.run[i].w, seen.run[i].h);
+        for (unsigned j = i; j < seen.n && used + 16 < size; ++j)
+            if (seen.run[j].img == seen.run[i].img)
+                used += (unsigned)snprintf(surfaces + used, size - used, "%c%u", "dso"[seen.run[j].what],
+                                           seen.run[j].count);
+    }
+    const char *why = between_against(rt_presented, &sets, &empty);
+    return why ? why : "ok";
+}
+
 /* Its commands, and a fence of its own. */
 static int between_commands(void)
 {
@@ -277,22 +333,8 @@ PcVkBetweenResult pc_vk_draw_between(PcVkBetweenBank bank, uint64_t latest_ns, P
     unsigned sets, moved;
     int empty;
     *cost = (PcVkBetweenCost){ PC_VK_NS_UNKNOWN, PC_VK_NS_UNKNOWN };
-    if (!vk.ready || vk.device_failed || !vk.frame_open || !rt_display_resolved || !c || !c->depth || c->depth_only)
-        return between_refuse("no picture");
-    if (sn_enabled || vsj_backend_enabled()) return between_refuse("observers");
-    if (kept.broken || !kept.on || held.active) return between_refuse("incomplete list");
-    const int usable = between_usable(c, &sets, &empty);
-    if (usable <= 0) return between_refuse(usable ? "depth not cleared" : "no draws");
-    if (vk.work->ubo.at + (VkDeviceSize)sets * (192 * 16 + vk.ubo_align) > vk.work->ubo.size)
-        return between_refuse("no constant space");
-    /* A surface drawn again after a draw had sampled it no longer holds what
-     * that draw showed. */
-    for (unsigned i = 0; i < rt_color_n; ++i)
-        if (rt_colors[i]->sampled == vk.frame && rt_colors[i]->sampled_state != rt_colors[i]->life.written)
-            return between_refuse("surface reused");
-    for (unsigned i = 0; i < rt_depth_n; ++i)
-        if (rt_depths[i]->sampled == vk.frame && rt_depths[i]->sampled_state != rt_depths[i]->life.written)
-            return between_refuse("depth reused");
+    const char *against = between_against(c, &sets, &empty);
+    if (against) return between_refuse(against);
     if (!between_images(c) || !between_commands()) return between_refuse("no memory");
     kept.on = 0;
     pass_end();
