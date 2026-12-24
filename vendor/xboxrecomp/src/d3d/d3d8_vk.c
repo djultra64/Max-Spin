@@ -558,8 +558,9 @@ static struct {
 static IDirect3DDevice8 g_device;
 static int g_device_made;
 /* Immutable after device creation: cached borrowed views remain valid until
- * exit. Added density applies to RGBA and matching depth; procedural RGB565
- * and independent depth-only shadow products keep their original resolution.
+ * exit. Added density applies to RGBA and matching depth, and in whole steps
+ * to the spectators' figures (figure_steps). Other RGB565 targets and
+ * independent depth-only shadow products keep their original resolution.
  * Own integration: djultra64. */
 int pc_vk_set_raster(uint32_t width,uint32_t height,uint32_t aa1_width,uint32_t aa1_height)
 {
@@ -621,6 +622,45 @@ static int raster_size(uint32_t w,uint32_t h,int denser,uint32_t aa1_pitch,
     if(!x||!y||x>mw||y>mh)return 0;
     *rw=(uint32_t)x;*rh=(uint32_t)y;return 1;
 }
+/* The title draws each spectator as a real figure into its own 64x128 RGB565
+ * target and puts that on a card in the stands. The colors are positions in a
+ * small palette and black is cut out by an exact color key, so the card must
+ * be read with point sampling: averaged positions are other colors. Its steps
+ * are therefore as large as the pixels of the figure, whatever the canvas
+ * does. Drawing the figure itself with the density of the canvas removes them
+ * and leaves the sampling, the key and the palette exact.
+ * Whole steps up to FIGURE_STEPS. RECOMP_FIGURE_DENSITY=0 keeps the original
+ * size, 2 to 6 is a lower limit. Own work: djultra64. */
+enum { FIGURE_STEPS = 6 };
+static uint32_t figure_limit = UINT32_MAX;      /* not read yet */
+static struct { unsigned targets; uint64_t selections, small; uint32_t width, height; } figure_count;
+static int figure_target(const D3D8VkTarget *d)
+{
+    return d->color && d->zeta && (d->format&0xffffu)==0x0213u && ((d->format>>4)&15u)==1u
+        && d->color_pitch==128u && d->zeta_pitch==128u && d->width<=64u && d->height<=128u;
+}
+static uint32_t figure_steps(void)
+{
+    if(figure_limit==UINT32_MAX) {
+        const char *e=getenv("RECOMP_FIGURE_DENSITY");
+        figure_limit=FIGURE_STEPS;
+        if(e && *e>='0' && *e<='6' && !e[1]) figure_limit=(uint32_t)(*e-'0');
+    }
+    const uint32_t steps=vk.lh ? (vk.th+vk.lh/2u)/vk.lh : 1u;
+    const uint32_t most=steps<figure_limit?steps:figure_limit;
+    return most>1u?most:1u;
+}
+/* Totals since the start, each time the figures drawn have doubled. */
+static void figure_line(void)
+{
+    static uint64_t next=1;
+    if(figure_count.selections<next) return;
+    next=figure_count.selections*2u;
+    fprintf(stderr,"  [FIGURE-AA] steps=%u targets=%u size=%ux%u drawn=%llu original_size=%llu\n",
+            figure_steps(),figure_count.targets,figure_count.width,figure_count.height,
+            (unsigned long long)figure_count.selections,(unsigned long long)figure_count.small);
+}
+
 int d3d8_vk_raster_limits(uint32_t *w,uint32_t *h)
 {
     if(!vk.ready||!w||!h||!vk.max_raster_width||!vk.max_raster_height)return 0;
@@ -2251,6 +2291,8 @@ int d3d8_vk_rt_select_vsj_body(const D3D8VkTarget *d)
        || (d->zeta && d->zeta_pitch<backing_width*(rgba?4u:2u))) return rt_select_failure(requested,"invalid_descriptor",-1);
     uint32_t gw=(uint32_t)backing_width,gh=d->height,pw,ph;
     if(!raster_size(gw,gh,rgba,aa1?d->color_pitch:0,&pw,&ph))return rt_select_failure(requested,"raster_device_limits",-1);
+    const int figure=!rgba && !depth_only && figure_target(d);
+    if(figure) { pw*=figure_steps();ph*=figure_steps(); }
     c=rt_find(d->color);
     if(c && memcmp(&c->desc,d,sizeof *d)) {
         /* Guest allocation addresses are reused for different image extents.
@@ -2378,6 +2420,10 @@ retry_new:
         rt_colors[rt_color_n++]=c;rt_gpu_bytes+=color_charge+depth_charge;rt_note_peak();
         c->life.charge=color_charge;
         if(fresh_z) fresh_z->life.charge=depth_charge;
+        if(figure) {
+            figure_count.targets++;
+            figure_count.width=pw;figure_count.height=ph;
+        }
         rt_clear_new(c,fresh_z);
         goto rt_new_done;
 rt_new_fail:
@@ -2403,6 +2449,13 @@ rt_new_fail:
         if(next_colors!=rt_colors)free(next_colors);
         if(next_depths!=rt_depths)free(next_depths);
         if(short_of_memory && rt_evict(migrate_from,shared_z)) goto retry_new;
+        if(figure && figure_steps()>1u) {
+            /* No room for the larger figure: from here on the original size. */
+            LOG("[FIGURE] no room at %ux%u, new figures keep %ux%u",pw,ph,gw,gh);
+            figure_limit=1;
+            pw=gw;ph=gh;
+            goto retry_new;
+        }
         return rt_select_failure(requested,failure,-1);
         }
 rt_new_done: ;
@@ -2421,6 +2474,10 @@ rt_new_done: ;
     if(c->depth) rt_depth_layout(c->depth,VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL);
     if(!depth_only) rt_layout(c,VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
     rt_active=c;
+    if(figure) {
+        figure_count.selections++;
+        figure_count.small+=(unsigned)(c->raster_width==gw);
+    }
     if(clipped) d3d8_SetScissorRect(cx,cy,cw,ch);
     return 1;
 }
@@ -5724,6 +5781,7 @@ static PcVkResult canvas_present(void)
                     perf.p95 * ms, perf.p99 * ms, perf.high * ms);
             }
             gpu_work_lines();
+            figure_line();
             edge_line();
             cache_perf_line();
             cache_tick(now);
@@ -7384,7 +7442,7 @@ int pc_vk_open_canvas(uint32_t width, uint32_t height)
     if (vk.device_failed) return 0;
     if(s_pc_raster.width)LOG("PC canvas %ux%u; logical %ux%u; AA1 reference pitch=%u lines=%u",
                               vk.tw,vk.th,vk.lw,vk.lh,s_pc_raster.aa1_pitch,s_pc_raster.aa1_lines);
-    if(s_guest_raster_explicit)LOG("guest RGBA raster density %u/%u; logical aliases preserved; procedural RGB565/depth-only unchanged",s_guest_raster_num,s_guest_raster_den);
+    if(s_guest_raster_explicit)LOG("guest RGBA raster density %u/%u; logical aliases preserved; depth-only unchanged",s_guest_raster_num,s_guest_raster_den);
     LOG("ready: %ux%u target (%ux%u at scale %u), depth format %s", vk.tw, vk.th, vk.lw, vk.lh,
         vk.scale, vk.depth_fmt == VK_FORMAT_D24_UNORM_S8_UINT ? "D24S8" : "D32FS8");
     g_device.lpVtbl = &g_device_vtbl;

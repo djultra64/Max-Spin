@@ -28,6 +28,13 @@ The default configuration is 1280 × 720, the game's antialiasing, original 2D f
 
 Higher resolutions and antialiasing increase GPU and memory requirements. A settings label does not establish that every original render surface uses that size. Performance and visual compatibility vary by scene, and 90/120 FPS or unlimited gameplay with verified physics are not claimed.
 
+### Spectators, plants and fences
+
+These are flat cards, so more pixels alone do not smooth them.
+
+- Each spectator is drawn as a figure of 64 × 128 pixels and then shown on a
+  card. Max Spin draws the figures with the density of the canvas, up to six
+  times larger. Set `RECOMP_FIGURE_DENSITY=0` to keep the original size.
 ## Settings file
 
 A portable install and [RecompLauncher](recomplauncher.md) both keep
