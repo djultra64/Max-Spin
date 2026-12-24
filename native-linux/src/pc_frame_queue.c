@@ -24,6 +24,9 @@ typedef struct {
 
 static FrameSummary summary[PC_FRAME_PHASES][8];
 static pthread_mutex_t summary_lock = PTHREAD_MUTEX_INITIALIZER;
+/* Serializes reports and owns the copy they print. Taken before summary_lock. */
+static pthread_mutex_t report_lock = PTHREAD_MUTEX_INITIALIZER;
+static FrameSummary reported_summary[PC_FRAME_PHASES][8];
 static atomic_int current_phase;
 static PcExecHistory history[PC_FRAME_SCENE+1];
 
@@ -73,7 +76,7 @@ static void print_summary(const char *image)
         "live", "replay", "scene", "intro", "startup", "scene30"
     };
     for (unsigned i=0; i<PC_FRAME_PHASES; ++i) for (unsigned j=1; j<=7; ++j) {
-        const FrameSummary *s = &summary[i][j];
+        const FrameSummary *s = &reported_summary[i][j];
         if (!s->frame.n && !s->shaders && !s->pipelines) continue;
         fprintf(stderr, "[FRAME-SUMMARY] mode=%s phase=%s requested_ms=%.2f n=%llu "
                 "p50=%.2f p95=%.2f p99=%.2f max=%.2f late=%llu over50ms=%llu "
@@ -90,9 +93,13 @@ static void print_summary(const char *image)
 
 void pc_frame_stats_report(const char *image)
 {
+    /* The guest may need the history while the log is being written. */
+    pthread_mutex_lock(&report_lock);
     pthread_mutex_lock(&summary_lock);
-    print_summary(image);
+    memcpy(reported_summary, summary, sizeof summary);
     pthread_mutex_unlock(&summary_lock);
+    print_summary(image);
+    pthread_mutex_unlock(&report_lock);
 }
 
 void pc_frame_stats_present(const char *image, uint64_t now, uint32_t interval,
@@ -102,7 +109,13 @@ void pc_frame_stats_present(const char *image, uint64_t now, uint32_t interval,
     static uint64_t start, last, reported;
     if (!start) start = reported = now;
     if (!interval || interval > 7) interval = 1;
-    unsigned phase = atomic_load_explicit(&current_phase, memory_order_relaxed);
+    /* The guest runs up to two frames ahead. Keep the old label until the
+     * frames queued before a change are out. Render owner only. */
+    static unsigned shown, seen, lag;
+    unsigned raw = atomic_load_explicit(&current_phase, memory_order_relaxed);
+    if (raw != seen) { seen = raw; lag = 2; }
+    if (lag) --lag; else shown = raw;
+    unsigned phase = shown;
     if (phase == PC_FRAME_LIVE || phase > PC_FRAME_INTRO)
         phase = now-start < UINT64_C(3000000000) ? PC_FRAME_STARTUP :
                 interval == 2 ? PC_FRAME_SCENE30 : PC_FRAME_LIVE;
@@ -127,11 +140,11 @@ void pc_frame_stats_present(const char *image, uint64_t now, uint32_t interval,
         }
         last = now;
     }
+    pthread_mutex_unlock(&summary_lock);
     if (now-reported >= UINT64_C(60000000000)) {
         reported = now;
-        print_summary(image);
+        pc_frame_stats_report(image);
     }
-    pthread_mutex_unlock(&summary_lock);
 }
 
 extern _Thread_local uint32_t g_eax, g_ecx, g_edx, g_esp;

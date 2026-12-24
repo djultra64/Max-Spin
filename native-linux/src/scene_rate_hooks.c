@@ -196,7 +196,8 @@ static void end_phase(void)
         pc_frame_stats_history(match.phase,PC_EXEC_HISTORY,&h);
         uint64_t elapsed = h.total - match.begin;
         if (elapsed < h.count) h.count = (unsigned)elapsed;
-        if (h.count && within_budget(&h,p95(&h),13000000)) --g->clean_needed;
+        if (h.count < 30) { /* too short to judge */ }
+        else if (within_budget(&h,p95(&h),13000000)) --g->clean_needed;
         else g->clean_needed = 2;
     }
     match = (MatchPhase){0};
