@@ -320,6 +320,10 @@ typedef struct {
     uint64_t written, copied;       /* copied: the recording that last refreshed it */
     VkDeviceSize charge;
 } RtPackedDepth;
+/* For the second picture: the recording whose passes into this surface are
+ * drawn once more, and the look through its commands that last saw it drawn
+ * into, sampled, and sampled before anything was drawn. */
+typedef struct { uint64_t recording; uint32_t drawn, sampled, early; } RtAgain;
 typedef struct {
     uint32_t addr,w,h,pitch,zformat,raster_width,raster_height;
     VkImage img; VkDeviceMemory mem; VkImageView view;
@@ -327,7 +331,8 @@ typedef struct {
     VkTex sample; /* borrowed image, depth-only view for sampler2D */
     RtPackedDepth *packed;
     RtLife life;
-    uint64_t sampled, sampled_state; /* recording that last sampled it, and what it held then */
+    uint64_t sampled;               /* the recording that last sampled it */
+    RtAgain again;
 } RtDepth;
 typedef struct {
     D3D8VkTarget desc;
@@ -343,7 +348,8 @@ typedef struct {
     VkFramebuffer fb;
     RtDepth *depth;
     RtLife life;
-    uint64_t sampled, sampled_state; /* as in RtDepth */
+    uint64_t sampled;               /* as in RtDepth */
+    RtAgain again;
     /* A copy that a draw into this target samples, as the NV2A reads the
      * surface it is writing. Refreshed only after the target changed. */
     VkTex feedback, feedback_normalized;
@@ -1193,20 +1199,31 @@ static void gpu_work_add(GpuWork *sum, const GpuWork *part)
     if (part->peak_targets > sum->peak_targets) sum->peak_targets = part->peak_targets;
 }
 
-/* GPU time of recent presentations, 0 if the last one has none. Rises at once
- * and falls slowly: one of them can be no more than a copy. */
+/* GPU time that all but one of the last eight presentations stayed within, 0 if
+ * the last one has none. Some of them can be no more than a copy, and a single
+ * long one says nothing about the next. */
 static _Atomic uint64_t gpu_recent_ns;
+static void gpu_recent(uint64_t now)
+{
+    static uint64_t times[8];
+    static unsigned at;
+    uint64_t first = 0, second = 0;
+    if (now != PC_VK_NS_UNKNOWN) {
+        times[at++ % 8] = now;
+        for (unsigned i = 0; i < 8; ++i) {
+            if (times[i] >= first) second = first, first = times[i];
+            else if (times[i] > second) second = times[i];
+        }
+    }
+    atomic_store_explicit(&gpu_recent_ns, second, memory_order_relaxed);
+}
 
 /* Add a finished presentation to the sums, once: closed, and with every
  * submission it made retired. */
 static void gpu_settle(const GpuFrame *frame)
 {
     const PcVkFrameEvent *event = &frame->event;
-    if (event->submissions) {
-        const uint64_t last = atomic_load_explicit(&gpu_recent_ns, memory_order_relaxed), now = event->gpu_ns;
-        atomic_store_explicit(&gpu_recent_ns, now == PC_VK_NS_UNKNOWN ? 0 : now > last ? now : (last * 7u + now) / 8u,
-                              memory_order_relaxed);
-    }
+    if (event->submissions) gpu_recent(event->gpu_ns);
     if (!gpu_sum.presents++) gpu_sum.first_id = event->present_id;
     gpu_sum.last_id = event->present_id;
     gpu_sum.compile_ns += event->compile_ns;
@@ -2071,8 +2088,10 @@ static void rt_destroy_depth(unsigned at)
  * its address (or a depth nothing draws with), then the least recently used.
  * The active, presented and bound ones and the caller's own stay. 0 when
  * nothing qualifies. */
+static int between_reclaim(void);
 static int rt_evict(const RtColor *keep,const RtDepth *keep_depth)
 {
+    if(between_reclaim()) return 1;
     int best_tier=3,best_depth=0;
     unsigned best=0;
     uint64_t best_used=UINT64_MAX;
@@ -2610,7 +2629,7 @@ int d3d8_vk_rt_bind_pitched(unsigned stage,uint32_t addr,uint32_t w,uint32_t h,u
             if(z->zformat!=1 || z->w!=w || z->h!=h)continue;
             rt_depth_layout(z,VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
             if(vk.device_failed) return -1;
-            z->sampled=vk.frame;z->sampled_state=z->life.written;
+            z->sampled=vk.frame;
             vk.tex[stage]=&z->sample;vk.bound_set=VK_NULL_HANDLE;
             rt_note_use(&z->life);
             return 1;
@@ -2633,7 +2652,7 @@ int d3d8_vk_rt_bind_pitched(unsigned stage,uint32_t addr,uint32_t w,uint32_t h,u
     } else {
         rt_layout(c,VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
         if(vk.device_failed) return -1;
-        c->sampled=vk.frame;c->sampled_state=c->life.written;
+        c->sampled=vk.frame;
         vk.tex[stage]=fmt==D3DFMT_A8R8G8B8?&c->normalized:&c->tex;
     }
     vk.bound_set=VK_NULL_HANDLE;
@@ -5108,6 +5127,52 @@ static SetEntry *set_find(const VkImageView views[STAGES], const VkSampler sampl
     return NULL;
 }
 
+/* A new set of these images, with the constants of the current slot. */
+static VkDescriptorSet set_make(VkDescriptorPool pool, const VkImageView views[STAGES],
+                                const VkSampler samplers[STAGES])
+{
+    static const VkDeviceSize range[3] = { sizeof(NV2APSConstants), 192 * 16, 48 };
+    VkDescriptorSetAllocateInfo ai = { VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO };
+    VkWriteDescriptorSet w[3 + 2 * STAGES];
+    VkDescriptorBufferInfo bi[3];
+    VkDescriptorImageInfo ii[2 * STAGES];
+    VkDescriptorSet set;
+
+    ai.descriptorPool = pool;
+    ai.descriptorSetCount = 1;
+    ai.pSetLayouts = &vk.dsl;
+    if (vkAllocateDescriptorSets(vk.dev, &ai, &set) != VK_SUCCESS) return VK_NULL_HANDLE;
+    memset(w, 0, sizeof w);
+    memset(ii, 0, sizeof ii);
+    for (uint32_t i = 0; i < 3; i++) {
+        bi[i].buffer = vk.work->ubo.buf;
+        bi[i].offset = 0;
+        bi[i].range = range[i];
+        w[i].dstBinding = i;
+        w[i].descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC;
+        w[i].pBufferInfo = &bi[i];
+    }
+    for (uint32_t i = 0; i < STAGES; i++) {
+        VkWriteDescriptorSet *wi = &w[3 + i], *ws = &w[3 + STAGES + i];
+        ii[i].imageView = views[i];
+        ii[i].imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+        wi->dstBinding = 8 + i;
+        wi->descriptorType = VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE;
+        wi->pImageInfo = &ii[i];
+        ii[STAGES + i].sampler = samplers[i];
+        ws->dstBinding = 16 + i;
+        ws->descriptorType = VK_DESCRIPTOR_TYPE_SAMPLER;
+        ws->pImageInfo = &ii[STAGES + i];
+    }
+    for (uint32_t i = 0; i < 3 + 2 * STAGES; i++) {
+        w[i].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+        w[i].dstSet = set;
+        w[i].descriptorCount = 1;
+    }
+    vkUpdateDescriptorSets(vk.dev, 3 + 2 * STAGES, w, 0, NULL);
+    return set;
+}
+
 /* Everything but the vertex data: pipeline, descriptor set, dynamic state.
  * The caller has taken its ring space already and is inside the pass. */
 static int bind_draw(uint32_t vs, uint8_t layout, uint8_t instanced, VkPrimitiveTopology topo)
@@ -5251,54 +5316,12 @@ static int bind_draw(uint32_t vs, uint8_t layout, uint8_t instanced, VkPrimitive
         same = 1;
     }
     if (!same) {
-        VkDescriptorSetAllocateInfo ai = { VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO };
-        VkWriteDescriptorSet w[3 + 2 * STAGES];
-        VkDescriptorBufferInfo bi[3];
-        VkDescriptorImageInfo ii[2 * STAGES];
-        VkDescriptorSet set;
-        static const VkDeviceSize range[3] = { sizeof(NV2APSConstants), 192 * 16, 48 };
-
-        ai.descriptorPool = vk.work->dpool;
-        ai.descriptorSetCount = 1;
-        ai.pSetLayouts = &vk.dsl;
-        if (vkAllocateDescriptorSets(vk.dev, &ai, &set) != VK_SUCCESS)
-            return 0;                       /* draw_reserve keeps the pool from filling */
+        VkDescriptorSet set = set_make(vk.work->dpool, views, samplers);
+        if (!set) return 0;                 /* draw_reserve keeps the pool from filling */
         vk.sets_used++;
         gpu_work.set_writes++;
-        memset(w, 0, sizeof w);
-        memset(ii, 0, sizeof ii);
-        for (i = 0; i < 3; i++) {
-            bi[i].buffer = vk.work->ubo.buf;
-            bi[i].offset = 0;
-            bi[i].range = range[i];
-            w[i].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
-            w[i].dstSet = set;
-            w[i].dstBinding = (uint32_t)i;
-            w[i].descriptorCount = 1;
-            w[i].descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC;
-            w[i].pBufferInfo = &bi[i];
-        }
-        for (i = 0; i < STAGES; i++) {
-            VkWriteDescriptorSet *wi = &w[3 + i], *ws = &w[3 + STAGES + i];
-            ii[i].imageView = views[i];
-            ii[i].imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
-            wi->sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
-            wi->dstSet = set;
-            wi->dstBinding = 8 + (uint32_t)i;
-            wi->descriptorCount = 1;
-            wi->descriptorType = VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE;
-            wi->pImageInfo = &ii[i];
-            ii[STAGES + i].sampler = samplers[i];
-            ws->sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
-            ws->dstSet = set;
-            ws->dstBinding = 16 + (uint32_t)i;
-            ws->descriptorCount = 1;
-            ws->descriptorType = VK_DESCRIPTOR_TYPE_SAMPLER;
-            ws->pImageInfo = &ii[STAGES + i];
-            vk.set_views[i] = views[i];
-            vk.set_samplers[i] = samplers[i];
-        }
-        vkUpdateDescriptorSets(vk.dev, 3 + 2 * STAGES, w, 0, NULL);
+        memcpy(vk.set_views, views, sizeof views);
+        memcpy(vk.set_samplers, samplers, sizeof samplers);
         vk.bound_set = set;
         if (known) {
             known->recording = vk.frame;
@@ -5308,9 +5331,11 @@ static int bind_draw(uint32_t vs, uint8_t layout, uint8_t instanced, VkPrimitive
         }
     }
     if (seen.wanted && kept.on) seen_sampled();
+    if (kept.on) kept_sampled(views, samplers);
     /* Every draw binds its own offsets, also when they did not change. */
     gpu_work.set_binds++;
     put_set(vk.pl, vk.bound_set, 3, vk.dyn_off);
+    kept.use = 0;
 
     if (vk.scissor_dirty) {
         VkRect2D sc = draw_scissor();

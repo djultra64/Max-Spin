@@ -176,7 +176,7 @@ typedef struct {
         VkViewport viewport;
         VkRect2D scissor;
         HeldPipeline pipeline;
-        struct { VkPipelineLayout layout; VkDescriptorSet set; uint32_t count, offsets[3], id; } set;
+        struct { VkPipelineLayout layout; VkDescriptorSet set; uint32_t count, offsets[3], id, use; } set;
         struct { float constant, slope; } bias;
         float blend[4];
         uint32_t stencil[3];            /* reference, compare mask, write mask */
@@ -199,10 +199,20 @@ static struct {
     int skip;                           /* the pipeline last recorded has no replacement */
 } held;
 
+/* What a draw samples, if any of it is a surface that draws write: the image
+ * of each such stage, and all it takes to bind another one in its place. */
+typedef struct {
+    VkImage img[STAGES];
+    VkImageView view[STAGES];
+    VkSampler sampler[STAGES];
+} KeptUse;
+
 /* The commands of the current picture, kept for a second picture halfway to
  * the previous one (d3d8_vk_between.inc). Off unless the host asks for it. */
 static struct {
     HeldCommand *list;
+    KeptUse *uses;
+    uint32_t uses_n, uses_cap, use;     /* use: of the draw being recorded, from 1; 0: none */
     size_t count, cap, end;             /* end: where the title's picture was finished */
     int wanted, begun, on;
     const char *broken;                 /* why the list cannot be used, or NULL */
@@ -258,6 +268,40 @@ static void kept_add(const HeldCommand *c)
     kept.list[kept.count++] = *c;
 }
 
+static void kept_sampled(const VkImageView views[STAGES], const VkSampler samplers[STAGES])
+{
+    KeptUse now = {0};
+    int any = 0;
+    kept.use = 0;
+    for (unsigned i = 0; i < STAGES; ++i) {
+        const VkTex *t = vk.tex[i];
+        now.view[i] = views[i];
+        now.sampler[i] = samplers[i];
+        if (!t || !t->borrowed) continue;
+        now.img[i] = t->img;
+        any |= t->img != VK_NULL_HANDLE;
+    }
+    if (!any) return;
+    for (uint32_t i = kept.uses_n; i > 0 && kept.uses_n - i < 8; --i)
+        if (!memcmp(&kept.uses[i - 1], &now, sizeof now)) {
+            kept.use = i;
+            return;
+        }
+    if (kept.uses_n == kept.uses_cap) {
+        const uint32_t cap = kept.uses_cap ? kept.uses_cap * 2 : 256;
+        KeptUse *grown = realloc(kept.uses, cap * sizeof *grown);
+        if (!grown) {
+            kept.on = 0;
+            kept.broken = "no memory";
+            return;
+        }
+        kept.uses = grown;
+        kept.uses_cap = cap;
+    }
+    kept.uses[kept.uses_n++] = now;
+    kept.use = kept.uses_n;
+}
+
 /* The copy a draw samples of a surface that is being drawn: refreshed twice in
  * a recording, its earlier content is gone when the draws are used again. */
 static void kept_copy(uint64_t *recording)
@@ -272,6 +316,7 @@ static void kept_recording(void)
     kept.on = kept.wanted && !kept.begun;
     if (kept.on) {
         kept.count = kept.end = 0;
+        kept.uses_n = kept.use = 0;
         kept.broken = NULL;
         seen.n = 0;
         seen.lost = 0;
@@ -400,6 +445,7 @@ static void put_pipeline(VkPipeline p) { put_draw_pipeline(&(HeldPipeline){ .pip
 static void put_set(VkPipelineLayout layout, VkDescriptorSet set, uint32_t count, const uint32_t *offsets)
 {
     DRAW_PUT(HELD_SET, c_->u.set.layout = layout; c_->u.set.set = set; c_->u.set.count = count; c_->u.set.id = kept.id;
+             c_->u.set.use = kept.use;
              for (uint32_t i = 0; i < count; ++i) c_->u.set.offsets[i] = offsets[i];);
 }
 static void put_bias(float constant, float slope)

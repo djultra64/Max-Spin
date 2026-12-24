@@ -129,6 +129,7 @@ const char *pc_vk_between_refusal(void);        /* why the last one was not draw
  * `surfaces`. Changes nothing. */
 void pc_vk_between_log(int on);
 const char *pc_vk_between_check(char *surfaces, uint32_t size);
+unsigned pc_vk_between_redone(void);             /* surfaces it drew beside the displayed one */
 /* GPU time of recent presents, 0 if unknown. */
 uint64_t pc_vk_recent_gpu_ns(void);
 
