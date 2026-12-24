@@ -774,7 +774,8 @@ def package(args):
 
 def relink_instructions(platform):
     configure = ('cmake -S windows/native -B rebuilt-runtime -G Ninja -DCMAKE_C_COMPILER=clang '
-                 '-DCMAKE_CXX_COMPILER=clang++ -DTOPSPIN_RUNTIME_ONLY=ON' if platform == 'windows' else
+                 '-DCMAKE_CXX_COMPILER=clang++ -DCMAKE_C_FLAGS_RELEASE="-O2 -DNDEBUG" '
+                 '-DTOPSPIN_RUNTIME_ONLY=ON' if platform == 'windows' else
                  'cmake -S native-linux -B rebuilt-runtime -DCMAKE_BUILD_TYPE=RelWithDebInfo '
                  '-DTOPSPIN_RUNTIME_ONLY=ON')
     example = 'topspin_game.exe' if platform == 'windows' else 'topspin_game'
