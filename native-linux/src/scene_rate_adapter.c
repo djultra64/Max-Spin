@@ -123,14 +123,19 @@ static _Thread_local struct {
     uint32_t lines, suppressed, dumped;
     uint32_t notices, notify;
 } m;
-static _Atomic uintptr_t owner_thread;
+static _Atomic uint64_t threads;        /* given out so far, never reused */
+static _Atomic uint64_t owner_thread;   /* number of the thread that owns the match */
 static _Atomic uint32_t strangers;      /* calls from any other thread */
+static int detailed;                    /* set before the guest starts */
 
 /* One sequence. */
 static _Thread_local struct {
     uint32_t id, phase, updates;
     uint32_t first, last, rendered;     /* updates that reached an image */
     uint32_t shots, doubtful;           /* cuts of the main camera, and leaps */
+    uint32_t distant, turned;           /* why those were leaps, or both */
+    float step_max, cut_min;            /* squared, longest step kept and shortest leap by distance */
+    uint32_t blinks, flashes;           /* of any body in any view */
     uint32_t uncounted;                 /* images whose cameras were not as counted */
     uint32_t unclear;                   /* and those with a view nobody recognized */
     int shot_unsure, views_unsure;
@@ -185,16 +190,19 @@ int topspin_motion_read(uint32_t va, uint32_t *out)
     return 1;
 }
 
-void topspin_motion_connect(void)
+void topspin_motion_connect(int detail)
 {
+    detailed = detail;
     topspin_draw_observer = topspin_motion_draw;
 }
 
-/* The address of its own state names a thread. */
+/* Each thread takes a number the first time it gets here. An address could be
+ * given again to another thread once the first one is gone. */
 static int mine(void)
 {
-    const uintptr_t self = (uintptr_t)&m;
-    uintptr_t owner = atomic_load_explicit(&owner_thread,memory_order_relaxed);
+    static _Thread_local uint64_t self;
+    if (!self) self = atomic_fetch_add_explicit(&threads,1,memory_order_relaxed)+1;
+    uint64_t owner = atomic_load_explicit(&owner_thread,memory_order_relaxed);
     if (owner == self) return 1;
     if (!owner && atomic_compare_exchange_strong(&owner_thread,&owner,self)) return 1;
     atomic_fetch_add_explicit(&strangers,1,memory_order_relaxed);
@@ -282,6 +290,7 @@ uint32_t topspin_motion_begin(uint32_t phase, uint32_t app)
     if (!++m.sequences) m.sequences = 1;
     s.id = m.sequences;
     s.phase = phase;
+    s.cut_min = -1;
     m.app = app;
     m.cut = 1;
     return s.id;
@@ -306,7 +315,7 @@ static const char *const reasons[] = {
 static void anomaly(uint32_t reason)
 {
     s.reasons |= 1u << reason;
-    if (s.reason || s.dumped || m.dumped >= DUMPS) return;
+    if (!detailed || s.reason || s.dumped || m.dumped >= DUMPS) return;
     s.reason = reason;
     s.remaining = AFTER;
 }
@@ -471,10 +480,19 @@ void topspin_motion_camera(uint32_t app)
 }
 
 /* One camera that moves far or turns sharply in a single step has probably cut
- * to another shot. Probably is not enough to number it. */
-static int leap(const Applied *a, const Applied *b)
+ * to another shot. Probably is not enough to number it.
+ * World units are centimetres. The cameras that follow a path keep a real
+ * target, and a quarter of the way to it is far. The match camera, which is
+ * also the main one of a replay, leaves its target one unit in front of the
+ * eye (15FFE0, 1600C0): that is a direction and says nothing about distance,
+ * and a quarter of it is passed by any camera that moves at all.
+ * Three metres in one step of 1/30 s would be 90 m/s. */
+enum { LEAP_FAR = 1, LEAP_TURNED = 2 };
+static int leap(const Applied *a, const Applied *b, float *step)
 {
+    const float real = 10*10, stride = 300*300;
     float aa = 0, bb = 0, ab = 0, moved = 0;
+    int why = 0;
     for (unsigned i=0; i<3; ++i) {
         const float u = a->target[i]-a->eye[i], v = b->target[i]-b->eye[i];
         const float d = b->eye[i]-a->eye[i];
@@ -483,8 +501,12 @@ static int leap(const Applied *a, const Applied *b)
         ab += u*v;
         moved += d*d;
     }
-    if (!(aa < 1e18f && bb < 1e18f && moved < 1e18f)) return 1;
-    return (moved > 1 && moved > 0.0625f*aa) || ab <= 0 || ab*ab < 0.883f*aa*bb;
+    *step = -1;
+    if (!(aa < 1e18f && bb < 1e18f && moved < 1e18f)) return LEAP_FAR | LEAP_TURNED;
+    *step = moved;
+    if (moved > (aa > real && bb > real ? 0.0625f*aa : stride)) why |= LEAP_FAR;
+    if (ab <= 0 || ab*ab < 0.883f*aa*bb) why |= LEAP_TURNED;     /* 20 degrees */
+    return why;
 }
 
 /* The bodies seen by a camera say nothing about those of its next shot. */
@@ -498,18 +520,24 @@ static void new_shot(unsigned view)
 static void observe_main(void)
 {
     const Applied before = s.shown;
+    float step = -1;
+    int why = 0;
     s.shown = m.applied;
     if (!m.applied.known) s.shot_unsure = 1;
     else if (!s.rendered || (before.known && before.object != m.applied.object)) {
         ++s.shots;
         new_shot(0);
         if (s.rendered) m.cut = 1;
-    } else if (!before.known || leap(&before,&m.applied)) {
+    } else if (!before.known || (why = leap(&before,&m.applied,&step))) {
         ++s.doubtful;
+        s.distant += (why & LEAP_FAR) != 0;
+        s.turned += (why & LEAP_TURNED) != 0;
+        /* A camera that only turned says nothing about the distance limit. */
+        if ((why & LEAP_FAR) && step >= 0 && (s.cut_min < 0 || step < s.cut_min)) s.cut_min = step;
         s.shot_unsure = 1;
         new_shot(0);
         m.cut = 1;
-    }
+    } else if (step > s.step_max) s.step_max = step;
     m.now.shot = (uint8_t)(s.shots < UINT8_MAX ? s.shots : UINT8_MAX);
     if (s.shot_unsure) return;
     m.tag.shot = s.shots;
@@ -981,9 +1009,11 @@ void topspin_motion_visible(uint32_t pc, int visible)
 
 /* The bones that a mesh of a body sends: a 40h matrix for each index, 30h of
  * it uploaded. None of those numbers may be infinite or invalid. The palette,
- * its indices and their count are the arguments above the return address. */
+ * its indices and their count are the arguments above the return address. This
+ * reads up to 3 KB for each mesh, so it is done only for the detailed trace. */
 void topspin_motion_palette(uint32_t esp)
 {
+    if (!detailed) return;
     ViewTrace *v = view();
     if (!m.owner || !v || m.route != ROUTE_MAIN || !own()) return;
     const uint32_t palette = ram(esp,16) ? word(esp+4) : 0;
@@ -1059,6 +1089,7 @@ static void absent(Presence *p, BodyCounts *c, const ViewTrace *v, unsigned bit)
         /* Absent, drawn for a moment, absent again. */
         if (p->run > 0 && p->run <= BLINK && p->after_absence) {
             ++c->flash;
+            ++s.flashes;
             anomaly(ANOMALY_FLASH);
         }
         p->run = 0;
@@ -1097,6 +1128,7 @@ static void body(unsigned camera, unsigned slot, const UpdateTrace *u)
     const uint8_t tier = v->tier[slot], meshes = v->own[slot], carried = v->carried[slot];
     if (p->run <= 0) {
         if (p->known && -p->run <= BLINK) {
+            s.blinks += p->run < 0;
             if ((uint32_t)-p->run > c->longest) c->longest = (uint32_t)-p->run;
             for (unsigned i=0; i<CAUSES; ++i) if (p->causes>>i & 1) {
                 ++c->blink[i];
@@ -1210,17 +1242,23 @@ static void examine(void)
 
 static void report(void)
 {
+    uint32_t lost = 0;
+    for (unsigned v=0; v<VIEWS; ++v) lost += s.camera[v].missed+s.camera[v].empty;
     if (topspin_motion_line())
         fprintf(stderr,"[REPLAY-TRACE] end %s seq=%u first=%u last=%u updates=%u images=%u"
-            " shots=%u%s doubtful=%u uncounted=%u unclear=%u traversals=%u skipped=%u"
+            " shots=%u%s doubtful=%u far=%u turned=%u step_sq=%.0f cut_sq=%.0f"
+            " uncounted=%u unclear=%u traversals=%u skipped=%u"
             " other_draws=%u excess=%u moved=%u records=%u samples=%u out_of_range=%u"
             " early_end=%u late_start=%u altered=%u jumps=%u jump_sq=%.3f other_threads=%u"
-            " anomalies=%04X\n",
+            " blinks=%u flashes=%u views_lost=%u anomalies=%04X detail=%d\n",
             name(),s.id,s.first,s.last,s.updates,s.rendered,s.shots,
-            s.shot_unsure ? "?" : "",s.doubtful,s.uncounted,s.unclear,s.traversals,s.skipped,s.other,
+            s.shot_unsure ? "?" : "",s.doubtful,s.distant,s.turned,s.step_max,s.cut_min,
+            s.uncounted,s.unclear,s.traversals,s.skipped,s.other,
             s.excess,s.moved,s.records,s.samples,s.out_of_range,s.early_end,s.late_start,s.altered,
             s.jumps,s.jump_max > 0 ? s.jump_max : 0.0f,
-            (unsigned)atomic_load_explicit(&strangers,memory_order_relaxed),s.reasons);
+            (unsigned)atomic_load_explicit(&strangers,memory_order_relaxed),
+            s.blinks,s.flashes,lost,s.reasons,detailed);
+    if (!detailed) return;
     /* A scene is quiet unless something in it was wrong. */
     if (s.phase != PC_TAG_PHASE_REPLAY && !s.reasons) return;
     for (unsigned v=0; v<VIEWS; ++v) {

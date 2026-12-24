@@ -69,7 +69,8 @@ void topspin_scene_rate_init(int verified, TopspinCinematicFps preference)
 {
     ready = verified;
     if (!ready) return;
-    topspin_motion_connect();
+    const char *trace = getenv("TOPSPIN_REPLAY_TRACE");
+    topspin_motion_connect(trace && !strcmp(trace,"1"));
     const char *rate = getenv("TOPSPIN_SCENE_RATE");
     const char *loading = getenv("TOPSPIN_SCENE_RATE_INTRO");
     requested = preference == TOPSPIN_CINEMATIC_60;
