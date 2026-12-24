@@ -499,6 +499,8 @@ static void report_frame_stats(void) {
         SDL_Delay(1);
     }
     drain_frame_events();
+    /* Admission is closed. No further present can mutate the final totals. */
+    pthread_mutex_unlock(&present_lock);
     PcFrameTagCounts counts;
     pc_frame_tag_counts(&counts);
     fprintf(stderr,"[FRAME-PACING] marks=%llu overflow=%llu unknown=%llu mixed=%llu ambiguous=%llu\n",
@@ -509,7 +511,6 @@ static void report_frame_stats(void) {
     uint64_t times[2];
     pc_frame_worker_finish(shutdown,times);
     publish_endpoints(times);
-    pthread_mutex_unlock(&present_lock);
 }
 
 static void present(void) {
@@ -1063,6 +1064,7 @@ int main(int argc,char **argv) {
         }
 #endif
         topspin_controls_finish_events();
+        pc_frame_poll_report();
 #ifdef TOPSPIN_MENU_HOST
         if(menu_pc_enabled) {
             TopspinMenuPcRequest request=topspin_menu_pc_take_host_request();

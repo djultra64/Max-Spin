@@ -554,6 +554,66 @@ static void print_pacing(const Pacing *s, const char *phase, unsigned interval,
             s->display.n,percentile(&s->display,95),s->display.maximum);
 }
 
+/* The renderer only copies snapshots. The host formats them after input
+ * polling, with a single consumer at shutdown even on a firmware exit. */
+enum { REPORT_CAPACITY=128 };
+typedef struct {
+    const char *scope, *phase;
+    uint32_t sequence, interval, views, last, truncated;
+    uint64_t total, omitted, held;
+    Pacing stats;
+} PendingReport;
+static PendingReport reports[REPORT_CAPACITY];
+static atomic_uint report_head, report_tail;
+static uint64_t reports_lost;
+static pthread_mutex_t consumer_lock=PTHREAD_MUTEX_INITIALIZER;
+
+static PendingReport *reserve_report(void)
+{
+    unsigned tail=atomic_load_explicit(&report_tail,memory_order_relaxed);
+    if (tail-atomic_load_explicit(&report_head,memory_order_acquire)>=REPORT_CAPACITY) {
+        ++reports_lost;
+        return NULL;
+    }
+    return &reports[tail%REPORT_CAPACITY];
+}
+
+static void queue_pacing(const Pacing *s, const char *phase, unsigned interval,
+                         uint32_t sequence, unsigned views, const char *scope)
+{
+    PendingReport *r=reserve_report();
+    if (!r) return;
+    r->scope=scope;
+    r->phase=phase;
+    r->interval=interval;
+    r->sequence=sequence;
+    r->views=views;
+    r->stats=*s;
+    atomic_fetch_add_explicit(&report_tail,1,memory_order_release);
+}
+
+static void flush_reports(unsigned limit)
+{
+    pthread_mutex_lock(&consumer_lock);
+    unsigned head=atomic_load_explicit(&report_head,memory_order_relaxed);
+    while (limit-- && head!=atomic_load_explicit(&report_tail,memory_order_acquire)) {
+        const PendingReport *r=&reports[head%REPORT_CAPACITY];
+        if (r->scope)
+            print_pacing(&r->stats,r->phase,r->interval,r->sequence,r->views,r->scope);
+        else
+            fprintf(stderr,"[FRAME-PACING] gen=%u leg=%u seq=%u end=%u samples=%"PRIu64
+                    " omitted_deadline=%"PRIu64" omitted_held=%"PRIu64" truncated=%u\n",
+                    generation,leg,r->sequence,r->last,r->total,r->omitted,r->held,r->truncated);
+        atomic_store_explicit(&report_head,++head,memory_order_release);
+    }
+    pthread_mutex_unlock(&consumer_lock);
+}
+
+void pc_frame_poll_report(void)
+{
+    if (atomic_load(&report_head)!=atomic_load(&report_tail)) flush_reports(1);
+}
+
 static unsigned sequence_group(const PcFrameTag *t, const PcFrameSample *p)
 {
     if (!(t->valid & PC_TAG_HAS_SEQUENCE) || !t->sequence) return GROUPS;
@@ -593,14 +653,21 @@ static void report_closed(void)
         pthread_mutex_unlock(&sequence_lock);
         truncated_total+=truncated;
         int emit=++sequences_done<=128;
-        if (emit)
-            fprintf(stderr,"[FRAME-PACING] gen=%u leg=%u seq=%u end=%u samples=%"PRIu64
-                    " omitted_deadline=%"PRIu64" omitted_held=%"PRIu64" truncated=%u\n",
-                    generation,leg,id,last,total,omitted,held,truncated);
+        PendingReport *r=emit ? reserve_report() : NULL;
+        if (r) {
+            r->scope=NULL;
+            r->sequence=id;
+            r->last=last;
+            r->total=total;
+            r->omitted=omitted;
+            r->held=held;
+            r->truncated=truncated;
+            atomic_fetch_add_explicit(&report_tail,1,memory_order_release);
+        }
         for (unsigned j=0; j<GROUPS; ++j) {
             Group *g=groups+j;
             if (g->sequence!=id) continue;
-            if (emit) print_pacing(&g->stats,phase_names[g->phase],g->interval,id,g->views,"sequence");
+            if (emit) queue_pacing(&g->stats,phase_names[g->phase],g->interval,id,g->views,"sequence");
             g->sequence=0;
         }
     }
@@ -660,7 +727,7 @@ static void schedule_frame(JoinedFrame *f)
     if (p->phase!=grid.phase || seq!=grid.sequence) {
         if (grid.phase && ++transitions<=64) {
             const Pacing *s=&phases[grid.phase][grid.interval];
-            print_pacing(s,phase_names[grid.phase],grid.interval,0,0,"transition");
+            queue_pacing(s,phase_names[grid.phase],grid.interval,0,0,"transition");
         }
         grid.origin=0;
     }
@@ -922,8 +989,9 @@ static void print_context(const OutlierRing *ring, const char *name)
 
 void pc_frame_stats_report(const char *image)
 {
-    worker_image=image;
+    (void)image; /* worker_image is immutable after registration. */
     report_closed();
+    flush_reports(REPORT_CAPACITY);
     print_pacing(&totals,"all",0,0,0,"worker");
     for (unsigned i=0; i<PC_TAG_PHASES; ++i) for (unsigned j=0; j<8; ++j)
         if (phases[i][j].count) print_pacing(&phases[i][j],phase_names[i],j,0,0,"phase");
@@ -950,11 +1018,11 @@ void pc_frame_stats_report(const char *image)
             " seq_refused=%"PRIu64" seq_unknown=%"PRIu64" incomplete=%u omitted_deadline=%"PRIu64
             " omitted_held=%"PRIu64" omission_loss=%"PRIu64" group_loss=%"PRIu64
             " sequences=%"PRIu64" transitions=%"PRIu64" anomalies=%"PRIu64
-            " repeated=%"PRIu64" unexplained_gaps=%"PRIu64" truncated=%"PRIu64"\n",
+            " repeated=%"PRIu64" unexplained_gaps=%"PRIu64" truncated=%"PRIu64" reports_lost=%"PRIu64"\n",
             generation,totals.count,unknown_ids,mixed,missing_queue,no_time,unmatched,frame_count,
             overflow,lost_events,atomic_load(&stage_loss),atomic_load(&span_loss),denied,unknown,
             incomplete,skipped,held,lost,group_loss,sequences_done,transitions,anomalies,repeated,unexplained,
-            truncated_total);
+            truncated_total,reports_lost);
 }
 
 void pc_frame_worker_finish(uint64_t shutdown, uint64_t endpoints[2])

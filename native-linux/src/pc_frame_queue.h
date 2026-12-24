@@ -95,6 +95,8 @@ uint64_t pc_frame_take_present(void);
 void pc_frame_post_return(uint64_t sdl_ns, uint64_t exec_ns, uint32_t shaders,
                           uint32_t pipelines, int result);
 void pc_frame_drain_done(uint64_t lost);
+/* Host event thread. Print at most one pending diagnostic snapshot. */
+void pc_frame_poll_report(void);
 uint64_t pc_frame_clock_ns(void);
 void pc_frame_worker_start(const char *image, uint32_t generation, uint32_t leg,
                            uint64_t start_ns);
