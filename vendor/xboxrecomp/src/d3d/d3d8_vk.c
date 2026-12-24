@@ -705,6 +705,15 @@ static int ring_make(Ring *r, VkDeviceSize size, VkBufferUsageFlags usage)
     return ring_make_ex(r, size, usage, 0);
 }
 
+/* Nothing recorded or submitted may still name the buffer. */
+static void ring_destroy(Ring *r)
+{
+    if (r->map) vkUnmapMemory(vk.dev, r->mem);
+    if (r->buf) vkDestroyBuffer(vk.dev, r->buf, NULL);
+    if (r->mem) vkFreeMemory(vk.dev, r->mem, NULL);
+    *r = (Ring){0};
+}
+
 /* Make a finished GPU write visible to the CPU (a no-op on coherent memory). */
 static VkResult ring_invalidate(const Ring *r)
 {

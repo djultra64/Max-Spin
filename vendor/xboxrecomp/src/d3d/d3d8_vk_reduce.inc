@@ -40,13 +40,11 @@ static int reduce_failed(const char *what)
     return 0;
 }
 
-/* Once per device, at the first reduction that needs it. */
-static int reduce_make(void)
-{
-    if (reduce.ready) return 1;
-    if (reduce.tried) return 0;
-    reduce.tried = 1;
+/* A failed call leaves its handle undefined: forget it before the unwind. */
+#define REDUCE_FAIL(handle, what) ((handle) = VK_NULL_HANDLE, reduce_failed(what))
 
+static int reduce_objects_make(void)
+{
     const VkAttachmentDescription attachment = {
         .format = VK_FORMAT_R8G8B8A8_UNORM, .samples = VK_SAMPLE_COUNT_1_BIT,
         .loadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE, .storeOp = VK_ATTACHMENT_STORE_OP_STORE,
@@ -73,7 +71,7 @@ static int reduce_make(void)
         .subpassCount = 1, .pSubpasses = &subpass,
         .dependencyCount = 2, .pDependencies = order };
     if (vkCreateRenderPass(vk.dev, &rpci, NULL, &reduce.pass) != VK_SUCCESS)
-        return reduce_failed("render pass");
+        return REDUCE_FAIL(reduce.pass, "render pass");
 
     /* b0 at binding 0, t0 at binding 8, as shaderc is told to place them. */
     const VkDescriptorSetLayoutBinding bindings[] = {
@@ -83,12 +81,12 @@ static int reduce_make(void)
         .sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO,
         .bindingCount = 2, .pBindings = bindings };
     if (vkCreateDescriptorSetLayout(vk.dev, &dlci, NULL, &reduce.set_layout) != VK_SUCCESS)
-        return reduce_failed("set layout");
+        return REDUCE_FAIL(reduce.set_layout, "set layout");
     const VkPipelineLayoutCreateInfo plci = {
         .sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO,
         .setLayoutCount = 1, .pSetLayouts = &reduce.set_layout };
     if (vkCreatePipelineLayout(vk.dev, &plci, NULL, &reduce.layout) != VK_SUCCESS)
-        return reduce_failed("pipeline layout");
+        return REDUCE_FAIL(reduce.layout, "pipeline layout");
     const VkDescriptorPoolSize sizes[] = {
         { VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, FRAME_SLOTS },
         { VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, FRAME_SLOTS } };
@@ -96,7 +94,7 @@ static int reduce_make(void)
         .sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO,
         .maxSets = FRAME_SLOTS, .poolSizeCount = 2, .pPoolSizes = sizes };
     if (vkCreateDescriptorPool(vk.dev, &dpci, NULL, &reduce.pool) != VK_SUCCESS)
-        return reduce_failed("descriptor pool");
+        return REDUCE_FAIL(reduce.pool, "descriptor pool");
     for (unsigned i = 0; i < vk.slot_count; ++i) {
         const VkDescriptorSetAllocateInfo ai = {
             .sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO,
@@ -146,9 +144,34 @@ static int reduce_make(void)
         .layout = reduce.layout, .renderPass = reduce.pass };
     const VkResult result = create_cached_pipeline(&ci, &reduce.pipeline);
     if (result == VK_ERROR_DEVICE_LOST) return device_ok(result, "create reduction pipeline");
-    if (result != VK_SUCCESS) return reduce_failed("pipeline");
-    reduce.ready = 1;
+    if (result != VK_SUCCESS) return REDUCE_FAIL(reduce.pipeline, "pipeline");
     return 1;
+}
+#undef REDUCE_FAIL
+
+/* Once per device, at the first reduction that needs it. No command has named
+ * any of these objects when one of them fails, so all of them go. The two
+ * shader modules belong to the renderer's own list and stay. */
+static int reduce_make(void)
+{
+    if (reduce.ready) return 1;
+    if (reduce.tried) return 0;
+    reduce.tried = 1;
+    reduce.ready = reduce_objects_make();
+    if (reduce.ready || vk.device_failed) return reduce.ready;
+    if (reduce.pipeline) vkDestroyPipeline(vk.dev, reduce.pipeline, NULL);
+    if (reduce.pool) vkDestroyDescriptorPool(vk.dev, reduce.pool, NULL);    /* and its sets */
+    if (reduce.layout) vkDestroyPipelineLayout(vk.dev, reduce.layout, NULL);
+    if (reduce.set_layout) vkDestroyDescriptorSetLayout(vk.dev, reduce.set_layout, NULL);
+    if (reduce.pass) vkDestroyRenderPass(vk.dev, reduce.pass, NULL);
+    for (unsigned i = 0; i < FRAME_SLOTS; ++i) ring_destroy(&reduce.slot[i].size);
+    memset(reduce.slot, 0, sizeof reduce.slot);
+    reduce.pipeline = VK_NULL_HANDLE;
+    reduce.pool = VK_NULL_HANDLE;
+    reduce.layout = VK_NULL_HANDLE;
+    reduce.set_layout = VK_NULL_HANDLE;
+    reduce.pass = VK_NULL_HANDLE;
+    return 0;
 }
 
 static void reduce_image_drop(void)
