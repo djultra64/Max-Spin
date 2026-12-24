@@ -83,8 +83,8 @@ and remove the lines before using it with an older version.
 
 With `interpolation`, Max Spin draws a picture between two of the game's own and
 leaves it out when the PC has no time for it. It has only been tried on one Linux
-PC, and needs about 100 MB more graphics memory at 1080p and 400 MB at 4K with
-SSAA. Replays stay at 30. So does the image right after a cut, and some of the
+PC, and needs about 150 MB more graphics memory at 1080p with SSAA and up to
+four times that at 4K with SSAA. Replays stay at 30. So does the image right after a cut, and some of the
 crowd, light and overlays still change 30 times per second.
 
 ## Replays and cutscenes
