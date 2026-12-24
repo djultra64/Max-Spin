@@ -1133,8 +1133,8 @@ static void semaphore_release_now(uint32_t value)
     }
     for (i = 0; i < g_fence_mirror_count; i++) {
         volatile uint32_t *f = fence_location(i, NULL);
-        if (f)
-            *f = value;
+        if (f)                       /* after the position it completes */
+            InterlockedExchange((volatile LONG *)f, (LONG)value);
     }
     fence_note("the executor's release", value);
 }
@@ -1574,7 +1574,7 @@ static DWORD WINAPI nv2a_ack_thread(LPVOID param)
             static uint32_t s_get_written, s_last_put;
             static unsigned s_get_writes, s_put_back;
             {
-                uint32_t g = *get & 0x0FFFFFFFu;
+                uint32_t g = pc_commands_position(get) & 0x0FFFFFFFu;
                 if (s_get_written && g != s_get_written) {
                     s_get_writes++;
                     if (s_get_writes <= 20 || s_get_writes % 500 == 0)

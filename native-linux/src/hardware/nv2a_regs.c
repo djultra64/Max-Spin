@@ -228,7 +228,9 @@ static uint64_t nv_read(void *dev, uint32_t off, int size)
     p->reads++;
     if (p->special_read && size == 4 && p->special_read(p, off, &special))
         return special;
-    for (i = 0; i < size && off + i < NV2A_PAGE; i++)
+    if (size == 4 && !(off & 3u) && off < NV2A_PAGE)  /* the executor may be writing it */
+        v = __atomic_load_n((uint32_t *)&p->shadow[off], __ATOMIC_ACQUIRE);
+    else for (i = 0; i < size && off + i < NV2A_PAGE; i++)
         v |= (uint64_t)p->shadow[off + i] << (8 * i);
     if (s_trace)
         fprintf(stderr, "  [%s] read +0x%03X -> %0*llX\n",
@@ -276,7 +278,7 @@ static uint32_t host_read(uint32_t va)
         return *(volatile uint32_t *)((uintptr_t)va + (uintptr_t)s_mem_offset);
     uint32_t special,off=(va-p->base)&(NV2A_PAGE-4);
     if(p->special_read && p->special_read(p,off,&special)) return special;
-    return *(uint32_t *)&p->shadow[off];
+    return __atomic_load_n((uint32_t *)&p->shadow[off], __ATOMIC_ACQUIRE);
 }
 
 static void host_write(uint32_t va, uint32_t value)
@@ -286,7 +288,8 @@ static void host_write(uint32_t va, uint32_t value)
         *(volatile uint32_t *)((uintptr_t)va + (uintptr_t)s_mem_offset) = value;
         return;
     }
-    *(uint32_t *)&p->shadow[(va - p->base) & (NV2A_PAGE - 4)] = value;
+    __atomic_store_n((uint32_t *)&p->shadow[(va - p->base) & (NV2A_PAGE - 4)], value,
+                     __ATOMIC_RELEASE);
 }
 
 int nv2a_regs_handle_mmio(void *ctx, uint32_t xbox_va)

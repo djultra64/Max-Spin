@@ -416,10 +416,13 @@ void nv2a_pb_stall(void)
         s_stall_request = 1;
 }
 
-/* A word of the stream (a guest address in the contiguous window). */
+/* A word of the stream (a guest address in the contiguous window). Atomic,
+ * because Direct3D rewrites the spare words behind a fence after submitting
+ * them. The order against that write comes from show_position. */
 uint32_t nv2a_pb_read(uint32_t va)
 {
-    return *(const uint32_t *)((const uint8_t *)xbox_GetMemoryOffset() + va);
+    const uint8_t *at = (const uint8_t *)xbox_GetMemoryOffset() + va;
+    return atomic_load_explicit((const volatile _Atomic uint32_t *)at, memory_order_relaxed);
 }
 
 /* Decode one run of the push buffer, [va, end_va), handing every method to
