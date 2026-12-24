@@ -100,6 +100,7 @@ def presentation_inputs(build, sdk):
         flags.extend(f"-I{entries[key]}" for key in ("TOPSPIN_SDL3_INCLUDE", "Vulkan_INCLUDE_DIR"))
         platform = [entries[key] for key in ("Vulkan_LIBRARY", "SHADERC_LIBRARY", "TOPSPIN_SDL3")]
         platform.append("-lm")
+    platform.append("-lpthread")
     wrappers = ["vkQueuePresentKHR", "vkAcquireNextImageKHR", "vkCreateSwapchainKHR",
                 "vkGetPhysicalDeviceSurfaceFormatsKHR", "vkGetPhysicalDeviceSurfaceCapabilitiesKHR",
                 "vkGetSwapchainImagesKHR"]
