@@ -1,0 +1,122 @@
+name: Bug report
+description: Setup fails, the game closes or freezes, or something looks, sounds or plays wrong.
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for helping. Please check the [troubleshooting guide](https://github.com/djultra64/Max-Spin/blob/main/docs/troubleshooting.md) first, and report one problem per issue.
+  - type: input
+    id: version
+    attributes:
+      label: Max Spin version
+      description: Shown in the setup window and at the top of MaxSpin.log.
+      placeholder: "0.3.0"
+    validations:
+      required: true
+  - type: dropdown
+    id: package
+    attributes:
+      label: Package
+      options:
+        - Windows ZIP
+        - Linux tar.gz
+        - Linux AppImage
+        - RecompLauncher on Windows
+        - RecompLauncher on Linux
+        - Built from source
+    validations:
+      required: true
+  - type: dropdown
+    id: system
+    attributes:
+      label: Operating system
+      options:
+        - Windows 11
+        - Windows 10
+        - Steam Deck, Desktop Mode
+        - Steam Deck, Game Mode
+        - Other Linux
+    validations:
+      required: true
+  - type: input
+    id: system-details
+    attributes:
+      label: Operating system version
+      description: On Linux, include the distribution, desktop, and X11 or Wayland if you know it.
+      placeholder: Windows 11 25H2, or Fedora 43 with KDE on Wayland
+    validations:
+      required: true
+  - type: input
+    id: gpu
+    attributes:
+      label: Graphics card and driver version
+      description: The [PC-GPU] lines in MaxSpin.log name both.
+      placeholder: GeForce RTX 2060, driver 591.44
+    validations:
+      required: true
+  - type: dropdown
+    id: disc
+    attributes:
+      label: Disc source
+      options:
+        - Full disc ISO (about 7.8 GB)
+        - Trimmed XISO (about 2.7 GB)
+        - Extracted folder with default.xbe
+        - Not sure
+    validations:
+      required: true
+  - type: dropdown
+    id: result
+    attributes:
+      label: What happens?
+      options:
+        - It closes
+        - It freezes
+        - It shows an error message
+        - Setup does not finish
+        - It keeps running, but something looks, sounds or behaves wrong
+        - It runs slowly or stutters
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps and last screen
+      description: List what you did, starting from the main menu. Say which screen you saw last and copy the exact text of any error.
+      placeholder: |
+        1. Main menu, Exhibition
+        2. Picked two players and the Melbourne court
+        3. The game closed on the loading screen
+    validations:
+      required: true
+  - type: textarea
+    id: log
+    attributes:
+      label: MaxSpin.log
+      description: |
+        Attach the file, or write "not created". Copy it before starting the game again, because each start moves the older logs along (MaxSpin-1.log, MaxSpin-2.log).
+        In RecompLauncher, use Open Logs Folder. In a standalone copy, look in the Logs folder.
+      placeholder: Drag the file here, or write "not created".
+    validations:
+      required: true
+  - type: input
+    id: graphics
+    attributes:
+      label: Resolution, antialiasing and window mode
+      placeholder: 1920 x 1080, SSAA off, fullscreen
+  - type: input
+    id: controller
+    attributes:
+      label: Controller
+      description: Model, and USB or Bluetooth. Write "keyboard" if you do not use one.
+  - type: textarea
+    id: media
+    attributes:
+      label: Screenshot or video
+  - type: checkboxes
+    id: privacy
+    attributes:
+      label: Before you send it
+      options:
+        - label: I removed account names and personal folder paths from the log, and I am not attaching an ISO, game executables, extracted game files or saves.
+          required: true

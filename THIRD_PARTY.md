@@ -14,6 +14,10 @@ The runtime includes xemu-derived MCPX APU and NV2A sources under the **GNU Less
 
 The corresponding runtime source is included in `vendor/xboxrecomp`, including Max Spin modifications. The [build instructions](docs/build.md) explain how to rebuild the runtime together with locally generated game modules. Users can modify these components and rebuild and relink their own local executables. If distributing binaries, preserve notices and provide the corresponding source and the materials and instructions required by the applicable LGPL terms; the source repository alone does not describe a complete binary distribution package.
 
+### stb
+
+`vendor/xboxrecomp/src/nv2a/stb` contains **stb_image v2.30** and **stb_image_write v1.16** from [nothings/stb](https://github.com/nothings/stb) by **Sean Barrett** and the contributors listed in each header. Both files offer a choice of two licenses: the **MIT License**, Copyright (c) 2017 Sean Barrett, or a dedication to the **public domain** (www.unlicense.org). The full text of both options is at the end of [stb_image.h](vendor/xboxrecomp/src/nv2a/stb/stb_image.h) and [stb_image_write.h](vendor/xboxrecomp/src/nv2a/stb/stb_image_write.h). Keep it with the source.
+
 ## DefJamFFNY host integration
 
 The host vocabulary and hardware integration in `native-linux/src/host.h`, `native-linux/src/hardware/ac97_bm.c`, and `native-linux/src/hardware/nv2a_regs.c` originate from DefJamFFNY-recomp. **Copyright (c) 2026 Vlad Yanhursky**, MIT. See [the full license](native-linux/licenses/DefJamFFNY-MIT.txt).

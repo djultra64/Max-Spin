@@ -20,11 +20,42 @@ Texture updates are grouped across the four texture slots. Use
 | Sprite filter | Original, Super-xBR 2x, or Super-xBR 4x where the prepared sprite resources are available. It applies to selected 2D sprites, not all textures or the whole scene. |
 | Window mode | Windowed or desktop fullscreen. Save and restart to apply. |
 | Controller prompts | Auto, Xbox, PlayStation, or Nintendo. |
-| Frame limit | The displayed frame limit is not currently an adjustable high frame rate gameplay mode. |
+| Frame limit | Fixed at 60 FPS. |
+| Game language | English, French or German. Set it in RecompLauncher or in the [settings file](#settings-file). It has no entry in Graphics Options. |
 
 The default configuration is 1280 × 720, the game's antialiasing, original 2D filtering, a 60 FPS host cap, and windowed output. A frame cap is an upper bound; it does not guarantee that frame rate or prove correct gameplay timing.
 
 Higher resolutions and antialiasing increase GPU and memory requirements. A settings label does not establish that every original render surface uses that size. Performance and visual compatibility vary by scene, and 90/120 FPS or unlimited gameplay with verified physics are not claimed.
+
+## Settings file
+
+A portable install and [RecompLauncher](recomplauncher.md) both keep
+`Settings/graphics.ini` under their own data folders. A Linux source checkout
+defaults to `native-linux/cache/pc-preferences/graphics.ini`. Close Max Spin
+before editing the file. To return to the defaults, back it up or rename it.
+Leave `Saves` alone.
+
+| Key | Values |
+| --- | --- |
+| `version` | `1`. Do not change it. |
+| `resolution_height` | `720`, `900`, `1080`, `1440`, `1800` or `2160` |
+| `aa` | `guest` for the game's antialiasing, or `ssaa2x2` at up to 1080p |
+| `filter2d` | `original`, `superxbr2x` or `superxbr4x` |
+| `frame_cap` | `60` |
+| `window_mode` | `windowed` or `fullscreen` |
+| `language` | `english`, `french` or `german`. Optional. Without it the game uses English. |
+
+The `language` key needs v0.3.0 or newer. Older versions reject a file that
+contains it and use default graphics settings, so delete the line if you go
+back. Saving Graphics Options keeps the language you chose.
+
+## Menus and loading screens
+
+Setup prepares private copies of the original menu layouts for 16:9. Footer
+prompts move down 16 units of the game's layout and keep each button symbol next
+to its label. Loading pictures fill the whole width, and the animated ball stays
+aligned with the picture behind it. The original game files and your saves are
+not changed. If the prepared copies are missing or damaged, run setup again.
 
 ## Internal resolution and presentation
 
@@ -61,7 +92,9 @@ The renderer cannot restore detail missing from prerecorded video or artwork.
 The `[RASTER]` line in `Logs/MaxSpin.log` records changes in the source actually
 presented, its drawing resolution, the canvas and the window viewport.
 `[FRAME-PACING]` measures presentation requests accepted by Vulkan. A request
-does not establish when the display showed a frame.
+does not establish when the display showed a frame. `[FRAME-SUMMARY]` gives
+frame times for each part of a session. See
+[how to read it](troubleshooting.md#frame-summary).
 
 The normal Vulkan path queues a frame as soon as the GPU has its drawing
 commands. Each window image has its own completion signal. The renderer
@@ -93,8 +126,3 @@ To test the previous submission path, use `TOPSPIN_NATIVE_SUBMIT=0` by itself.
 For a persistent Menu popup, `TOPSPIN_SCENE_TRACE=1` records focus, visible
 scene names, modal state and the loading icon in `MaxSpin.log`. It is off by
 default. The trace ends after 2,000 changes and contains no displayed text.
-
-The portable install and [RecompLauncher](recomplauncher.md) both keep
-`Settings/graphics.ini` under their own data folders. A Linux source checkout
-defaults to `native-linux/cache/pc-preferences/graphics.ini`. Back up or rename
-the relevant INI while Max Spin is closed to return to defaults. Keep `Saves` intact.

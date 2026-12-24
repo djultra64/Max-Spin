@@ -27,3 +27,40 @@ __pycache__/
 *.o
 *.obj
 *.log
+
+# Private athlete packages and authoring work
+/characters/*/*
+!/characters/*/.gitkeep
+/athlete-drafts/
+/face-builder/
+
+# Local builds and packages
+/rebuilt-runtime/
+/dist/
+/build-*/
+/venv/
+CMakeUserPresets.json
+compile_commands.json
+*.a
+*.lib
+*.pdb
+*.dmp
+*.7z
+*.zip
+*.tar.gz
+*.AppImage
+
+# Game-derived data
+*.wad
+*.xpr
+*.pak
+*.xmv
+*.spv
+
+# Editors and local tools
+/.claude/
+.env
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db

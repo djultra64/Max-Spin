@@ -1,8 +1,8 @@
-# Windows status and development build
+# Max Spin on Windows
 
-Native Windows testing has exercised the original **Menu → Exhibition → Game** flow, including a serve. This verifies a limited gameplay flow; complete graphics, audio, controller, mode transition, Career, and save compatibility remain under test. Windows builds are experimental.
+Windows and Linux builds have the same features. On Windows, Exhibition points and replays have been played, and a new Career player has been created, saved and loaded again after a restart. A full Career season and online play have not been verified. The [validation record](native-port/VALIDATION.md) (in Spanish) lists what was checked for each version.
 
-For downloaded packages, use the [portable ISO installer](install.md). Select the extracted **Top Spin USA ISO** for the original Xbox, MS-053. [RecompLauncher](recomplauncher.md) can also prepare it through Easy Setup.
+For downloaded packages, use the [portable ISO installer](install.md). Select the **Top Spin USA ISO** for the original Xbox, MS-053. [RecompLauncher](recomplauncher.md) can also prepare it through Easy Setup.
 
 ## Building
 
@@ -44,17 +44,9 @@ portable launcher test use `tests/check_packaged_session.py` on a fresh copy
 with a private test directory. The script substitutes test workers for the
 nine game executables.
 
-## Historical v0.1.2 build
-
-The Windows build includes the shared replay viewport/aspect correction and the
-updated SDK capture interfaces (diagnostics are off by default). The v0.1.2
-build is checked with native compilation and CPU contracts. The earlier
-Menu → Exhibition → Game gameplay observation above is historical; this
-release has no new Windows gameplay session.
-
 ## Local athlete packages
 
-The native launcher now loads the same `characters/1` through `characters/32`
+The native launcher loads the same `characters/1` through `characters/32`
 packages as Linux. Keep the bundled portable runtime and the full package
 source/tools with the launcher. `--characters PATH` selects another directory.
 Empty or invalid slots keep the original athlete, while valid slots are frozen

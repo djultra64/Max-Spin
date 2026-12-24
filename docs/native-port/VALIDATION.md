@@ -1,5 +1,27 @@
 # Validación del port en Windows y Linux
 
+## Versión 0.3.0
+
+Por indicación del propietario, en esta versión no se ejecutó una campaña de
+pruebas automáticas en Linux ni en Windows. Los cambios se revisaron leyendo
+el código y, en los archivos modificados que lo permitían, con una
+comprobación de sintaxis. Eso no demuestra su comportamiento. La
+verificación en juego le corresponde al propietario. Los resultados de
+versiones anteriores que aparecen más abajo no acreditan 0.3.0.
+
+Resultado: {{VALIDATION_RESULT}}
+
+Quedan estas comprobaciones, por separado en cada sistema:
+
+| Caso | Resultado esperado |
+| --- | --- |
+| Creador de jugadores. Elegir hombre, generar al menos 21 muestras de ADN sin salir de la pantalla y pasar a Salon y Sculpt. | Una línea `[HEAP] reserve ... limited to` y ninguna `out of memory`. |
+| Ritmo. Jugar un partido con escenas entre puntos y repeticiones de una y varias cámaras. | `[FRAME-SUMMARY]` por fase. Repeticiones, reglas, sonido y cámara a velocidad normal. |
+| Idioma. Iniciar en alemán y en francés, y guardar un jugador. | Textos y carga en el idioma elegido (`LoadGer00.jpg` en alemán) y guardado completo. |
+| Controles. Cambiar teclas, vibración y zonas muertas en `controls.ini`. | Los cambios valen en menús y partido. Un valor inválido deja una línea en el registro. |
+| Primer inicio desde Big Picture tras una preparación nueva. | Pantalla completa. Después se respeta el modo guardado. |
+| Linux. Iniciar una segunda copia sobre las mismas partidas y provocar un fallo de Vulkan. | La segunda copia se rechaza y el fallo se muestra en pantalla. |
+
 ## Disco completo sin recortar 0.2.2
 
 Ejecutar `tests/test_xdvdfs.py`, `tests/test_portable_install.py` y
@@ -470,7 +492,7 @@ registro `[VKCACHE]` muestra cuántos programas preparados se usaron.
 
 Cada ejecución registra revisión de fuente, hash del binario y del recurso de entrada, equipo, SO, controlador gráfico, configuración, escena, duración y quién comprobó el resultado. Guardar capturas, partidas de prueba y PCM en el espacio privado. El resultado público puede contener métricas, diferencias y referencias al acta. Indicar explícitamente si se usó un doble, una captura histórica, un fixture fuera del juego o una sesión jugada por el usuario.
 
-En diciembre las pruebas de Windows se realizan en la PC con RTX 2060. Las de Linux se realizan en la HTPC con Bazzite y RX 9070 XT, con la Radeon integrada como segunda GPU. Los resultados antiguos por software se conservan solo como antecedentes. El NAS conserva los archivos. El usuario realiza todas las pruebas de juego. Las pruebas automáticas emplean recursos sintéticos, verificadores sin juego o destinos simulados en copias de prueba. Conservar partidas, originales y versiones anteriores. La [matriz de diciembre](PC-2026-12.md) identifica la cobertura por equipo.
+En diciembre las pruebas de Windows se realizan en la PC con RTX 2060. Las de Linux se realizan en el PC Linux de pruebas con Bazzite y RX 9070 XT, con la Radeon integrada como segunda GPU. Los resultados antiguos por software se conservan solo como antecedentes. El usuario realiza todas las pruebas de juego. Las pruebas automáticas emplean recursos sintéticos, verificadores sin juego o destinos simulados en copias de prueba. Conservar partidas, originales y versiones anteriores. La [matriz de diciembre](PC-2026-12.md) identifica la cobertura por equipo.
 
 Para la presentación, ejecutar `native-linux/tests/check_replay_raster.py` con el ejecutable `topspin_vulkan_replay_raster` y `--wsi`. Deben pasar 18 casos, incluidos los de pérdida durante la creación de semáforos, escasez de memoria y espera forzada. Ejecutar aparte `window-pacing` y comparar cuatro pasadas alternas. En Windows usar `RECOMP_WIN32_TIMER_TAIL=0` como control del reloj. En ambas plataformas `RECOMP_PRESENT_HOST_WAIT=1` permite comparar la entrega síncrona. Conservar el p99 de los intervalos y la distribución del retraso del productor por separado.
 
@@ -481,7 +503,7 @@ Cada fila tiene dos casillas independientes, Linux y Windows. Una prueba cruzada
 | ID | Caso y procedimiento | Resultado necesario para cerrar |
 | --- | --- | --- |
 | V01 | Integridad y arquitectura. Verificar los hashes de los archivos Linux, Windows y fuente contra la lista archivada. Leer las cabeceras del propietario de ventana y las nueve imágenes dentro de cada paquete. Comparar las prestaciones de ambos manifiestos contra `FEATURES.json`. | Tres hashes válidos, diez ELF64 x86-64 en Linux y diez PE32+ AMD64 en Windows para esos componentes, igualdad de IDs y revisiones. Esta prueba es estática. |
-| V02 | Instalar desde ISO admitida, reubicar, reabrir herramientas, repetir con original alterado/ausente, disco lleno, cancelación y reintento. Evaluar rutas Unicode, destino ocupado y actualización desde una instalación anterior. | Todas las entradas válidas verifican hashes e identidad de cachés. Los errores conservan originales, partidas, instalación previa y ubicación del estado del usuario. [Pruebas históricas del instalador](../portable-installer-validation.md) |
+| V02 | Instalar desde ISO admitida, reubicar, reabrir herramientas, repetir con original alterado/ausente, disco lleno, cancelación y reintento. Evaluar rutas Unicode, destino ocupado y actualización desde una instalación anterior. | Todas las entradas válidas verifican hashes e identidad de cachés. Los errores conservan originales, partidas, instalación previa y ubicación del estado del usuario. [Pruebas históricas del instalador](PROGRESS.md#registro-de-evidencia) |
 | V03 | CPU, kernel y memoria. Generar los nueve módulos en un directorio nuevo. Cotejar muestras de llamadas directas e indirectas, error de destino desconocido, enteros, NaN/redondeo, alineación, excepciones, TLS, eventos, cancelación y vectores de integridad. Probar cada propietario de memoria con su acceso heredado desactivado. | Mismos valores, orden y errores acordados por caso en ambos SO. Registrar alcanzabilidad y retorno de los huecos del traductor. Resolver o aislar con fundamento los ocho fallos históricos. Detectar si un sitio crítico todavía usa la ABI o una página de consola. |
 | V04 | Entrada completa y glifos. Fixture aislado con muestras y contador de flancos; después el usuario valida el mismo recorrido en ambos SO. Cubrir cuatro jugadores cuando aplique, teclado, ejes, gatillos, zona muerta, vibración, foco, dos mandos alternados, reconexión, remapeo, selección manual y Steam Input. | Una acción por flanco, repetición de menú correcta y vibración en el jugador indicado. En orden sur/este/oeste/norte, Xbox A/B/X/Y, PlayStation cruz/círculo/cuadrado/triángulo y Nintendo B/A/Y/X. Comparar menú, partido, pausa y vuelta. Documentar dispositivo y USB/Bluetooth; si falta un dispositivo, la casilla queda parcial. Retirada del transporte probada con V13. |
 | V05 | Gráficos. Escenas pareadas de cancha, red, tenue transparencia, pelo/LOD, sombras, UI, cargas, vídeo y repeticiones. Registrar comandos Vulkan o descriptores de cada pase, viewport, extents, color/profundidad y readback antes de presentar. Evaluar 720p, 1080p, 2160p, 16:9, ventana y pantalla completa, original/SSAA y filtros de sprites admitidos. | Geometría, profundidad, alpha, recorte, subventanas y materiales conservados. Distinguir dimensión de los assets, raster por pase, reconstrucción y salida. Justificar superficies que permanecen en resolución lógica. Comparar muestras idénticas por hash cuando proceda o tolerancias fijadas sobre la referencia. Registrar GPU/VRAM y escalado. |
@@ -520,16 +542,16 @@ sistemas y las pruebas de juego pendientes.
 | --- | --- |
 | `tests/test_portable_install.py`, `test_xdvdfs.py`, `test_portable_packaging.py`, `test_pack_release.py` en `tests/` | Mantener la preparación portátil y el control de prestaciones con casos negativos. `tools/check_feature_parity.py` debe pasar antes de empaquetar. |
 | `windows/native/runtime/tests/`, `windows/native/tests/` | Contratos nativos de turnos de hilo, guardado, volumen y MMIO. |
-| `native-linux/tests/check_save_generation_linux.py` | Ejecutar con el venv y el sandbox del HTPC y un `--work` local. Compila contratos CPU con y sin el escritor transaccional, usa árboles sintéticos y compara la selección de UserData, TitleData, la publicación y los rechazos. `--source` permite repetir el caso contra el export de referencia. |
+| `native-linux/tests/check_save_generation_linux.py` | Ejecutar con el venv y el sandbox del PC Linux de pruebas y un `--work` local. Compila contratos CPU con y sin el escritor transaccional, usa árboles sintéticos y compara la selección de UserData, TitleData, la publicación y los rechazos. `--source` permite repetir el caso contra el export de referencia. |
 | `topspin_vulkan_smoke` y `topspin_pcm_output_smoke` | Disponibles con `TOPSPIN_RUNTIME_ONLY=ON`. Vulkan dibuja un triángulo sin ventana y coteja los 47 píxeles de dos destinos RGBA8. PCM coteja el orden de las tramas acumuladas, suministra una señal sintética de 48 kHz y comprueba los buffers que acepta el dispositivo y su reinicio. V05 y V06 siguen abiertos para escenas y audio del título. |
-| Salida de reserva waveOut | En la maquinita se enviaron dos secuencias de 10.240 tramas estéreo desde el monitor APU al dispositivo y se verificaron su orden y finalización. [Registro de la prueba aislada](PROGRESS.md#generación-dibujo-de-prueba-y-bloques-pcm--19-de-noviembre-de-2026) |
+| Salida de reserva waveOut | En el PC Windows de pruebas se enviaron dos secuencias de 10.240 tramas estéreo desde el monitor APU al dispositivo y se verificaron su orden y finalización. [Registro de la prueba aislada](PROGRESS.md#generación-dibujo-de-prueba-y-bloques-pcm--19-de-noviembre-de-2026) |
 | Presentación en ventana | El renderizador presentó a 320 × 240 y 490 × 390 en ambos sistemas y volvió a presentar después de minimizar y restaurar. Los cambios de modo y de trabajador siguen abiertos en V05 y V09. [Registro de la prueba aislada](PROGRESS.md#generación-dibujo-de-prueba-y-bloques-pcm--19-de-noviembre-de-2026) |
 | `tests/check_native_mode_supervisor.py` | Ejecutar en los equipos de prueba con `--build` apuntando al runtime nativo compilado y `--work` a una carpeta nueva. Con `--present`, el recorrido normal exige que cada proceso presente en Vulkan sobre la misma ventana. V09 queda pendiente de los recorridos del usuario, con sus transiciones, menús, pausa y cinemáticas. |
 | `tests/check_native_generation.py` | Ejecutar en los equipos de prueba con las dependencias del traductor y `--work` apuntando a una carpeta nueva. Genera nueve programas sintéticos, compila el C, verifica el resultado y coteja las salidas de una segunda generación con el mismo análisis. |
 | `tests/test_pipeline_analysis_identity.py` y `vendor/xboxrecomp/tools/recomp/` | Comprobar la identidad del XBE, la huella del generador y los hashes de las salidas con datos sintéticos. Traducir y compilar los casos de referencia de CPU y conservar los resultados por plataforma. La alcanzabilidad durante el juego corresponde a V03. |
 | `tests/test_character_packages.py`, `test_character_session.py` en `tests/`, `windows/native/character-launcher-tests/frozen_fixture.c` | Reutilizar el mismo corpus y validador, confirmar congelación, caída a originales y cierre. |
-| `native-linux/src/{timing_hooks,physics_hooks,present_timing_csv}.c`; historial privado `xbox-recomp/docs/physics-segmented-cadence.md` | Distinguir presentaciones y pausas respecto a integración activa. Documentar costes de observación. Las cifras antiguas no son umbrales para todos los equipos. |
-| `native-linux/src/controller_actions.c`, `vendor/xboxrecomp/src/input/input_host.c`; fixtures privados de `xbox-recomp/native-linux/tests/` | Reutilizar los contratos de acciones y pad virtual en un proceso de prueba aislado. Los mandos físicos, los glifos visibles y la sesión de juego requieren comprobación del usuario. |
+| `native-linux/src/{timing_hooks,physics_hooks,present_timing_csv}.c`; historial privado de cadencia | Distinguir presentaciones y pausas respecto a integración activa. Documentar costes de observación. Las cifras antiguas no son umbrales para todos los equipos. |
+| `native-linux/src/controller_actions.c`, `vendor/xboxrecomp/src/input/input_host.c`; fixtures privados | Reutilizar los contratos de acciones y pad virtual en un proceso de prueba aislado. Los mandos físicos, los glifos visibles y la sesión de juego requieren comprobación del usuario. |
 | `topspin_menu_input_actions_test` y `topspin_menu_input_sdl_test` | Compilar ambos targets de CMake en el mismo árbol que Menu. Ejecutar primero el contrato del adaptador y después el de SDL3. Repetir el primero con `TOPSPIN_MENU_NATIVE_ACTIONS=0` y argumento `legacy` para comprobar la ruta de diagnóstico. Examinar las tres llamadas al adaptador en el binario de Menu. Registrar por separado el recorrido visible que hace el usuario. |
 
 Por cada revisión registrar aquí o en [PROGRESS](PROGRESS.md) los casos pasados, fallidos, parciales, omitidos y sin ejecutar. Al publicar, verificar identidad de autor y committer, conservar licencias y comprobar que la release es normal según las instrucciones del proyecto.

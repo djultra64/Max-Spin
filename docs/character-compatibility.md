@@ -5,24 +5,21 @@ This records the measured conversion contract, not athlete likeness approval.
 
 ## Verified native route
 
-`native-linux/tools/prepare_characters.py` reads the preserved character WADs
-under `../character-research/legacy/build/Federer-Creator-Test/Media/Wads` and
-checks their byte counts and SHA256 against the migration preservation manifest.
+`native-linux/tools/prepare_characters.py` reads preserved character WADs from
+private research inputs that are not part of this repository, and checks their
+byte counts and SHA256 against a preservation manifest.
 It rebuilds **Xbox original archive templates**, retaining every unrelated
 payload. It never installs a PC `Db.wad`, `GameIni.wad`, executable or ADN.
 
-The actual original selector capture
-`reports/character-native-candidates-20261025/default-034000ms.png` establishes
-row-major display order: Sampras, Hewitt, Gambill, Grosjean, Kuerten, Chang,
-Blake, Robredo, Tukur, Houston, Wang, Koenig, Gide, Rios, Emory, Nash. Their
-database IDs are7 through22. Thus Federer occupies folder**9**, internal
-Tukur/Id15; Nadal occupies folder**10**, internal Houston/Id16. The alphabetical
-PlayerList thumbnail table is not the displayed selector order.
+A private capture of the original selector establishes the row-major display
+order: Sampras, Hewitt, Gambill, Grosjean, Kuerten, Chang, Blake, Robredo,
+Tukur, Houston, Wang, Koenig, Gide, Rios, Emory, Nash. Their database IDs are
+7 through 22. In the private review, Federer therefore occupies folder **9**,
+internal Tukur/Id 15, and Nadal occupies folder **10**, internal Houston/Id 16.
+The alphabetical PlayerList thumbnail table is not the displayed selector order.
 
 Private candidates are generated outside the active `characters` directory.
-`reports/character-candidates-ui-20261025` contains both verified native
-packages. The earlier `character-candidates-20261025` directory records the
-superseded thumbnail-order experiment and must not be activated.
+None are included in the public distribution.
 
 ## Measured formats
 
@@ -147,20 +144,17 @@ Each outfit's proof names this scope explicitly. Source clothing WAD/database
 hashes are bound; caps and incompatible garment geometry are rejected instead
 of substituting an unverified shape. The editor labels this first-outfit scope.
 
-`reports/character-recipe-validation-20261025/zero` and `nose-height` demonstrate
-actual private packages for explicit zero and `noseHeight=0.3`, including all
-four Federer outfit/LOD variants and simultaneous unchanged Nadal. Both were
-accepted by the real frozen-session loader. Their JSON recipes sit beside those
-directories. This establishes the recipe-to-native-resource path, not visual
+Two private packages exercised this path, one with every control at zero and
+one with `noseHeight=0.3`. They covered all four Federer outfit/LOD variants
+with Nadal unchanged, and the frozen-session loader accepted both. This establishes the recipe-to-native-resource path, not visual
 acceptance of those example edits.
 
 ## Native title evidence and limits
 
-`reports/character-native-head-preview-20261025/default-047000ms.png` shows both
-replacement3D heads, Federer white band, preserved uniforms and equipment
-together in the original Head-to-Head screen, with R.Federer and R.Nadal names.
-This is real native title rendering, beyond an offline viewer. Root-controlled
-match/outfit/animation evidence is recorded separately in the migration report.
+A private capture shows both replacement 3D heads, Federer's white band,
+preserved uniforms and equipment together in the original Head-to-Head screen,
+with R.Federer and R.Nadal names. This is native title rendering, beyond an
+offline viewer. It does not cover complete matches.
 Athlete likeness, facial expression quality and physical-controller acceptance
 remain manual judgments.
 
@@ -169,5 +163,7 @@ package does not require rebuilding the nine modules on either platform.
 Linux keeps a private asset view; Windows exports only the validated replacements
 and uses pinned native disc-resource routes for the whole session. Both use the
 same validator and shared database/member composer. Source resources and saves
-are not opened for writing. Windows installation requires the current native
-launcher/workers and the Python3 installation already used for setup.
+are not opened for writing. Both platforms use the preparation runtime bundled
+with the download, so installing a package needs no separate Python. Creating
+packages with the command-line tools does. See the
+[authoring guide](../characters/AUTHORING.md).

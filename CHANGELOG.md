@@ -1,0 +1,127 @@
+# Changelog
+
+Notable changes to Max Spin. Dates are GitHub publication dates (UTC).
+
+## [0.3.0] - 2026-12-XX
+
+### Added
+
+- Game language setting for English, French and German, the three languages
+  on the USA disc. Menus added for PC stay in English.
+- RecompLauncher settings for keyboard remapping, vibration strength, stick
+  dead zones and game language, with advanced options in a Diagnostics group.
+- RecompLauncher action to clear the shader cache, and system requirements
+  on the game page.
+- `Settings/controls.ini` for keyboard bindings, vibration strength and dead
+  zones. It also works in standalone copies on Windows and Linux.
+- Frame-time summary in `MaxSpin.log` for matches, between-point scenes,
+  replays and startup.
+- The release version appears in the setup window and in `MaxSpin.log`.
+- Bug report form on GitHub.
+
+### Changed
+
+- Smoother frame pacing and faster replay rendering, as part of the work
+  toward a stable 60 FPS.
+- {{PERF_RESULT}}
+- Max Spin starts in fullscreen in Steam Deck Game Mode.
+- Big Picture starts Max Spin in fullscreen the first time you play. After
+  that, your saved display mode is used.
+
+### Fixed
+
+- The Player Creator no longer closes or freezes after you look through many
+  DNA samples ([#5]).
+- Setup explains a wrong ISO path, a full disk (with the space needed and
+  available), OneDrive folders and paths that are too long.
+- Setup accepts paths pasted with quotation marks, and the folder picker no
+  longer starts in a folder that setup rejects.
+- Linux standalone copies show an error when the game cannot start.
+- On Linux, a second copy can no longer open the same saves at the same time.
+  Windows already prevented this.
+- `MaxSpin.log` records the exit status when a game mode stops unexpectedly.
+
+### Known issues
+
+- Exhibition can show stretched triangles on the integrated Radeon in AMD
+  Raphael processors under Linux.
+- Replays with several camera views can drop below 60 FPS.
+- Online play and a full Career season have not been verified.
+
+## [0.2.2] - 2026-12-16
+
+### Fixed
+
+- Setup accepts the untouched full Redump USA image as well as a trimmed
+  XISO ([#4]).
+
+## [0.2.1] - 2026-12-16
+
+### Fixed
+
+- Start Career no longer returns to the Player Creator after Salon changes or
+  repeated use of Regenerate player ([#6]).
+
+## [0.2.0] - 2026-12-13
+
+### Added
+
+- RecompLauncher Easy Setup, a Linux AppImage and an English/Spanish installer.
+- Setup from an extracted disc folder.
+
+### Fixed
+
+- Player-one activation at Press Start, and input after regaining focus.
+- New Career players load after a restart.
+- Restart after changing graphics settings, and accented Windows paths.
+- Purple rectangles on strong shots, and widescreen loading screens.
+- Missing function that crashed the disc error screen ([#3]).
+
+## [0.1.4] - 2026-10-31
+
+### Added
+
+- Portable graphical ISO installer with a bundled runtime for Windows and
+  Linux.
+
+## [0.1.3] - 2026-10-26
+
+### Added
+
+- Athlete packages on Windows, matching Linux, and a release check that both
+  platforms offer the same features.
+
+## [0.1.2] - 2026-10-26
+
+### Added
+
+- Local athlete packages on Linux (32 slots).
+
+### Fixed
+
+- 16:9 replay framing and distance-dependent hairstyle changes.
+
+## [0.1.1] - 2026-10-25
+
+### Fixed
+
+- Footer prompt spacing and full-width loading artwork.
+- First-start guidance on Linux.
+
+## [0.1.0] - 2026-10-24
+
+- First native preview for Windows and Linux (prerelease).
+
+[0.3.0]: https://github.com/djultra64/Max-Spin/compare/v0.2.2...v0.3.0
+[0.2.2]: https://github.com/djultra64/Max-Spin/compare/v0.2.1...v0.2.2
+[0.2.1]: https://github.com/djultra64/Max-Spin/compare/v0.2.0...v0.2.1
+[0.2.0]: https://github.com/djultra64/Max-Spin/compare/v0.1.4...v0.2.0
+[0.1.4]: https://github.com/djultra64/Max-Spin/compare/v0.1.3...v0.1.4
+[0.1.3]: https://github.com/djultra64/Max-Spin/compare/v0.1.2...v0.1.3
+[0.1.2]: https://github.com/djultra64/Max-Spin/compare/v0.1.1...v0.1.2
+[0.1.1]: https://github.com/djultra64/Max-Spin/compare/v0.1.0...v0.1.1
+[0.1.0]: https://github.com/djultra64/Max-Spin/releases/tag/v0.1.0
+[#3]: https://github.com/djultra64/Max-Spin/issues/3
+[#4]: https://github.com/djultra64/Max-Spin/issues/4
+[#5]: https://github.com/djultra64/Max-Spin/issues/5
+[#6]: https://github.com/djultra64/Max-Spin/issues/6

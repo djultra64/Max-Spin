@@ -1,5 +1,46 @@
 # Estado de la conversión nativa
 
+**0.3.0 · Alcance.** {{VALIDATION_RESULT}} Por indicación del propietario, en
+esta versión no se ejecutó una campaña de pruebas automáticas. La
+comprobación en juego le corresponde a él.
+[Lo que queda por comprobar](VALIDATION.md#versión-030).
+
+**0.3.0 · Memoria del Creador de jugadores (#5).** El montón del juego
+duplica cada reserva de direcciones, de 1 a 16 MiB, y el runtime la
+descontaba como memoria real. Tras generar unas diez muestras de ADN, la
+reserva de 16 MiB dejaba menos de 2 MiB libres. La petición de 3 MiB al salir
+de esa pantalla fallaba y el proceso terminaba con el código 126. Los
+registros del informe muestran el fallo con 21 generaciones y una sesión sana
+con una sola. Ahora las reservas puras se reducen cuando dejarían menos de
+8 MiB libres. El juego lee el tamaño concedido y continúa. No era
+específico de Steam Deck.
+
+**0.3.0 · Decisión sobre las repeticiones.** Hasta 0.2.2 se mantenía el ritmo
+de 30 Hz que el título solicita en las repeticiones. El propietario ha
+revertido esa decisión y exige 60 FPS en todas partes. El juego también
+solicita 30 Hz en las introducciones y entre puntos. En esas escenas compensa
+algunos subsistemas con dos actualizaciones por fotograma, pero el cursor de la
+repetición avanza un paso fijo por llamada. Cambiar solo el intervalo la
+aceleraría, por lo que ambos ajustes deben ir juntos.
+
+**0.3.0 · Rendimiento.** Se reduce el trabajo de texturas, sombreadores y
+esperas por fotograma. Cada modo escribe `[FRAME-SUMMARY]` con los percentiles
+de tiempo por fase. En la referencia previa a los cambios (RTX 2060, Ryzen 5
+5600X, 1440p) el hilo de dibujo empleaba 8,15 ms de mediana en juego, 18,67 ms en
+repeticiones de una vista y 24,65 ms en las de dos.
+
+**0.3.0 · Idioma y controles.** `language` en `graphics.ini` elige inglés,
+francés o alemán, los tres idiomas del disco USA. La consulta del idioma
+devolvía siempre inglés. `Settings/controls.ini` se lee de forma nativa en
+ambas plataformas para teclas, vibración y zonas muertas. Las variables
+`TOPSPIN_KEY_*` y `TOPSPIN_BIND_*` conservan la prioridad.
+
+**0.3.0 · Arranque e instalación.** Big Picture aplica la pantalla completa en
+la primera partida, porque el lanzador no comunica ese modo durante la
+preparación. En Linux, una segunda copia sobre las mismas partidas se
+rechaza y los fallos de arranque se muestran. Los dos supervisores registran
+el código de salida de cada modo.
+
 **0.2.2 · Imagen completa de Redump.** Las nueve identidades admitidas
 procedían de un XISO recortado con `extract-xiso`, que cambia un byte de la
 comprobación del medio en cada ejecutable. El disco intacto se rechazaba. El
@@ -25,7 +66,7 @@ adapta durante la preparación a partir del texto inglés, francés o alemán
 de la copia local. Los recursos de la interfaz se regeneran después de
 actualizar. Los programas de vértices independientes reciben sus atributos
 por columnas, con los índices y la precisión de la entrada original.
-Se mantiene el ritmo solicitado por el título para las repeticiones.
+Se mantuvo el ritmo solicitado por el título para las repeticiones (revertido en 0.3.0).
 
 **0.2.0 · Golpes fuertes.** El saque de riesgo mostraba rectángulos
 morados al presentar como color la textura que describe la distorsión.
@@ -144,7 +185,7 @@ ventana y 9 con curva de color en la imagen presentada. La prueba
 de Menú cubre 13 cambios de escena y la desactivación del registro. No
 se ha identificado aún el aviso concreto descrito por el jugador.
 
-**R15 · Paquetes de ambas plataformas.** En la HTPC se comprobaron desde
+**R15 · Paquetes de ambas plataformas.** En el PC Linux de pruebas se comprobaron desde
 el tar y AppImage la ISO USA, el rechazo de Europa y 7z, la preparación
 sin ISO, el menú v5 y 517 programas de vértices. Se verificó el reenlace
 de diez binarios Linux y diez Windows. La sesión de cada paquete se
@@ -241,20 +282,19 @@ En R10 el renderizador solicita la presentación mediante una señal por imagen 
 
 | Momento, alcance y origen | Linux | Windows |
 | --- | --- | --- |
-| 22–25 de octubre · evidencia privada y descripción pública | Carrera existente, UI y repeticiones revisadas en alcances parciales. La Ally documentó un raster 3840×2160 en Menu y Game. En una captura de física hubo tramos activos próximos a 60 pasos/s. Condiciones, pausas de integración y captura importan. | Se documentó Menú → Exhibición → saque. Hay registro de Vulkan y XAudio2. No hay aceptación equivalente de Carrera completa, de raster 4K en partido ni de repetición para cada release. |
-| 25 de octubre · experimento 120 | El capturador experimental se cerró. Su pequeña comparación a 720p y los huecos de cobertura de actores/cámara están descritos en `xbox-recomp/docs/port120-closeout-20261025.md`. | Sin validación equivalente de 120 FPS. |
+| 22–25 de octubre · evidencia privada y descripción pública | Carrera existente, UI y repeticiones revisadas en alcances parciales. La consola portátil Linux documentó un raster 3840×2160 en Menu y Game. En una captura de física hubo tramos activos próximos a 60 pasos/s. Condiciones, pausas de integración y captura importan. | Se documentó Menú → Exhibición → saque. Hay registro de Vulkan y XAudio2. No hay aceptación equivalente de Carrera completa, de raster 4K en partido ni de repetición para cada release. |
+| 25 de octubre · experimento 120 | El capturador experimental se cerró. Su pequeña comparación a 720p y los huecos de cobertura de actores/cámara constan en el archivo privado. | Sin validación equivalente de 120 FPS. |
 | 31 de octubre · instalador v0.1.4 | Preparación desde ISO de prueba privada, 766 archivos, reubicación, GUI y helper de tenistas según acta. | Misma preparación y hashes de 766 archivos. La prueba nativa del helper fue 1/1. El acta registra 22 pruebas del lector ISO y 18 de interfaz Windows. |
 | 19 de noviembre · V01 estática | SHA-256 del tar coincide con el listado de la entrega. Nueve ELF64 x86-64 y propietario de ventana en el archivo. 11 prestaciones coinciden con la declaración pública. | SHA-256 del ZIP coincide. Nueve PE32+ AMD64 y propietario de ventana. Las mismas 11 prestaciones coinciden con la declaración pública. También coincidió el hash de la distribución de fuente. |
-| 19 de noviembre · medios de prueba | Consulta de identidad por SSH confirmó `ROGAllyX`, Linux x86-64. | La consulta SSH a la maquinita devolvió «No route to host». La causa no se determinó. Confirmar el destino Windows cuando vaya a compilarse el primer corte. |
 
-La suite de proyecto del instalador registró 140 aprobadas, 55 omitidas y 114 subpruebas aprobadas en su revisión histórica. Incluyendo el traductor de terceros registró 822 aprobadas, 68 omitidas, 245 subpruebas aprobadas y ocho fallos anteriores. Afectan a FPU, nombres C reservados, estado XMM y fallback de saltos. Las pruebas futuras deben contrastar cada fallo con el C realmente generado. [Acta v0.1.4](../portable-installer-validation.md) · [Estado de Windows](../windows.md) · [Rendimiento histórico](../performance-20261025.md)
+La suite de proyecto del instalador registró 140 aprobadas, 55 omitidas y 114 subpruebas aprobadas en su revisión histórica. Incluyendo el traductor de terceros registró 822 aprobadas, 68 omitidas, 245 subpruebas aprobadas y ocho fallos anteriores. Afectan a FPU, nombres C reservados, estado XMM y fallback de saltos. Las pruebas futuras deben contrastar cada fallo con el C realmente generado. [Estado de Windows](../windows.md)
 
 ## Decisiones y trabajo abierto
 
-- **Línea de trabajo.** Usar el export público como base de ingeniería. Conservar la investigación privada, el ajuste X11 exclusivo de la rama HTPC, los originales, las partidas y las versiones anteriores. El SDK común y los parches efectivos de Windows forman una sola unidad de revisión.
+- **Línea de trabajo.** Usar el export público como base de ingeniería. Conservar la investigación privada, los originales, las partidas y las versiones anteriores. El SDK común y los parches efectivos de Windows forman una sola unidad de revisión.
 - **Entrada de Game.** Sigue pendiente el cambio de contexto entre el partido y la pausa. La intervención de esta revisión se limita a Menu, jugador 1, Confirmar y Cancelar.
 - **Pruebas pendientes.** V02–V13 siguen abiertos en ambas plataformas para los casos completos definidos en esta matriz. Las pruebas aisladas del primer corte avanzan V04. La aceptación visible en el juego le corresponde al usuario.
-- **Alcance de la auditoría inicial.** Solo documentación y comprobaciones de lectura. Los tres borradores temporales de Ubuntu Media se borraron tras recibir autorización.
+- **Alcance de la auditoría inicial.** Solo documentación y comprobaciones de lectura.
 
 ## Primer corte de I02 · Confirmar y Cancelar en Menu
 
@@ -266,10 +306,10 @@ Los dos contratos se compilan con los targets `topspin_menu_input_actions_test` 
 
 | Equipo | Evidencia del 19 de noviembre de 2026 |
 | --- | --- |
-| ROG Ally X · Linux / Bazzite | Menu ELF64 x86-64 compilado con GCC. SHA-256 `046652eeda22a30ea02654b954f8d3152c789142f69a3e08f065ce27864b1e18`. Pasaron los dos contratos, tres variantes de ruta heredada y el comprobador de paridad. |
-| Maquinita · Windows | Menu PE32+ x86-64 compilado con Clang. SHA-256 `e6bf2d238c90a5e45e4e45857521b0a9a71f7141347921914f60f4e497d34cfc`. Pasaron los dos contratos, tres variantes de ruta heredada y el comprobador de paridad. |
+| Consola portátil Linux / Bazzite | Menu ELF64 x86-64 compilado con GCC. SHA-256 `046652eeda22a30ea02654b954f8d3152c789142f69a3e08f065ce27864b1e18`. Pasaron los dos contratos, tres variantes de ruta heredada y el comprobador de paridad. |
+| PC Windows de pruebas | Menu PE32+ x86-64 compilado con Clang. SHA-256 `e6bf2d238c90a5e45e4e45857521b0a9a71f7141347921914f60f4e497d34cfc`. Pasaron los dos contratos, tres variantes de ruta heredada y el comprobador de paridad. |
 
-Los ejecutables de Menu enlazan el adaptador en las tres llamadas verificadas. El contrato reveló el caso de reconexión omitido y pasó al incorporarlo. La ejecución aislada acredita la entrega de los dos valores al punto de consumo. Queda pendiente la aceptación visible de V04 con controles físicos. Se compiló únicamente la imagen de Menu. Las carpetas de revisión `Codex-Work/MaxSpin/menu-p1-20261119` en la Ally y `<unidad>:\Codex-Work\MaxSpin\menu-p1-20261119` en la maquinita contienen las copias de fuente, los binarios y los registros de compilación. La limpieza remota espera autorización.
+Los ejecutables de Menu enlazan el adaptador en las tres llamadas verificadas. El contrato reveló el caso de reconexión omitido y pasó al incorporarlo. La ejecución aislada acredita la entrega de los dos valores al punto de consumo. Queda pendiente la aceptación visible de V04 con controles físicos. Se compiló únicamente la imagen de Menu.
 
 ## CPU, gráficos y audio
 
@@ -279,7 +319,7 @@ Los ejecutables de Menu enlazan el adaptador en las tres llamadas verificadas. E
 
 **PCM (A05).** XAudio2 y SDL3 entregan al llamador contadores de tramas estéreo admitidas, buffers rechazados y períodos sin datos. El consumidor del diagnóstico lee y reinicia cada contador atómicamente. El backend SDL reinicia el estado de la cola antes de volver a abrir el dispositivo. La prueba de salida entrega una señal estéreo sintética, consulta los contadores y repite el recorrido después de cerrar y reabrir.
 
-| Verificación | Linux, ROG Ally X | Windows, maquinita |
+| Verificación | Consola portátil Linux | PC Windows de pruebas |
 | --- | --- | --- |
 | Suite del traductor | 514 aprobadas, 1 omitida, 106 subpruebas aprobadas | 514 aprobadas, 1 omitida, 106 subpruebas aprobadas |
 | Identidad del análisis | 4 aprobadas | 4 aprobadas |
@@ -292,8 +332,6 @@ Las pruebas de identidad rechazaron dos casos que antes entraban al traductor. E
 
 En Windows se usó CPython nativo para las pruebas generales. La selección excluyó los fixtures que ejecutan Bash o prueban enlaces y archivos ELF de Linux, y el caso de empaquetado que espera separadores POSIX. Linux pasó tras usar la ruta física `/var/home` para los temporales, porque el instalador rechaza directorios con ancestros enlazados. Las dos ejecuciones aprobaron el comprobador de paridad.
 
-Quedaron fuentes, ejecutables de prueba, dependencias locales, registros y salidas de pruebas en `~/Codex-Work/MaxSpin/cpu-gfx-audio-20261119` y `<unidad>:\Codex-Work\MaxSpin\cpu-gfx-audio-20261119`. La primera prueba de identidad en Linux también dejó `/tmp/pytest-of-<usuario>/pytest-0` y su enlace `pytest-current`. En Windows queda la tarea `MaxSpin-CloseBigBox-CPU-20261119`, usada una vez para cerrar BigBox de forma normal. La limpieza espera autorización.
-
 ### Generación, dibujo de prueba y bloques PCM · 19 de noviembre de 2026
 
 **C01/T01.** Cada manifiesto nuevo registra si se reutilizó el análisis, las versiones de Python, pyxbe y Capstone y el SHA-256 del pipeline, del generador del SDK, de los datos de análisis que recibe el traductor, de los hooks y de cada archivo generado después de aplicar las adaptaciones. El pipeline detecta cambios en el SDK o en los datos de análisis durante la traducción y publica el manifiesto de forma atómica. Una prueba modifica el generador conservando la misma revisión base y comprueba que cambia su huella. Los otros casos comprueban la identidad del XBE, los bytes finales del C y de los encabezados, y la detección de cambios en el análisis. La siguiente verificación de T01 requiere reconstruir y cotejar los nueve módulos y el propietario de ventana.
@@ -302,7 +340,7 @@ Quedaron fuentes, ejecutables de prueba, dependencias locales, registros y salid
 
 **A05.** El monitor mezcla una vez cada período de 256 tramas estéreo que recibe del DSP. El acumulador conserva el orden y espera un bloque completo antes de entregarlo al dispositivo. WaveOut usa bloques de 2048 tramas y conserva intacto cada buffer mientras el dispositivo lo usa. En ambos sistemas, la prueba pasó con bloques de 1024, 2048 y 1000 tramas y con la secuencia de apertura, envío, contadores, cierre y reapertura del dispositivo principal.
 
-| Verificación | Linux, ROG Ally X | Windows, maquinita |
+| Verificación | Consola portátil Linux | PC Windows de pruebas |
 | --- | --- | --- |
 | Generación y control de prestaciones | 6 pruebas aprobadas. Comprobador de paridad aprobado. | 6 pruebas aprobadas. Comprobador de paridad aprobado. |
 | Dibujo y lectura Vulkan | AMD Ryzen Z1 Extreme, RADV PHOENIX. 47 píxeles exactos. | NVIDIA GeForce RTX 2060. 47 píxeles exactos en la prueba común y en la compilación independiente del renderizador. |
@@ -313,15 +351,15 @@ Quedaron fuentes, ejecutables de prueba, dependencias locales, registros y salid
 | `topspin_vulkan_smoke` | `e2cdf2a0738d0ba821714ca9b14700894b46ee7771abc83a268db2b7d2fd3292` | `4fc51efdb62fac660d9a608ff69af53283e0c0800a8f43dd98614f524b429759` |
 | `topspin_pcm_output_smoke` | `6f03bd2b54bb1f837baa54c1e2460b0389276b34992f1a4fb1991578e014c6f5` | `5ba8ddd9ba80e40b9501385cb08d7889d597e37d757bf5eb192a9a3cfd2c557f` |
 
-Las fuentes de la revisión, las compilaciones, los registros y los temporales de prueba quedaron en `~/Codex-Work/MaxSpin/vulkan-provenance-20261119` y `<unidad>:\Codex-Work\MaxSpin\vulkan-provenance-20261119`. La revisión parte de `29df597`. La versión final de `pipeline.py` se probó en `analysis-inputs` en los dos equipos y su SHA-256 es `f44ae102479457d9959c2834e0ee84d83b24b1f8b359872111f5e4f3bd20fd91`. Por indicación del usuario se conservan los resultados y carpetas anteriores hasta el cierre del roadmap.
+La revisión parte de `29df597`. La versión final de `pipeline.py` se probó en los dos equipos y su SHA-256 es `f44ae102479457d9959c2834e0ee84d83b24b1f8b359872111f5e4f3bd20fd91`.
 
-**Salida de reserva de Windows (A05).** Una prueba aislada enlazó el monitor APU compilado y forzó el fallo de inicialización de XAudio2. Cotejó el PCM entregado a la llamada real a `waveOutWrite`. En cada una de dos aperturas el dispositivo aceptó y marcó como completos cinco bloques de 2048 tramas estéreo a 48 kHz. La prueba incluyó la reutilización de un buffer y verificó que un período parcial del primer recorrido no pasara al segundo. Quedan pendientes la comparación de la mezcla del juego y la medición de latencia en V06. Fuente, binario y registros en `<unidad>:\Codex-Work\MaxSpin\vulkan-provenance-20261119\waveout-device-check`.
+**Salida de reserva de Windows (A05).** Una prueba aislada enlazó el monitor APU compilado y forzó el fallo de inicialización de XAudio2. Cotejó el PCM entregado a la llamada real a `waveOutWrite`. En cada una de dos aperturas el dispositivo aceptó y marcó como completos cinco bloques de 2048 tramas estéreo a 48 kHz. La prueba incluyó la reutilización de un buffer y verificó que un período parcial del primer recorrido no pasara al segundo. Quedan pendientes la comparación de la mezcla del juego y la medición de latencia en V06.
 
-**Presentación en ventana (G08).** Una prueba aislada enlazó el renderizador compilado y presentó fondos sintéticos a 320 × 240 y 490 × 390. Comprobó el éxito de la presentación Vulkan y las dimensiones de la cadena de imágenes en cada tamaño. Después de minimizar y restaurar, presentó de nuevo a 490 × 390. En Windows usó el adaptador Win32 del proyecto en la RTX 2060. En Linux usó SDL3 sobre X11/Xwayland en la GPU de la Ally. La prueba de minimización en Linux pasó con una ventana normal y la activación al mostrar deshabilitada. SDL no confirmó la minimización al usar una ventana configurada para impedir el foco. Quedan pendientes el relevo entre procesos, el cambio de modo y la validación de escenas. Fuente, ejecutables y registros en `presentation-restore-managed-check` de la Ally y `presentation-restore-check` de la maquinita, bajo las rutas de esta revisión.
+**Presentación en ventana (G08).** Una prueba aislada enlazó el renderizador compilado y presentó fondos sintéticos a 320 × 240 y 490 × 390. Comprobó el éxito de la presentación Vulkan y las dimensiones de la cadena de imágenes en cada tamaño. Después de minimizar y restaurar, presentó de nuevo a 490 × 390. En Windows usó el adaptador Win32 del proyecto en la RTX 2060. En Linux usó SDL3 sobre X11/Xwayland en la GPU de la consola portátil Linux. La prueba de minimización en Linux pasó con una ventana normal y la activación al mostrar deshabilitada. SDL no confirmó la minimización al usar una ventana configurada para impedir el foco. Quedan pendientes el relevo entre procesos, el cambio de modo y la validación de escenas.
 
 ## Reconstrucción nativa y cambios de modo · 19 de noviembre de 2026
 
-**T01/C01.** Se configuró un directorio de compilación nuevo por equipo. En la ROG Ally X y en la maquinita se construyeron las diez bibliotecas del runtime, el propietario nativo de ventana y las pruebas de entrada, Vulkan y PCM. Pasaron las cuatro pruebas en ambos sistemas y el contrato Win32 de publicación de páginas. La suite del traductor y del manifiesto registró 520 pruebas aprobadas, una omitida y 106 subpruebas aprobadas en cada plataforma. El comprobador de paridad aprobó las once prestaciones declaradas.
+**T01/C01.** Se configuró un directorio de compilación nuevo por equipo. En la consola portátil Linux y en el PC Windows de pruebas se construyeron las diez bibliotecas del runtime, el propietario nativo de ventana y las pruebas de entrada, Vulkan y PCM. Pasaron las cuatro pruebas en ambos sistemas y el contrato Win32 de publicación de páginas. La suite del traductor y del manifiesto registró 520 pruebas aprobadas, una omitida y 106 subpruebas aprobadas en cada plataforma. El comprobador de paridad aprobó las once prestaciones declaradas.
 
 El comprobador de generación recorrió las nueve claves con programas x86 sintéticos de una función. Cada uno pasó por análisis, identificación, ABI, generación C y enlace, y verificó el valor de retorno, la pila y el despacho directo e indirecto. La segunda generación reutilizó el análisis y produjo las mismas huellas de salida en cada equipo. El C y los encabezados coincidieron entre plataformas al unificar los finales de línea. La reconstrucción de los módulos del título y su aceptación en juego quedan pendientes en T01, V03 y V13.
 
@@ -334,20 +372,13 @@ Una carpeta en el lugar de la página se confundía con un cierre limpio en Wind
 | Propietario SDL/X11 de Linux, `native-build/topspin_window_host` | `e97f194634b75bf96d589e587f144c2c0518e5429986b214656d8054b0a90466` |
 | Lanzador Win32, `native-build/title/MaxSpin.exe` | `d964a3adac59bf08dbc2dab9f3f790d44ce4718f772a0af5fa6f8b728d905381` |
 
-Las fuentes, compilaciones y registros quedaron en `~/Codex-Work/MaxSpin/mode-native-20261119` y `<unidad>:\Codex-Work\MaxSpin\mode-native-20261119`. `cases-verified` conserva la evidencia de los supervisores y `generation-pass` las dos generaciones sintéticas. Ubuntu Media conserva un archivo de transferencia en `/tmp/maxspin-mode-native-20261119.WgOlzZtj/source.tar.gz`. Las carpetas anteriores siguen reservadas para el cierre.
-
-**Relevo con presentación Vulkan (G08/S06).** Con `--present`, los doce procesos del recorrido normal enlazaron el renderizador y presentaron un fondo sintético con éxito antes de ceder la ventana. Se verificó que todos presentaran en el mismo identificador de ventana y que este siguiera siendo válido al terminar cada proceso. La ROG Ally usó SDL3 con la ventana X11 externa y su GPU RADV PHOENIX. La maquinita usó el adaptador Win32 del proyecto en la RTX 2060. Pasaron los siete escenarios del supervisor en ambos equipos. La prueba Linux adjunta la ventana desde el hilo principal del proceso sintético. Quedan pendientes el recorrido en juego y su traspaso de escenas en V05 y V09. Las fuentes y registros de las pruebas se conservan en `~/Codex-Work/MaxSpin/presentation-handoff-20261119` y `<unidad>:\Codex-Work\MaxSpin\presentation-handoff-20261119`.
+**Relevo con presentación Vulkan (G08/S06).** Con `--present`, los doce procesos del recorrido normal enlazaron el renderizador y presentaron un fondo sintético con éxito antes de ceder la ventana. Se verificó que todos presentaran en el mismo identificador de ventana y que este siguiera siendo válido al terminar cada proceso. La consola portátil Linux usó SDL3 con la ventana X11 externa y su GPU RADV PHOENIX. El PC Windows de pruebas usó el adaptador Win32 del proyecto en la RTX 2060. Pasaron los siete escenarios del supervisor en ambos equipos. La prueba Linux adjunta la ventana desde el hilo principal del proceso sintético. Quedan pendientes el recorrido en juego y su traspaso de escenas en V05 y V09.
 
 ## Copias jugables para probar los lanzadores · 19 de noviembre de 2026
 
 Se integraron los lanzadores de esta revisión con los nueve módulos precompilados de v0.1.4 en cada plataforma. En Linux se sustituyeron el supervisor y el propietario de ventana. En Windows se sustituyó `MaxSpin.exe`. Los módulos conservan sus hashes de v0.1.4 y, por tanto, la revisión de CPU, PCM y entrada enlazada dentro de esos módulos sigue siendo la de esa versión.
 
 En ambos equipos se cotejaron los 766 archivos originales, los recursos de interfaz ya preparados y los nueve módulos x86-64. Se validaron el comando de arranque, el asistente portátil y la declaración de las once prestaciones. Linux comprobó también la vista de recursos y las dependencias del nuevo propietario de ventana. La ejecución del juego queda a cargo del usuario.
-
-| Equipo | Punto de entrada en la copia de prueba |
-| --- | --- |
-| ROG Ally X | `~/Codex-Work/MaxSpin/integracion-lanzadores-20261119/Max-Spin-v0.1.4-linux-x86_64/MaxSpin.sh` |
-| Maquinita | `<unidad>:\Codex-Work\MaxSpin\integracion-lanzadores-20261119\Max-Spin-v0.1.4-windows-x86_64\MaxSpin.exe` |
 
 Cada copia empieza con su propia carpeta `Saves` vacía. Los archivos anteriores y los registros de integración se conservan hasta el cierre. [Recorrido de prueba](VALIDATION.md#recorrido-manual-de-referencia-para-v014)
 
@@ -359,8 +390,8 @@ Al retomar, leer primero el [roadmap](ROADMAP.md), elegir el primer corte pendie
 
 | Plataforma | Evidencia para S04, S05 y V08 |
 | --- | --- |
-| Linux · HTPC Bazzite | El export de referencia leyó la carpeta plana obsoleta frente a un marcador válido. El contrato CPU corregido lee, enumera y escribe la generación activa, conserva las mayúsculas y admite TitleData por su ruta habitual. Comprueba el intercambio y la apertura desde otro proceso, la cancelación, el cambio de datos de origen, los cambios de marcador, las rutas con enlaces y el layout Linux sin marcador. |
-| Windows | El contrato de ida y vuelta reabrió la generación después de dos publicaciones en la HTPC. Se conservaron tanto el origen como la instantánea importada. Los recorridos de juego de V08 siguen a cargo del usuario. |
+| PC Linux de pruebas con Bazzite | El export de referencia leyó la carpeta plana obsoleta frente a un marcador válido. El contrato CPU corregido lee, enumera y escribe la generación activa, conserva las mayúsculas y admite TitleData por su ruta habitual. Comprueba el intercambio y la apertura desde otro proceso, la cancelación, el cambio de datos de origen, los cambios de marcador, las rutas con enlaces y el layout Linux sin marcador. |
+| Windows | El contrato de ida y vuelta reabrió la generación después de dos publicaciones en el PC Linux de pruebas. Se conservaron tanto el origen como la instantánea importada. Los recorridos de juego de V08 siguen a cargo del usuario. |
 
 ## Enumeración y puertos nativos de PC · 13 de diciembre de 2026
 
@@ -370,7 +401,7 @@ La ruta de desarrollo conserva el puerto lógico de cada jugador y usa SDL3 de f
 
 | Plataforma | Evidencia para I02 |
 | --- | --- |
-| Linux · HTPC Bazzite | Pendiente. No se compiló ni se ejecutó. |
+| PC Linux de pruebas con Bazzite | Pendiente. No se compiló ni se ejecutó. |
 | Windows x64 | La edición USA confirmó los seis puntos de entrada de cada imagen, incluidos el único llamador de inicialización y la llamada del controlador a OHCI. Fallaron los dos casos nuevos de reconexión antes de conservar una revisión de cada puerto. Tras el cambio pasaron 93 ejecuciones de CPU y mandos virtuales en tres tandas. Se verificó la ruta predeterminada con cuatro mandos, teclado compartido y cero arranques de USB. |
 
 Faltan las pruebas del usuario con mandos físicos, en especial al cambiar de pantalla. A partir de R23, los puertos conectados al arrancar se anuncian en la primera consulta de cambios. Se pueden comparar el modo predeterminado, `live` y `0` para identificar cambios respecto al concentrador anterior.

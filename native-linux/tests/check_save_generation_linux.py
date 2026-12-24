@@ -1,6 +1,6 @@
 """Build and exercise the native Linux save APIs with disposable synthetic trees.
 
-Own work: djultra64. Run inside the HTPC sandbox with --work pointing to
+Own work: djultra64. Run inside the Linux test PC sandbox with --work pointing to
 an existing directory. --source optionally selects the runtime under test.
 """
 import argparse

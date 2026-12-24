@@ -294,7 +294,7 @@ retains the complete original identity and a diagnostic is emitted; other valid
 slots remain active. To disable a package, move `manifest.json` out of its
 numbered folder.
 
-The user performs the final in-game checks: selector and profile card, both
+Do the final in-game checks yourself: selector and profile card, both
 outfits, hair and clothing at different distances, portraits, scoreboard and
 handedness. Automatic validation does not establish animation quality, facial
 likeness or acceptance with real controllers. Original files and saves remain
