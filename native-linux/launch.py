@@ -214,6 +214,8 @@ def supervise(image, build_dir, assets, saves, *, lock_fd=None):
     # Never import caller-supplied IN/OUT, including snapshots from a past run.
     child_env = os.environ.copy()
     review = review_route(child_env)
+    if not review:
+        child_env.pop('TOPSPIN_REVIEW_LEG', None)
     select_prompt_cache(build_dir, child_env)
     child_env.pop('TOPSPIN_LAUNCH_PAGE_IN', None)
     child_env.pop('TOPSPIN_LAUNCH_PAGE_OUT', None)

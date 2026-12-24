@@ -462,6 +462,7 @@ int WINAPI wWinMain(HINSTANCE instance,HINSTANCE previous,PWSTR command,int show
  const int review_1080=review&&review_enabled(L"TOPSPIN_REVIEW_1080");
  unsigned game_starts=0;
  if(review&&review_conflict(log))SESSION_ERROR(L"Remove conflicting diagnostics before owner review. See MaxSpin.log.");
+ if(!review)SetEnvironmentVariableW(L"TOPSPIN_REVIEW_LEG",NULL);
  swprintf(event_name,96,L"Local\\MaxSpinQuit-%lu",(unsigned long)GetCurrentProcessId());quit_event=CreateEventW(NULL,TRUE,FALSE,event_name);if(!quit_event)SESSION_ERROR(L"Cannot create window control");SetEnvironmentVariableW(L"MAX_SPIN_QUIT_EVENT",event_name);SetEnvironmentVariableW(L"TOPSPIN_LAUNCH_PAGE_OUT",output);
  if(!create_owner(instance,show,preferences,preference_bytes))SESSION_ERROR(L"Cannot create the game window. Check graphics.ini and the display size.");
  if(!trace_paths(state,portable))SESSION_ERROR(L"Diagnostic paths must be valid and stay inside the portable data folder.");

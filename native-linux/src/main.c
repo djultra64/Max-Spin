@@ -1037,9 +1037,11 @@ int main(int argc,char **argv) {
     pgraph_d3d11_set_diagnostic_readback_callback(d3d8_vk_rt_readback);
     if(sxui_available()&&!topspin_sprite_ui_register_backend()){host_fatal("Cannot configure executor-owned sprite filtering");return 2;}
     const ImageProfile *profile=image_profile();
+    const char *review=getenv("TOPSPIN_REVIEW_ROUTE");
     PcFrameWorker worker={worker_number("TOPSPIN_WORKER_GENERATION"),
-                          profile ? profile->image : PC_IMAGE_UNKNOWN,
-                          worker_number("TOPSPIN_REVIEW_LEG")};
+                          profile ? profile->image : PC_IMAGE_UNKNOWN,0};
+    if(review && !strcmp(review,"1") && worker.image==PC_IMAGE_GAME)
+        worker.leg=worker_number("TOPSPIN_REVIEW_LEG");
     pc_frame_worker_start(TOPSPIN_XBE_NAME,worker.generation,worker.leg,worker_start);
     if(!pc_frame_tag_register(pc_frame_host_callbacks(),&worker))
         fputs("[FRAME-PACING] registration=failed\n",stderr);
