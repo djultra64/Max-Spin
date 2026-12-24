@@ -88,6 +88,16 @@ const struct PcFrameCallbacks *pc_frame_host_callbacks(void);
 /* Render owner. One event drained from pc_vk_frame_events, in order. */
 void pc_frame_gpu_event(const struct PcVkFrameEvent *event);
 
+#ifdef TOPSPIN_PC_COMMANDS
+/* Host glue. Consume the executor's one-shot identity, then attach the
+ * independent SDL timestamp before draining any returned events. */
+uint64_t pc_frame_take_present(void);
+void pc_frame_post_return(uint64_t sdl_ns, uint64_t exec_ns, uint32_t shaders,
+                          uint32_t pipelines, int result);
+void pc_frame_drain_done(uint64_t lost);
+uint64_t pc_frame_clock_ns(void);
+#endif
+
 int topspin_frame_queue_init(int verified);
 #ifdef TOPSPIN_DISPLAY_HANDLER
 int topspin_display_init(uint32_t device_pointer);

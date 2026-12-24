@@ -102,6 +102,7 @@ static int menu_pc_enabled;
 #include "kernel/xbox_memory_layout.h"
 #include "kernel/nv2a_flip.h"
 #include "kernel/pc_commands.h"
+#include "kernel/pc_frame_tag.h"
 #include "kernel/pc_geometry.h"
 #include "kernel/pc_texture_bindings.h"
 #include "kernel/pc_material_state.h"
@@ -360,7 +361,30 @@ static void trace_miniport(uint64_t total_frames) {
         xbox_Nv2aRegRead(0xfd600100u),xbox_Nv2aRegRead(0xfd600140u),
         xbox_Nv2aRegRead(0xfd000140u));
 }
+/* Only the render owner consumes events. At exit close admission first,
+ * then take over only when no present/drain is in progress. In particular
+ * the SDL thread must never wait for an executor requesting a surface. */
+static pthread_mutex_t present_lock = PTHREAD_MUTEX_INITIALIZER;
+static atomic_int frame_closing;
+
+static void drain_frame_events(void) {
+    PcVkFrameEvent events[16];
+    uint64_t lost=0;
+    unsigned n;
+    do {
+        n=pc_vk_frame_events(events,16,&lost);
+        for(unsigned i=0;i<n;++i) pc_frame_gpu_event(events+i);
+    } while(n==16);
+    pc_frame_drain_done(lost);
+}
+
 static void report_frame_stats(void) {
+    if(atomic_exchange(&frame_closing,1)) return;
+    pc_vk_shutdown();
+    if(!pthread_mutex_trylock(&present_lock)) {
+        drain_frame_events();
+        pthread_mutex_unlock(&present_lock);
+    } else fputs("[FRAME-PACING] shutdown=owner-busy\n",stderr);
     pc_frame_stats_report(TOPSPIN_XBE_NAME);
 }
 
@@ -375,16 +399,25 @@ static void present(void) {
     if(atomic_exchange_explicit(&dump_requested,0,memory_order_relaxed))
         nv2a_pb_request_dump_next();
     PcVkFrame canvas;
+    pthread_mutex_lock(&present_lock);
+    if(atomic_load(&frame_closing)) { pthread_mutex_unlock(&present_lock); return; }
+    pc_vk_identify_present(pc_frame_take_present());
     PcVkResult result=pc_vk_present(&canvas);
+    uint64_t now=SDL_GetTicksNS();
+    uint64_t exec_ns=PC_FRAME_NS_UNKNOWN,fence_ns=PC_FRAME_NS_UNKNOWN;
+    uint32_t interval=0, shaders=0, pipelines=0;
+    if(result!=PC_VK_FAILED) {
+        interval=nv2a_pb_frame_timing(&exec_ns);
+        fence_ns=pc_vk_frame_timing(&shaders,&pipelines);
+    }
+    pc_frame_post_return(now,exec_ns,shaders,pipelines,result);
+    drain_frame_events();
+    pthread_mutex_unlock(&present_lock);
     if(result==PC_VK_FAILED) {
         if(!pc_vk_stopping()) fputs("[PRESENT] Vulkan frame failed\n",stderr);
         return;
     }
-    uint64_t now=SDL_GetTicksNS();
     uint64_t frame=atomic_fetch_add(&frames,1)+1;
-    uint64_t exec_ns;
-    uint32_t interval=nv2a_pb_frame_timing(&exec_ns), shaders, pipelines;
-    uint64_t fence_ns=pc_vk_frame_timing(&shaders,&pipelines);
     pc_frame_stats_present(TOPSPIN_XBE_NAME,now,interval?interval:(guest_present_interval()&7u),
                            exec_ns,fence_ns,shaders,pipelines,
                            result==PC_VK_QUEUED || result==PC_VK_OFFSCREEN);
@@ -413,22 +446,29 @@ static void present(void) {
 /* These addresses were matched against the identical 50 original bytes in
  * each image, then translated through that image's section table. The bridge
  * still validates all 50 bytes before accepting any instruction. */
-typedef struct {const char *name; uint32_t probe,device;} ImageProfile;
+typedef struct {const char *name; uint32_t probe,device,image;} ImageProfile;
 static const ImageProfile *image_profile(void) {
     static const ImageProfile probes[]={
-        {"default.xbe",0x000b5e75,0x000674d8},
-        {"TopSpin(Menu).xbe",0x001a8595,0x00166058},
-        {"TopSpin(Game).xbe",0x001d3d75,0x001b9438},
-        {"TopSpin(Career).xbe",0x0019130a,0x00157638},
-        {"TopSpin(Training).xbe",0x001dfe95,0x001c5548},
-        {"TopSpin(PlayerCreator).xbe",0x001a29f5,0x00168c68},
-        {"TopSpin(Shop).xbe",0x0018d7ca,0x00153b08},
-        {"TopSpin(Online).xbe",0x002a9b15,0x0026fa18},
-        {"TopSpin(Stop).xbe",0x0006fe01,0x000601c8}
+        {"default.xbe",0x000b5e75,0x000674d8,PC_IMAGE_BOOT},
+        {"TopSpin(Menu).xbe",0x001a8595,0x00166058,PC_IMAGE_MENU},
+        {"TopSpin(Game).xbe",0x001d3d75,0x001b9438,PC_IMAGE_GAME},
+        {"TopSpin(Career).xbe",0x0019130a,0x00157638,PC_IMAGE_CAREER},
+        {"TopSpin(Training).xbe",0x001dfe95,0x001c5548,PC_IMAGE_TRAINING},
+        {"TopSpin(PlayerCreator).xbe",0x001a29f5,0x00168c68,PC_IMAGE_PLAYER_CREATOR},
+        {"TopSpin(Shop).xbe",0x0018d7ca,0x00153b08,PC_IMAGE_SHOP},
+        {"TopSpin(Online).xbe",0x002a9b15,0x0026fa18,PC_IMAGE_ONLINE},
+        {"TopSpin(Stop).xbe",0x0006fe01,0x000601c8,PC_IMAGE_STOP}
     };
     for(unsigned i=0;i<sizeof(probes)/sizeof(*probes);i++)
         if(!strcmp(TOPSPIN_XBE_NAME,probes[i].name)) return &probes[i];
     return NULL;
+}
+
+static uint32_t worker_number(const char *key) {
+    const char *value=getenv(key);
+    if(!value || !*value || strspn(value,"0123456789")!=strlen(value)) return 0;
+    unsigned long long n=strtoull(value,NULL,10);
+    return n<=UINT32_MAX ? (uint32_t)n : 0;
 }
 
 static void device_failure(const char *operation,int32_t result,void *user) {
@@ -532,8 +572,16 @@ static void *run_guest(void *unused) {
 #endif
     /* Layout coordinates stay fixed. The configured raster and output
      * dimensions are resolved independently by the PC renderer. */
+    pthread_mutex_lock(&present_lock);
+    if(atomic_load(&frame_closing)) { pthread_mutex_unlock(&present_lock); return NULL; }
     PcVkResult startup=pc_vk_set_raster_fit(topspin_render_fit)
         ? topspin_open_window_canvas(foreign_window,video_driver) : PC_VK_FAILED;
+    if(startup==PC_VK_QUEUED) {
+        /* The first independent Wayland commit has no guest presentation. */
+        pc_frame_post_return(SDL_GetTicksNS(),PC_FRAME_NS_UNKNOWN,0,0,startup);
+        drain_frame_events();
+    }
+    pthread_mutex_unlock(&present_lock);
     if(startup==PC_VK_FAILED) {
         host_fatal("Vulkan canvas initialization failed.");
         atomic_store(&worker_error,TOPSPIN_VULKAN_STARTUP_ERROR);
@@ -565,7 +613,6 @@ static void *run_guest(void *unused) {
  * supervisor must receive the failure before it can start another image. */
 static void host_stop(int status) {
     report_frame_stats();
-    pc_vk_shutdown();
     topspin_host_input_shutdown();
     uint64_t elapsed=SDL_GetTicksNS();
     topspin_timing_trace_poll(elapsed,1);
@@ -821,6 +868,12 @@ int main(int argc,char **argv) {
     pgraph_d3d11_set_present_surface_callback(select_present_surface);
     pgraph_d3d11_set_diagnostic_readback_callback(d3d8_vk_rt_readback);
     if(sxui_available()&&!topspin_sprite_ui_register_backend()){host_fatal("Cannot configure executor-owned sprite filtering");return 2;}
+    const ImageProfile *profile=image_profile();
+    PcFrameWorker worker={worker_number("TOPSPIN_WORKER_GENERATION"),
+                          profile ? profile->image : PC_IMAGE_UNKNOWN,
+                          worker_number("TOPSPIN_REVIEW_LEG")};
+    if(!pc_frame_tag_register(pc_frame_host_callbacks(),&worker))
+        fputs("[FRAME-PACING] registration=failed\n",stderr);
     topspin_controls_start();
     pthread_attr_t attr; pthread_attr_init(&attr); pthread_attr_setstacksize(&attr,8u*1024u*1024u);
     pthread_t guest;
