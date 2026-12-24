@@ -1016,6 +1016,12 @@ static int draws_verified(void)
         && (draw_tag.flags & (PC_TAG_VERIFIED_SCENE | PC_TAG_MIXED)) == PC_TAG_VERIFIED_SCENE;
 }
 
+/* A player's body or something it carries, in live play as well. */
+static int draws_body(void)
+{
+    return draw_tag.version == PC_FRAME_TAG_VERSION && (draw_tag.valid & PC_TAG_HAS_ACTOR);
+}
+
 /* The reset comes first in the submission. Every stamp waits for the commands
  * before it, so with two slots the first one excludes the previous frame. */
 static void gpu_recording_begin(void)
@@ -2954,19 +2960,22 @@ static uint32_t combiner_shader(void)
  * of these textures are black: the color is divided by the alpha to leave
  * them out. A texel with alpha 1 keeps its color and is always drawn.
  *
- * CUT_SHARE: alpha blending that also writes depth, tested near zero. The
+ * CUT_FRINGE: alpha blending that also writes depth, tested near zero. The
  * almost invisible border of a card hides every card drawn later behind it,
- * with the outline of the texels. Here only the share of the four canvas
- * pixels that the alpha covers is drawn, with the alpha raised to match. The
- * mean of the four stays the same, opaque parts do not change, and the rest
- * keeps its depth and shows what comes later.
+ * with the outline of the texels. Here all of the card is blended as always,
+ * but of the four canvas pixels only the share that the alpha covers writes
+ * depth: they are drawn first, and the rest by a second draw of the same
+ * triangles that leaves the depth alone. What was drawn before a card is seen
+ * exactly as it was, and what comes later behind it shows through its border.
  *
  * Both need exactly 2x2 canvas pixels in each output pixel (cut_half), and
  * the program is chosen for a draw, so a draw without an alpha test keeps its
  * own. RECOMP_CUTOUT_AA=0 turns both off. The players are left out unless it
- * is 2: their hair is several layers of the same strands, where the layers
- * would share their canvas pixels and look thinner. Own work: djultra64. */
-enum { CUT_COVER, CUT_SHARE, CUT_MODES };
+ * is 2: their hair comes before the scene behind it, so its borders would get
+ * thinner. Own work: djultra64. */
+enum { CUT_COVER, CUT_FRINGE, CUT_MODES };
+/* The programs of these modes: one for the first, two for the second. */
+enum { CUT_PS_COVER, CUT_PS_SOLID, CUT_PS_REST, CUT_PROGRAMS };
 enum { CUT_APPLIED, CUT_OFF, CUT_RATIO, CUT_SHADER, CUT_PLAYER, CUT_VERTICES, CUT_TARGET, CUT_DEPTH,
        CUT_TEST, CUT_BLEND, CUT_TEXTURE, CUT_SMOOTH, CUT_ALPHA, CUT_KEY, CUT_PLAIN, CUT_RESULTS };
 static const char *const cut_names[CUT_RESULTS] = {
@@ -2975,14 +2984,17 @@ static const char *const cut_names[CUT_RESULTS] = {
 static struct {
     uint64_t results[CUT_RESULTS];
     uint64_t modes[CUT_MODES];              /* applied ones */
+    uint64_t players_live;                  /* of the results, outside replays and scenes */
     unsigned variants;
 } cut_count;
 
 /* By the draw's ordinary program and mode. */
-typedef struct { uint32_t shader; int tried, refused; } CutVariant;
-static CutVariant cut_variants[MAX_SHADERS + 1][CUT_MODES];
-enum { CUT_SHADER_RESERVE = 256, CUT_KINDS = 48 };
+typedef struct { uint32_t shader[CUT_PROGRAMS]; uint8_t tried[CUT_MODES], refused[CUT_MODES]; } CutVariant;
+static CutVariant cut_variants[MAX_SHADERS + 1];
+/* Kinds of draws to print: those that can be improved, and the others. */
+enum { CUT_SHADER_RESERVE = 256, CUT_KINDS = 32 };
 static int cut_optional;                    /* the pipeline being made has an ordinary substitute */
+static VkPipeline cut_rest;                 /* the second draw of the mesh being recorded, if any */
 static int cut_half(void);
 
 static int cut_setting(void)
@@ -3009,13 +3021,14 @@ static int cut_alpha_from_texture(const NV2ACombinerState *st, PcMaterialProgram
     }
 }
 
-/* One line for each different kind of alpha-tested draw, up to CUT_KINDS. The
- * players would fill them alone. */
+/* One line for each different kind of alpha-tested draw. The kinds that can be
+ * improved, players included, have their own places: menus and scores would
+ * take them all. `draw` is its place in the image when it was first seen. */
 static void cut_trace(unsigned result, const NV2ACombinerState *st, PcMaterialProgram program)
 {
-    static uint32_t seen[CUT_KINDS][12];
-    static unsigned count;
-    if (count == CUT_KINDS || result == CUT_PLAYER) return;
+    static uint32_t seen[2][CUT_KINDS][12];
+    static unsigned count[2], full[2];
+    const unsigned refused = result > CUT_PLAYER;
     const VkTex *t = vk.tex[0];
     const uint32_t now[12] = {
         result, (uint32_t)program, st ? st->texture_program : 0,
@@ -3023,13 +3036,20 @@ static void cut_trace(unsigned result, const NV2ACombinerState *st, PcMaterialPr
         (vk.rs[D3DRS_ZENABLE] != 0) | (vk.rs[D3DRS_ZWRITEENABLE] != 0) << 1, vk.rs[D3DRS_ZFUNC],
         t ? (uint32_t)t->format : 0, t ? t->width << 16 | t->height : 0, vk.tss[0][16],
         st ? (uint32_t)st->final_input[6].reg : 0 };
-    for (unsigned i = 0; i < count; ++i)
-        if (!memcmp(seen[i], now, sizeof now)) return;
-    memcpy(seen[count++], now, sizeof now);
-    fprintf(stderr, "  [CUTOUT-KIND] %u: result=%s material=%u stages=%05x test=%u ref=%u blend=%u z=%u zfunc=%u "
-            "texture=%02x %ux%u mag=%u alpha_from=%u\n",
-            count, cut_names[result], now[1], now[2], now[3], now[4], now[5], now[6], now[7],
-            now[8], now[9] >> 16, now[9] & 0xFFFFu, now[10], now[11]);
+    for (unsigned i = 0; i < count[refused]; ++i)
+        if (!memcmp(seen[refused][i], now, sizeof now)) return;
+    if (count[refused] == CUT_KINDS) {
+        if (!full[refused]++)
+            fprintf(stderr, "  [CUTOUT-KIND] more than %d %s kinds, the rest are only counted\n",
+                    CUT_KINDS, refused ? "refused" : "eligible");
+        return;
+    }
+    memcpy(seen[refused][count[refused]++], now, sizeof now);
+    fprintf(stderr, "  [CUTOUT-KIND] %s %u: result=%s material=%u stages=%05x test=%u ref=%u blend=%u z=%u zfunc=%u "
+            "texture=%02x %ux%u mag=%u alpha_from=%u vertex=%08X draw=%u\n",
+            refused ? "refused" : "eligible", count[refused], cut_names[result], now[1], now[2], now[3], now[4],
+            now[5], now[6], now[7], now[8], now[9] >> 16, now[9] & 0xFFFFu, now[10], now[11],
+            vk.last_prog ? vk.last_prog->hash : 0, (unsigned)gpu_work.draws);
 }
 
 /* What this draw is, from its state alone. `ordinary` means its own pixel
@@ -3040,7 +3060,6 @@ static unsigned cut_check(VkPrimitiveTopology topo, int ordinary, const NV2AComb
     const DWORD test = vk.rs[D3DRS_ALPHAFUNC], ref = vk.rs[D3DRS_ALPHAREF] & 0xFF;
     const VkTex *t = vk.tex[0];
 
-    if (draws_verified() && cut_setting() != 2) return CUT_PLAYER;
     if (!ordinary || !st || (topo != VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST
                              && topo != VK_PRIMITIVE_TOPOLOGY_TRIANGLE_STRIP
                              && topo != VK_PRIMITIVE_TOPOLOGY_TRIANGLE_FAN)) return CUT_VERTICES;
@@ -3055,7 +3074,7 @@ static unsigned cut_check(VkPrimitiveTopology topo, int ordinary, const NV2AComb
         || (vk.rs[D3DRS_COLORWRITEENABLE] & 7u) != 7u) return CUT_DEPTH;
     if (test != D3DCMP_GREATER && test != D3DCMP_GREATEREQUAL) return CUT_TEST;
     if (vk.rs[D3DRS_ALPHABLENDENABLE]) {
-        *mode = CUT_SHARE;
+        *mode = CUT_FRINGE;
         return vk.rs[D3DRS_SRCBLEND] == D3DBLEND_SRCALPHA && vk.rs[D3DRS_DESTBLEND] == D3DBLEND_INVSRCALPHA
             && vk.rs[D3DRS_BLENDOP] == 1 ? CUT_APPLIED : CUT_BLEND;
     }
@@ -3068,23 +3087,22 @@ static unsigned cut_check(VkPrimitiveTopology topo, int ordinary, const NV2AComb
     return cut_alpha_from_texture(st, program) ? CUT_APPLIED : CUT_ALPHA;
 }
 
-/* The draw's own program with the coverage of `mode`, or NULL unless the text
- * is exactly the expected one. */
+/* The draw's own program changed into `which`, or NULL unless the text is
+ * exactly the expected one. Each canvas pixel belongs to one of CUT_PS_SOLID
+ * and CUT_PS_REST, whatever its alpha. */
 #define CUT_ORDER \
     "    uint2 corner = (uint2)input.pos.xy & 1u;\n" \
     "    float order = (float)(corner.x == corner.y ? corner.x : 2u + corner.y);\n"
 #define CUT_READ(name) \
     "    float cover = " name ".a;\n" \
     "    " name " = cover > 0.0 ? float4(saturate(" name ".rgb / cover), 1.0) : float4(0, 0, 0, 0);\n"
-static const char *cut_source(const char *text, unsigned mode)
+static const char *cut_source(const char *text, unsigned which)
 {
     static const char tail[] = "    return result;\n}\n";
-    static const char cover[] = CUT_ORDER
-        "    if (cover <= 0.25 + order / 6.0) discard;\n";
-    static const char share[] = CUT_ORDER
-        "    float parts = min(result.a, 1.0) * 4.0;\n"
-        "    if (parts <= order) discard;\n"
-        "    result.a = parts / ceil(parts);\n";
+    static const char *const tests[CUT_PROGRAMS] = {
+        CUT_ORDER "    if (cover <= 0.25 + order / 6.0) discard;\n",
+        CUT_ORDER "    if (!(result.a * 4.0 > order + 0.5)) discard;\n",
+        CUT_ORDER "    if (result.a * 4.0 > order + 0.5) discard;\n" };
     static const struct { const char *read, *add; } reads[] = {
         { "    float4 r_t0 = tex0.Sample(samp0, uv0);\n", CUT_READ("r_t0") },
         { "    float4 layer0 = expand_sample(tex0.Sample(samp0, input.tc0.xy/input.tc0.w),alpha_only[0]);\n",
@@ -3094,7 +3112,7 @@ static const char *cut_source(const char *text, unsigned mode)
     size_t before = 0;
 
     if (!end || end[sizeof tail - 1] || !strstr(text, "float4 pos")) return NULL;
-    if (mode == CUT_COVER) {
+    if (which == CUT_PS_COVER) {
         for (unsigned i = 0; i < 2 && !read; ++i)
             if ((read = strstr(text, reads[i].read)) != NULL) {
                 before = (size_t)(read - text) + strlen(reads[i].read);
@@ -3104,13 +3122,15 @@ static const char *cut_source(const char *text, unsigned mode)
     }
     const int n = snprintf(out, sizeof out, "%.*s%s%.*s%s%s", (int)before, text, add,
                            (int)((size_t)(end - text) - before), text + before,
-                           mode == CUT_COVER ? cover : share, tail);
+                           tests[which], tail);
     return n > 0 && (size_t)n < sizeof out ? out : NULL;
 }
 
-/* The program to use in place of `ps`, or 0 to keep it. bind_draw counts the
- * result once it knows whether the pipeline could be made. */
-static uint32_t cut_choose(uint32_t ps, VkPrimitiveTopology topo, int ordinary, unsigned *result, unsigned *mode)
+/* The programs to use in place of `ps`, the second one 0 if there is only one,
+ * or 0 to keep it. bind_draw counts the result once it knows whether the
+ * pipelines could be made. */
+static int cut_choose(uint32_t ps, VkPrimitiveTopology topo, int ordinary, unsigned *result, unsigned *mode,
+                      uint32_t programs[2])
 {
     PcMaterialProgram program = PC_MAT_DYNAMIC;
     const NV2ACombinerState *st = d3d8_combiners_binding(&program);
@@ -3122,26 +3142,33 @@ static uint32_t cut_choose(uint32_t ps, VkPrimitiveTopology topo, int ordinary, 
     }
     *result = cut_check(topo, ordinary, st, program, mode);
     if (*result == CUT_APPLIED) {
-        if (!cut_setting()) *result = CUT_OFF;
+        if (draws_body() && cut_setting() != 2) *result = CUT_PLAYER;
+        else if (!cut_setting()) *result = CUT_OFF;
         else if (!cut_half()) *result = CUT_RATIO;
     }
     cut_trace(*result, st, program);
     if (*result != CUT_APPLIED) return 0;
 
-    CutVariant *v = &cut_variants[ps][*mode];
+    CutVariant *v = &cut_variants[ps];
+    const unsigned first = *mode == CUT_COVER ? CUT_PS_COVER : CUT_PS_SOLID;
+    const unsigned last = *mode == CUT_COVER ? CUT_PS_COVER : CUT_PS_REST;
     /* The title's own programs come first. */
-    if (!v->tried && vk.shader_n + CUT_SHADER_RESERVE < MAX_SHADERS) {
+    if (!v->tried[*mode] && vk.shader_n + CUT_SHADER_RESERVE < MAX_SHADERS) {
         static char hlsl[32768];
         const char *text = pc_surface_shader(st, program);
-        v->tried = 1;
+        v->tried[*mode] = 1;
         if (!text || vk.surface_rejected[program])
             text = d3d8_combiners_generate_hlsl(d3d8_combiners_nv2a_state(), hlsl, (int)sizeof hlsl) < 0
                 ? NULL : hlsl;
-        if (text) text = cut_source(text, *mode);
-        if (text) v->shader = shader_make(text, 0, "ps_cutout");
-        cut_count.variants += v->shader != 0;
+        for (unsigned i = first; text && i <= last; ++i) {
+            const char *changed = cut_source(text, i);
+            if (changed) v->shader[i] = shader_make(changed, 0, "ps_cutout");
+            cut_count.variants += v->shader[i] != 0;
+        }
     }
-    if (v->shader && !v->refused) return v->shader;
+    programs[0] = v->shader[first];
+    programs[1] = last > first ? v->shader[last] : 0;
+    if (programs[0] && (programs[1] || last == first) && !v->refused[*mode]) return 1;
     *result = CUT_SHADER;
     return 0;
 }
@@ -3149,7 +3176,9 @@ static uint32_t cut_choose(uint32_t ps, VkPrimitiveTopology topo, int ordinary, 
 /* Totals since the start, each time the alpha-tested draws have doubled: a
  * few dozen lines in the longest session. `eligible` draws can be improved,
  * whatever happened to them. The other names are the reason each remaining
- * alpha-tested draw was left as it is; "key" and "plain" have no alpha test. */
+ * alpha-tested draw was left as it is; "key" and "plain" have no alpha test.
+ * "player" counts only draws that would have been changed, and players_live
+ * those of them outside replays and scenes. */
 static void cut_line(void)
 {
     static uint64_t next_draws = 1;
@@ -3158,11 +3187,12 @@ static void cut_line(void)
     for (unsigned i = 0; i < CUT_KEY; ++i) tested += n[i];
     if (tested >= next_draws) {
         next_draws = tested * 2u;
-        fprintf(stderr, "  [CUTOUT-AA] setting=%d tested=%llu eligible=%llu cover=%llu share=%llu variants=%u",
+        fprintf(stderr, "  [CUTOUT-AA] setting=%d tested=%llu eligible=%llu cover=%llu fringe=%llu variants=%u "
+                "players_live=%llu",
                 cut_setting(), (unsigned long long)tested,
                 (unsigned long long)(n[CUT_APPLIED] + n[CUT_OFF] + n[CUT_RATIO] + n[CUT_SHADER]),
-                (unsigned long long)cut_count.modes[CUT_COVER], (unsigned long long)cut_count.modes[CUT_SHARE],
-                cut_count.variants);
+                (unsigned long long)cut_count.modes[CUT_COVER], (unsigned long long)cut_count.modes[CUT_FRINGE],
+                cut_count.variants, (unsigned long long)cut_count.players_live);
         for (unsigned i = 0; i < CUT_RESULTS; ++i)
             fprintf(stderr, " %s=%llu", cut_names[i], (unsigned long long)n[i]);
         fputc('\n', stderr);
@@ -4541,8 +4571,10 @@ static int bind_draw(uint32_t vs, uint8_t layout, uint8_t instanced, VkPrimitive
     if (!vs || !ps)
         return 0;
     unsigned cut, cut_mode;
-    const uint32_t variant = cut_choose(ps, topo, programmed && vs != vk.vs_fixed && !instanced && !vk.points,
-                                        &cut, &cut_mode);
+    uint32_t variant[2];
+    const int changed = cut_choose(ps, topo, programmed && vs != vk.vs_fixed && !instanced && !vk.points,
+                                   &cut, &cut_mode, variant);
+    cut_rest = VK_NULL_HANDLE;
     if (vk.device_failed) return 0;
 
     memset(&k, 0, sizeof k);
@@ -4572,19 +4604,27 @@ static int bind_draw(uint32_t vs, uint8_t layout, uint8_t instanced, VkPrimitive
         k.spass = (uint8_t)vk.rs[D3DRS_STENCILPASS];
     }
     pipe = VK_NULL_HANDLE;
-    if (variant) {
-        k.ps = variant;
+    if (changed) {
+        const uint8_t zwrite = k.zwrite;
+        k.ps = variant[0];
         cut_optional = 1;
         pipe = pipeline_get(&k);
+        if (pipe && variant[1]) {
+            k.ps = variant[1];
+            k.zwrite = 0;
+            cut_rest = pipeline_get(&k);
+            if (!cut_rest) pipe = VK_NULL_HANDLE;
+        }
         cut_optional = 0;
         if (vk.device_failed) return 0;
         if (pipe) {
             cut_count.modes[cut_mode]++;
         } else {
             cut = CUT_SHADER;
-            cut_variants[ps][cut_mode].refused = 1;
+            cut_variants[ps].refused[cut_mode] = 1;
         }
         k.ps = ps;
+        k.zwrite = zwrite;
     }
     if (!pipe) pipe = pipeline_get(&k);
     if (!pipe)
@@ -4728,6 +4768,7 @@ static int bind_draw(uint32_t vs, uint8_t layout, uint8_t instanced, VkPrimitive
         }
     }
     cut_count.results[cut]++;
+    cut_count.players_live += cut == CUT_PLAYER && !(draw_tag.valid & PC_TAG_HAS_SEQUENCE);
     return 1;
 }
 
@@ -4986,6 +5027,14 @@ static PcVkMeshResult record_mesh(const PcVkMesh *m)
     } else {
         vkCmdBindIndexBuffer(vk.cmd, vk.work->idx.buf, iat, VK_INDEX_TYPE_UINT16);
         vkCmdDrawIndexed(vk.cmd, submitted, 1, 0, 0, 0);
+        if (cut_rest) {
+            /* The canvas pixels of a blended cutout that write no depth. */
+            gpu_work.draws++;
+            gpu_work.pipeline_binds++;
+            vkCmdBindPipeline(vk.cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, cut_rest);
+            vk.bound_pipe = cut_rest;
+            vkCmdDrawIndexed(vk.cmd, submitted, 1, 0, 0, 0);
+        }
     }
     sn_targets(3);
     if(sn_accessible()){if(sn_draw_serial==UINT64_MAX)sn_versions.broken=1;else sn_draw_serial++;}
