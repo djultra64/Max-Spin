@@ -199,6 +199,7 @@ static PcFrameTag active;
 static PcAllocationQuery allocation_query;
 static atomic_flag tag_lock = ATOMIC_FLAG_INIT;
 static _Atomic uint64_t marks, overflow, unknown, mixed, ambiguous, tag_consumed;
+static _Atomic uint64_t refused_marks, discarded_marks;
 static uint64_t written, snapshot_end, incarnation, invalid_before, mark_epoch;
 static uint32_t mark_count, publication, wrap, last_put;
 static int broken;
@@ -264,7 +265,10 @@ static TagMark *reserve_mark(void)
 
 int pc_frame_tag_mark(uint32_t at, const PcFrameTag *tag)
 {
-    if (!pc_commands_tagging()) return 0;
+    if (!pc_commands_tagging()) {
+        ++refused_marks;
+        return 0;
+    }
     lock_tags();
     if (!tag || tag->version != PC_FRAME_TAG_VERSION || !canonical(at) ||
         (at && !(at & 0x0fffffffu))) broken = 1;
@@ -291,7 +295,7 @@ int pc_frame_tag_mark(uint32_t at, const PcFrameTag *tag)
         COPY_FIELD(PC_TAG_HAS_ACTOR, actor)
 #undef COPY_FIELD
         ++marks;
-    }
+    } else ++refused_marks;
     unlock_tags();
     return m != NULL;
 }
@@ -366,6 +370,12 @@ static void attach_marks(uint32_t previous, uint32_t value)
         }
     }
     if (broken || !append_range(at, put)) {
+        /* The entire publication rolls back, including marks accepted
+         * before the failure. Wrap records are not producer marks. */
+        unsigned lost = 0;
+        for (unsigned i = 0; i < mark_count; ++i)
+            if (!pending[i].reset) ++lost;
+        if (lost) discarded_marks += lost;
         invalid_before = written = start;
         pc_frame_tag_init(&active);
         owner = 0;
@@ -475,6 +485,12 @@ void pc_commands_presented(const PcFrameTag *tag)
     if (!pc_commands_tagging()) return;
     if (!(tag->valid & (PC_TAG_HAS_PHASE | PC_TAG_HAS_UPDATE | PC_TAG_HAS_SEQUENCE))) ++unknown;
     if (tag->flags & PC_TAG_MIXED) ++mixed;
+}
+
+void pc_commands_mark_losses(uint64_t *refused, uint64_t *discarded)
+{
+    *refused = atomic_load(&refused_marks);
+    *discarded = atomic_load(&discarded_marks);
 }
 
 void pc_frame_tag_counts(PcFrameTagCounts *out)

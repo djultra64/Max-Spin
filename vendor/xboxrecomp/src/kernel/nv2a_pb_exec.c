@@ -783,6 +783,13 @@ void nv2a_pb_cost_report(void)
     } while (1);
     for (unsigned i = 0; i < n_groups; ++i) print_cost("group", &groups[i]);
     print_cost("total", &totals);
+    uint64_t refused, discarded;
+    PcFrameTag worker;
+    pc_frame_tag_init(&worker);
+    pc_commands_mark_losses(&refused, &discarded);
+    fprintf(stderr, "[REPLAY-TRACE] pb=marks generation=%u image=%u leg=%u refused=%llu discarded=%llu\n",
+            worker.generation, worker.image, worker.leg,
+            (unsigned long long)refused, (unsigned long long)discarded);
     if (!totals.n) return;
     for (unsigned i = 0; i < COST_SLOW && slow[i].gap; ++i) {
         const PcFrameTag *t = &slow[i].tag;

@@ -102,6 +102,7 @@ int nv2a_executor_is_owner(void) {return 0;}
 /* The synthetic stream has neither concurrent producers nor DMA interrupts. */
 #include "kernel/pc_commands.h"
 int pc_commands_tagging(void) {return 0;}
+void pc_commands_mark_losses(uint64_t *refused,uint64_t *discarded) {*refused=*discarded=0;}
 uint32_t pc_commands_ticket(void) {return 0;}
 uint64_t pc_commands_now(void) {return PC_FRAME_NS_UNKNOWN;}
 void pc_commands_skip(void) {}
