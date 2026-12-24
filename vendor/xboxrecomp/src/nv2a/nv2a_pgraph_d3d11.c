@@ -66,6 +66,13 @@ void pgraph_d3d11_present_surface(uint32_t guest_color)
     if(present_surface_callback)present_surface_callback(guest_color);
 }
 static PgraphTextureAliasCallback texture_alias_callback;
+static uint64_t alias_routing;
+static uint64_t (*sample_allocations)(void);
+
+void pgraph_track_allocations(uint64_t (*sample)(void))
+{
+    sample_allocations = sample;
+}
 static PgraphPolygonOffsetCallback polygon_offset_callback;
 static PgraphShadowFuncCallback shadow_func_callback;
 static PgraphTextureShaderControlCallback texture_shader_control_callback;
@@ -100,6 +107,7 @@ void pgraph_d3d11_set_polygon_offset_state(int enabled,float factor,float units)
 void pgraph_d3d11_set_texture_alias_callback(PgraphTextureAliasCallback callback)
 {
     texture_alias_callback=callback;
+    ++alias_routing;
 }
 void pgraph_d3d11_set_surface_callback(PgraphSurfaceCallback callback)
 {
@@ -973,15 +981,21 @@ int pgraph_d3d11_method(int subchannel, uint32_t method, uint32_t param)
 static int g_bind_stage;      /* the stage texture binds go to (0..3) */
 static int g_pack_bound[4];
 static uint32_t g_bound_mip_levels[4];
-int pgraph_d3d11_try_surface_texture(uint32_t addr,uint32_t w,uint32_t h,uint32_t fmt,uint32_t pitch)
+int pgraph_probe_texture(uint32_t addr,uint32_t w,uint32_t h,uint32_t fmt,uint32_t pitch,PcAliasProbe *probe)
 {
+    if (probe) *probe = (PcAliasProbe){0};
     static int guest_targets = -1;
     if (!texture_alias_callback || !w || !h) return 0;
     if (guest_targets < 0) guest_targets = getenv("RECOMP_GUEST_TARGETS") != NULL;
     if (!guest_targets) return 0;
+    /* Only the PB path can hand back a proof, and only for pitch zero.
+     * All target binding, packing and alias selection runs on this owner. */
+    if (probe && !pitch && sample_allocations)
+        *probe = (PcAliasProbe){sample_allocations(),alias_routing,(uint32_t)g_bind_stage,addr,w,h,fmt};
     ++replay.count[PB_ALIAS_PROBES];
     int result=texture_alias_callback((unsigned)g_bind_stage,addr,w,h,fmt,pitch);
     if(result) {
+        if (probe) probe->serial = 0;
         ++replay.count[result>0 ? PB_ALIAS_OK : PB_ALIAS_FAILED];
         g_pack_bound[g_bind_stage]=0;
         g_bound_mip_levels[g_bind_stage]=1;
@@ -994,6 +1008,11 @@ int pgraph_d3d11_try_surface_texture(uint32_t addr,uint32_t w,uint32_t h,uint32_
     }
     return result;
 }
+int pgraph_d3d11_try_surface_texture(uint32_t addr,uint32_t w,uint32_t h,uint32_t fmt,uint32_t pitch)
+{
+    return pgraph_probe_texture(addr,w,h,fmt,pitch,NULL);
+}
+
 int pgraph_d3d11_try_texture_pack(const RecompTextureSource *source,
                                 RecompTextureSample sample, void *user)
 {
@@ -1515,7 +1534,7 @@ static void observe_update(ReadyTexture *entry, const uint8_t *data, int changed
 
 static int ready_bind_texture(uint32_t guest_addr,const void *data,
     uint32_t width,uint32_t height,uint32_t nv2a_format,uint32_t levels,
-    const ReadyPalette *palette,uint64_t epoch)
+    const ReadyPalette *palette,uint64_t epoch,const PcAliasProbe *probe)
 {
     unsigned stage=(unsigned)g_bind_stage;
     uint32_t palette_addr=palette?palette->addr:0;
@@ -1541,7 +1560,14 @@ static int ready_bind_texture(uint32_t guest_addr,const void *data,
         ready_chain_bytes(nv2a_format, width, height, levels, &compressed, &bpp);
     if(!bytes) goto unbind;
     /* The GPU owns the most recent contents of a render-target alias. */
-    int alias=palette?0:pgraph_d3d11_try_surface_texture(guest_addr,width,height,nv2a_format,0);
+    int alias=0;
+    if (probe && probe->serial && epoch && data && !palette && !texture_pack_active() &&
+        probe->address == guest_addr && probe->stage == stage && probe->format == nv2a_format &&
+        probe->width == width && probe->height == height && probe->routing == alias_routing &&
+        sample_allocations && sample_allocations() == probe->serial)
+        ++replay.count[PB_ALIAS_SAVED];
+    else if (!palette)
+        alias=pgraph_d3d11_try_surface_texture(guest_addr,width,height,nv2a_format,0);
     if(alias) return alias>0;
 
     ReadyTexture *oldest = s_ready_tex, *vacant = NULL;
@@ -1672,13 +1698,19 @@ unbind:
 int pgraph_d3d11_set_texture_mips_ready(uint32_t guest_addr,const void *data,
     uint32_t width,uint32_t height,uint32_t nv2a_format,uint32_t levels)
 {
-    return ready_bind_texture(guest_addr,data,width,height,nv2a_format,levels,NULL,0);
+    return ready_bind_texture(guest_addr,data,width,height,nv2a_format,levels,NULL,0,NULL);
 }
 
 int pgraph_d3d11_set_guest_texture(uint32_t guest_addr,const void *data,
     uint32_t width,uint32_t height,uint32_t nv2a_format,uint32_t levels,uint64_t epoch)
 {
-    return ready_bind_texture(guest_addr,data,width,height,nv2a_format,levels,NULL,epoch);
+    return ready_bind_texture(guest_addr,data,width,height,nv2a_format,levels,NULL,epoch,NULL);
+}
+
+int pgraph_bind_probed_texture(uint32_t guest_addr,const void *data,uint32_t width,
+    uint32_t height,uint32_t nv2a_format,uint32_t levels,uint64_t epoch,const PcAliasProbe *probe)
+{
+    return ready_bind_texture(guest_addr,data,width,height,nv2a_format,levels,NULL,epoch,probe);
 }
 
 int pgraph_d3d11_set_indexed_texture_ready(uint32_t guest_addr,const void *indices,
@@ -1693,7 +1725,7 @@ int pgraph_d3d11_set_indexed_texture_ready(uint32_t guest_addr,const void *indic
         return 0;
     }
     const ReadyPalette pal={palette_addr,entries,palette,dump};
-    return ready_bind_texture(guest_addr,indices,width,height,D3DFMT_LIN_A8R8G8B8,1,&pal,0);
+    return ready_bind_texture(guest_addr,indices,width,height,D3DFMT_LIN_A8R8G8B8,1,&pal,0,NULL);
 }
 
 /* Wrap, mirror and border as the title asked. Every bind used to leave both

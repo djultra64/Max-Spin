@@ -88,6 +88,19 @@ typedef struct {
 PcReplay *pgraph_replay_counters(void);
 uint64_t nv2a_vsh_constant_changes(void);
 
+/* Stack-only proof of one negative alias query. Never stored in a texture
+ * or reused by a later binding. */
+typedef struct {
+    uint64_t serial, routing;
+    uint32_t stage, address, width, height, format;
+} PcAliasProbe;
+void pgraph_track_allocations(uint64_t (*sample)(void));
+int pgraph_probe_texture(uint32_t address, uint32_t width, uint32_t height,
+                         uint32_t format, uint32_t pitch, PcAliasProbe *probe);
+int pgraph_bind_probed_texture(uint32_t address, const void *data, uint32_t width,
+                               uint32_t height, uint32_t format, uint32_t levels,
+                               uint64_t epoch, const PcAliasProbe *probe);
+
 typedef uint32_t (*PcCommandRead)(uint32_t address);
 int pc_commands_start(PcCommandRead read_register, int fine_timer);
 void pc_commands_stop(void);

@@ -2048,6 +2048,22 @@ static void tick_thread_start(void)
     fprintf(stderr, "  KeTickCount: own 1 ms thread (RECOMP_TICK_THREAD=0 to leave it to the ack loop)%c", 10);
 }
 
+/* Even and unchanged means no tracked allocation was replaced between
+ * two points in this one binding. This is not a content-validity epoch. */
+static _Atomic uint64_t allocation_serial = 2;
+static uint64_t sample_allocations(void)
+{
+    uint64_t n = atomic_load_explicit(&allocation_serial, memory_order_acquire);
+    return (n & 1) ? 0 : n;
+}
+
+static void allocation_edge(void)
+{
+    /* Only called under g_contig_lock. Wrap disables the optimization. */
+    if (atomic_load_explicit(&allocation_serial, memory_order_relaxed))
+        atomic_fetch_add_explicit(&allocation_serial, 1, memory_order_acq_rel);
+}
+
 static void forward_span(const PcFrameSpan *span)
 {
     const PcFrameCallbacks *cb = pc_frame_callbacks();
@@ -2067,6 +2083,7 @@ static void xbox_Nv2aAckStart(void)
     dsp_ack_init();
     poke_init();
     pc_commands_track(xbox_ContiguousEpoch);
+    pgraph_track_allocations(sample_allocations);
     g_nv2a_ack_stop = 0;
 #if !defined(_WIN32)
     guest_turn_note_extra("gpu", xbox_nv2a_probe_json);
@@ -4210,12 +4227,14 @@ uint32_t xbox_ContiguousAllocRange(uint32_t size, uint32_t low,
                 continue;
             front = a - g_contig_blocks[i].addr;
             back = end - (a + size);
+            allocation_edge();
             g_contig_blocks[i].addr = a;
             g_contig_blocks[i].size = size;
             g_contig_blocks[i].free = 0;
             g_contig_blocks[i].epoch = contig_new_epoch();
             if (back)  contig_insert(i + 1, a + size, back, 1);
             if (front) contig_insert(i, a - front, front, 1);
+            allocation_edge();
             result = a;
             break;
         }
@@ -4244,10 +4263,12 @@ uint32_t xbox_ContiguousAllocRange(uint32_t size, uint32_t low,
             return 0;
         }
         if (reclaim) {
+            allocation_edge();
             if (result > g_contig_next)    /* the alignment gap stays usable */
                 contig_insert(g_contig_block_count, g_contig_next,
                               result - g_contig_next, 1);
             contig_insert(g_contig_block_count, result, size, 0);
+            allocation_edge();
         }
         g_contig_next = result + size;
         {
@@ -4279,6 +4300,7 @@ int xbox_ContiguousFree(uint32_t addr)
     for (i = 0; i < g_contig_block_count; i++) {
         if (g_contig_blocks[i].addr != addr || g_contig_blocks[i].free)
             continue;
+        allocation_edge();
         g_contig_blocks[i].free = 1;
         g_contig_blocks[i].epoch = 0;
         found = 1;
@@ -4296,6 +4318,7 @@ int xbox_ContiguousFree(uint32_t addr)
                     (g_contig_block_count - i - 1) * sizeof g_contig_blocks[0]);
             g_contig_block_count--;
         }
+        allocation_edge();
         break;
     }
     ReleaseSRWLockExclusive(&g_contig_lock);

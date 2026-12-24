@@ -1814,7 +1814,8 @@ static void bind_texture_ready(const Texture *t)
     /* A packed Z24S8 alias requires the original single-level pitch, and
      * the host attachment only models fixed point depth. */
     uint32_t alias_pitch=t->levels<=1 && !(s_gpu.control0&NV097_SET_CONTROL0_Z_FORMAT)?t->pitch:0;
-    int alias=t->cube?0:pgraph_d3d11_try_surface_texture(t->offset,w,h,t->color,alias_pitch);
+    PcAliasProbe probe={0};
+    int alias=t->cube?0:pgraph_probe_texture(t->offset,w,h,t->color,alias_pitch,&probe);
     if(t==&s_gpu.texs[0])s_capture_stage0_alias=alias==1;
     if(alias) { if(alias<0)s_texture_alias_failed=1; return; }
     if(t->cube){
@@ -1873,8 +1874,10 @@ static void bind_texture_ready(const Texture *t)
             || !w || !h || w > 4096 || h > 4096) {
         uint32_t levels=ready_texture_levels(t);
         if(!levels){pgraph_d3d11_set_texture_ready(0,NULL,0,0,0);return;}
-        pgraph_d3d11_set_guest_texture(t->offset,mem+t->offset,linear_row_texels(t),
-                                       h,t->color,levels,guest_texture_epoch(t));
+        /* Only original DXT sources can have a nonzero command epoch.
+         * Changing row width, pitch, routing or allocation forces a recheck. */
+        pgraph_bind_probed_texture(t->offset,mem+t->offset,linear_row_texels(t),
+                                   h,t->color,levels,guest_texture_epoch(t),&probe);
         return;
     }
 
