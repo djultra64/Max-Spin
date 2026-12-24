@@ -6,6 +6,7 @@
 #include "d3d/pc_pipeline_cache.h"
 #include "kernel/resource_epoch_api.h"
 #include <shaderc/shaderc.h>
+#include <pthread.h>
 #include <time.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -18,6 +19,8 @@ int nv2a_executor_is_owner(void) { return 0; }
 VKAPI_ATTR VkResult VKAPI_CALL __real_vkCreateGraphicsPipelines(VkDevice,VkPipelineCache,
     uint32_t,const VkGraphicsPipelineCreateInfo*,const VkAllocationCallbacks*,VkPipeline*);
 static unsigned failures;
+/* Helper threads create pipelines and shaders as well. */
+static pthread_mutex_t counts = PTHREAD_MUTEX_INITIALIZER;
 static struct {
     VkPipeline handle;
     unsigned fence_epoch;
@@ -45,8 +48,10 @@ shaderc_compilation_result_t __wrap_shaderc_compile_into_spv(shaderc_compiler_t 
     timespec_get(&a,TIME_UTC);
     shaderc_compilation_result_t result=__real_shaderc_compile_into_spv(sc,source,size,kind,name,main,opts);
     timespec_get(&b,TIME_UTC);
+    pthread_mutex_lock(&counts);
     compiler_ms+=(b.tv_sec-a.tv_sec)*1000.0+(b.tv_nsec-a.tv_nsec)/1000000.0;
     ++compiles;
+    pthread_mutex_unlock(&counts);
     return result;
 }
 static const char *operation;
@@ -72,21 +77,28 @@ VKAPI_ATTR VkResult VKAPI_CALL __wrap_vkCreateGraphicsPipelines(
     VkDevice device, VkPipelineCache cache, uint32_t count,
     const VkGraphicsPipelineCreateInfo *info, const VkAllocationCallbacks *allocator, VkPipeline *out)
 {
+    pthread_mutex_lock(&counts);
     if (cache) ++cached_calls;
     else ++retry_calls;
-    if (fault_next) {
+    const int fail = fault_next != 0;
+    if (fail) {
         --fault_next;
         ++rejected;
+    }
+    pthread_mutex_unlock(&counts);
+    if (fail) {
         memset(out, 0, count * sizeof *out);
         if (follow_with_loss && !cache) return VK_ERROR_DEVICE_LOST;
         return injected;
     }
     VkResult result = __real_vkCreateGraphicsPipelines(device, cache, count, info, allocator, out);
     if (result == VK_SUCCESS) {
+        pthread_mutex_lock(&counts);
         for (unsigned i = 0; i < count; ++i) {
             if (created >= sizeof live / sizeof live[0]) exit(4);
             live[created++].handle = out[i];
         }
+        pthread_mutex_unlock(&counts);
     }
     return result;
 }
@@ -126,7 +138,9 @@ VKAPI_ATTR VkResult VKAPI_CALL __real_vkCreateShaderModule(
 VKAPI_ATTR VkResult VKAPI_CALL __wrap_vkCreateShaderModule(
     VkDevice device,const VkShaderModuleCreateInfo *info,const VkAllocationCallbacks *allocator,VkShaderModule *out)
 {
+    pthread_mutex_lock(&counts);
     ++module_calls;
+    pthread_mutex_unlock(&counts);
     if(module_calls<=3) {
         const uint8_t *data=(const uint8_t *)info->pCode;
         for(size_t i=0;i<info->codeSize;i++)
@@ -327,9 +341,89 @@ static void device_loss(const char *mode)
            mode, accepted, cached_calls, retry_calls, binds, notices);
 }
 
+/* A picture whose shaders and pipelines are all new, made by the helpers with
+ * its commands held back, against the same picture recorded directly. */
+enum { KINDS = 60, PROGRAMS = 3 };
+static int kinds_picture(uint32_t first, uint32_t *out)
+{
+    const DWORD out_words[8] = {0xc0u}, zero[8] = {0};
+    PcVkFrame frame;
+    PcVkPixels pixels = {0};
+    int drawn = pc_vk_clear(NULL, PC_VK_CLEAR_COLOR | PC_VK_CLEAR_DEPTH, 0xff112233, 1, 0);
+    for (unsigned i = 0; i < KINDS; ++i) {
+        /* Three programs in turn: the mapping of one input differs. */
+        const DWORD rgb[8] = {0x04200000u | ((first + i) % 3u) << 29}, alpha[8] = {0xd4301010u};
+        d3d8_combiners_set_nv2a(rgb,alpha,out_words,out_words,zero,zero,0x11101,0xe,0x1c80,0,0,0);
+        const float x = (float)(i % 10) * 6, y = (float)(i / 10) * 5;
+        const uint32_t color = 0xff000000u | (i * 4u + 9u) << 16 | (255u - i * 3u) << 8 | (i * 37u & 255u);
+        const PcVkScreenVertex triangle[] = {
+            {.x=x,.y=y,.z=0.5f,.w=1,.fog=1,.color=color},
+            {.x=x+9,.y=y,.z=0.4f,.w=1,.fog=1,.color=color},
+            {.x=x,.y=y+8,.z=0.3f,.w=1,.fog=1,.color=color ^ 0x00808080u}
+        };
+        const unsigned key = first + i;
+        PcVkMaterial material = {
+            .cull=D3DCULL_NONE,.color_mask=15,.stencil_test=1,.stencil_func=8,.stencil_fail=1 + (key & 7),
+            .depth_fail=1 + ((key >> 3) & 7),.stencil_pass=1
+        };
+        drawn &= pc_vk_set_material(&material) && pc_vk_draw_screen(PC_VK_TRIANGLES, triangle, 3, 1);
+        if (i == KINDS / 2) /* a second pass and a clear inside the held list */
+            drawn &= pc_vk_clear(NULL, PC_VK_CLEAR_DEPTH, 0, 1, 0);
+    }
+    drawn &= pc_vk_present(&frame) == PC_VK_OFFSCREEN && pc_vk_read_rgba(&frame,&pixels) && pixels.rgba;
+    for (unsigned y = 0; drawn && y < 32; ++y) memcpy(out + y * 64, pixels.rgba + y * pixels.pitch, 64 * 4);
+    return drawn;
+}
+
+static void helpers(void)
+{
+    static uint32_t made[64 * 32], known[64 * 32], failed[64 * 32], clear;
+    unsigned painted = 0;
+    verify(kinds_picture(0, made), "first picture with helpers");
+    const unsigned pipelines = created, modules = module_calls;
+    verify(pipelines == KINDS && compiles == PROGRAMS, "every new pipeline and program made once");
+    verify(kinds_picture(0, known) && created == pipelines && module_calls == modules,
+           "the second picture needs nothing new");
+    verify(!memcmp(made, known, sizeof made), "held-back commands draw the same picture");
+    memcpy(&clear, (const uint8_t[]){0x11,0x22,0x33,0xff}, 4);
+    for (unsigned i = 0; i < 64 * 32; ++i) painted += made[i] != clear;
+    verify(painted > 1000, "the picture has content");
+    /* One helper is refused memory: made again in turn, nothing is lost. */
+    injected = VK_ERROR_OUT_OF_DEVICE_MEMORY;
+    fault_next = 1;
+    /* Stencil state only: other pipelines, same colors. */
+    verify(kinds_picture(KINDS, failed) && !fault_next && rejected == 1 && !notices && pc_vk_ready(),
+           "a refused pipeline is made again before the submission");
+    verify(!memcmp(made, failed, sizeof made), "no draw is missing after the refusal");
+    printf("helpers: pipelines=%u programs=%u painted=%u\n", created, compiles, painted);
+}
+
+static void helpers_loss(void)
+{
+    static uint32_t none[64 * 32];
+    const unsigned base_submits = submits;
+    fault_next = 1;
+    injected = VK_ERROR_DEVICE_LOST;
+    verify(!kinds_picture(0, none) && !pc_vk_ready() && notices == 1 && notice_result == VK_ERROR_DEVICE_LOST &&
+           submits == base_submits, "device loss on a helper stops the picture before its submission");
+}
+
 int main(int argc,char **argv)
 {
     if (argc != 2) return 2;
+    /* The other cases count calls draw by draw. */
+#ifdef _WIN32
+    _putenv_s("TOPSPIN_HELPERS",strncmp(argv[1],"helpers",7) ? "0" : "4");
+#else
+    setenv("TOPSPIN_HELPERS",strncmp(argv[1],"helpers",7) ? "0" : "4",1);
+#endif
+    if (!strncmp(argv[1],"helpers",7)) {
+#ifdef _WIN32
+        _putenv_s("RECOMP_SHADER_CACHE","0");
+#else
+        setenv("RECOMP_SHADER_CACHE","0",1);
+#endif
+    }
     if (!strcmp(argv[1],"precompiled")) {
 #ifdef _WIN32
         _putenv_s("RECOMP_SHADER_CACHE","0");
@@ -361,6 +455,8 @@ int main(int argc,char **argv)
                pc_vk_prepare_program(123,1,0,vs)!=PC_VK_MESH_FAILED &&
                compiler_calls==1 && compiles==1,"dynamic compiler initialized exactly once, program reused");
     }
+    else if (!strcmp(argv[1], "helpers")) helpers();
+    else if (!strcmp(argv[1], "helpers-loss")) helpers_loss();
     else if (!strcmp(argv[1], "material-failure")) material_failure();
     else if (!strcmp(argv[1], "pressure")) pressure(0);
     else if (!strcmp(argv[1], "fence-loss")) pressure(1);

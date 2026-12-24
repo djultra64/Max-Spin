@@ -603,6 +603,13 @@ static int check_display(void)
 
 int main(int argc,char **argv)
 {
+    /* A refused pipeline has to reach the caller of that same draw here.
+     * topspin_vulkan_pipeline covers the draws held back for the helpers. */
+#ifdef _WIN32
+    if (_putenv_s("TOPSPIN_HELPERS","0")) return 2;
+#else
+    if (setenv("TOPSPIN_HELPERS","0",1)) return 2;
+#endif
     int large=argc==2 && !strcmp(argv[1],"--display-1440");
     int display=large || (argc==2 && !strcmp(argv[1],"--display"));
     int prepared=argc==2 && !strcmp(argv[1],"--prepared");

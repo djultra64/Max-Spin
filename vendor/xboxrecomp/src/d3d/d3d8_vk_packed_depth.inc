@@ -172,17 +172,13 @@ static int rt_snapshot_packed_depth(RtDepth *z)
     image_layout(vk.cmd,packed->tex.img,VK_IMAGE_ASPECT_COLOR_BIT,from,VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
     const VkViewport vp={0,0,(float)z->raster_width,(float)z->raster_height,0,1};
     const VkRect2D rect={{0,0},{z->raster_width,z->raster_height}};
-    const VkRenderPassBeginInfo pass={
-        .sType=VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO,
-        .renderPass=vk.packed_depth_pass,.framebuffer=packed->framebuffer,.renderArea=rect
-    };
-    vkCmdBeginRenderPass(vk.cmd,&pass,VK_SUBPASS_CONTENTS_INLINE);
-    vkCmdSetViewport(vk.cmd,0,1,&vp);
-    vkCmdSetScissor(vk.cmd,0,1,&rect);
-    vkCmdBindPipeline(vk.cmd,VK_PIPELINE_BIND_POINT_GRAPHICS,vk.packed_depth_pipe);
-    vkCmdBindDescriptorSets(vk.cmd,VK_PIPELINE_BIND_POINT_GRAPHICS,vk.packed_depth_pl,0,1,&packed->set,0,NULL);
-    vkCmdDraw(vk.cmd,3,1,0,0);
-    vkCmdEndRenderPass(vk.cmd);
+    put_pass(vk.packed_depth_pass,packed->framebuffer,rect);
+    put_viewport(&vp);
+    put_scissor(&rect);
+    put_pipeline(vk.packed_depth_pipe);
+    put_set(vk.packed_depth_pl,packed->set,0,NULL);
+    put_draw(3,1);
+    put_pass_end();
     image_layout(vk.cmd,packed->tex.img,VK_IMAGE_ASPECT_COLOR_BIT,VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
                  VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
     rt_depth_layout(z,VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL);

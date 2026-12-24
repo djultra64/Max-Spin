@@ -595,7 +595,11 @@ Usar una copia de desarrollo y los programas sintéticos de CMake.
 - V05. Ejecutar `topspin_vulkan_pc_commands` sin argumentos, con `--display`
   y con `--display-1440`. Probar `topspin_vulkan_pipeline` con `init-loss`,
   `fragment-loss`, `vertex-loss`, `pipeline-loss`, `retry-loss`,
-  `retry-budget`, `pressure` y `fence-loss` en procesos separados.
+  `retry-budget`, `pressure`, `fence-loss`, `helpers` y `helpers-loss` en
+  procesos separados. `helpers` compara la imagen preparada por los hilos
+  auxiliares con la grabada directamente. Ejecutar también
+  `topspin_dxt_decode_test`, que compara el decodificador por bloques con el
+  de texeles.
 - V09. `tests/check_native_mode_supervisor.py` con `--present`,
   `--wsi-recovery` y las dos variantes de gestión de datos. El primer envío
   debe corresponder al primer cuadro pintado. El programa solo instala sus
