@@ -62,6 +62,9 @@ Notable changes to Max Spin. Dates are GitHub publication dates (UTC).
 - Hair and hats show correctly in the Salon after you change the style. In
   v0.2.x the player could turn bald, and hair and hats could be flat black. The
   game copies their textures, and Max Spin did not carry out those copies.
+- Opening a tournament from the Career world map no longer closes the game.
+  Two separate faults ended it, the second right behind the first. v0.2.2
+  closes at the same place.
 - The Career world map is drawn with the right 16:9 projection. Its black
   opening sheet covers the whole screen, and the region title is no longer
   too wide.
