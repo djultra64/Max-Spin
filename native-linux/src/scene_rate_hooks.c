@@ -1,5 +1,6 @@
 /* Match timing for the verified USA Game worker. Own work: djultra64. */
 #include "scene_rate_hooks.h"
+#include "scene_visual_pose.h"
 #include "pc_frame_queue.h"
 #include "hair_pass_trace.h"
 #include "kernel/pc_frame_tag.h"
@@ -18,7 +19,6 @@ extern void __real_sub_000EC950(void);
 extern void __real_sub_000ED720(void);
 extern void __real_sub_001006C0(void);
 extern void __real_sub_000632F0(void);
-extern void __real_sub_0005DE40(void);
 extern void sub_000EFF40_gen(void);
 extern void __real_sub_00145FA0(void);
 extern void __real_sub_0015AA70(void);
@@ -47,7 +47,7 @@ typedef struct {
 
 typedef struct {
     PcFramePhase phase;
-    uint32_t app;
+    uint32_t app, sequence;
     uint64_t begin;
     int fast, half, emergency, downshifted;
 } MatchPhase;
@@ -66,6 +66,26 @@ typedef struct {
 } ActorRates;
 static _Thread_local ActorRates scaled;
 static void restore_rates(void);
+
+/* What the last original step left for the image halfway to the next one. */
+enum { MAX_ROOTS = 4 };
+static _Thread_local struct {
+    uint32_t replay, index;             /* record that ends the pair */
+    float next, alpha;                  /* the title's cursor, and the sample */
+    int pose, broken;
+    unsigned roots;                     /* bodies with half an advance to go */
+    uint32_t root[MAX_ROOTS];
+    ActorRates rates[MAX_ROOTS];
+} split;
+
+/* One sequence, for its closing line. */
+enum { HELD_STEP, HELD_MOVED, HELD_CALL, HELD_REASONS };
+static _Thread_local struct {
+    uint32_t steps, keys, events, stops, director, held_director;
+    uint32_t poses, kept, held[HELD_REASONS], trees, scene_held;
+    float first, last;
+    int seen;
+} motion;
 static _Thread_local struct {
     uint32_t app;
     int fast, half, started;
@@ -192,10 +212,24 @@ static void decision(const char *reason, uint64_t cost)
             match.fast ? 60 : 30, reason, cost/1e6);
 }
 
+static void report_motion(void)
+{
+    fprintf(stderr,"[MOTION] end %s seq=%u rate=%d steps=%u keys=%u events=%u stops=%u"
+            " director=%u/%u poses=%u kept=%u held=%u/%u/%u trees=%u scene_held=%u"
+            " cursor=%.3f..%.3f\n",
+            match.phase == PC_FRAME_REPLAY ? "replay" : "scene",match.sequence,
+            match.fast ? 60 : 30,motion.steps,motion.keys,motion.events,motion.stops,
+            motion.director,motion.held_director,motion.poses,motion.kept,
+            motion.held[HELD_STEP],motion.held[HELD_MOVED],motion.held[HELD_CALL],
+            motion.trees,motion.scene_held,motion.first,motion.last);
+}
+
 static void end_phase(void)
 {
     if (!match.phase) return;
     topspin_motion_end();
+    report_motion();
+    memset(&split,0,sizeof split);
     Governor *g = &governors[match.phase];
     g->previous_fast = match.fast;
     if (g->clean_needed && !match.downshifted) {
@@ -228,7 +262,8 @@ static void begin_phase(PcFramePhase phase, uint32_t app, int supported)
     PcExecHistory h;
     pc_frame_stats_history(phase,PC_EXEC_HISTORY,&h);
     match = (MatchPhase){.phase=phase, .app=app, .begin=h.total};
-    topspin_motion_begin(phase == PC_FRAME_REPLAY ? PC_TAG_PHASE_REPLAY : PC_TAG_PHASE_REACTION,app);
+    memset(&motion,0,sizeof motion);
+    match.sequence = topspin_motion_begin(phase == PC_FRAME_REPLAY ? PC_TAG_PHASE_REPLAY : PC_TAG_PHASE_REACTION,app);
     pc_frame_stats_set_phase(phase);
     const Governor *g = &governors[phase];
     uint64_t cost = p95(&h);
@@ -253,13 +288,12 @@ static void begin_phase(PcFramePhase phase, uint32_t app, int supported)
     decision(reason,cost);
 }
 
-/* Power-of-two steps must continue to land on every whole sample. */
+/* The two speeds of the title. Its slow motion leaves cursors at one half. */
 static int valid_cursor(uint32_t r)
 {
     float c = scalar(r+0xa94), step = scalar(r+0xa98);
     if (!(c >= 0 && c < 0x200000) || (step != 1.0f && step != 0.5f)) return 0;
-    float ticks = c * (step == 1.0f ? 2 : 4);
-    return ticks == (float)(uint32_t)ticks;
+    return c*2 == (float)(uint32_t)(c*2);
 }
 
 static int replay_object(uint32_t app, uint32_t r)
@@ -320,12 +354,6 @@ static int playback(uint32_t r)
            word(r+0xaa0) == 2 && valid_cursor(r);
 }
 
-static int whole_cursor(uint32_t r)
-{
-    float c = scalar(r+0xa94);
-    return c >= 0 && c < 0x200000 && (float)(uint32_t)c == c;
-}
-
 static void check_budget(void)
 {
     if (policy != ADAPTIVE) return;
@@ -333,10 +361,6 @@ static void check_budget(void)
     pc_frame_stats_history(match.phase,30,&h);
     if (h.total - match.begin >= 30 && over(&h,16700000) >= 8) match.emergency = 1;
     if (!match.emergency || match.half) return;
-    if (match.phase == PC_FRAME_REPLAY) {
-        uint32_t r = word(match.app+0x6418);
-        if (!playback(r) || !whole_cursor(r)) return;
-    }
     set_match_rate(0);
     match.downshifted = 1;
     governors[match.phase].clean_needed = 2;
@@ -394,27 +418,6 @@ void topspin_scene_frame(void)
         match.half ^= 1;
 }
 
-void __wrap_sub_001006C0(void)
-{
-    uint32_t r = g_ecx, sp = g_esp;
-    if (animating || !playback(r) || !caller(0xed578,4)) {
-        __real_sub_001006C0();
-        return;
-    }
-    float c = scalar(r+0xa94), step = scalar(r+0xa98);
-    animating = r;
-    __real_sub_001006C0();
-    animating = 0;
-    /* A paused, terminated or repositioned cursor belongs to the game. */
-    if (g_esp == sp+4 && playback(r) && scalar(r+0xa98) == step &&
-        scalar(r+0xa94) == c+step) {
-        /* A pause or a mid-frame start can put the frame toggle out of
-         * phase with playback. Realign before the remaining update calls. */
-        match.half = (uint32_t)(c * (step == 1.0f ? 2 : 4)) & 1;
-        put_float(r+0xa94,c+step*0.5f);
-    }
-}
-
 /* Validate the entire attachment tree before changing any rate. Remember
  * original values rather than walking a potentially changed list on exit. */
 static int collect_rates(ActorRates *rates, uint32_t actor, unsigned depth, int children)
@@ -465,38 +468,165 @@ static void restore_rates(void)
     }
 }
 
-static void animate(void (*original)(void), int children)
+/* The title poses a body and then advances its clip. A whole step advances
+ * half of it, and the intermediate poses that point and advances the rest. */
+void __wrap_sub_000632F0(void)
 {
     uint32_t root = g_ecx;
-    if (!animating || scaled.count || !playback(animating) || !ram(g_esp,children ? 4 : 8)) {
-        original();
+    if (!animating || scaled.count || !playback(animating) || !ram(g_esp,4)) {
+        __real_sub_000632F0();
         return;
     }
     uint32_t offset = root-(animating+0x110);
     if (root < animating+0x110 || offset%0x260 || offset/0x260 >= word(animating+0xa80) ||
-        !collect_rates(&scaled,root,0,children)) {
+        split.roots >= MAX_ROOTS || !collect_rates(&scaled,root,0,1)) {
         scaled.count = 0;
-        original();
+        ++motion.trees;
+        __real_sub_000632F0();
         return;
     }
+    split.root[split.roots] = root;
+    split.rates[split.roots++] = scaled;
     for (unsigned i=0; i<scaled.count; ++i)
         put_float(scaled.actor[i]+0x1d8,scaled.rate[i]*0.5f);
-    original();
+    __real_sub_000632F0();
     restore_rates();
 }
 
-void __wrap_sub_000632F0(void) { animate(__real_sub_000632F0,1); }
-void __wrap_sub_0005DE40(void) { animate(__real_sub_0005DE40,0); }
+/* The other half of the advance, at the rates of the step it belongs to. */
+static void complete_animation(uint32_t r)
+{
+    const unsigned roots = split.roots;
+    split.roots = 0;
+    if (split.replay != r || split.broken || scaled.count || scalar(r+0xa94) != split.next) return;
+    for (unsigned k=0; k<roots; ++k) {
+        const ActorRates *was = &split.rates[k];
+        ActorRates now = {0};
+        if (!collect_rates(&now,split.root[k],0,1) || now.count != was->count ||
+            memcmp(now.actor,was->actor,was->count*sizeof was->actor[0])) {
+            ++motion.trees;
+            continue;
+        }
+        for (unsigned i=0; i<now.count; ++i) put_float(now.actor[i]+0x1d8,was->rate[i]*0.5f);
+        const int clean = topspin_pose_animate(split.root[k]);
+        for (unsigned i=0; i<now.count; ++i) {
+            uint32_t a = now.actor[i];
+            if (object(a,0x230,0x2278e0) && scalar(a+0x1d8) == was->rate[i]*0.5f)
+                put_float(a+0x1d8,now.rate[i]);
+        }
+        if (!clean) {
+            split.broken = 1;
+            return;
+        }
+    }
+}
 
+/* Between two steps nothing advances. Only the image moves: recorded bodies,
+ * their clips and the points that follow them. */
+static void pose_between(uint32_t r)
+{
+    const int pose = split.pose;
+    split.pose = 0;
+    if (!pose || word(r+0xaa0) != 2) {
+        ++motion.held[HELD_STEP];
+        return;
+    }
+    if (split.replay != r || scalar(r+0xa94) != split.next || word(r+0xa9c) != split.index ||
+        split.index >= word(r+0xf4)) {
+        split.roots = 0;
+        ++motion.held[HELD_MOVED];
+        return;
+    }
+    if (split.broken || !topspin_pose_sample(r,split.index,split.alpha,&motion.kept)) {
+        split.broken = 1;
+        ++motion.held[HELD_CALL];
+        return;
+    }
+    complete_animation(r);
+    if (split.broken || !topspin_pose_attach(r)) {
+        split.broken = 1;
+        ++motion.held[HELD_CALL];
+        return;
+    }
+    ++motion.poses;
+}
+
+/* The title has just posed c and moved its cursor to the next step. */
+static void prepare_between(uint32_t r, float c, float step, uint32_t before)
+{
+    const uint32_t spacing = word(r+0xa88)+1, index = word(r+0xa9c), records = word(r+0xf4);
+    if (!spacing || spacing > 64) return;
+    const uint32_t whole = (uint32_t)c, base = whole-whole%spacing;
+    const float alpha = (c+step*0.5f-(float)base)/(float)spacing;
+    /* A record applied as it is moves the index on, an interpolation does not. */
+    if (index != before+(c == (float)base) || !index || index >= records ||
+        !(alpha > 0 && alpha < 1)) return;
+    split.index = index;
+    split.alpha = alpha;
+    split.pose = 1;
+}
+
+void __wrap_sub_001006C0(void)
+{
+    const uint32_t r = g_ecx, sp = g_esp;
+    if (animating || !match.phase || !application(match.app) || !caller(0xed578,4) ||
+        !replay_object(match.app,r) || paused(match.app)) {
+        __real_sub_001006C0();
+        return;
+    }
+    if (match.half && active()) {
+        /* Neither playback nor the recorder of live play has a step here. */
+        pose_between(r);
+        g_esp += 4;
+        return;
+    }
+    /* The intermediate may have been left out. Its clips still advance. */
+    if (split.roots) complete_animation(r);
+    split.pose = 0;
+    split.roots = 0;
+    if (word(r+0xaa0) != 2) {
+        __real_sub_001006C0();
+        return;
+    }
+    const float c = scalar(r+0xa94), step = scalar(r+0xa98);
+    const uint32_t index = word(r+0xa9c);
+    const uint8_t event = *address(r+0xab0);
+    const int between = playback(r) && !split.broken;
+    if (!motion.seen) motion.first = c;
+    motion.seen = 1;
+    split.replay = r;
+    split.next = c+step;
+    animating = between ? r : 0;
+    __real_sub_001006C0();
+    animating = 0;
+    if (g_esp != sp+4 || !replay_object(match.app,r)) {
+        split.roots = 0;
+        return;
+    }
+    motion.last = scalar(r+0xa94);
+    if (word(r+0xaa0) != 2 || scalar(r+0xa98) != step || motion.last != c+step) {
+        /* Stopped or repositioned by the game. */
+        split.roots = 0;
+        ++motion.stops;
+        return;
+    }
+    ++motion.steps;
+    if (word(r+0xa9c) != index) ++motion.keys;
+    if (*address(r+0xab0) != event) ++motion.events;
+    else if (between && word(r+0xf4)) prepare_between(r,c,step,index);
+}
+
+/* Shots, cuts and cues belong to original steps, with the cursor they left. */
 void sub_000EFF40(void)
 {
-    if (match.phase == PC_FRAME_REPLAY && active() && caller(0xed64f,4) &&
+    if (match.phase == PC_FRAME_REPLAY && ram(g_esp,4) && caller(0xed64f,4) &&
         director(match.app,g_ecx)) {
-        uint32_t r = word(match.app+0x6418);
-        if (playback(r) && !whole_cursor(r)) {
+        if (match.half && active()) {
+            ++motion.held_director;
             g_esp += 4;
             return;
         }
+        ++motion.director;
     }
     sub_000EFF40_gen();
 }
@@ -557,6 +687,7 @@ void __wrap_sub_00162830(void)
          * A second actor pass can fire callbacks even without a timeline step. */
         if (object(rules,0x10b4,0x236c48) && g_ecx == rules+0x10 &&
             word(g_ecx) == 0x2476c8 && word(g_esp+4) == word(rules+0x10b0)) {
+            ++motion.scene_held;
             g_esp += 8;
             return;
         }
