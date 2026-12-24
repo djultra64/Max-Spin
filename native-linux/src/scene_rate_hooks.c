@@ -299,7 +299,7 @@ void __wrap_sub_00162830(void)
 void topspin_scene_render(void)
 {
     const uint32_t app = g_ecx;
-    const int known = application(app) && caller(0xc75f4,4);
+    const int known = application(app) && caller(0x86f24,4);
     if (known)
         topspin_motion_render_begin(app,current_phase(app),
                                     match.phase && app == match.app && match.stepped ? PC_TAG_WHOLE : 0);
