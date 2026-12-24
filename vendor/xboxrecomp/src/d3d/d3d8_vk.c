@@ -5833,6 +5833,7 @@ void pc_vk_stage_display(uint32_t color)
     rt_display_resolved=1;
 }
 
+#include "d3d8_vk_last_picture.inc"
 #include "d3d8_vk_reduce.inc"
 
 /* Whether this recording will be shown at exactly half the canvas, from the
@@ -5893,6 +5894,7 @@ static PcVkResult canvas_present(void)
     uint32_t image = 0;
     VkResult r;
     int have = 0, shot = 0, suboptimal = 0;
+    WindowPicture picture = {0};
 
     PcVkResult result = vk.window_requested ? PC_VK_SKIPPED : PC_VK_OFFSCREEN;
     PcVkFrameEvent *event = &gpu_frames[gpu_frame % GPU_FRAMES].event;
@@ -6069,6 +6071,7 @@ static PcVkResult canvas_present(void)
         vkCmdBlitImage(vk.cmd, from, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
                        vk.swap_img[image], VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &blit,
                        s_linear ? VK_FILTER_LINEAR : VK_FILTER_NEAREST);
+        picture = (WindowPicture){ from, blit, vk.swap_ext };
         if (overlay_draw(image))
             shot = shot_record(image);
         else
@@ -6132,7 +6135,7 @@ static PcVkResult canvas_present(void)
         }
         const int queued = r == VK_SUCCESS || r == VK_SUBOPTIMAL_KHR;
         pc_present_observe(&g_queue_stats, queued, dpt_b_ok ? qb.QuadPart : 0);
-        if (queued) { result = PC_VK_QUEUED; trace_raster(1); }
+        if (queued) { result = PC_VK_QUEUED; window_picture = picture; trace_raster(1); }
         if (!queued) {
             /* A failed enqueue can strand both an acquired image and an
              * unconsumed signal. A minimized window or failed capabilities
