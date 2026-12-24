@@ -16,6 +16,21 @@
 #include <stdio.h>
 #include <string.h>
 #include <ctype.h>
+#include <stdlib.h>
+#include <stdatomic.h>
+
+/* Startup option. Several guest threads translate paths concurrently. */
+static int path_quiet(void)
+{
+    static atomic_int quiet = -1;
+    int value = atomic_load_explicit(&quiet, memory_order_relaxed);
+    if (value < 0) {
+        const char *setting = getenv("RECOMP_RUNTIME_QUIET");
+        value = setting && !strcmp(setting, "1");
+        atomic_store_explicit(&quiet, value, memory_order_relaxed);
+    }
+    return value;
+}
 
 /* A project may set this to watch every guest path the kernel translates (for
  * example to print who opened a file). NULL by default. */
@@ -498,8 +513,10 @@ translate:
         g_xbox_path_hook(xbox_path);
     fprintf(stderr, "  [PATH] %s\n", xbox_path);
     xbox_AnchorNoteOpen(xbox_path);
-    xbox_KernelTrail(8);
-    fflush(stderr);
+    if (!path_quiet()) {
+        xbox_KernelTrail(8);
+        fflush(stderr);
+    }
     {
         WCHAR remainder_wide[1024];
         host_path_buf[0] = L'\0';
@@ -1150,7 +1167,7 @@ translate:
      * unattended-run tooling reads one and times its input by the other. */
     fprintf(stderr, "  [PATH] %s\n", xbox_path);
     xbox_AnchorNoteOpen(xbox_path);
-    fflush(stderr);
+    if (!path_quiet()) fflush(stderr);
     {
         char remainder_posix[MAX_PATH];
         if (snprintf(remainder_posix, sizeof(remainder_posix), "%s", remainder)
