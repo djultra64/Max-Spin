@@ -341,6 +341,7 @@ typedef struct {
 static _Thread_local Stages stages[IN_FLIGHT];
 static _Thread_local HostPresent incoming;
 static HostPresent current;
+static uint64_t latest_return, checkpoint;
 static JoinedFrame pending_frames[IN_FLIGHT];
 static unsigned first_frame, frame_count;
 static struct { uint64_t id, time; unsigned phase, interval; } feedback[PC_EXEC_HISTORY];
@@ -439,6 +440,8 @@ void pc_frame_post_return(uint64_t sdl_ns, uint64_t exec_ns, uint32_t shaders,
                           uint32_t pipelines, int result)
 {
     current.post = sdl_ns;
+    latest_return = sdl_ns;
+    if (!checkpoint) checkpoint = sdl_ns;
     current.exec = exec_ns;
     current.shaders = shaders;
     current.pipelines = pipelines;
@@ -954,6 +957,12 @@ void pc_frame_drain_done(uint64_t lost)
         f.host.tag=(PcFrameTag){0};
         observe_queue(&f);
         current = (HostPresent){0};
+    }
+    /* Preserve evidence even if a later crash prevents the final report.
+     * Include skipped presents, and use SDL time on both sides. */
+    if (latest_return>=checkpoint && latest_return-checkpoint>=UINT64_C(60000000000)) {
+        checkpoint=latest_return;
+        queue_pacing(&totals,"all",0,0,0,"progress");
     }
 }
 static void print_outlier(const JoinedFrame *f, const char *ring)
