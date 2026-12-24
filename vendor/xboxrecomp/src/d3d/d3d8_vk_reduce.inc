@@ -5,7 +5,7 @@
  * first and the blit to the window becomes 1:1. Canvases up to 1080 lines and
  * every enlargement keep the original blit. Any failure keeps it too.
  * Render-thread only. Own work: djultra64. */
-enum { REDUCE_ORDINARY_LINES = 1080, REDUCE_MAX_RATIO = 8 };
+enum { REDUCE_ORDINARY_LINES = 1080 };
 typedef enum {
     OUTPUT_NONE, OUTPUT_COPY, OUTPUT_HALF, OUTPUT_AREA, OUTPUT_LINEAR, OUTPUT_NEAREST
 } OutputKind;
@@ -193,16 +193,16 @@ static int reduce_image(uint32_t width, uint32_t height)
     return reduce_failed("image");
 }
 
-/* How a canvas of this device reaches a rectangle of the window. */
+/* How a canvas of this device reaches a rectangle of the window. The filter
+ * has no largest ratio: a small output has fewer pixels that each read more
+ * texels, so one frame always reads about the canvas once. */
 static OutputKind output_choose(uint32_t width, uint32_t height)
 {
     if (!width || !height) return OUTPUT_NONE;
     if (width == vk.tw && height == vk.th) return OUTPUT_COPY;
     if (!s_linear) return OUTPUT_NEAREST;
     if ((uint64_t)width * 2u == vk.tw && (uint64_t)height * 2u == vk.th) return OUTPUT_HALF;
-    if (vk.th > REDUCE_ORDINARY_LINES && width <= vk.tw && height <= vk.th
-        && vk.tw <= (uint64_t)width * REDUCE_MAX_RATIO && vk.th <= (uint64_t)height * REDUCE_MAX_RATIO)
-        return OUTPUT_AREA;
+    if (vk.th > REDUCE_ORDINARY_LINES && width <= vk.tw && height <= vk.th) return OUTPUT_AREA;
     return OUTPUT_LINEAR;
 }
 
