@@ -181,9 +181,9 @@ or rejected. If a previous configuration prevents startup, close Max Spin and
 rename `Settings/graphics.ini`. The next start uses the defaults. Leave
 `Saves` alone.
 
-Older versions reject a `graphics.ini` containing `language` or `cinematic_fps`
-and use default graphics settings. Back up the file and remove both lines
-if you go back to an older version. Menus added for PC stay in English.
+Older versions reject a `graphics.ini` containing `language`, `cinematic_fps`
+or `interpolation` and use default graphics settings. Back up the file and
+remove the lines if you go back to an older version. Menus added for PC stay in English.
 
 ### Controller prompts use the wrong layout
 
@@ -354,7 +354,7 @@ ones a bug report may ask for:
 | `TOPSPIN_BIND_<ACTION>` `TOPSPIN_KEY_<ACTION>` | not set | Controller button or key for one action. See [controls](controls.md#remapping-controller-buttons). |
 | `RECOMP_FRAMES_IN_FLIGHT` | `1` | `2` prepares a frame while the GPU finishes the previous one. Optional and less tested. Needs about 132 MiB more. |
 | `RECOMP_RT_BUDGET_MB` | automatic | Graphics memory for drawing surfaces, from 16 to 65536 MiB. Automatic is a quarter of the video memory, at least 256 MiB. The limit is 1536 MiB, or 2048 MiB for a canvas above 2160 lines. |
-| `TOPSPIN_INTERP` | `0` | Trial: `1` shows the camera pan before a match and the players' walk-on at 60 images per second, `pan` only the pan. Max Spin draws a picture between two of the game's own, and leaves it out when the PC has no time for it. The game itself is not changed. |
+| `TOPSPIN_INTERP` | `0` | Trial: `1` shows the camera pan before a match and the players' walk-on at 60 images per second, `pan` only the pan. Max Spin draws a picture between two of the game's own, and leaves it out when the PC has no time for it. The game itself is not changed. Wins over the `interpolation` key of `graphics.ini`. |
 | `TOPSPIN_REPLAY_TRACE` | `0` | `1` adds the detailed lines about cameras and players in replays. |
 | `TOPSPIN_INPUT_STATUS` | `0` | `1` records focus, controllers and the first button press. |
 | `TOPSPIN_SCENE_TRACE` | `0` | `1` records the menu scene and the dialogs above it. |

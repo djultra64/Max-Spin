@@ -11,6 +11,7 @@ static const char*const aa_names[]={"guest","off","msaa2","msaa4","msaa8","ssaa2
 static const char*const window_names[]={"windowed","fullscreen"};
 static const char*const language_names[]={"english","french","german"};
 static const char*const cinematic_names[]={"60","original"};
+static const char*const interpolation_names[]={"off","pan","on"};
 #ifdef TOPSPIN_ORIGINAL_CINEMATICS
 #define CINEMATIC_DEFAULT TOPSPIN_CINEMATIC_ORIGINAL
 #else
@@ -23,7 +24,7 @@ static int success(char*error,size_t n){if(error&&n)error[0]=0;return 1;}
 static int index_of(uint32_t value,const uint32_t*list,size_t n)
 {for(size_t i=0;i<n;i++)if(value==list[i])return (int)i;return -1;}
 void topspin_graphics_settings_defaults(TopspinGraphicsSettings*s)
-{if(s)*s=(TopspinGraphicsSettings){1,720,TOPSPIN_AA_GUEST,TOPSPIN_FILTER_ORIGINAL,60,TOPSPIN_WINDOW_WINDOWED,TOPSPIN_LANGUAGE_ENGLISH,CINEMATIC_DEFAULT};}
+{if(s)*s=(TopspinGraphicsSettings){1,720,TOPSPIN_AA_GUEST,TOPSPIN_FILTER_ORIGINAL,60,TOPSPIN_WINDOW_WINDOWED,TOPSPIN_LANGUAGE_ENGLISH,CINEMATIC_DEFAULT,TOPSPIN_INTERPOLATION_OFF};}
 void topspin_graphics_capabilities_defaults(TopspinGraphicsCapabilities*c)
 {if(c)*c=(TopspinGraphicsCapabilities){1,1u<<TOPSPIN_AA_GUEST,1u<<TOPSPIN_FILTER_ORIGINAL,1,{1u<<TOPSPIN_AA_GUEST,0,0,0,0,0}};}
 uint32_t topspin_graphics_resolution_width(uint32_t height)
@@ -40,6 +41,7 @@ int topspin_graphics_settings_validate(const TopspinGraphicsSettings*s,char*erro
  if((unsigned)s->window_mode>=TOPSPIN_WINDOW_MODE_COUNT)return failure(error,n,"invalid window_mode");
  if((unsigned)s->language>=TOPSPIN_LANGUAGE_COUNT)return failure(error,n,"invalid language");
  if((unsigned)s->cinematic_fps>=TOPSPIN_CINEMATIC_COUNT)return failure(error,n,"invalid cinematic_fps");
+ if((unsigned)s->interpolation>=TOPSPIN_INTERPOLATION_COUNT)return failure(error,n,"invalid interpolation");
  if(index_of(s->frame_cap,caps,4)<0)return failure(error,n,"invalid frame_cap");
  return success(error,n);
 }
@@ -80,6 +82,7 @@ int topspin_graphics_settings_parse(const char*data,size_t bytes,TopspinGraphics
   else if(!strcmp(key,"window_mode")){bit=32;enum_value=named(text,window_names,TOPSPIN_WINDOW_MODE_COUNT);if(enum_value<0)return failure(error,n,"invalid window_mode");value.window_mode=(TopspinWindowMode)enum_value;}
   else if(!strcmp(key,"language")){bit=64;enum_value=named(text,language_names,TOPSPIN_LANGUAGE_COUNT);if(enum_value<0)return failure(error,n,"invalid language");value.language=(TopspinLanguage)enum_value;}
   else if(!strcmp(key,"cinematic_fps")){bit=128;enum_value=named(text,cinematic_names,TOPSPIN_CINEMATIC_COUNT);if(enum_value<0)return failure(error,n,"invalid cinematic_fps");value.cinematic_fps=(TopspinCinematicFps)enum_value;}
+  else if(!strcmp(key,"interpolation")){bit=256;enum_value=named(text,interpolation_names,TOPSPIN_INTERPOLATION_COUNT);if(enum_value<0)return failure(error,n,"invalid interpolation");value.interpolation=(TopspinInterpolation)enum_value;}
   else return failure(error,n,"unknown INI key");
   if(seen&bit)return failure(error,n,"duplicate INI key");
   seen|=bit;line=next;
@@ -91,7 +94,7 @@ int topspin_graphics_settings_parse(const char*data,size_t bytes,TopspinGraphics
 int topspin_graphics_settings_format(const TopspinGraphicsSettings*s,char*out,size_t bytes,char*error,size_t n)
 {
  if(!topspin_graphics_settings_validate(s,error,n))return 0;
- char text[1024];int size=snprintf(text,sizeof text,
+ char text[1536];int size=snprintf(text,sizeof text,
   "# Max Spin settings format. Restart the game to apply changes.\nversion=1\n"
   "# 16:9 height in pixels. Choose 720, 900, 1080, 1440, 1800 or 2160.\nresolution_height=%u\n"
   "# Game AA (guest) usually uses one sample in matches. ssaa2x2 doubles both axes before viewport fitting.\n"
@@ -101,8 +104,10 @@ int topspin_graphics_settings_format(const TopspinGraphicsSettings*s,char*out,si
   "# Use windowed or fullscreen (desktop resolution).\nwindow_mode=%s\n"
   "# Game language. Choose english, french or german.\nlanguage=%s\n"
   "# No visible effect in a match. Replays and scenes between points play at the original 30 images per second.\n"
-  "# Choose 60 or original.\ncinematic_fps=%s\n",
-  s->resolution_height,aa_names[s->aa],filter_names[s->filter2d],s->frame_cap,window_names[s->window_mode],language_names[s->language],cinematic_names[s->cinematic_fps]);
+  "# Choose 60 or original.\ncinematic_fps=%s\n%s%s%s",
+  s->resolution_height,aa_names[s->aa],filter_names[s->filter2d],s->frame_cap,window_names[s->window_mode],language_names[s->language],cinematic_names[s->cinematic_fps],
+  s->interpolation?"# Trial. The camera pan before a match at 60 images per second, or also the walk-on. Choose off, pan or on.\ninterpolation=":"",
+  s->interpolation?interpolation_names[s->interpolation]:"",s->interpolation?"\n":"");
  if(!out||size<0||(size_t)size>=sizeof text||bytes<=(size_t)size)return failure(error,n,"INI output buffer too small");
  memcpy(out,text,(size_t)size+1);return success(error,n);
 }
@@ -111,7 +116,7 @@ int topspin_graphics_settings_apply(const char*path,const TopspinGraphicsSetting
  if(!active||!requested||!path)return failure(error,n,"missing commit arguments");
  TopspinGraphicsSettings value=*requested;
  if(!topspin_graphics_settings_supported(&value,c,error,n))return 0;
- char text[1024];if(!topspin_graphics_settings_format(&value,text,sizeof text,error,n))return 0;
+ char text[1536];if(!topspin_graphics_settings_format(&value,text,sizeof text,error,n))return 0;
  if(!topspin_graphics_settings_store_file(path,text,error,n))return 0;
  *active=value;return success(error,n);
 }
