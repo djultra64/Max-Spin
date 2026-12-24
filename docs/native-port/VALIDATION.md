@@ -34,7 +34,7 @@ de modo en Windows, probado allí. Ninguna sesión larga reúne todavía esos do
 | Pelo y gorros en Salon, tras la corrección | correctos en Salon, Carrera y partido | correctos en Salon, Carrera y partido, 20 estilos y 4 gorros |
 | Guardar desde el Creador a otra escala | correcto, ventana de 2560 × 1440 | correcto, ventana de 1712 × 963 |
 | Tienda, Entrenamiento y Online con las copias de texturas | sin defectos en la imagen | sin defectos en la imagen |
-| Torneo de Carrera, entrenador y patrocinador | jugados, ver más abajo | sin comprobar |
+| Torneo de Carrera, entrenador y patrocinador | jugados, ver más abajo | un minuto con un entrenador, lo demás sin comprobar |
 | Cambio de modo | la ventana compartida de X11 no se ha grabado | en ventana queda la última imagen, a pantalla completa negro, 6 cambios de cada tipo |
 
 Una imagen llega tarde cuando supera en 1,5 ms o más el intervalo pedido.
@@ -103,7 +103,7 @@ Quedan estas comprobaciones, por separado en cada sistema:
 | --- | --- |
 | Final de una repetición completa, a velocidad normal y en una pantalla real. | Los 0,1 s de su última vista no se notan como un tirón. En `[SCENE-HOLD]`, `wrong=0`, `missed=0`, y `asked` igual a `repeated`. |
 | Recortes con SSAA 2×2 en movimiento. Acercarse despacio a las plantas en una repetición. | Los bordes no tiemblan ni cambian de golpe al ampliarse. |
-| Carrera. Abrir un torneo de una región distinta de Lisboa, jugar un partido y volver al mapa. Abrir otro y retirarse, también mientras se prepara el cuadro. Guardar, reiniciar y continuar. En Windows no se ha hecho nada de esto. | El juego no se cierra ni se detiene. Ninguna línea `unresolved guest target` en el registro. |
+| Carrera. Abrir un torneo de una región distinta de Lisboa, jugar un partido y volver al mapa. Abrir otro y retirarse, también mientras se prepara el cuadro. Guardar, reiniciar y continuar. En Windows no se ha abierto ningún torneo. | El juego no se cierra ni se detiene. Ninguna línea `unresolved guest target` en el registro. |
 | Cambios de modo en Windows con una tarjeta AMD o Intel, en ventana y a pantalla completa. | Ni blanco ni escritorio entre los modos. En ventana, la imagen que queda es la última que se vio. |
 | Salon. Estilos de mujer y los de hombre que faltan. | Cada estilo tiene su pelo o su gorro. |
 | Sonido, escuchado por una persona en el menú y en un partido. | Sin cortes, chasquidos ni sonidos que falten. |
