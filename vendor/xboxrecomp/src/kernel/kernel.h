@@ -343,6 +343,9 @@ int xbox_SetInitialLaunchDataPage(const void *page, size_t size);
 typedef int (*XboxFirmwareReturnCallback)(uint32_t routine,
                                          const void *page, size_t size);
 void xbox_SetFirmwareReturnCallback(XboxFirmwareReturnCallback callback);
+/* Register before guest startup. Runs after handoff capture, just before
+ * either firmware exit path terminates this process. */
+void xbox_SetPreExitCallback(void (*callback)(void));
 
 /* Timer types */
 typedef enum _XBOX_TIMER_TYPE {

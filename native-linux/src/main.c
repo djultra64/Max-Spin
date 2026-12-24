@@ -306,6 +306,10 @@ static void trace_miniport(uint64_t total_frames) {
         xbox_Nv2aRegRead(0xfd600100u),xbox_Nv2aRegRead(0xfd600140u),
         xbox_Nv2aRegRead(0xfd000140u));
 }
+static void report_frame_stats(void) {
+    pc_frame_stats_report(TOPSPIN_XBE_NAME);
+}
+
 static void present(void) {
     uint8_t rgb[768];
     if (topspin_take_display_curve(rgb)) pc_vk_set_display_curve(rgb);
@@ -487,6 +491,7 @@ static void *run_guest(void *unused) {
         host_fatal("Invalid image handoff configuration");
         atomic_store(&worker_error,2); return NULL;
     }
+    xbox_SetPreExitCallback(report_frame_stats);
     xbox_kernel_bridge_init();
     g_esp=XBOX_STACK_TOP;
     if(!recomp_dispatch_init()) host_fatal("Flat dispatch unavailable; using generated fallback");
@@ -499,8 +504,8 @@ static void *run_guest(void *unused) {
 /* Flush diagnostic output on both a user quit and a failed worker. The
  * supervisor must receive the failure before it can start another image. */
 static void host_stop(int status) {
+    report_frame_stats();
     pc_vk_shutdown();
-    pc_frame_stats_report(TOPSPIN_XBE_NAME);
     topspin_host_input_shutdown();
     uint64_t elapsed=SDL_GetTicksNS();
     topspin_timing_trace_poll(elapsed,1);

@@ -943,13 +943,20 @@ uint64_t pc_vk_frame_timing(uint32_t *shaders, uint32_t *pipelines)
 {
     static uint32_t last_shaders, last_pipelines;
     static LARGE_INTEGER frequency;
-    if (!frequency.QuadPart) {
-        const char *mode = !vk.swap ? (vk.window_requested ? "unavailable" : "offscreen") :
-            vk.present_mode == VK_PRESENT_MODE_MAILBOX_KHR ? "MAILBOX" :
-            vk.present_mode == VK_PRESENT_MODE_IMMEDIATE_KHR ? "IMMEDIATE" : "FIFO";
+    static const char *last_mode;
+    static VkExtent2D last_extent;
+    if (!frequency.QuadPart) QueryPerformanceFrequency(&frequency);
+    const int available = vk.swap && !vk.surface_lost && !vk.must_replace_swap;
+    const char *mode = !available ? (vk.window_requested ? "unavailable" : "offscreen") :
+        vk.present_mode == VK_PRESENT_MODE_MAILBOX_KHR ? "MAILBOX" :
+        vk.present_mode == VK_PRESENT_MODE_IMMEDIATE_KHR ? "IMMEDIATE" : "FIFO";
+    const VkExtent2D extent = available ? vk.swap_ext : (VkExtent2D){vk.tw, vk.th};
+    if (!last_mode || strcmp(mode, last_mode) || extent.width != last_extent.width ||
+        extent.height != last_extent.height) {
         fprintf(stderr, "[FRAME-SUMMARY] gpu=%s res=%ux%u present_mode=%s\n",
-                vk.gpu_name, vk.tw, vk.th, mode);
-        QueryPerformanceFrequency(&frequency);
+                vk.gpu_name, extent.width, extent.height, mode);
+        last_mode = mode;
+        last_extent = extent;
     }
     *shaders = vk.spv_misses - last_shaders;
     *pipelines = vk.pipes_made - last_pipelines;
