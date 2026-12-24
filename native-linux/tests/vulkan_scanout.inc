@@ -1,8 +1,9 @@
-/* When images reach a real display, and the clock that follows it. Needs a
- * visible window on a display at a multiple of 60 Hz. Every 200 images the
- * producer stops for a moment, which can leave an image too many in the
- * driver. Prints "unsupported" where the driver cannot tell. djultra64. */
-static int sample_scanout(int steered)
+/* When images reach a real display, and the clock that takes back an image too
+ * many. Needs a visible window on a display at a multiple of 60 Hz. Every 200
+ * images the producer stops for a moment, which can leave an image waiting in
+ * the driver. Returns 77 where the driver cannot tell. covered: another window
+ * hides this one for a third of the time, and the times must come back. djultra64. */
+static int sample_scanout(int steered,int covered)
 {
     enum { width=1280,height=720,rounds=6,images=200,quiet=60 };
     PcFrameClock clock;
@@ -32,23 +33,40 @@ static int sample_scanout(int steered)
     if(!pc_vk_set_material(&material)) return 2;
     const double ns=1e9/(double)f.QuadPart;
     uint64_t due=pacing_now(),id=0;
-    unsigned shown=0,unseen=0,deep=0,judged=0;
+    unsigned shown=0,unseen=0,untimed=0,doubtful=0,deep=0,judged=0,gaps=0,uneven=0;
+    uint64_t last=0,span=0;
+    SDL_Window *cover=NULL;
+    unsigned at_uncover=0;
     double delay[rounds]={0};
     static uint64_t queued[rounds*images+1];
     for(int round=0;round<rounds;++round) {
         unsigned counted=0;
+        if(covered && round==2) {
+            int x=0,y=0;
+            SDL_GetWindowPosition(window,&x,&y);
+            cover=SDL_CreateWindow("Cover",width+64,height+64,SDL_WINDOW_BORDERLESS|SDL_WINDOW_ALWAYS_ON_TOP);
+            if(!cover || !SDL_SetWindowPosition(cover,x-32,y-32) || !SDL_FillSurfaceRect(SDL_GetWindowSurface(cover),NULL,0xff808080) ||
+               !SDL_UpdateWindowSurface(cover)) return 2;
+        }
+        if(covered && round==4) {
+            SDL_DestroyWindow(cover);
+            at_uncover=shown;
+        }
         for(int i=0;i<images;++i) {
             SDL_PumpEvents();
             while(pacing_now()<due) SDL_DelayNS(200000);
             if(!i) SDL_DelayNS((Uint64)(20000000+round*2700000));
             uint64_t now=pacing_now();
-            due=pc_frame_clock_next(&clock,now,due)+pc_frame_clock_steer(&clock);
+            due=pc_frame_clock_tick(&clock,now,due);
             const float x=(float)(i*7%1100);
             PcVkScreenVertex v[4]={{.x=x,.y=280},{.x=x+128,.y=280},{.x=x+128,.y=408},{.x=x,.y=408}};
             for(unsigned k=0;k<4;++k) {v[k].w=v[k].fog=1;v[k].color=0xffceff40;}
             PcVkFrame receipt;
             pc_vk_identify_present(++id);
-            pc_frame_shift_wanted=(int64_t)((double)pc_vk_pace((int64_t)((double)pc_frame_shift*ns))/ns);
+            int64_t target=0;
+            const int move=pc_vk_pace((int64_t)((double)pc_frame_shift*ns),&target);
+            if(move) pc_frame_shift_wanted=(int64_t)((double)target/ns);
+            pc_frame_shift_lease=move ? PC_FRAME_SHIFT_LEASE : 0;
             if(!pc_vk_clear(NULL,PC_VK_CLEAR_COLOR,0xff103870,1,0) || !pc_vk_draw_screen(PC_VK_QUADS,v,4,1) ||
                pc_vk_present(&receipt)!=PC_VK_QUEUED) return 1;
             PcVkFrameEvent events[32];
@@ -57,24 +75,38 @@ static int sample_scanout(int steered)
                 const PcVkFrameEvent *e=events+k;
                 if(!e->present_id || e->present_id>id) continue;
                 if(e->kind==PC_VK_EVENT_QUEUED) queued[e->present_id]=e->time_ns;
-                if(e->kind==PC_VK_EVENT_UNSEEN) ++unseen;
+                unseen+=e->kind==PC_VK_EVENT_UNSEEN;
+                untimed+=e->kind==PC_VK_EVENT_UNTIMED;
                 if(e->kind!=PC_VK_EVENT_DISPLAYED) continue;
-                if(e->time_ns<queued[e->present_id] || e->time_ns>queued[e->present_id]+UINT64_C(100000000)) return 1;
+                /* An image is reported as queued before anything else is said of it. */
+                if(!queued[e->present_id] || e->queued_ns!=queued[e->present_id]) return 1;
+                if(!e->certain) {++doubtful;continue;}
+                if(e->time_ns<=last || e->time_ns>e->queued_ns+UINT64_C(100000000)) return 1;
+                last=e->time_ns;
                 ++shown;
                 if(i<images-quiet) continue;
+                if(e->display_gap_ns!=PC_VK_NS_UNKNOWN) {
+                    ++gaps;
+                    span+=e->display_gap_ns;
+                    uneven+=e->display_gap_ns>UINT64_C(17700000) || e->display_gap_ns<UINT64_C(15700000);
+                }
+                if(e->waited_ns==PC_VK_NS_UNKNOWN) continue;
                 ++judged;
-                deep+=e->waited_ns>UINT64_C(12000000);
+                deep+=e->waited_ns>UINT64_C(19000000);
                 delay[round]+=(double)(e->time_ns-queued[e->present_id])/1e6;
                 ++counted;
             }
         }
         if(counted) delay[round]/=counted;
     }
-    printf("%u images, shown %u, replaced %u, waiting too long %u of %u, delay after each stop",
-           (unsigned)id,shown,unseen,deep,judged);
+    printf("%u images, shown %u, doubtful %u, replaced %u, no time %u, waiting too long %u of %u, "
+           "%u refreshes of %.3f ms on average, %u uneven, delay after each stop",(unsigned)id,shown,doubtful,
+           unseen,untimed,deep,judged,gaps,gaps?(double)span/gaps/1e6:0,uneven);
     for(int round=0;round<rounds;++round) printf(" %.1f",delay[round]);
     printf(" ms, clock moved %.1f ms\n",(double)pc_frame_shift*ns/1e6);
-    if(!shown) {puts("unsupported");return 0;}
-    if(shown+unseen+16<id) return 1;
+    if(!shown) {puts("unsupported");return 77;}
+    if(covered) return shown>at_uncover+images ? 0 : 1;
+    if(shown+doubtful+unseen+untimed+16<id || shown<id*9/10 || pc_frame_shift<0 ||
+       (double)pc_frame_shift*ns>1e8+1 || (!steered && pc_frame_shift)) return 1;
     return steered && deep>judged/20 ? 1 : 0;
 }

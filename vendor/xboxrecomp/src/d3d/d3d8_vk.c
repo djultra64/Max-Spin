@@ -973,6 +973,8 @@ static pthread_mutex_t gpu_lock = PTHREAD_MUTEX_INITIALIZER;
 static GpuFrame gpu_frames[GPU_FRAMES];
 static uint64_t gpu_frame;          /* being recorded, modulo GPU_FRAMES */
 static uint64_t gpu_present_id;     /* pc_vk_identify_present, used once */
+static uint64_t gpu_source_id;      /* the same, or that of pc_vk_identify_between */
+static uint32_t gpu_picture;        /* PcVkPicture */
 static uint64_t gpu_build_us;       /* shader and pipeline creation since the previous present */
 static PcVkFrameEvent gpu_events[GPU_EVENTS];
 static atomic_uint gpu_event_head, gpu_event_tail;
@@ -1029,7 +1031,18 @@ void pc_vk_tag_draws(const struct PcFrameTag *tag)
     else memset(&draw_tag, 0, sizeof draw_tag);
 }
 
-void pc_vk_identify_present(uint64_t present_id) { gpu_present_id = present_id; }
+void pc_vk_identify_present(uint64_t present_id)
+{
+    gpu_present_id = gpu_source_id = present_id;
+    gpu_picture = PC_VK_PICTURE_TITLE;
+}
+
+void pc_vk_identify_between(uint64_t source_id)
+{
+    gpu_present_id = 0;
+    gpu_source_id = source_id;
+    gpu_picture = PC_VK_PICTURE_BETWEEN;
+}
 
 static int draws_verified(void)
 {
@@ -1329,10 +1342,13 @@ static PcVkResult gpu_present_close(PcVkResult result)
     if (rt_gpu_bytes > gpu_work.peak_targets) gpu_work.peak_targets = rt_gpu_bytes;
     pthread_mutex_lock(&gpu_lock);
     frame->event.present_id = gpu_present_id;
+    frame->event.source_id = gpu_source_id;
+    frame->event.picture = gpu_picture;
     frame->event.version = PC_VK_FRAME_EVENT_VERSION;
     frame->event.result = (int32_t)result;
     frame->event.compile_ns = gpu_build_us * 1000u;
-    gpu_present_id = gpu_build_us = 0;
+    gpu_present_id = gpu_source_id = gpu_build_us = 0;
+    gpu_picture = PC_VK_PICTURE_TITLE;
     queued = frame->event;
     queued.kind = PC_VK_EVENT_QUEUED;
     if (!queued.time_ns) queued.time_ns = clock_ns();
@@ -6328,7 +6344,7 @@ static PcVkResult canvas_present(void)
             if (g_queue_stats.queued || g_queue_stats.skipped) {
                 PcPresentReport perf = pc_present_finish(&g_queue_stats);
                 const double ms = qf.QuadPart > 0 ? 1000.0 / (double)qf.QuadPart : 0;
-                char screen[320];
+                char screen[640];
                 scanout_text(screen, sizeof screen);
                 LOG("[FRAME-PACING] queued=%u skipped=%u samples=%u queue_interval_ms "
                     "min=%.2f p50=%.2f p95=%.2f p99=%.2f max=%.2f%s",
@@ -6543,7 +6559,8 @@ static PcVkResult canvas_present(void)
         }
         const int queued = r == VK_SUCCESS || r == VK_SUBOPTIMAL_KHR;
         if (queued) scanout_queued(&shown, event->time_ns, event->gpu_ns, vk.slot_count == 1);
-        scanout_collect();
+        else if (shown.id && r != VK_ERROR_OUT_OF_DATE_KHR && r != VK_ERROR_SURFACE_LOST_KHR)
+            scanout_refuse("an image was refused", (int)r);     /* the next chain is made without */
         pc_present_observe(&g_queue_stats, queued, dpt_b_ok ? qb.QuadPart : 0);
         if (queued) { result = PC_VK_QUEUED; trace_raster(1); }
         if (!queued) {
@@ -6594,7 +6611,11 @@ PcVkResult pc_vk_present(PcVkFrame *frame)
         vk.canvas_present_submission = vk.frame;
         if (frame) *frame = (PcVkFrame){rt_presents, vk.tw, vk.th, result};
     }
-    return gpu_present_close(result);
+    result = gpu_present_close(result);
+    /* The image itself was reported above. What became of the ones before it
+     * follows, and never the other way round. */
+    if (result != PC_VK_FAILED) scanout_collect();
+    return result;
 }
 
 static HRESULT __stdcall dev_Present(IDirect3DDevice8 *s, const RECT *src, const RECT *dst,
@@ -7461,6 +7482,13 @@ static void swapchain_make(void)
     overlay_format(ci.imageFormat);
     ci.flags = scanout_flags();
     r = vkCreateSwapchainKHR(vk.dev, &ci, NULL, &vk.swap);
+    if (r != VK_SUCCESS && ci.flags && r != VK_ERROR_DEVICE_LOST && r != VK_ERROR_SURFACE_LOST_KHR) {
+        /* Perhaps only the display times are at fault. Once more without them. */
+        scanout_refuse("window images cannot be made with them", (int)r);
+        ci.flags = 0;
+        ci.oldSwapchain = VK_NULL_HANDLE;
+        r = vkCreateSwapchainKHR(vk.dev, &ci, NULL, &vk.swap);
+    }
     swap_signals_release();
     vk.swap_n = 0;
     if (r != VK_SUCCESS) {
@@ -7478,6 +7506,7 @@ static void swapchain_make(void)
             r = vkGetSwapchainImagesKHR(vk.dev, vk.swap, &vk.swap_n, vk.swap_img);
         }
         if (r != VK_SUCCESS || !vk.swap_n || vk.swap_n != made) {
+            if (ci.flags) scanout_refuse("no window images with them", (int)r);
             wsi_error("swap chain images", r == VK_SUCCESS ? VK_INCOMPLETE : r);
             vkDestroySwapchainKHR(vk.dev, vk.swap, NULL);
             vk.swap = VK_NULL_HANDLE;
@@ -7527,8 +7556,10 @@ static int device_make(void)
     }
     if (has_ext(iext, n_iext, "VK_KHR_get_physical_device_properties2"))
         inst_ext[n_inst++] = "VK_KHR_get_physical_device_properties2";
-    if (want_surface && has_ext(iext, n_iext, "VK_KHR_get_surface_capabilities2"))
-        inst_ext[n_inst++] = "VK_KHR_get_surface_capabilities2";
+    /* Only for the display times, so it comes last and can be left out again. */
+    int scanout_instance = want_surface && scanout_wanted() && n_iext <= 256
+        && has_ext(iext, n_iext, "VK_KHR_get_surface_capabilities2");
+    if (scanout_instance) inst_ext[n_inst++] = "VK_KHR_get_surface_capabilities2";
     app.pApplicationName = g_window_title;
     app.apiVersion = VK_API_VERSION_1_1;
     ici.pApplicationInfo = &app;
@@ -7539,7 +7570,13 @@ static int device_make(void)
         ici.enabledLayerCount = 1;
         ici.ppEnabledLayerNames = layers;
     }
-    if (vkCreateInstance(&ici, NULL, &vk.inst) != VK_SUCCESS) {
+    VkResult instance = vkCreateInstance(&ici, NULL, &vk.inst);
+    if (instance != VK_SUCCESS && scanout_instance) {
+        scanout_instance = 0;
+        ici.enabledExtensionCount = --n_inst;
+        instance = vkCreateInstance(&ici, NULL, &vk.inst);
+    }
+    if (instance != VK_SUCCESS) {
         ici.enabledLayerCount = 0;
         if (vkCreateInstance(&ici, NULL, &vk.inst) != VK_SUCCESS) {
             LOG("no Vulkan instance (is a Vulkan driver installed?)");
@@ -7598,7 +7635,7 @@ static int device_make(void)
     dci.enabledExtensionCount = n_dev;
     dci.ppEnabledExtensionNames = dev_ext;
     /* Times from the display are never worth a session without a device. */
-    const unsigned scanout_ext = want_surface ? scanout_extensions(dev_ext + n_dev, 8 - n_dev) : 0;
+    const unsigned scanout_ext = want_surface ? scanout_extensions(scanout_instance, dev_ext + n_dev, 8 - n_dev) : 0;
 #ifdef SCANOUT_API
     if (scanout_ext) dci.pNext = &scanout_features.timing;
 #endif

@@ -345,7 +345,7 @@ static HostPresent current;
 static uint64_t latest_return, checkpoint;
 static JoinedFrame pending_frames[IN_FLIGHT];
 static unsigned first_frame, frame_count;
-static struct { uint64_t id, queued, time; unsigned phase, interval; } feedback[PC_EXEC_HISTORY];
+static struct { uint64_t id; unsigned phase, interval; int answered; } feedback[PC_EXEC_HISTORY];
 static unsigned shown_phase, shown_interval;    /* of the last image of the title */
 static uint64_t lost_events, unknown_ids, unmatched, mixed, overflow, missing_queue;
 static _Atomic uint64_t stage_loss, span_loss;
@@ -498,7 +498,7 @@ typedef struct {
     Intervals post, queue;
     FrameHistogram exec, fence, service, gpu, wake, retirement, display, delay, waited;
     uint64_t outcomes[5], shaders, pipelines, misses, unknown, gpu_misses;
-    uint64_t whole, half, no_tick, retired, displayed, unseen, between, first_id, last_id, count;
+    uint64_t whole, half, no_tick, retired, displayed, doubtful, unseen, untimed, between, first_id, last_id, count;
     int64_t debt, peak;
     uint64_t debt_samples;
 } Pacing;
@@ -515,7 +515,7 @@ static const char *const phase_names[PC_TAG_PHASES] = {
 };
 static const char *worker_image;
 static uint32_t generation, leg;
-static uint64_t worker_start, first_queue, first_draw, last_queue, last_post, last_display;
+static uint64_t worker_start, first_queue, first_draw, last_queue, last_post;
 static uint64_t repeated, unexplained;
 static uint64_t no_time, group_loss, anomalies, transitions, sequences_done, truncated_total;
 typedef struct {
@@ -585,7 +585,8 @@ static void print_pacing(const Pacing *s, const char *phase, unsigned interval,
             " service_n=%"PRIu64" service_p95=%.2f gpu_n=%"PRIu64" gpu_p95=%.2f gpu_misses=%"PRIu64
             " wake_n=%"PRIu64" wake_p95=%.2f wake_max_ns=%"PRIu64" fence_n=%"PRIu64
             " retired=%"PRIu64" retire_p95=%.2f scanout=%s displayed=%"PRIu64" display_n=%"PRIu64
-            " display_p95=%.2f display_max_ns=%"PRIu64" display_p50=%.2f unseen=%"PRIu64" between=%"PRIu64
+            " display_p95=%.2f display_max_ns=%"PRIu64" display_p50=%.2f doubtful=%"PRIu64
+            " unseen=%"PRIu64" untimed=%"PRIu64" between=%"PRIu64
             " delay_p50=%.2f delay_p95=%.2f delay_max_ns=%"PRIu64" waited_p50=%.2f waited_p95=%.2f\n",
             worker_image,phase,interval,scope,generation,leg,sequence,views,
             b->h.n,percentile(&b->h,50),percentile(&b->h,95),percentile(&b->h,99),
@@ -597,7 +598,7 @@ static void print_pacing(const Pacing *s, const char *phase, unsigned interval,
             s->wake.n,percentile(&s->wake,95),s->wake.maximum,s->fence.n,s->retired,
             percentile(&s->retirement,95),s->displayed?"feedback":"unknown",s->displayed,
             s->display.n,percentile(&s->display,95),s->display.maximum,percentile(&s->display,50),
-            s->unseen,s->between,percentile(&s->delay,50),percentile(&s->delay,95),s->delay.maximum,
+            s->doubtful,s->unseen,s->untimed,s->between,percentile(&s->delay,50),percentile(&s->delay,95),s->delay.maximum,
             percentile(&s->waited,50),percentile(&s->waited,95));
 }
 
@@ -904,37 +905,44 @@ static void publish_sample(JoinedFrame *f)
     pthread_mutex_unlock(&sequence_lock);
 }
 
-/* An image of the title or, with no id, a picture between two of them. The
- * display shows both, so both end the interval of the one before. Their
- * results come with some images of delay and only count with their own phase. */
+/* What became of an image, some images after it was queued: one of the title, a
+ * picture between two of them, which belongs with the title's picture it was
+ * made after, or one without a number (video). Only certain times are measured. */
 static void observe_display(const PcVkFrameEvent *e)
 {
-    unsigned phase=shown_phase, interval=shown_interval;
-    uint64_t queued=PC_VK_NS_UNKNOWN;
-    if (e->present_id) {
-        unsigned i = e->present_id % PC_EXEC_HISTORY;
-        if (feedback[i].id != e->present_id || feedback[i].time != PC_VK_NS_UNKNOWN ||
+    if (e->source_id) {
+        const unsigned i = e->source_id % PC_EXEC_HISTORY;
+        const int title = e->picture == PC_VK_PICTURE_TITLE;
+        if (feedback[i].id != e->source_id || (title && feedback[i].answered) ||
             (e->kind == PC_VK_EVENT_DISPLAYED && !valid_time(e->time_ns))) { ++unmatched; return; }
-        phase=shown_phase=feedback[i].phase;
-        interval=shown_interval=feedback[i].interval;
-        queued=feedback[i].queued;
-        feedback[i].time=e->kind == PC_VK_EVENT_DISPLAYED ? e->time_ns : 0;
+        shown_phase=feedback[i].phase;
+        shown_interval=feedback[i].interval;
+        feedback[i].answered|=title;
     }
-    uint64_t gap=UINT64_MAX;
-    if (e->kind == PC_VK_EVENT_DISPLAYED) {
-        gap=difference(e->time_ns,last_display);
-        last_display=e->time_ns;
-    }
-    Pacing *const sums[]={&phases[phase][interval],&totals};
+    Pacing *const sums[]={&phases[shown_phase][shown_interval],&totals};
     for (unsigned i=0; i<2; ++i) {
         Pacing *s=sums[i];
-        s->between+=!e->present_id;
-        if (e->kind != PC_VK_EVENT_DISPLAYED) { ++s->unseen; continue; }
-        ++s->displayed;
-        duration(&s->display,gap);
-        duration(&s->delay,difference(e->time_ns,queued));
-        duration(&s->waited,e->waited_ns);
+        if (e->kind == PC_VK_EVENT_UNSEEN) ++s->unseen;
+        else if (e->kind == PC_VK_EVENT_UNTIMED) ++s->untimed;
+        else if (!e->certain) ++s->doubtful;
+        else {
+            ++s->displayed;
+            duration(&s->display,e->display_gap_ns);
+            duration(&s->delay,difference(e->time_ns,e->queued_ns));
+            duration(&s->waited,e->waited_ns);
+        }
     }
+}
+
+/* A picture between two of the title's was queued. The host keeps no record of
+ * it, so its queue and retirement have nothing to join. */
+static void observe_between(const PcVkFrameEvent *e)
+{
+    if (e->kind != PC_VK_EVENT_QUEUED || e->result != PC_VK_QUEUED) return;
+    const unsigned i = e->source_id % PC_EXEC_HISTORY;
+    ++totals.between;
+    if (e->source_id && feedback[i].id == e->source_id) ++phases[feedback[i].phase][feedback[i].interval].between;
+    else ++phases[shown_phase][shown_interval].between;
 }
 
 /* Retire in queue order, even when a no-submission result overtakes an
@@ -962,6 +970,10 @@ void pc_frame_gpu_event(const PcVkFrameEvent *e)
 {
     if (!e || e->version != PC_VK_FRAME_EVENT_VERSION ||
         e->result<PC_VK_FAILED || e->result>PC_VK_DEFERRED) { ++unmatched; return; }
+    if (e->picture == PC_VK_PICTURE_BETWEEN && e->kind <= PC_VK_EVENT_RETIRED) {
+        observe_between(e);
+        return;
+    }
     if (e->kind == PC_VK_EVENT_QUEUED) {
         if (!e->present_id) ++unknown_ids;
         if (!current.post || e->present_id != current.tag.present_id ||
@@ -992,8 +1004,7 @@ void pc_frame_gpu_event(const PcVkFrameEvent *e)
         if (e->present_id && e->result == PC_VK_QUEUED) {
             unsigned i = e->present_id % PC_EXEC_HISTORY;
             feedback[i].id = e->present_id;
-            feedback[i].time = PC_VK_NS_UNKNOWN;
-            feedback[i].queued = e->time_ns;
+            feedback[i].answered = 0;
             feedback[i].phase = f->sample.phase;
             feedback[i].interval = f->sample.interval;
         }
@@ -1006,7 +1017,7 @@ void pc_frame_gpu_event(const PcVkFrameEvent *e)
         f->retire = *e;
         f->sample.gpu_ns = e->queries_lost ? PC_VK_NS_UNKNOWN : e->gpu_ns;
         f->ready = 1;
-    } else if (e->kind == PC_VK_EVENT_DISPLAYED || e->kind == PC_VK_EVENT_UNSEEN) {
+    } else if (e->kind >= PC_VK_EVENT_DISPLAYED && e->kind <= PC_VK_EVENT_UNTIMED) {
         observe_display(e);
     } else {
         ++unmatched;

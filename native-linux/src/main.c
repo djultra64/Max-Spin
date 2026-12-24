@@ -221,6 +221,7 @@ static void display_info(int width,int height,uintptr_t parent,int refresh) {
         }
     }
     if(display==previous && old_w==width && old_h==height && old_num==num && old_den==den) return;
+    pc_vk_display_changed();
     previous=display;
     old_w=width; old_h=height; old_num=num; old_den=den;
     char rate[32]="unknown";
@@ -511,6 +512,15 @@ static void publish_endpoints(const uint64_t times[2]) {
 #endif
 }
 
+static uint64_t title_present;          /* number of the title's last picture */
+
+/* The clock only moves for as long as the renderer asks for it. */
+static void follow_display(void) {
+    int64_t target;
+    if(pc_vk_pace(pc_display_shift(),&target)) pc_display_steer(target);
+    else pc_display_hold();
+}
+
 static void drain_frame_events(void) {
     PcVkFrameEvent events[16];
     uint64_t lost=0;
@@ -563,6 +573,15 @@ static void report_frame_stats(void) {
             (unsigned long long)counts.unknown,(unsigned long long)counts.mixed,
             (unsigned long long)counts.ambiguous);
     pc_frame_stats_report(TOPSPIN_XBE_NAME);
+    PcDisplayClock clock;
+    pc_display_clock(&clock);
+    if(clock.ticks) {
+        const char *scanout=getenv("RECOMP_SCANOUT"), *steer=getenv("RECOMP_SCANOUT_CLOCK");
+        fprintf(stderr,"[DISPLAY-CLOCK] mode=%s ticks=%llu elapsed_ms=%.3f stalled_ms=%.3f moved_ms=%.3f"
+                " scanout=%s steer=%s\n",TOPSPIN_XBE_NAME,(unsigned long long)clock.ticks,(double)clock.elapsed_ns/1e6,
+                (double)clock.dropped_ns/1e6,(double)clock.moved_ns/1e6,
+                scanout?scanout:"default",steer?steer:"default");
+    }
     uint64_t times[2];
     pc_frame_worker_finish(shutdown,vk_done,times);
     publish_endpoints(times);
@@ -583,8 +602,9 @@ static void present(void) {
     PcVkFrame canvas;
     pthread_mutex_lock(&present_lock);
     if(atomic_load(&frame_closing)) { pthread_mutex_unlock(&present_lock); return; }
-    pc_vk_identify_present(pc_frame_take_present());
-    pc_display_steer(pc_vk_pace(pc_display_shift()));
+    title_present=pc_frame_take_present();
+    pc_vk_identify_present(title_present);
+    follow_display();
     PcVkResult result=pc_vk_present(&canvas);
     uint64_t now=SDL_GetTicksNS();
     uint64_t exec_ns=PC_FRAME_NS_UNKNOWN,fence_ns=PC_FRAME_NS_UNKNOWN;
@@ -635,8 +655,8 @@ static int present_between(int now) {
     PcVkFrame canvas;
     pthread_mutex_lock(&present_lock);
     if(atomic_load(&frame_closing)) { pthread_mutex_unlock(&present_lock); return 0; }
-    pc_vk_identify_present(0);
-    pc_display_steer(pc_vk_pace(pc_display_shift()));
+    pc_vk_identify_between(title_present);
+    follow_display();
     PcVkResult result=pc_vk_present(&canvas);
     drain_frame_events();
     pthread_mutex_unlock(&present_lock);
@@ -1144,7 +1164,10 @@ int main(int argc,char **argv) {
                           event.type==SDL_EVENT_DISPLAY_CURRENT_MODE_CHANGED ||
                           event.type==SDL_EVENT_WINDOW_MINIMIZED ||
                           event.type==SDL_EVENT_WINDOW_RESTORED ||
+                          event.type==SDL_EVENT_WINDOW_ENTER_FULLSCREEN ||
+                          event.type==SDL_EVENT_WINDOW_LEAVE_FULLSCREEN ||
                           event.type==SDL_EVENT_WINDOW_MAXIMIZED)) {
+                pc_vk_display_changed();
                 if((SDL_GetWindowFlags(window)&SDL_WINDOW_MINIMIZED) ||
                    !SDL_GetWindowSizeInPixels(window,&window_w,&window_h)) window_w=window_h=0;
                 publish_drawable(window_w,window_h);

@@ -594,8 +594,9 @@ int main(int argc, char **argv)
     if (argc == 2 && !strcmp(argv[1], "window-host-wait")) return window_changes(0,1);
     if (argc == 2 && !strcmp(argv[1], "window-pacing")) return sample_pacing(1);
     if (argc == 2 && !strcmp(argv[1], "gpu-pacing")) return sample_pacing(0);
-    if (argc == 2 && !strcmp(argv[1], "window-scanout")) return sample_scanout(1);
-    if (argc == 2 && !strcmp(argv[1], "window-scanout-free")) return sample_scanout(0);
+    if (argc == 2 && !strcmp(argv[1], "window-scanout")) return sample_scanout(1,0);
+    if (argc == 2 && !strcmp(argv[1], "window-scanout-covered")) return sample_scanout(1,1);
+    if (argc == 2 && !strcmp(argv[1], "window-scanout-free")) return sample_scanout(0,0);
     if (argc == 2 && (!strcmp(argv[1], "window-fit") || !strcmp(argv[1], "window-tiny") ||
                       !strcmp(argv[1], "window-4x3") || !strcmp(argv[1], "window-ssaa")))
         return window_case(argv[1]);
