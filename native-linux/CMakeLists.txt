@@ -462,16 +462,17 @@ function(topspin_add_image image target_name)
             set(video_profile 3)
             set(video_wraps sub_00153890 sub_001472C0 sub_000E4A70)
             # World map projection. A wrap option without its wrapper cannot
-            # link, so both calls are routed together and only when the file has
-            # the two definitions (not a prototype) behind their common switch.
+            # link, so the calls are routed together and only when the file has
+            # the three definitions (not a prototype) behind their common switch.
             set(map_source "${CMAKE_CURRENT_SOURCE_DIR}/src/career_canvas_hooks.c")
             set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${map_source}")
             file(READ "${map_source}" map_hooks)
             if(map_hooks MATCHES "\n#if TOPSPIN_CAREER_MAP_ROUTES[ \t\r]*\n" AND
                map_hooks MATCHES "\nvoid __wrap_sub_0012A608\\(void\\)[ \t\r\n]*{" AND
-               map_hooks MATCHES "\nvoid __wrap_sub_000CB2E0\\(void\\)[ \t\r\n]*{")
+               map_hooks MATCHES "\nvoid __wrap_sub_000CB2E0\\(void\\)[ \t\r\n]*{" AND
+               map_hooks MATCHES "\nvoid __wrap_sub_000C0F20\\(void\\)[ \t\r\n]*{")
                 target_compile_definitions(${target_name} PRIVATE TOPSPIN_CAREER_MAP_ROUTES=1)
-                target_link_options(${target_name} PRIVATE "-Wl,--wrap=sub_0012A608" "-Wl,--wrap=sub_000CB2E0")
+                target_link_options(${target_name} PRIVATE "-Wl,--wrap=sub_0012A608" "-Wl,--wrap=sub_000CB2E0" "-Wl,--wrap=sub_000C0F20")
             else()
                 message(STATUS "Career world map routes: adapters not present, original calls kept")
             endif()
