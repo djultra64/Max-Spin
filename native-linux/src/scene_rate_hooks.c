@@ -28,6 +28,8 @@ extern void __real_sub_0001563A(void);
 extern void __real_sub_00143EB0(void);
 extern void __real_sub_0014C6D0(void);
 extern void __real_sub_0013E4F0(void);
+extern void __real_sub_00101180(void);
+extern void __real_sub_001311F0(void);
 
 #define INTERVAL 0x1b939cu
 #define DIRTY    0x1bbd36u
@@ -407,7 +409,9 @@ static void restore_rates(void)
 {
     unsigned count = scaled.count;
     scaled.count = 0;
-    if (!count || !active() || !replay_object(match.app,animating)) return;
+    /* Every saved rate must be undone even if the phase is already closing.
+     * The checks on each actor below are sufficient guards. */
+    if (!count) return;
     for (unsigned i=0; i<count; ++i) {
         uint32_t a = scaled.actor[i];
         if (object(a,0x230,0x2278e0) && scalar(a+0x1d8) == scaled.rate[i]*0.5f)
@@ -461,6 +465,18 @@ void __wrap_sub_00145FA0(void)
     }
     __real_sub_00145FA0();
 }
+
+/* Arena animation, particles and footstep effects advance one step per
+ * call. Neither function takes stack arguments and both end in a plain ret. */
+static int skip_half(uint32_t pc)
+{
+    if (!match.half || !active() || !caller(pc,4)) return 0;
+    g_esp += 4;
+    return 1;
+}
+
+void __wrap_sub_00101180(void) { if (!skip_half(0xed5de)) __real_sub_00101180(); }
+void __wrap_sub_001311F0(void) { if (!skip_half(0xed66f)) __real_sub_001311F0(); }
 
 void __wrap_sub_0015AA70(void)
 {
