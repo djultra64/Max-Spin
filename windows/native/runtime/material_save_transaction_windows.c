@@ -265,6 +265,27 @@ int xbox_save_opened_transaction_windows(HANDLE file,const WCHAR *path){
 void xbox_save_closed_transaction_windows(HANDLE file){AcquireSRWLockExclusive(&transaction_lock);for(unsigned i=0;i<TX_HANDLES;i++)if(tx.handles[i].file==file){tx.handles[i].file=NULL;break;}ReleaseSRWLockExclusive(&transaction_lock);}
 void xbox_save_failed_transaction_windows(void){AcquireSRWLockExclusive(&transaction_lock);if(tx.active)tx.failed=1;ReleaseSRWLockExclusive(&transaction_lock);}
 int mc_save_transaction_failed(void){AcquireSRWLockShared(&transaction_lock);int failed=tx.failed;ReleaseSRWLockShared(&transaction_lock);return failed;}
+#include "kernel/pc_frame_tag.h"
+static uint64_t (*save_clock)(void);
+static void (*save_span)(const PcFrameSpan *);
+
+void xbox_save_observe(uint64_t (*clock_ns)(void), void (*emit)(const PcFrameSpan *))
+{
+ save_clock=clock_ns;
+ save_span=emit;
+}
+
+/* Commit order only. Preserve errors even when a rejected stage was timed. */
+static void save_elapsed(uint64_t *start,unsigned stage,uint64_t bytes)
+{
+ if(!save_span||*start==PC_FRAME_NS_UNKNOWN)return;
+ DWORD saved=GetLastError();
+ PcFrameSpan s={*start,save_clock(),bytes,PC_FRAME_SPAN_SAVE,stage};
+ if(s.end_ns!=PC_FRAME_NS_UNKNOWN&&s.end_ns>=*start)save_span(&s);
+ *start=s.end_ns;
+ SetLastError(saved);
+}
+
 static int publish_manifest(void){
  const WCHAR *name=wcsrchr(tx.stage,L'\\');if(!name||!generation_name(++name))return 0;
  char utf8[128];if(!WideCharToMultiByte(CP_UTF8,WC_ERR_INVALID_CHARS,name,-1,utf8,sizeof utf8,NULL,NULL))return 0;
@@ -282,11 +303,26 @@ int mc_save_transaction_end(int success){
  unsigned char manifest[128];DWORD manifest_bytes=0;unsigned entries=0;uint64_t bytes=0,now,stage_digest,runtime_digest;
  if(!success||tx.failed)goto finish;
  for(unsigned i=0;i<TX_HANDLES;i++)if(tx.handles[i].file&&tx.handles[i].scratch)goto finish;
- if(!read_manifest(manifest,&manifest_bytes)||manifest_bytes!=tx.old_manifest_bytes||memcmp(manifest,tx.old_manifest,manifest_bytes)||!inspect(tx.current,NULL,0,&now,&entries,&bytes)||now!=tx.before)goto finish;
- entries=0;bytes=0;if(!inspect(tx.stage,NULL,1,&stage_digest,&entries,&bytes)||!inspect(tx.runtime_work,NULL,1,&runtime_digest,&entries,&bytes)||!publish_manifest())goto finish;
+ uint64_t start=save_clock?save_clock():PC_FRAME_NS_UNKNOWN;
+ int valid=read_manifest(manifest,&manifest_bytes)&&manifest_bytes==tx.old_manifest_bytes&&
+     !memcmp(manifest,tx.old_manifest,manifest_bytes)&&inspect(tx.current,NULL,0,&now,&entries,&bytes)&&now==tx.before;
+ save_elapsed(&start,1,bytes);
+ if(!valid)goto finish;
+ entries=0;bytes=0;
+ valid=inspect(tx.stage,NULL,1,&stage_digest,&entries,&bytes);
+ save_elapsed(&start,2,bytes);
+ if(!valid)goto finish;
+ uint64_t staged_bytes=bytes;
+ valid=inspect(tx.runtime_work,NULL,1,&runtime_digest,&entries,&bytes);
+ save_elapsed(&start,3,bytes-staged_bytes);
+ if(!valid)goto finish;
+ valid=publish_manifest();
+ save_elapsed(&start,4,valid?tx.old_manifest_bytes:0);
+ if(!valid)goto finish;
  /* The manifest publication is the one commit point. No cleanup failure can
   * turn an already published title into a reported rollback. */
  wcscpy(tx.current,tx.stage);ok=1;cleanup_path(previous);
+ save_elapsed(&start,5,0);
  finish:tx.active=0;tx.failed=!ok;cleanup_path(tx.work);cleanup_path(tx.runtime_work);if(!ok)cleanup_path(tx.stage);
  fprintf(stderr,"[CREATOR-MATERIAL] native Save transaction %s; complete title publication=%d\n",ok?"committed":"rejected",ok);
  done:ReleaseSRWLockExclusive(&transaction_lock);guest_turn_return(left);return ok;

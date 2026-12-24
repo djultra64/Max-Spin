@@ -1504,6 +1504,7 @@ static DWORD WINAPI nv2a_ack_thread(LPVOID param)
     s_put_reg = (volatile uint32_t *)((char *)regs + NV2A_USER_DMA_PUT);
     nv2a_executor_jobs_start();
     nv2a_visual_start();
+    nv2a_pb_cost_state(PC_EXEC_IDLE);
 #if defined(__APPLE__)
     /* This thread is the GPU: every frame waits for it, in Direct3D's fence hold if not
      * before. Guest threads and the APU's frame thread run at user-interactive QoS; left at
@@ -1627,8 +1628,10 @@ static DWORD WINAPI nv2a_ack_thread(LPVOID param)
                                   / (double)s_freq.QuadPart;
                 }
                 s_probe_waiting = 0;
+                nv2a_pb_cost_state(PC_EXEC_BUSY);
                 at = nv2a_pb_run(XBOX_CONTIG_BASE | s_run_pos,
                                  XBOX_CONTIG_BASE | p, &stalled);
+                nv2a_pb_cost_state(stalled ? PC_EXEC_SOFTWARE : PC_EXEC_IDLE);
                 nv2a_executor_jobs_service(); /* PB invocation has fully returned */
                 /* At PUT with nothing more to read, what was held back for the
                  * prefetch model takes effect. */
@@ -1708,6 +1711,10 @@ static DWORD WINAPI nv2a_ack_thread(LPVOID param)
                     nv2a_pb_leave_subroutine();
                 }
             }
+            /* An ack at PUT can finish long before another command appears.
+             * Observe it without clearing the historical wait or changing GET. */
+            if (s_waiting && s_run_pos == p && !kernel_nv2a_swm_busy())
+                nv2a_pb_cost_state(PC_EXEC_IDLE);
             /* Level with PUT -- idle, or stopped at a software method that was
              * the last thing before it -- there is nothing more to read, so
              * nothing is held back for the prefetch model. Only after a run
@@ -1979,13 +1986,26 @@ static DWORD WINAPI nv2a_ack_thread(LPVOID param)
          * chance to consume the picture before presenting it on idle. */
         const int drained = !s_probe_waiting &&
             s_run_pos == (pc_commands_position(s_put_reg) & 0x0fffffffu);
-        if (drained) nv2a_executor_service_run();
+        if (drained) {
+            nv2a_executor_service_run();
+            nv2a_pb_cost_state(PC_EXEC_IDLE);
+        }
         /* A software method in flight, legacy sample counters and the optional
          * independent visual clock all require continuous service. */
         if (!drained || s_ack_ticks || (g_mcpx_regs && !g_apu_mmio_trapped) ||
-                nv2a_visual_enabled() || !pc_commands_wait(ticket))
+                nv2a_visual_enabled()) {
             Sleep(0);
+        } else {
+            uint64_t begin = pc_commands_now();
+            if (!pc_commands_wait(ticket)) Sleep(0);
+            else {
+                uint64_t end = pc_commands_now();
+                if (end != PC_FRAME_NS_UNKNOWN && end > begin && end - begin > 1000000)
+                    nv2a_pb_cost_late(end - begin - 1000000);
+            }
+        }
     }
+    nv2a_pb_cost_report();
     nv2a_visual_stop();
     nv2a_executor_jobs_stop();
     return 0;
@@ -2028,8 +2048,20 @@ static void tick_thread_start(void)
     fprintf(stderr, "  KeTickCount: own 1 ms thread (RECOMP_TICK_THREAD=0 to leave it to the ack loop)%c", 10);
 }
 
+static void forward_span(const PcFrameSpan *span)
+{
+    const PcFrameCallbacks *cb = pc_frame_callbacks();
+    if (cb->span) cb->span(span);
+}
+
 static void xbox_Nv2aAckStart(void)
 {
+    extern void xbox_file_observe(uint64_t (*)(void), void (*)(const PcFrameSpan *));
+    xbox_file_observe(pc_commands_now, forward_span);
+#ifdef _WIN32
+    extern void xbox_save_observe(uint64_t (*)(void), void (*)(const PcFrameSpan *));
+    xbox_save_observe(pc_commands_now, forward_span);
+#endif
     tick_thread_start();
     s_ack_ticks = !g_tick_thread;
     dsp_ack_init();

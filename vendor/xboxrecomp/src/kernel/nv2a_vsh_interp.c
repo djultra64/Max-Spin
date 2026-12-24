@@ -40,6 +40,10 @@ static uint32_t s_load_slot, s_load_word, s_start_slot;
 static uint32_t s_const_load, s_const_word;
 static uint32_t s_cxt_write;
 static uint32_t s_program_revision, s_constant_version;
+/* Separate revision advances from writes that changed stored bits. One
+ * operation may be a word, a vector, a masked write or a validated block. */
+static uint64_t constant_changes;
+uint64_t nv2a_vsh_constant_changes(void) { return constant_changes; }
 /* Startup-only immutable configuration; disabled path never calls observers. */
 static Nv2aVshConstantObserver s_constant_observer;
 static int s_constant_observer_enabled;
@@ -106,6 +110,8 @@ static int write_span(void *storage,uint32_t rows,uint32_t *row,uint32_t *compon
 {
     if (!data || !words || *row>=rows || words>(rows-*row)*4u-*component) return 0;
     const uint32_t first=*row*4u+*component;
+    if (storage == s_const && memcmp((uint8_t *)storage+(size_t)first*4u,data,(size_t)words*4u))
+        ++constant_changes;
     memcpy((uint8_t *)storage+(size_t)first*4u,data,(size_t)words*4u);
     *row=(first+words)/4u;
     *component=(first+words)%4u;
@@ -146,6 +152,7 @@ void nv2a_vsh_set_constant_load(uint32_t index)
 void nv2a_vsh_constant_word(uint32_t word)
 {
     if (s_const_load < NV2A_VSH_CONSTANTS) {
+        if (memcmp(&s_const[s_const_load][s_const_word], &word, 4)) ++constant_changes;
         memcpy(&s_const[s_const_load][s_const_word], &word, 4);
         ++s_constant_version;
         if (s_constant_observer_enabled)
@@ -160,6 +167,7 @@ void nv2a_vsh_constant_word(uint32_t word)
 void nv2a_vsh_set_constant(uint32_t index, const float v[4])
 {
     if (index < NV2A_VSH_CONSTANTS) {
+        if (memcmp(s_const[index], v, sizeof s_const[index])) ++constant_changes;
         memcpy(s_const[index], v, sizeof s_const[index]);
         ++s_constant_version;
         if (s_constant_observer_enabled)
@@ -295,6 +303,7 @@ const float *nv2a_vsh_constant(uint32_t index)
 void nv2a_vsh_constant_component(uint32_t index, uint32_t comp, uint32_t word)
 {
     if (index < NV2A_VSH_CONSTANTS && comp < 4) {
+        if (memcmp(&s_const[index][comp], &word, 4)) ++constant_changes;
         memcpy(&s_const[index][comp], &word, 4);
         ++s_constant_version;
         if (s_constant_observer_enabled)
@@ -530,7 +539,10 @@ int nv2a_vsh_run(const float in[NV2A_VSH_INPUTS][4], Nv2aVshOutput *out)
             const vec4 *src = field(ins, 3, 2, 1) ? &ires : &mres;
             if (!field(ins, 3, 11, 1)) {                  /* to c[] */
                 if (s_cxt_write && oaddr < NV2A_VSH_CONSTANTS) {
+                    uint32_t before[4];
+                    memcpy(before, s_const[oaddr], sizeof before);
                     write_masked(s_const[oaddr], src, omask);
+                    if (memcmp(before, s_const[oaddr], sizeof before)) ++constant_changes;
                     ++s_constant_version;
                     if (s_constant_observer_enabled)
                         s_constant_observer.unknown(s_constant_observer.user, oaddr, 1);

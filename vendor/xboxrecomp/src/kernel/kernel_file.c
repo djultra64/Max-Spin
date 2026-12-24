@@ -187,7 +187,7 @@ static BOOL translate_obj_path(PXBOX_OBJECT_ATTRIBUTES ObjectAttributes,
     return xbox_translate_path(xbox_path, win_path, buf_size);
 }
 
-NTSTATUS __stdcall xbox_NtCreateFile(
+static NTSTATUS create_file_impl(
     PHANDLE FileHandle, ACCESS_MASK DesiredAccess,
     PXBOX_OBJECT_ATTRIBUTES ObjectAttributes, PXBOX_IO_STATUS_BLOCK IoStatusBlock,
     PLARGE_INTEGER AllocationSize, ULONG FileAttributes, ULONG ShareAccess,
@@ -305,7 +305,7 @@ static void note_empty_read(HANDLE file, DWORD error, const LARGE_INTEGER *asked
     SetLastError(saved);
 }
 
-NTSTATUS __stdcall xbox_NtReadFile(
+static NTSTATUS read_file_impl(uint64_t *transferred,
     HANDLE FileHandle, HANDLE Event, PIO_APC_ROUTINE ApcRoutine, PVOID ApcContext,
     PXBOX_IO_STATUS_BLOCK IoStatusBlock, PVOID Buffer, ULONG Length,
     PLARGE_INTEGER ByteOffset)
@@ -329,7 +329,7 @@ NTSTATUS __stdcall xbox_NtReadFile(
     read_error = result ? 0 : GetLastError();
 
     if (result || read_error == ERROR_HANDLE_EOF) {
-        IoStatusBlock->Information = bytes_read;
+        *transferred = IoStatusBlock->Information = bytes_read;
         if (bytes_read == 0 && Length > 0) {
             note_empty_read(FileHandle, 0, ByteOffset, Length);
             IoStatusBlock->Status = STATUS_END_OF_FILE;
@@ -1016,7 +1016,7 @@ static NTSTATUS posix_object_path(PXBOX_OBJECT_ATTRIBUTES oa, char host[MAX_PATH
     return save_path(host,operation,root_fd);
 }
 
-NTSTATUS __stdcall xbox_NtCreateFile(
+static NTSTATUS create_file_impl(
     PHANDLE FileHandle, ACCESS_MASK DesiredAccess,
     PXBOX_OBJECT_ATTRIBUTES ObjectAttributes, PXBOX_IO_STATUS_BLOCK IoStatusBlock,
     PLARGE_INTEGER AllocationSize, ULONG FileAttributes, ULONG ShareAccess,
@@ -1111,7 +1111,7 @@ static void note_empty_read(int fd, int error, const LARGE_INTEGER *asked, ULONG
     errno = saved;
 }
 
-NTSTATUS __stdcall xbox_NtReadFile(
+static NTSTATUS read_file_impl(uint64_t *transferred,
     HANDLE FileHandle, HANDLE Event, PIO_APC_ROUTINE ApcRoutine, PVOID ApcContext,
     PXBOX_IO_STATUS_BLOCK IoStatusBlock, PVOID Buffer, ULONG Length,
     PLARGE_INTEGER ByteOffset)
@@ -1137,6 +1137,7 @@ NTSTATUS __stdcall xbox_NtReadFile(
         return STATUS_UNSUCCESSFUL;
     }
 
+    *transferred = (uint64_t)n;
     IoStatusBlock->Information = (ULONG_PTR)n;
     if (n == 0 && Length > 0) {
         note_empty_read(fd, 0, ByteOffset, Length);
@@ -1695,6 +1696,61 @@ NTSTATUS __stdcall xbox_NtQueryDirectoryFile(
 /* ======================================================================== */
 /* ====================  Platform-independent  ============================ */
 /* ======================================================================== */
+
+/* Installed before guest startup. Standalone file clients link neither
+ * the command stream nor the renderer. Preserve the backend's error state. */
+#include "pc_frame_tag.h"
+static uint64_t (*file_clock)(void);
+static void (*file_span)(const PcFrameSpan *);
+
+void xbox_file_observe(uint64_t (*clock_ns)(void), void (*emit)(const PcFrameSpan *))
+{
+    file_clock = clock_ns;
+    file_span = emit;
+}
+
+static void file_elapsed(uint64_t begin, uint32_t kind, uint64_t bytes)
+{
+    if (!file_span || begin == PC_FRAME_NS_UNKNOWN) return;
+#if defined(_WIN32)
+    DWORD saved = GetLastError();
+#else
+    int saved = errno;
+#endif
+    PcFrameSpan s = {begin, file_clock(), bytes, kind, 0};
+    if (s.end_ns != PC_FRAME_NS_UNKNOWN && s.end_ns >= begin) file_span(&s);
+#if defined(_WIN32)
+    SetLastError(saved);
+#else
+    errno = saved;
+#endif
+}
+
+NTSTATUS __stdcall xbox_NtCreateFile(
+    PHANDLE FileHandle, ACCESS_MASK DesiredAccess,
+    PXBOX_OBJECT_ATTRIBUTES ObjectAttributes, PXBOX_IO_STATUS_BLOCK IoStatusBlock,
+    PLARGE_INTEGER AllocationSize, ULONG FileAttributes, ULONG ShareAccess,
+    ULONG CreateDisposition, ULONG CreateOptions)
+{
+    uint64_t start = file_clock ? file_clock() : PC_FRAME_NS_UNKNOWN;
+    NTSTATUS status = create_file_impl(FileHandle, DesiredAccess, ObjectAttributes,
+        IoStatusBlock, AllocationSize, FileAttributes, ShareAccess, CreateDisposition, CreateOptions);
+    file_elapsed(start, PC_FRAME_SPAN_FILE_OPEN, 0);
+    return status;
+}
+
+NTSTATUS __stdcall xbox_NtReadFile(
+    HANDLE FileHandle, HANDLE Event, PIO_APC_ROUTINE ApcRoutine, PVOID ApcContext,
+    PXBOX_IO_STATUS_BLOCK IoStatusBlock, PVOID Buffer, ULONG Length,
+    PLARGE_INTEGER ByteOffset)
+{
+    uint64_t start = file_clock ? file_clock() : PC_FRAME_NS_UNKNOWN;
+    uint64_t bytes = 0;
+    NTSTATUS status = read_file_impl(&bytes, FileHandle, Event, ApcRoutine, ApcContext,
+                                    IoStatusBlock, Buffer, Length, ByteOffset);
+    file_elapsed(start, PC_FRAME_SPAN_FILE_READ, bytes);
+    return status;
+}
 
 NTSTATUS __stdcall xbox_NtOpenFile(
     PHANDLE FileHandle, ACCESS_MASK DesiredAccess,

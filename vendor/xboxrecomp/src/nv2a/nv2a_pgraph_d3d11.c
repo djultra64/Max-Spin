@@ -13,6 +13,10 @@
 
 #include "nv2a_pgraph_d3d11.h"
 #include "../d3d/pc_texture_bytes.h"
+#include "../kernel/pc_commands.h"
+
+static PcReplay replay;
+PcReplay *pgraph_replay_counters(void) { return &replay; }
 #if defined(XBOXRECOMP_HAVE_VULKAN)
 #include "d3d/d3d8_sprite_xbr.h"
 #include "../kernel/nv2a_vsh_interp.h"
@@ -975,8 +979,10 @@ int pgraph_d3d11_try_surface_texture(uint32_t addr,uint32_t w,uint32_t h,uint32_
     if (!texture_alias_callback || !w || !h) return 0;
     if (guest_targets < 0) guest_targets = getenv("RECOMP_GUEST_TARGETS") != NULL;
     if (!guest_targets) return 0;
+    ++replay.count[PB_ALIAS_PROBES];
     int result=texture_alias_callback((unsigned)g_bind_stage,addr,w,h,fmt,pitch);
     if(result) {
+        ++replay.count[result>0 ? PB_ALIAS_OK : PB_ALIAS_FAILED];
         g_pack_bound[g_bind_stage]=0;
         g_bound_mip_levels[g_bind_stage]=1;
         if(result<0) {
@@ -1017,6 +1023,8 @@ typedef struct {
 #if defined(XBOXRECOMP_HAVE_VULKAN)
     uint64_t validated_epoch, allocation_epoch, completed;
     const void *validated_source;
+    uint64_t shadow_generation;
+    uint32_t shadow_offset;
     PcVkTexture *tex;
 #else
     IDirect3DTexture8 *tex;
@@ -1448,6 +1456,63 @@ static int ready_indexed_pixels(ReadyTexture *entry,const ReadyPalette *palette,
     return 1;
 }
 
+#if defined(XBOXRECOMP_HAVE_VULKAN)
+/* The original-rate review leg keeps a bounded second copy, never used for
+ * binding or invalidation. A rollover explicitly loses comparison coverage.
+ * No source address, pixels or hashes are printed. */
+static uint8_t shadow_pool[8u << 20];
+static uint32_t shadow_used;
+static uint64_t shadow_generation = 1;
+
+static const uint8_t *shadow_copy(const ReadyTexture *entry)
+{
+    return replay.shadow && entry->shadow_generation == shadow_generation ?
+        shadow_pool + entry->shadow_offset : NULL;
+}
+
+static void observe_update(ReadyTexture *entry, const uint8_t *data, int changed,
+                           int fresh, int forced, uint64_t epoch)
+{
+    const uint8_t *old = shadow_copy(entry);
+    if (!fresh && !forced) replay.count[PB_COMPARE_BYTES] += entry->bytes;
+    if (changed < 0) ++replay.count[PB_UPDATE_FAILED];
+    else if (changed) {
+        /* A boolean backend result cannot name the changed mip subset.
+         * Report only known source bytes. Count uncovered chains separately. */
+        if (fresh || forced || entry->levels == 1) {
+            replay.count[PB_UPDATE_BYTES] += entry->bytes;
+            replay.count[PB_CHANGED_LEVELS] += entry->levels;
+        } else if (old) {
+            uint32_t at = 0;
+            for (unsigned i = 0; i < entry->levels; ++i) {
+                uint32_t w = entry->width >> i, h = entry->height >> i, bpp;
+                int compressed;
+                uint32_t n = ready_tex_bytes(entry->format, w ? w : 1, h ? h : 1, &compressed, &bpp);
+                if (!pc_texture_equal(old + at, data + at, n)) {
+                    replay.count[PB_UPDATE_BYTES] += n;
+                    ++replay.count[PB_CHANGED_LEVELS];
+                }
+                at += n;
+            }
+        } else ++replay.count[PB_PARTIAL_UNKNOWN];
+    }
+    if (!replay.shadow || changed < 0 || !epoch || entry->bytes > sizeof shadow_pool) {
+        entry->shadow_generation = 0;
+        return;
+    }
+    if (!old) {
+        if (entry->bytes > sizeof shadow_pool - shadow_used) {
+            ++shadow_generation;
+            shadow_used = 0;
+        }
+        entry->shadow_generation = shadow_generation;
+        entry->shadow_offset = shadow_used;
+        shadow_used += entry->bytes;
+    }
+    if (!old || changed) memcpy(shadow_pool + entry->shadow_offset, data, entry->bytes);
+}
+#endif
+
 static int ready_bind_texture(uint32_t guest_addr,const void *data,
     uint32_t width,uint32_t height,uint32_t nv2a_format,uint32_t levels,
     const ReadyPalette *palette,uint64_t epoch)
@@ -1531,16 +1596,38 @@ static int ready_bind_texture(uint32_t guest_addr,const void *data,
          * GPU drain or a write through another API invalidates the shortcut. */
         uint32_t base, size;
         uint64_t allocation = 0, completed = pc_vk_completed_submissions();
-        if (!epoch || palette || s_ready_tex_force || bytes < 4096 ||
-            !xbox_ContiguousEpoch(guest_addr,bytes,&base,&size,&allocation) || !allocation)
-            epoch = 0;
-        if (!epoch || entry->validated_epoch != epoch || entry->validated_source != data ||
-            entry->allocation_epoch != allocation || entry->completed != completed) {
+        unsigned reason = PB_EPOCH_HIT;
+        if (palette) reason = PB_MISS_INDEXED;
+        else if (!epoch) reason = PB_MISS_OFF;
+        else if (s_ready_tex_force) reason = PB_MISS_FORCE;
+        else if (bytes < 4096) reason = PB_MISS_SMALL;
+        else if (!xbox_ContiguousEpoch(guest_addr,bytes,&base,&size,&allocation) || !allocation)
+            reason = PB_MISS_ALLOCATION;
+        if (reason != PB_EPOCH_HIT) epoch = 0;
+        else if (fresh) reason = PB_MISS_COLD;
+        else if (entry->allocation_epoch != allocation) reason = PB_MISS_REUSED;
+        else if (entry->validated_source != data) reason = PB_MISS_SOURCE;
+        else if (entry->completed != completed) reason = PB_MISS_COMPLETED;
+        else if (entry->validated_epoch != epoch) reason = PB_MISS_EPOCH;
+        ++replay.count[reason];
+        if (reason != PB_EPOCH_HIT) {
             changed=pc_vk_texture_update(entry->tex,data,bytes,s_ready_tex_force);
+            observe_update(entry,data,changed,fresh,s_ready_tex_force,epoch);
             entry->validated_epoch = epoch;
             entry->validated_source = data;
             entry->allocation_epoch = allocation;
             entry->completed = completed;
+        } else {
+            replay.count[PB_HIT_BYTES] += bytes;
+            if (replay.shadow) {
+                const uint8_t *old = shadow_copy(entry);
+                if (!old) ++replay.count[PB_SHADOW_SKIPPED];
+                else {
+                    ++replay.count[PB_SHADOW_CHECKS];
+                    replay.count[PB_SHADOW_BYTES] += bytes;
+                    if (!pc_texture_equal(old,data,bytes)) ++replay.count[PB_SHADOW_MISMATCH];
+                }
+            }
         }
 #else
         uint64_t sig=ready_chain_sig(data,nv2a_format,width,height,levels);
@@ -2008,8 +2095,10 @@ void pgraph_d3d11_draw_ready(uint32_t nv2a_prim_mode,
     }
 
 #endif
-    if (!ready_state(&zscale, nv2a_prim_mode >= 5))
+    if (!ready_state(&zscale, nv2a_prim_mode >= 5)) {
+        ++replay.count[PB_NO_WRITE];
         return;
+    }
 #if defined(XBOXRECOMP_HAVE_VULKAN)
     if(!nv2a_prim_mode || nv2a_prim_mode>sizeof pc_modes/sizeof *pc_modes) return;
     if(!pc_vk_draw_screen(pc_modes[nv2a_prim_mode-1],verts,count,zscale)) {
@@ -2019,6 +2108,8 @@ void pgraph_d3d11_draw_ready(uint32_t nv2a_prim_mode,
     }
     g_pg.stats.draw_calls++;
     g_pg.stats.vertices_submitted+=count;
+    ++replay.count[PB_SCREEN];
+    replay.count[PB_GPU_VERTICES]+=count;
 #else
     IDirect3DDevice8 *dev=xbox_GetD3DDevice();
     OutputVertex *out;
@@ -2207,8 +2298,10 @@ int pgraph_d3d11_draw_program(uint32_t primitive,const float *verts, uint32_t nv
         return -1;
     hash = nv2a_vsh_program_hash();
     if (!primitive || nidx<pgraph_primitive_minimum(primitive)) return -1;
-    if (!ready_state(&zscale, primitive>=5))
+    if (!ready_state(&zscale, primitive>=5)) {
+        ++replay.count[PB_NO_WRITE];
         return 1;                           /* writes nothing: done */
+    }
     consts = nv2a_vsh_constants(&version);
     ts[0] = tex_u_scale;
     ts[1] = tex_v_scale;
@@ -2235,6 +2328,10 @@ int pgraph_d3d11_draw_program(uint32_t primitive,const float *verts, uint32_t nv
     if(r<=0) return -1;
     g_pg.stats.draw_calls++;
     g_pg.stats.vertices_submitted += nidx;
+    ++replay.count[PB_MESH];
+    replay.count[PB_GPU_VERTICES]+=nidx;
+    if(replay.revision != version) ++replay.count[PB_MESH_REVISIONS];
+    replay.revision=version;
     return 1;
 }
 
