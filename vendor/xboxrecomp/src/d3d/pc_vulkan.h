@@ -213,8 +213,10 @@ void pc_vk_tag_draws(const struct PcFrameTag *tag);
 /* Render owner, immediately before pc_vk_present. Names that presentation and
  * every submission since the previous one. Used once. Zero means unknown. */
 void pc_vk_identify_present(uint64_t present_id);
-/* The same for a picture between two of the title's. It has no number of its
- * own. source_id is that of the title's picture it was made after. */
+/* The same before pc_vk_present_between. That picture has no number of its own.
+ * source_id is that of the title's picture it was made after. If the window
+ * accepts it there is a QUEUED event, and one of what became of it, but none
+ * for its GPU work, which counts for the title's next picture. */
 void pc_vk_identify_between(uint64_t source_id);
 typedef enum { PC_VK_PICTURE_TITLE, PC_VK_PICTURE_BETWEEN } PcVkPicture;
 

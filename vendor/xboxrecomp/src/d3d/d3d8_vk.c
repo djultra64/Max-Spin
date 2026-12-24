@@ -6448,8 +6448,8 @@ static int window_blit(VkImage from, VkImageView view, uint32_t image, WindowPic
     return 1;
 }
 
-#include "d3d8_vk_between.inc"
 #include "d3d8_vk_scanout.inc"
+#include "d3d8_vk_between.inc"
 
 /* Whether this recording will be shown at exactly half the canvas, from the
  * window as it is now. The swap chain must already have the window's size and

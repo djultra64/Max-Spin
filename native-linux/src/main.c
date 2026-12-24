@@ -657,8 +657,7 @@ static void present(void) {
 }
 
 /* A picture between two of the title's. It has no number and is in no count of
- * the title's frames. The renderer's own lines ([D3D], [GPU-FRAME] and the
- * queued presents) do count it. */
+ * the title's frames, but in those of the window and the display. */
 static int present_between(int now) {
     if(repeating || !canvas_kept) return 0;
     if(!now) return 1;

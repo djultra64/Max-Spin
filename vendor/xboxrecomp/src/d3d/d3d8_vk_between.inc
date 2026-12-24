@@ -1165,10 +1165,24 @@ static PcVkResult between_skip(const char *why)
     return vk.device_failed ? PC_VK_FAILED : PC_VK_SKIPPED;
 }
 
-/* The window gets it if it can have it at once. This waits for nothing: not
- * for a slot, not for an image of the window, and a window that needs another
- * swap chain gets it with the title's picture. */
-PcVkResult pc_vk_present_between(PcVkFrame *frame)
+/* Reported under its own kind, with the number of the title's picture before
+ * it. Its GPU work stays in the sums of the title's next one: nobody waits here
+ * to measure it. So how long it was ready before its refresh is not known, and
+ * the display clock is not moved for it. What became of it is read together
+ * with the title's next picture. */
+static void between_told(const ScanoutRequest *asked, uint64_t queued_ns)
+{
+    PcVkFrameEvent event = { .version = PC_VK_FRAME_EVENT_VERSION, .kind = PC_VK_EVENT_QUEUED, .result = PC_VK_QUEUED,
+                             .picture = PC_VK_PICTURE_BETWEEN, .source_id = gpu_source_id, .time_ns = queued_ns,
+                             .fence_ns = PC_VK_NS_UNKNOWN, .gpu_ns = PC_VK_NS_UNKNOWN };
+    for (unsigned i = 0; i < PC_VK_GPU_STAGES; ++i) event.gpu_stage_ns[i] = PC_VK_NS_UNKNOWN;
+    scanout_queued(asked, queued_ns, PC_VK_NS_UNKNOWN, 0);
+    pthread_mutex_lock(&gpu_lock);
+    gpu_event(&event);
+    pthread_mutex_unlock(&gpu_lock);
+}
+
+static PcVkResult between_present(PcVkFrame *frame)
 {
     const Twin *t = between.shown;
     uint32_t image = 0;
@@ -1220,14 +1234,19 @@ PcVkResult pc_vk_present_between(PcVkFrame *frame)
     frame_enqueue(between.acquired, ready);
     if (vk.device_failed || !vk.work->serial) return between_skip("commands");
     between_blit = vk.work->serial;
-    const VkPresentInfoKHR pi = { .sType = VK_STRUCTURE_TYPE_PRESENT_INFO_KHR,
+    VkPresentInfoKHR pi = { .sType = VK_STRUCTURE_TYPE_PRESENT_INFO_KHR,
         .waitSemaphoreCount = 1, .pWaitSemaphores = &ready,
         .swapchainCount = 1, .pSwapchains = &vk.swap, .pImageIndices = &image };
+    ScanoutRequest asked = {0};
+    pi.pNext = scanout_request(&asked);
     r = vkQueuePresentKHR(vk.queue, &pi);
     LARGE_INTEGER q;
     const int timed = QueryPerformanceCounter(&q);
     const int queued = r == VK_SUCCESS || r == VK_SUBOPTIMAL_KHR;
     if (r == VK_ERROR_DEVICE_LOST) device_ok(r, "present");
+    if (queued) between_told(&asked, timed ? ticks_ns(q.QuadPart) : clock_ns());
+    else if (asked.id && !vk.device_failed && r != VK_ERROR_OUT_OF_DATE_KHR && r != VK_ERROR_SURFACE_LOST_KHR)
+        scanout_refuse("an image was refused", (int)r);
     pc_present_observe(&g_queue_stats, queued, timed ? q.QuadPart : 0);
     if (!queued) {
         /* As in canvas_present, but the title's next present replaces the chain. */
@@ -1239,4 +1258,14 @@ PcVkResult pc_vk_present_between(PcVkFrame *frame)
     between.shown = NULL;
     if (frame) *frame = (PcVkFrame){ rt_presents, vk.tw, vk.th, PC_VK_QUEUED };
     return PC_VK_QUEUED;
+}
+
+/* The window gets it if it can have it at once. This waits for nothing: not
+ * for a slot, not for an image of the window, and a window that needs another
+ * swap chain gets it with the title's picture. */
+PcVkResult pc_vk_present_between(PcVkFrame *frame)
+{
+    const PcVkResult result = between_present(frame);
+    pc_vk_identify_present(0);          /* the name was for this one */
+    return result;
 }
