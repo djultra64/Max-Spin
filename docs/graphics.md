@@ -35,6 +35,10 @@ These are flat cards, so more pixels alone do not smooth them.
 - Each spectator is drawn as a figure of 64 × 128 pixels and then shown on a
   card. Max Spin draws the figures with the density of the canvas, up to six
   times larger. Set `RECOMP_FIGURE_DENSITY=0` to keep the original size.
+- With 2×2 antialiasing, the edges of trees, flowers, seats and fences mix
+  their texture's transparency into the four canvas pixels of each output
+  pixel. The players are not included. This applies when the window shows
+  exactly half the canvas size. Set `RECOMP_CUTOUT_AA=0` to turn it off.
 ## Settings file
 
 A portable install and [RecompLauncher](recomplauncher.md) both keep
