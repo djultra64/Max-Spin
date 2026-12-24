@@ -1327,6 +1327,10 @@ static DWORD wait_single_precise(w32_object *o, DWORD ms, const uint64_t *timeou
         if (ts.tv_nsec >= 1000000000L) { ts.tv_sec++; ts.tv_nsec -= 1000000000L; }
     } else if (timed) deadline_from_ms(ms, &ts);
 
+    /* Another thread may close the last handle during the wait. A thread that
+     * closes its own handle and then exits would free the object under this
+     * one. A guest thread still holds the guest CPU here, so its handle is open. */
+    InterlockedIncrement(&o->refcount);
     pthread_mutex_lock(&o->lock);
     DWORD result = WAIT_OBJECT_0;
     int blocked = 0;
@@ -1385,6 +1389,7 @@ static DWORD wait_single_precise(w32_object *o, DWORD ms, const uint64_t *timeou
         }
     }
     pthread_mutex_unlock(&o->lock);
+    obj_release(o);
     /* Taken back with the object's lock dropped: the thread that holds the
      * guest CPU may be about to signal this very object. */
 #if W32_EVENT_CLOCKWAIT
