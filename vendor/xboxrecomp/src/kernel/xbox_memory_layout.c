@@ -3886,20 +3886,38 @@ static int heap_insert_free(int at, uint32_t addr, uint32_t size)
     return 1;
 }
 
+/* Under RECOMP_HEAP_RECLAIM blocks are carved in 16-byte steps. */
+static uint32_t heap_carve_size(uint32_t size)
+{
+    return (size + 15) & ~15u;
+}
+
+/* Where an aligned piece would start inside block i, 0 when heap_carve_free
+ * could not take it there. Caller holds g_heap_lock. */
+static uint32_t heap_carve_start(int i, uint32_t size, uint32_t alignment)
+{
+    uint32_t a = g_heap_blocks[i].addr, end = a + g_heap_blocks[i].size, start;
+    if (!size || !g_heap_blocks[i].free || g_heap_blocks[i].size < size)
+        return 0;
+    start = (a + alignment - 1) & ~(alignment - 1);
+    if (start + size > end || start + size < start)
+        return 0;       /* not enough room once aligned */
+    if (start != a && g_heap_block_count >= XBOX_HEAP_MAX_BLOCKS)
+        return 0;       /* no slot for the piece in front: leave it alone */
+    return start;
+}
+
 /* Take exactly `size` bytes, aligned, out of the first free block that has room
  * for them; what is left in front of and behind the piece stays free. Returns 0
  * when no free block fits. Caller holds g_heap_lock. */
 static uint32_t heap_carve_free(uint32_t size, uint32_t alignment)
 {
     for (int i = 0; i < g_heap_block_count; i++) {
-        uint32_t a, start, end, front, back;
-        if (!g_heap_blocks[i].free || g_heap_blocks[i].size < size)
+        uint32_t a, start = heap_carve_start(i, size, alignment), end, front, back;
+        if (!start)
             continue;
         a = g_heap_blocks[i].addr;
-        start = (a + alignment - 1) & ~(alignment - 1);
         end = a + g_heap_blocks[i].size;
-        if (start + size > end || start + size < start)
-            continue;   /* not enough room once aligned */
         front = start - a;
         back = end - (start + size);
         if (front && !heap_insert_free(i, a, front))
@@ -4344,8 +4362,10 @@ uint32_t xbox_HeapReserve(uint32_t size)
         allowed = 1;
     /* Reusing a freed block takes nothing from the tail. */
     for (int i = 0; i < g_heap_block_count && !allowed; i++)
-        allowed = g_heap_blocks[i].free && g_heap_blocks[i].size >= size &&
-                  !(g_heap_blocks[i].addr & 4095u);
+        allowed = xbox_HeapReclaimEnabled()
+            ? heap_carve_start(i, heap_carve_size(size), 4096) != 0
+            : g_heap_blocks[i].free && g_heap_blocks[i].size >= size &&
+              !(g_heap_blocks[i].addr & 4095u);
     if (allowed)
         result = heap_alloc_locked(size, 4096);
     else if (refused++ < 32) {
@@ -4378,7 +4398,7 @@ static uint32_t heap_alloc_locked(uint32_t size, uint32_t alignment)
      * global_d3d_device, so the rasterizer asserts and startup stops. */
     if (xbox_HeapReclaimEnabled()) {
         /* Take only what the request needs; see xbox_HeapReclaimEnabled(). */
-        size = (size + 15) & ~15u;
+        size = heap_carve_size(size);
         result = heap_carve_free(size, alignment);
         if (result)
             return result;
