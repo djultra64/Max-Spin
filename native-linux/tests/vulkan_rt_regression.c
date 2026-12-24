@@ -538,39 +538,57 @@ static void ring_flush_keeps_queued_draws(void)
     free(p);
 }
 
-/* More texture changes in one frame than the descriptor pool holds. */
+/* More texture combinations in one frame than the descriptor pool holds. The
+ * renderer reuses the set of a combination it has already seen, so each draw
+ * needs its own. Only stage 0 is sampled and its color identifies the draw. */
 static void many_texture_changes_keep_drawing(void)
 {
-    enum { W = 128, H = 128, DRAWS = 9000 };
-    IDirect3DTexture8 *t[2] = { NULL, NULL };
+    enum { W = 128, H = 128, N = 21, DRAWS = 9000 };
+    IDirect3DTexture8 *t[N] = { NULL };
     uint8_t *p;
     unsigned missing = 0;
+    uint64_t before, single;
     if (!device(1, 1)) { CHECK(0, "no Vulkan device"); return; }
-    for (unsigned i = 0; i < 2; i++) {
+    for (unsigned i = 0; i < N; i++) {
         D3DLOCKED_RECT r;
         CHECK(SUCCEEDED(g_dev->lpVtbl->CreateTexture(g_dev, 1, 1, 1, 0, D3DFMT_LIN_A8R8G8B8, 0, &t[i])),
               "texture %u", i);
         if (!t[i] || FAILED(t[i]->lpVtbl->LockRect(t[i], 0, &r, NULL, 0))) return;
-        *(uint32_t *)r.pBits = 0xFFFFFFFFu;
+        *(uint32_t *)r.pBits = 0xFF000000u | (i + 1) * 0x0B0C05u;
         t[i]->lpVtbl->UnlockRect(t[i], 0);
     }
     CHECK(select_surface(surface(0x80100000u, 0x80500000u, W, H, 0x128)) == 1, "select");
-    clear(0xFF000000u);
-    for (unsigned i = 0; i < DRAWS; i++) {
-        float x = (float)(i % W), y = (float)(i / W);
-        Vtx v[3] = { { x + 0.05f, y + 0.05f, 0, 1, 0xFFFF0000u, 0, 0 },
-                     { x + 1.3f,  y + 0.05f, 0, 1, 0xFFFF0000u, 0, 0 },
-                     { x + 0.05f, y + 1.3f,  0, 1, 0xFFFF0000u, 0, 0 } };
-        g_dev->lpVtbl->SetTexture(g_dev, 0, (IDirect3DBaseTexture8 *)t[i & 1]);
-        g_dev->lpVtbl->DrawPrimitiveUP(g_dev, D3DPT_TRIANGLELIST, 1, v, sizeof v[0]);
+    /* The first round uploads the textures. The second measures the
+     * submissions that one readback needs. */
+    single = 0;
+    for (unsigned round = 0; round < 3; round++) {
+        const unsigned draws = round == 2 ? DRAWS : N;
+        before = pc_vk_completed_submissions();
+        clear(0xFF000000u);
+        for (unsigned i = 0; i < draws; i++) {
+            float x = (float)(i % W), y = (float)(i / W);
+            Vtx v[3] = { { x + 0.05f, y + 0.05f, 0, 1, 0xFFFFFFFFu, 0, 0 },
+                         { x + 1.3f,  y + 0.05f, 0, 1, 0xFFFFFFFFu, 0, 0 },
+                         { x + 0.05f, y + 1.3f,  0, 1, 0xFFFFFFFFu, 0, 0 } };
+            g_dev->lpVtbl->SetTexture(g_dev, 0, (IDirect3DBaseTexture8 *)t[i % N]);
+            g_dev->lpVtbl->SetTexture(g_dev, 1, (IDirect3DBaseTexture8 *)t[i / N % N]);
+            g_dev->lpVtbl->SetTexture(g_dev, 2, (IDirect3DBaseTexture8 *)t[i / N / N]);
+            g_dev->lpVtbl->DrawPrimitiveUP(g_dev, D3DPT_TRIANGLELIST, 1, v, sizeof v[0]);
+        }
+        p = read_surface(0x80100000u, W, H);
+        CHECK(p != NULL, "readback");
+        if (!p) return;
+        if (round < 2) {
+            single = pc_vk_completed_submissions() - before;
+            free(p);
+            continue;
+        }
+        CHECK(pc_vk_completed_submissions() - before > single, "the descriptor pool was never full");
+        for (unsigned i = 0; i < DRAWS; i++)
+            missing += rgb_at(p, W, i % W, i / W) != (i % N + 1) * 0x0B0C05u;
+        CHECK(missing == 0, "%u of %u draws were dropped or used another texture", missing, (unsigned)DRAWS);
+        free(p);
     }
-    p = read_surface(0x80100000u, W, H);
-    CHECK(p != NULL, "readback");
-    if (!p) return;
-    for (unsigned i = 0; i < DRAWS; i++)
-        missing += rgb_at(p, W, i % W, i / W) != 0xFF0000u;
-    CHECK(missing == 0, "%u of %u draws were dropped", missing, (unsigned)DRAWS);
-    free(p);
 }
 
 /* A draw larger than the whole ring is refused, not written past its end. */
