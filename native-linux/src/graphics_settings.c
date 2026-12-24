@@ -100,8 +100,8 @@ int topspin_graphics_settings_format(const TopspinGraphicsSettings*s,char*out,si
   "# Game speed is calibrated for 60 FPS.\nframe_cap=%u\n"
   "# Use windowed or fullscreen (desktop resolution).\nwindow_mode=%s\n"
   "# Game language. Choose english, french or german.\nlanguage=%s\n"
-  "# 60 starts each supported sequence at 60 FPS. Sustained overload can return it to 30 until the next sequence.\n"
-  "# Choose 60 or original. Original keeps the game's timing.\ncinematic_fps=%s\n",
+  "# No visible effect in a match. Replays and scenes between points play at the original 30 images per second.\n"
+  "# Choose 60 or original.\ncinematic_fps=%s\n",
   s->resolution_height,aa_names[s->aa],filter_names[s->filter2d],s->frame_cap,window_names[s->window_mode],language_names[s->language],cinematic_names[s->cinematic_fps]);
  if(!out||size<0||(size_t)size>=sizeof text||bytes<=(size_t)size)return failure(error,n,"INI output buffer too small");
  memcpy(out,text,(size_t)size+1);return success(error,n);

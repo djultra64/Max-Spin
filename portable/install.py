@@ -366,8 +366,8 @@ def write_initial_graphics(root, *, fullscreen=False):
             '# Game speed is calibrated for 60 FPS.\nframe_cap=60\n'
             f'# Use windowed or fullscreen (desktop resolution).\nwindow_mode={mode}\n'
             '# Game language. Choose english, french or german.\nlanguage=english\n'
-            '# 60 starts each supported sequence at 60 FPS. Sustained overload can return it to 30 until the next sequence.\n'
-            f'# Choose 60 or original. Original keeps the game\'s timing.\ncinematic_fps={_cinematic_default()}\n'
+            '# No visible effect in a match. Replays and scenes between points play at the original 30 images per second.\n'
+            f'# Choose 60 or original.\ncinematic_fps={_cinematic_default()}\n'
         )
     return True
 

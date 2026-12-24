@@ -105,10 +105,10 @@
       "id": "cinematic_fps",
       "label": "Replays and cutscenes",
       "group": "Video",
-      "help": "60 starts each supported sequence at 60 FPS. Sustained overload can return it to 30 until the next sequence. Original keeps the game's timing. Save and restart the whole game.",
+      "help": "No visible effect in a match. Replays and scenes between points play at the original 30 images per second with either choice.",
       "defaults": { "cinematic_fps": "60" },
       "choices": [
-        { "label": "60 FPS", "set": { "cinematic_fps": "60" } },
+        { "label": "60 (plays at 30)", "set": { "cinematic_fps": "60" } },
         { "label": "Original", "set": { "cinematic_fps": "original" } }
       ]
     },
