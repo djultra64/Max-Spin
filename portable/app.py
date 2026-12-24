@@ -96,8 +96,8 @@ def run_tool(root: Path, script: str, arguments: list[str]) -> int:
     return 0
 
 
-def launch(root: Path, family: str | None = None) -> None:
-    from portable.install import launch_command, session_log
+def launch(root: Path, family: str | None = None) -> subprocess.Popen:
+    from portable.install import launch_command, session_log, standalone_lock, write_log_header
     command, environment, working_directory = launch_command(root)
     environment = dict(environment)
     if family is not None:
@@ -109,11 +109,15 @@ def launch(root: Path, family: str | None = None) -> None:
         ctypes.windll.kernel32.SetDllDirectoryW(None)
     if os.name == 'nt':
         # MaxSpin.exe owns its standalone log, including direct starts.
-        subprocess.Popen(command, env=environment, cwd=working_directory)
-    else:
-        with session_log(root/'Logs') as log:
-            subprocess.Popen(command, env=environment, cwd=working_directory,
-                             stdin=subprocess.DEVNULL, stdout=log, stderr=log)
+        return subprocess.Popen(command, env=environment, cwd=working_directory)
+    with standalone_lock(root) as lock, session_log(root/'Logs') as log:
+        environment.pop('MAX_SPIN_LOCK_FD', None)
+        if lock is not None:
+            environment['MAX_SPIN_LOCK_FD'] = str(lock)
+        write_log_header(log)
+        return subprocess.Popen(command, env=environment, cwd=working_directory,
+                                pass_fds=(lock,) if lock is not None else (),
+                                stdin=subprocess.DEVNULL, stdout=log, stderr=log)
 
 
 def check_ui_dependencies() -> None:
@@ -170,12 +174,13 @@ def main(arguments: list[str] | None = None) -> int:
         return application.exec()
     if len(arguments) == 3 and arguments[0] == '--install':
         restore_standard_streams()
+        from portable.i18n import translate_message
         from portable.install import install
         try:
             install(Path(arguments[1]), Path(arguments[2]), root)
             return 0
         except (OSError, ValueError, InterruptedError) as error:
-            if sys.stderr is not None: print(str(error), file=sys.stderr)
+            if sys.stderr is not None: print(translate_message('en', str(error)), file=sys.stderr)
             return 1
     if arguments and arguments[0] in ('--tool', '--self-check'):
         restore_standard_streams()
@@ -233,10 +238,14 @@ def main(arguments: list[str] | None = None) -> int:
         return run(root, launch, initial_error='Argumentos incorrectos. Abre Max Spin sin opciones.')
     if arguments == ['--play'] or installed:
         try:
-            if family is None:
-                launch(root)
-            else:
-                launch(root, family)
+            process = launch(root) if family is None else launch(root, family)
+            if os.name == 'posix' and process is not None:
+                try:
+                    status = process.wait(timeout=20)
+                except subprocess.TimeoutExpired:
+                    return 0
+                if status:
+                    return run(root, launch, initial_error=f'Max Spin stopped. See Logs/MaxSpin.log. Exit code: {status}')
             return 0
         except (OSError, ValueError) as error:
             return run(root, launch, initial_error='No se pudo iniciar Max Spin: ' + str(error))

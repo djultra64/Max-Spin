@@ -3,9 +3,11 @@
 Own work: djultra64. No guest assets are modified.
 """
 import argparse
+from contextlib import nullcontext
 import json
 import os
 from pathlib import Path
+import re
 import stat
 import subprocess
 import sys
@@ -163,6 +165,15 @@ def freeze_render_preferences(environment, session):
                         raw = candidate
             finally:
                 os.close(fd)
+    if environment.get('GAMESCOPE_WAYLAND_DISPLAY'):
+        # Older INIs omit window_mode. Keep this override in the session only.
+        if not raw:
+            raw = b'version=1\nresolution_height=720\naa=guest\nfilter2d=original\nframe_cap=60\n'
+        if not re.search(rb'(?m)^[ \t]*window_mode[ \t]*=', raw):
+            raw = raw.rstrip(b'\r\n') + b'\nwindow_mode=fullscreen\n'
+        else:
+            raw = re.sub(rb'(?m)^[ \t]*window_mode[ \t]*=[ \t]*windowed[ \t]*(?=\r?$)',
+                         b'window_mode=fullscreen', raw)
     path = session / 'render-startup.ini'
     fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_CLOEXEC, 0o400)
     os.fchmod(fd, 0o400)
@@ -171,7 +182,7 @@ def freeze_render_preferences(environment, session):
     environment['TOPSPIN_SESSION_RENDER_INI'] = str(path)
 
 
-def supervise(image, build_dir, assets, saves):
+def supervise(image, build_dir, assets, saves, *, lock_fd=None):
     # Never import caller-supplied IN/OUT, including snapshots from a past run.
     child_env = os.environ.copy()
     select_prompt_cache(build_dir, child_env)
@@ -190,11 +201,14 @@ def supervise(image, build_dir, assets, saves):
         session_root.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix='topspin-launch-', dir=session_root) as directory:
         freeze_render_preferences(child_env, Path(directory))
-        return _supervise_session(image, build_dir, assets, saves, child_env, initial_command, directory, initial_family, csv_prefix)
+        return _supervise_session(image, build_dir, assets, saves, child_env, initial_command,
+                                  directory, initial_family, csv_prefix, lock_fd)
 
-def _supervise_session(image, build_dir, assets, saves, child_env, initial_command, directory, initial_family, csv_prefix):
+def _supervise_session(image, build_dir, assets, saves, child_env, initial_command, directory,
+                       initial_family, csv_prefix, lock_fd):
     imported = None
-    with PersistentWindow(build_dir, child_env, video_executable=Path(initial_command[0])) as window:
+    with PersistentWindow(build_dir, child_env, video_executable=Path(initial_command[0]),
+                          lock_fd=lock_fd) as window:
         child_env = window.environment
         if window.session_height is not None:
             # Saving a new INI affects the next supervisor session, not the
@@ -246,7 +260,7 @@ def _supervise_session(image, build_dir, assets, saves, child_env, initial_comma
                     print(f'[LAUNCH] fresh live input: {live}', flush=True)
             print(f'[LAUNCH] {generation}: {image} ({filename})', flush=True)
             # No shell, pipes, backgrounding, display/focus or console overrides.
-            status = window.run(command, env)
+            status = window.run(command, env, image=image)
             if status == 123:  # TOPSPIN_VULKAN_STARTUP_ERROR in image_handoff.h
                 print('Could not start Vulkan. Max Spin needs a discrete or integrated GPU with Vulkan 1.1 or newer. Check the graphics driver and MaxSpin.log.', file=sys.stderr, flush=True)
             if status != 0:
@@ -290,28 +304,49 @@ def main(argv=None):
                         help='Optional numbered character folders; empty slots use originals')
     args = parser.parse_args(argv)
     try:
-        build_dir = args.build_dir.resolve()
-        print(f'[BUILD] {build_dir.name!r}; fixed for this session', flush=True)
-        assets = args.assets.resolve()
-        cache = resource_root(os.environ)
-        layout = cache / 'ui-layout-v1'
-        if (layout.exists() or layout.is_symlink()) and (
-                os.environ.get('RECOMPLAUNCHER_DATA') or assets == (HERE.parent / 'assets').resolve()):
-            sys.path.insert(0, str(HERE / 'tools'))
-            from ui_layout import select_assets
-            assets = select_assets(assets, layout)
-        sys.path.insert(0, str(HERE / 'tools'))
-        from character_packages import asset_session
-        # Freeze one view for the complete session, including every original
-        # image handoff. Keep it alive until the persistent window has closed.
-        with asset_session(assets, args.characters.absolute(),
-                           temporary_root=cache / 'session-tmp') as selected_assets:
-            return supervise(args.image, build_dir, selected_assets, args.saves.resolve())
-    except (ValueError, OSError) as error:
+        lock = nullcontext()
+        root = os.environ.get('MAX_SPIN_PORTABLE_ROOT')
+        data = os.environ.get('RECOMPLAUNCHER_DATA')
+        inherited = os.environ.pop('MAX_SPIN_LOCK_FD', None)
+        standalone = root and not data
+        if standalone or (data and inherited is not None):
+            sys.path.insert(0, str(HERE.parent))
+            from portable.install import session_lock_descriptor, standalone_lock
+            if data:
+                # Managed Play already acquired the lock. Validate the inherited
+                # descriptor against the managed path before passing it on.
+                lock = session_lock_descriptor(Path(data)/'cache/MaxSpin.lock', inherited)
+            else:
+                lock = standalone_lock(root, inherited)
+        with lock as lock_fd:
+            if standalone and lock_fd is None:
+                print('[LAUNCH] Warning: file locking unavailable. Avoid running multiple copies of Max Spin.',
+                      file=sys.stderr, flush=True)
+            return launch_session(args, lock_fd)
+    except (KeyError, ValueError, OSError) as error:
         print(f'[LAUNCH] {error}', file=sys.stderr)
         return 2
     except KeyboardInterrupt:
         return 130
+
+
+def launch_session(args, lock_fd):
+    build_dir = args.build_dir.resolve()
+    print(f'[BUILD] {build_dir.name!r}; fixed for this session', flush=True)
+    assets = args.assets.resolve()
+    cache = resource_root(os.environ)
+    layout = cache / 'ui-layout-v1'
+    sys.path.insert(0, str(HERE / 'tools'))
+    if (layout.exists() or layout.is_symlink()) and (
+            os.environ.get('RECOMPLAUNCHER_DATA') or assets == (HERE.parent / 'assets').resolve()):
+        from ui_layout import select_assets
+        assets = select_assets(assets, layout)
+    from character_packages import asset_session
+    # Freeze one view for the complete session, including every original
+    # image handoff. Keep it alive until the persistent window has closed.
+    with asset_session(assets, args.characters.absolute(),
+                       temporary_root=cache / 'session-tmp') as selected_assets:
+        return supervise(args.image, build_dir, selected_assets, args.saves.resolve(), lock_fd=lock_fd)
 
 
 if __name__ == '__main__':

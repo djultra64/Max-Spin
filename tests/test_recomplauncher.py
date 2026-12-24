@@ -54,7 +54,8 @@ class Profile(unittest.TestCase):
         profile = json.loads((ROOT/'recomplauncher.json').read_bytes())
         # Restore matches entries by index, including on the other OS.
         self.assertEqual(profile['saves'], [
-            '{data}/Saves/UserData', '{data}/Saves/TitleData', '{data}/Settings/graphics.ini'])
+            '{data}/Saves/UserData', '{data}/Saves/TitleData', '{data}/Settings/graphics.ini',
+            '{data}/Settings/controls.ini'])
 
     def test_only_verified_usa_disc_layouts_and_unpacked_game_input(self):
         profile = json.loads((ROOT/'recomplauncher.json').read_bytes())
@@ -93,9 +94,10 @@ class Launcher(unittest.TestCase):
         (self.root/'bin').mkdir()
         self.refresh()
         env = patch.dict(os.environ, RECOMPLAUNCHER='1', RECOMPLAUNCHER_DATA=str(self.data),
-                         APPDIR=str(self.root), RECOMPLAUNCHER_MODE='bigpicture')
+                         APPDIR=str(self.root))
         env.start()
         self.addCleanup(env.stop)
+        os.environ.pop('RECOMPLAUNCHER_MODE', None)
         os.environ.pop('APPIMAGE', None)
 
     def refresh(self):
@@ -109,6 +111,7 @@ class Launcher(unittest.TestCase):
         self.out, self.err = StringIO(), StringIO()
         # No display or game. Accidentally falling through to Qt must fail.
         with (patch.object(app, 'distribution_root', return_value=self.root),
+              patch.dict(os.environ, {'RECOMPLAUNCHER_MODE': 'bigpicture'} if '--play' in args else {}),
               patch.dict(sys.modules, {'portable.ui': None}),
               redirect_stdout(self.out), redirect_stderr(self.err)):
             try:
@@ -144,7 +147,15 @@ class Launcher(unittest.TestCase):
         save = self.data/'Saves/slot1'
         save.write_bytes(b'old save')
         settings = self.data/'Settings/graphics.ini'
+        self.assertIn('window_mode=windowed', settings.read_text())
+        self.assertIn('language=english', settings.read_text())
+        with patch.object(subprocess, 'run', return_value=subprocess.CompletedProcess([], 0)):
+            self.assertEqual(self.entry('--play'), 0, self.err.getvalue())
         self.assertIn('window_mode=fullscreen', settings.read_text())
+        settings.write_bytes(b'window_mode=windowed\n')
+        with patch.object(subprocess, 'run', return_value=subprocess.CompletedProcess([], 0)):
+            self.assertEqual(self.entry('--play'), 0, self.err.getvalue())
+        self.assertEqual(settings.read_bytes(), b'window_mode=windowed\n')
         settings.write_text('my preferences')
         self.iso.unlink()
         self.prepare()
@@ -156,6 +167,7 @@ class Launcher(unittest.TestCase):
         self.assertTrue((cache/'menu-pc-v5/manifest.json').is_file())
         self.assertEqual(save.read_bytes(), b'old save')
         self.assertEqual(settings.read_text(), 'my preferences')
+        self.assertFalse((self.data/'cache/.maxspin-first-play').exists())
         self.assertEqual(game[0].read_bytes(), b'hello')
 
     def test_r26_resources_are_refreshed_without_reimporting_the_disc(self):
@@ -283,10 +295,15 @@ class Launcher(unittest.TestCase):
         self.assertNotEqual(self.entry('--prepare', '--game='+str(self.iso)), 0)
         self.assertEqual(item.read_bytes(), b'unrelated')
         (scratch/'.maxspin-cache').write_bytes(OWNER)
-        with exclusive(self.data):
-            self.assertNotEqual(self.entry('--prepare', '--game='+str(self.iso)), 0)
-            self.assertIn('already running', self.err.getvalue())
-            self.assertTrue(item.exists())
+        warning = StringIO()
+        with redirect_stderr(warning), exclusive(self.data) as lock_fd:
+            if lock_fd is None:
+                self.assertEqual(os.name, 'posix')
+                self.assertEqual(warning.getvalue().count('file locking unavailable'), 1)
+            else:
+                self.assertNotEqual(self.entry('--prepare', '--game='+str(self.iso)), 0)
+                self.assertIn('already running', self.err.getvalue())
+                self.assertTrue(item.exists())
         self.prepare(self.iso)
         self.assertFalse(scratch.exists())
 
@@ -393,12 +410,23 @@ class Launcher(unittest.TestCase):
         self.assertTrue((self.data/'game/source.json').is_file())
 
     def test_game_process_uses_data_and_surfaces_the_real_exit_status(self):
+        # Changing a launcher setting can create the INI before the first import.
+        settings = self.data/'Settings/graphics.ini'
+        settings.parent.mkdir()
+        settings.write_bytes(b'language=french\nwindow_mode=windowed\n')
         self.prepare(self.iso)
         # A short stand-in replaces only the final OS process. Inspect its
         # cwd, arguments and environment as observed by a real child.
         observed = self.base/'observation.json'
         original = subprocess.run
         def run(cmd, **kw):
+            if os.name == 'posix' and 'file locking unavailable' not in self.err.getvalue():
+                fd = int(kw['env']['MAX_SPIN_LOCK_FD'])
+                self.assertEqual(kw['pass_fds'], (fd,))
+                self.assertTrue(os.path.samestat(os.fstat(fd), (self.data/'cache/MaxSpin.lock').stat()))
+            else:
+                self.assertNotIn('MAX_SPIN_LOCK_FD', kw['env'])
+                self.assertNotIn('pass_fds', kw)
             if self.platform == 'linux':
                 self.assertEqual(kw['env']['LD_LIBRARY_PATH'], str(self.root/'bin'))
                 # The stand-in runs the test interpreter. A shared libpython
@@ -417,6 +445,7 @@ class Launcher(unittest.TestCase):
         self.assertEqual(Path(command[command.index('--characters')+1]), self.data/'characters')
         self.assertTrue((Path(command[command.index('--assets')+1])/'default.xbe').is_file())
         self.assertEqual(Path(env['TOPSPIN_GRAPHICS_INI']), self.data/'Settings/graphics.ini')
+        self.assertEqual(settings.read_bytes(), b'language=french\nwindow_mode=fullscreen\n')
         self.assertEqual(env['TOPSPIN_CONTROLLER_FAMILY'], 'nintendo')
         for key in ('TEMP', 'TMPDIR', 'XDG_CACHE_HOME', 'RECOMP_SHADER_CACHE'):
             self.assertTrue(Path(env[key]).is_relative_to(self.data/'cache'))

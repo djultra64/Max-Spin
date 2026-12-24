@@ -1,4 +1,6 @@
 """Portable installation and launch, with no machine-wide changes. djultra64."""
+from contextlib import contextmanager
+import errno
 import hashlib
 import importlib
 import importlib.util
@@ -12,7 +14,7 @@ import sys
 import time
 
 from portable.host_paths import system_home
-from portable import shader_cache
+from portable import VERSION, shader_cache
 
 MARKER = 'portable-install.json'
 
@@ -27,6 +29,9 @@ def validate_destination(destination, payload):
     destination, payload = system_home(Path(destination).absolute()), Path(payload).resolve()
     _plain_parents(destination)
     destination = destination.resolve()
+    # Leave room for the deepest resource preparation path and terminator.
+    if os.name == 'nt' and len(str(destination).encode('utf-16-le')) // 2 > 118:
+        raise ValueError('Installation path too long')
     if destination == payload or destination.is_relative_to(payload) or payload.is_relative_to(destination):
         raise ValueError('Elige otra carpeta para instalar el juego, fuera del paquete descargado.')
     if destination.exists() and (not destination.is_dir() or any(destination.iterdir())):
@@ -236,8 +241,16 @@ def verify_game(disc, payload, cancelled=None):
             raise InvalidXboxISO('Este archivo difiere de Top Spin USA (MS-053) sin modificar: ' + name)
 
 
+def require_space(directory, required):
+    free = shutil.disk_usage(directory).free
+    if free < required:
+        raise ValueError(f'Not enough space (required / available): {required/1e9:.2f} GB / {free/1e9:.2f} GB')
+
+
 def install(iso, destination, payload, progress=None, cancelled=None):
-    from portable.xdvdfs import open_game
+    from portable.xdvdfs import InvalidXboxISO, open_game
+    if not Path(iso).exists():
+        raise InvalidXboxISO('Xbox ISO must be a regular file')
     payload = Path(payload).resolve()
     destination = validate_destination(destination, payload)
     if Path(iso).is_dir() and destination.is_relative_to(Path(iso).resolve()):
@@ -250,8 +263,7 @@ def install(iso, destination, payload, progress=None, cancelled=None):
         verify_game(disc, payload, cancelled)
         required_bytes = disc.total_bytes + sum(src.stat().st_size for src, _, _ in files)
         # Resource preparation needs working space alongside its final caches.
-        if shutil.disk_usage(destination.parent).free < required_bytes + 1024*1024*1024:
-            raise ValueError('No hay espacio suficiente en el destino. Se necesita espacio para el juego y sus recursos.')
+        require_space(destination.parent, required_bytes + 1024**3)
         existed = destination.exists()
         if not existed: destination.mkdir()
         # Reserve an existing empty destination, then recheck it before writing.
@@ -314,17 +326,22 @@ def install(iso, destination, payload, progress=None, cancelled=None):
             report('complete', 1, 1, 'Max Spin está listo para jugar.')
             return destination
         except BaseException:
-            _remove_owned(destination)
-            if existed: destination.mkdir()
+            try:
+                _remove_owned(destination)
+                if existed:
+                    destination.mkdir()
+            except (OSError, ValueError):
+                # A locked or redirected folder must not mask the setup error.
+                pass
             raise
 
 
 def write_initial_graphics(root, *, fullscreen=False):
-    """Match the native menu's INI, preserving a player's existing settings."""
+    """Return True only when creating a new INI matching the native menu."""
     graphics = root/'Settings/graphics.ini'
     _plain_parents(graphics)
     if graphics.exists():
-        return
+        return False
     mode = 'fullscreen' if fullscreen else 'windowed'
     with graphics.open('x', encoding='utf-8', newline='\n') as out:
         out.write(
@@ -334,7 +351,9 @@ def write_initial_graphics(root, *, fullscreen=False):
             '# 2D filter. Choose original, superxbr2x or superxbr4x.\nfilter2d=original\n'
             '# Game speed is calibrated for 60 FPS.\nframe_cap=60\n'
             f'# Use windowed or fullscreen (desktop resolution).\nwindow_mode={mode}\n'
+            '# Game language. Choose english, french or german.\nlanguage=english\n'
         )
+    return True
 
 
 def _state_directories(root, managed=False):
@@ -379,6 +398,58 @@ def session_log(directory):
     return paths[0].open('xb')
 
 
+def write_log_header(log):
+    log.write(f'Max Spin {VERSION}\n'.encode('ascii'))
+    version = os.environ.get('RECOMPLAUNCHER_VERSION', '')
+    if version and len(version) <= 64 and version.isascii() and all(
+            c.isalnum() or c in '.+-_' for c in version):
+        log.write(f'RecompLauncher {version}\n'.encode('ascii'))
+    log.flush()
+
+
+def try_session_lock(fd):
+    """Return the locked descriptor, or None only where flock is unavailable."""
+    import fcntl
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError as error:
+        if error.errno not in (errno.ENOLCK, errno.EOPNOTSUPP, errno.ENOTSUP, errno.ENOSYS):
+            raise
+        return None
+    return fd
+
+
+@contextmanager
+def session_lock_descriptor(path, inherited):
+    """Own the supervisor's copy of the descriptor until the session ends."""
+    _plain_parents(path)
+    if inherited is None:
+        path.parent.mkdir(mode=0o700, exist_ok=True)
+        fd = os.open(path, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600)
+    else:
+        fd = int(inherited)
+        if not 3 <= fd <= 0x7fffffff or not os.path.samestat(os.fstat(fd), path.lstat()):
+            raise ValueError('La instalación está incompleta.')
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            raise ValueError(f'Expected a regular file at {path}')
+        yield fd
+    finally:
+        # Do not LOCK_UN here. The child's inherited descriptor keeps the lock.
+        os.close(fd)
+
+
+@contextmanager
+def standalone_lock(root, inherited=None):
+    """Share a Linux lock with the supervisor, window host and workers."""
+    with session_lock_descriptor(Path(root)/'Cache/MaxSpin.lock', inherited) as fd:
+        try:
+            locked = try_session_lock(fd)
+        except BlockingIOError as error:
+            raise ValueError('Max Spin is already running.') from error
+        yield locked
+
+
 def launch_command(root, platform=None, *, data=None, assets=None):
     root = Path(root).resolve()
     managed = data is not None
@@ -387,9 +458,15 @@ def launch_command(root, platform=None, *, data=None, assets=None):
             raise ValueError('The prepared game is missing. Run Easy Setup again.')
         state, cache, resources = data, data/'cache', data/'cache/resources'
     else:
-        manifest = json.loads((root/MARKER).read_text(encoding='utf-8'))
-        if manifest.get('schema') != 1: raise ValueError('La instalación está incompleta.')
-        platform = platform or manifest['platform']
+        try:
+            manifest = json.loads((root/MARKER).read_text(encoding='utf-8'))
+        except (ValueError, RecursionError) as error:
+            raise ValueError('La instalación está incompleta.') from error
+        if not isinstance(manifest, dict) or manifest.get('schema') != 1:
+            raise ValueError('La instalación está incompleta.')
+        platform = platform or manifest.get('platform')
+        if platform not in ('windows', 'linux'):
+            raise ValueError('La instalación está incompleta.')
         state, cache, resources, assets = root, root/'Cache', root/'native-linux/cache', root/'assets'
     _state_directories(state, managed)
     env = os.environ.copy()

@@ -2,7 +2,9 @@
 import json
 import os
 import selectors
+import signal
 import subprocess
+import sys
 import time
 import resource
 import stat
@@ -98,7 +100,9 @@ def query_video_size(build_dir, executable, environment):
 
 
 class PersistentWindow:
-    def __init__(self, build_dir, environment, video_executable=None):
+    def __init__(self, build_dir, environment, video_executable=None, *, lock_fd=None):
+        # Keep the session exclusive even if the supervisor dies before its children.
+        self.pass_fds = (lock_fd,) if os.name == 'posix' and lock_fd is not None else ()
         self.environment = environment.copy()
         self.environment.pop('TOPSPIN_PARENT_X11_WINDOW', None)
         # A newly launched supervisor must resolve newly saved preferences,
@@ -147,7 +151,7 @@ class PersistentWindow:
         self.environment['SDL_VIDEODRIVER'] = 'x11'
         try:
             self.owner = subprocess.Popen([str(self.executable)], stdin=subprocess.PIPE,
-                                          stdout=subprocess.PIPE, env=self.environment)
+                                          stdout=subprocess.PIPE, env=self.environment, pass_fds=self.pass_fds)
             data = bytearray()
             deadline = time.monotonic() + 15
             with selectors.DefaultSelector() as selector:
@@ -178,23 +182,35 @@ class PersistentWindow:
 
     @staticmethod
     def stop_owned_child(child):
-        if child.poll() is not None:
-            return
+        """Return the real exit status, suppressing only our shutdown signals."""
+        status = child.poll()
+        if status is not None:
+            return status
         child.terminate()
         try:
-            child.wait(timeout=7)
+            status = child.wait(timeout=7)
         except subprocess.TimeoutExpired:
             child.kill()
-            child.wait()
+            status = child.wait()
+            if status == -signal.SIGKILL:
+                return 0
+        return 0 if status == -signal.SIGTERM else status
 
-    def run(self, command, environment):
+    @staticmethod
+    def report_exit(name, status):
+        if status:
+            print(f'[LAUNCH] {name} exited with status {status}', file=sys.stderr, flush=True)
+
+    def run(self, command, environment, *, image='worker'):
         if not self.enabled:
-            return subprocess.run(command, env=environment).returncode
+            status = subprocess.run(command, env=environment, pass_fds=self.pass_fds).returncode
+            self.report_exit(image, status)
+            return status
         # This close comes from the user's owner window, not an image handoff.
         closing = self.close_status()
         if closing is not None:
             return closing
-        child = subprocess.Popen(command, env=environment)
+        child = subprocess.Popen(command, env=environment, pass_fds=self.pass_fds)
         try:
             while True:
                 try:
@@ -204,11 +220,11 @@ class PersistentWindow:
                 except subprocess.TimeoutExpired:
                     closing = self.close_status()
                     if closing is not None:
-                        self.stop_owned_child(child)
                         return closing
-        except BaseException:
-            self.stop_owned_child(child)
-            raise
+        finally:
+            # The session may return the owner's close status even when the
+            # worker independently failed. Always log the worker's own result.
+            self.report_exit(image, self.stop_owned_child(child))
 
     def close_status(self):
         if not self.enabled:
@@ -239,9 +255,10 @@ class PersistentWindow:
         if self.owner.stdin:
             self.owner.stdin.close()
         try:
-            self.owner.wait(timeout=3)
+            status = self.owner.wait(timeout=3)
         except subprocess.TimeoutExpired:
-            self.stop_owned_child(self.owner)
+            status = self.stop_owned_child(self.owner)
+        self.report_exit('window host', status)
         if self.owner.stdout:
             self.owner.stdout.close()
         self.owner = None

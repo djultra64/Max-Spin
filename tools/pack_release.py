@@ -30,7 +30,7 @@ SYSTEM_DLLS = frozenset('''kernel32.dll kernelbase.dll ntdll.dll user32.dll gdi3
  mmdevapi.dll ksuser.dll msacm32.dll oleacc.dll vfw32.dll userenv.dll
  combase.dll dhcpcsvc.dll netapi32.dll wldap32.dll ncrypt.dll usp10.dll
  authz.dll win32u.dll cabinet.dll xinput1_4.dll xinput9_1_0.dll xaudio2_8.dll xaudio2_9.dll'''.split())
-SOURCE_EXCLUDE = frozenset(('.git', '.venv', '__pycache__', 'assets', 'build', 'bin', 'out',
+SOURCE_EXCLUDE = frozenset(('.git', '.github', 'agents.md', '.venv', '__pycache__', 'assets', 'build', 'bin', 'out',
                             'reports', 'analysis', 'cache', 'logs', 'saves', 'manual-builds',
                             'research', 'deps', 'sdk', 'xdk', 'proposed', 'save-backups'))
 PRIVATE_DIRECTORY_NAMES = frozenset(('userdata', 'udata', 'titledata', 'tdata', 'cmakefiles',
@@ -749,8 +749,12 @@ def package(args):
                 shutil.copy2(path, target)
         (temporary / 'RELINKING.md').write_text(relink_instructions(args.platform))
         files = {p.relative_to(temporary).as_posix(): sha(p) for p in sorted(temporary.rglob('*')) if p.is_file()}
+        # Read the staged runtime's version without importing code from the source tree.
+        init = temporary / 'portable/__init__.py'
+        release = re.search(r"^VERSION = '([^']+)'$", init.read_text(encoding='utf-8'), re.M) if init.is_file() else None
         (temporary / 'RELEASE_MANIFEST.json').write_text(json.dumps(dict(
             version=1, project='Max Spin', author='djultra64', platform=args.platform,
+            **({'release': release[1]} if release else {}),
             files=files, runtime_dlls=dlls, runtime_libraries=linux_libraries,
             portable_installer=True, source_included=True, features=features,
             limits=['Requires a player-supplied Top Spin USA Xbox disc image or extracted USA folder.',

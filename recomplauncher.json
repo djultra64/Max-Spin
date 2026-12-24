@@ -39,8 +39,12 @@
       "{data}/cache/resources/ready.json"
     ]
   },
-  "saves": ["{data}/Saves/UserData", "{data}/Saves/TitleData", "{data}/Settings/graphics.ini"],
+  "saves": [
+    "{data}/Saves/UserData", "{data}/Saves/TitleData",
+    "{data}/Settings/graphics.ini", "{data}/Settings/controls.ini"
+  ],
   "folders": {
+    "cache": [{ "path": "{data}/cache" }],
     "game": [{ "path": "{data}/game" }],
     "logs": [{ "path": "{data}/Logs" }],
     "mods": [{ "path": "{data}/characters" }],
@@ -49,11 +53,17 @@
   "actions": [
     { "id": "mods", "label": "Open Mods Folder", "help": "Place each athlete package in its numbered slot before starting Max Spin.", "open": "mods" },
     { "id": "saves", "label": "Open Saves Folder", "open": "saves" },
-    { "id": "logs", "label": "Open Logs Folder", "open": "logs" }
+    { "id": "logs", "label": "Open Logs Folder", "open": "logs" },
+    {
+      "id": "clear_shaders", "label": "Clear Shader Cache", "clear": "cache/Shaders",
+      "help": "Max Spin rebuilds shaders as you play. You may notice brief pauses. Saves and settings stay in place."
+    }
   ],
   "system": {
     "windows": { "graphics": { "vulkan": "1.1" } },
-    "linux": { "graphics": { "vulkan": "1.1" } }
+    "linux": { "glibc": "2.35", "graphics": { "vulkan": "1.1" } },
+    "minimum": { "gpu": "Integrated or discrete GPU with Vulkan 1.1 or newer" },
+    "notes": "On Linux, the integrated Radeon in AMD Raphael processors can show stretched triangles in Exhibition. Use a dedicated GPU if available."
   },
   "looks": { "graphics": "vulkan", "lines": 720 },
   "config": [
@@ -65,9 +75,32 @@
         "version": "1", "resolution_height": "720", "aa": "guest",
         "filter2d": "original", "frame_cap": "60", "window_mode": "windowed"
       }
+    },
+    {
+      "id": "controls",
+      "format": "ini",
+      "file": [{ "path": "{data}/Settings/controls.ini" }],
+      "ensure": {
+        "confirm": "Space", "cancel": "Escape", "alternate": "U", "help": "I",
+        "normal_shot": "Space", "topspin": "Escape", "slice": "U", "lob": "I",
+        "pause": "Return", "back": "Tab",
+        "rumble_percent": "100", "deadzone_left_percent": "15", "deadzone_right_percent": "15"
+      }
     }
   ],
   "settings": [
+    {
+      "id": "language",
+      "label": "Game language",
+      "group": "Game",
+      "help": "Restart the game to apply. Added PC menus stay in English.",
+      "defaults": { "language": "english" },
+      "choices": [
+        { "label": "English", "set": { "language": "english" } },
+        { "label": "Français", "set": { "language": "french" } },
+        { "label": "Deutsch", "set": { "language": "german" } }
+      ]
+    },
     {
       "id": "resolution",
       "label": "Resolution and antialiasing",
@@ -90,6 +123,7 @@
       "id": "window",
       "label": "Display mode",
       "group": "Video",
+      "help": "Choose a window or fill the desktop. A first start in Big Picture selects fullscreen. Gamescope uses fullscreen for the session.",
       "defaults": { "window_mode": "windowed" },
       "choices": [
         { "label": "Windowed", "set": { "window_mode": "windowed" } },
@@ -100,6 +134,7 @@
       "id": "filter",
       "label": "2D sprite filter",
       "group": "Video",
+      "help": "Keep the original artwork or smooth sprite edges with Super-xBR.",
       "defaults": { "filter2d": "original" },
       "choices": [
         { "label": "Original", "set": { "filter2d": "original" } },
@@ -119,6 +154,62 @@
         { "label": "PlayStation", "args": ["--controller-family=playstation"] },
         { "label": "Nintendo Switch", "args": ["--controller-family=nintendo"] }
       ]
+    },
+    {
+      "id": "keyboard",
+      "label": "Keyboard",
+      "group": "Controls",
+      "in": "controls",
+      "help": "Use letters, digits, F1–F12, arrows, Space, Return, Tab or Shift (left). Reset restores Escape. Unsupported keys and mouse inputs are discarded at Play.",
+      "bindings": {
+        "separator": ",",
+        "max": 2,
+        "names": { "Shift": "LShift" },
+        "actions": [
+          { "label": "Confirm", "key": "confirm" },
+          { "label": "Cancel", "key": "cancel" },
+          { "label": "Alternate", "key": "alternate" },
+          { "label": "Help", "key": "help" },
+          { "label": "Normal shot", "key": "normal_shot" },
+          { "label": "Topspin", "key": "topspin" },
+          { "label": "Slice", "key": "slice" },
+          { "label": "Lob", "key": "lob" },
+          { "label": "Pause", "key": "pause" },
+          { "label": "Back", "key": "back" }
+        ]
+      },
+      "defaults": {
+        "confirm": "Space", "cancel": "Escape", "alternate": "U", "help": "I",
+        "normal_shot": "Space", "topspin": "Escape", "slice": "U", "lob": "I",
+        "pause": "Return", "back": "Tab"
+      }
+    },
+    {
+      "id": "rumble",
+      "label": "Vibration strength (%)",
+      "group": "Controls",
+      "in": "controls",
+      "help": "Set the strength of controller vibration. Choose zero to turn it off.",
+      "defaults": { "rumble_percent": "100" },
+      "slider": { "key": "rumble_percent", "min": 0, "max": 100, "step": 5, "format": "%d" }
+    },
+    {
+      "id": "deadzone_left",
+      "label": "Left stick deadzone (%)",
+      "group": "Controls",
+      "in": "controls",
+      "help": "Increase this if the left stick drifts when centered. Lower it for finer movement.",
+      "defaults": { "deadzone_left_percent": "15" },
+      "slider": { "key": "deadzone_left_percent", "min": 0, "max": 50, "step": 1, "format": "%d" }
+    },
+    {
+      "id": "deadzone_right",
+      "label": "Right stick deadzone (%)",
+      "group": "Controls",
+      "in": "controls",
+      "help": "Increase this if the right stick drifts when centered. Lower it for finer movement.",
+      "defaults": { "deadzone_right_percent": "15" },
+      "slider": { "key": "deadzone_right_percent", "min": 0, "max": 50, "step": 1, "format": "%d" }
     }
   ],
   "exit_codes": {

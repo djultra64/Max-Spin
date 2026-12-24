@@ -294,14 +294,16 @@ def run_case(args, work, scenario, worker, windows_fixture, protocol_owner):
         "truncated": "exactly 4096 bytes",
         "oversized": "exactly 4096 bytes",
         "nonfile": "not a regular file",
-        "worker-error": "The game worker stopped",
+        "worker-error": "The game worker stopped" if WINDOWS_HOST else "[LAUNCH] boot exited with status 17",
         "gpu-startup-error": "Could not start Vulkan",
         "publish-error": "Cannot transfer the next mode" if WINDOWS_HOST else "failed to publish launch page",
     }
     if WINDOWS_HOST:
         for invalid in ("unknown", "truncated", "oversized", "nonfile"):
             expected_error[invalid] = "invalid launch request"
-    diagnostic = expected_error.get(scenario) if WINDOWS_HOST or scenario != "worker-error" else None
+    diagnostic = expected_error.get(scenario)
+    if not WINDOWS_HOST and scenario == "cancel" and "[LAUNCH] boot exited with status" in supervisor_text:
+        raise RuntimeError("A requested window close was logged as a worker failure")
     if (result.returncode != status or observed != expected
             or len({window for _, window, _ in rows}) != 1
             or (diagnostic and diagnostic not in supervisor_text)):

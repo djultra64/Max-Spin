@@ -323,7 +323,7 @@ class FrozenPackageTests(FrozenPackageFixture, unittest.TestCase):
         saves.mkdir()
         (saves/'existing-save').write_bytes(b'original save')
         selected_roots = []
-        def run_title(image, build_dir, selected, selected_saves):
+        def run_title(image, build_dir, selected, selected_saves, *, lock_fd=None):
             selected_roots.append(selected)
             self.assertEqual(selected.parent, installation/'cache/session-tmp')
             self.assertEqual((selected/'Media/Wads/Players/TukurXX00.wad').read_bytes(), b'new TukurXX0')

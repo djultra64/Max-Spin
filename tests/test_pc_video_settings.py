@@ -131,7 +131,9 @@ class VideoSettings(unittest.TestCase):
                 self.assertTrue(i and lines[i - 1].startswith('# '), line)
                 key, value = line.split('=')
                 options[key] = value
-        self.assertEqual(options, DEFAULTS)
+        # Only new INIs get a language key automatically. Older builds reject it.
+        self.assertNotIn('language', DEFAULTS)
+        self.assertEqual(options, DEFAULTS | {'language': 'english'})
         from portable.install import write_initial_graphics
         installed = self.base / 'installation'
         (installed / 'Settings').mkdir(parents=True)

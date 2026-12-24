@@ -165,7 +165,7 @@ def main():
     env = {k: v for k, v in os.environ.items()
            if not k.startswith(("TOPSPIN_", "MAX_SPIN_", "RECOMP", "MODE_FIXTURE_"))}
     env.update(RECOMPLAUNCHER_DATA=str(data), RECOMPLAUNCHER="1",
-               RECOMPLAUNCHER_MODE="bigpicture", MODE_FIXTURE_FROM_MENU="1",
+               MODE_FIXTURE_FROM_MENU="1",
                MODE_FIXTURE_SETTINGS=str(settings), SDL_WINDOW_ACTIVATE_WHEN_SHOWN="0",
                SDL_WINDOW_ACTIVATE_WHEN_RAISED="0")
     if WINDOWS_HOST:
@@ -188,6 +188,8 @@ def main():
     if not args_prepare or args_prepare[0] != "--prepare":
         raise ValueError("Expected the launcher's preparation step")
     execute("prepare", args_prepare, 0)
+    # The fixture checks that the windowed desktop preference survives Play.
+    env["RECOMPLAUNCHER_MODE"] = "desktop"
     for name in profile["prepare"]["done"]:
         if not Path(name.replace("{data}", str(data))).is_file():
             raise AssertionError(name)
