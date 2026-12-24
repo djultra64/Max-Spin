@@ -140,8 +140,10 @@ typedef struct PcFrameCallbacks {
     /* Any thread, possibly several at once. */
     void (*span)(const PcFrameSpan *span);
     /* Any thread. When the oldest image that waits for its display slot gets
-     * it, on the shared clock. 0 if none waits or it is not known. */
-    uint64_t (*next_flip)(void);
+     * it, on the shared clock, and when the tick before that one is due. 0 if
+     * none waits or it is not known. Ask again before committing to something:
+     * a tick that comes late moves the next one. */
+    uint64_t (*next_flip)(uint64_t *before);
 } PcFrameCallbacks;
 
 /* Once per process, before the guest or the executor starts. Copies both

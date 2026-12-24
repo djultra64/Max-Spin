@@ -681,12 +681,24 @@ static void between_late(BetweenCause cause, uint64_t by)
     mid.ended = 1;
 }
 
-/* The deadline: when the next picture is let go, or 0 if that is not known.
- * The host answers, and nothing else here knows the clock. */
-static uint64_t between_deadline(void)
+/* The deadline: when the next picture is let go, or 0 if that is not known, and
+ * when the tick before is due, which is the turn of the picture in between. The
+ * host answers, and nothing else here knows the clock. */
+static uint64_t between_deadline(uint64_t *before)
 {
     const PcFrameCallbacks *host = pc_frame_callbacks();
-    return host->next_flip ? host->next_flip() : 0;
+    *before = 0;
+    return host->next_flip ? host->next_flip(before) : 0;
+}
+
+/* The same slot as the host knows it by now. The clock can be moved on purpose,
+ * and a tick that came late moves the next one. Half a refresh away is another
+ * picture's. */
+static uint64_t between_known(uint64_t slot)
+{
+    uint64_t before;
+    const uint64_t now = nv2a_flip_stalled() ? between_deadline(&before) : 0;
+    return now > slot - BT_REFRESH / 2 && now < slot + BT_REFRESH / 2 ? now : slot;
 }
 
 /* When it would be ready if it was as slow as the slowest of the last ones. */
@@ -700,7 +712,8 @@ static uint64_t between_ready_ns(uint64_t recent)
  * known. Everything here must end before that slot. */
 static void between_try(BetweenStep *old, BetweenStep *now)
 {
-    const uint64_t begun = pc_commands_now(), slot = between_deadline();
+    uint64_t due, slot = between_deadline(&due);
+    const uint64_t begun = pc_commands_now();
     const uint64_t recent = pc_vk_recent_gpu_ns(), present = between_expect(&mid.present, 1000000);
     if (!slot || slot > begun + 3 * BT_REFRESH || !recent) {
         between_limit(slot ? "gpu time unknown" : "slot unknown");
@@ -725,7 +738,7 @@ static void between_try(BetweenStep *old, BetweenStep *now)
         between_limit(off);
         return;
     }
-    const uint64_t due = slot - BT_REFRESH, end = slot - present - BT_MARGIN;
+    const uint64_t end = slot - present - BT_MARGIN;
     const uint64_t latest = end < due + BT_GRACE ? end : due + BT_GRACE;
     if (between_ready_ns(recent) + between_expect(&mid.cpu, 1000000) > latest) {
         between_limit("no room");
@@ -785,6 +798,7 @@ static void between_try(BetweenStep *old, BetweenStep *now)
     } else if (result != PC_VK_BETWEEN_DRAWN) between_failed(pc_vk_between_refusal());
     else if (held_up || !nv2a_flip_wait_until(due)) between_failed("slot came early");
     else {
+        slot = mid.slot = between_known(slot);
         const uint64_t at = pc_commands_now();
         if (at + present + BT_MARGIN > slot) between_failed("woke late");
         else {
@@ -879,8 +893,9 @@ static void between_show(const PcFrameTag *tag)
         ++mid.steps;
         const uint32_t shown = mid.shown, limited = mid.limited;
         int searched = 0;
-        const uint64_t slot = between_log ? between_deadline() : 0;
-        const int64_t room = slot ? ((int64_t)(slot - pc_commands_now()) - BT_REFRESH) / 1000 : -1000000;
+        uint64_t due = 0;
+        const uint64_t slot = between_log ? between_deadline(&due) : 0;
+        const int64_t room = slot ? (int64_t)(due - pc_commands_now()) / 1000 : -1000000;
         const uint32_t drawn = now->n;
         char surfaces[640];
         const char *list = between_log ? pc_vk_between_check(surfaces, sizeof surfaces) : NULL;
@@ -943,5 +958,8 @@ static void between_show(const PcFrameTag *tag)
     if (follow) between_arm();
     else pc_vk_keep_draws(0);
     /* All that was done for a picture in between ends here, its log too. */
-    if (mid.slot) mid.over = pc_commands_now();
+    if (mid.slot) {
+        mid.slot = between_known(mid.slot);
+        mid.over = pc_commands_now();
+    }
 }

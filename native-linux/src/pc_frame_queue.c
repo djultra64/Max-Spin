@@ -2,7 +2,6 @@
  * the queue and the vertical clock. Only the render owner touches Vulkan.
  * Own work: djultra64. */
 #include "pc_frame_queue.h"
-#include "even_tick.h"
 #include <pthread.h>
 #include <stdatomic.h>
 #include <stddef.h>
@@ -455,10 +454,15 @@ static void frame_span(const PcFrameSpan *span)
 }
 
 /* Written by the timer thread, which owns the display slots. */
-static _Atomic uint64_t next_flip;
-static uint64_t frame_next_flip(void)
+static _Atomic uint64_t next_flip, flip_before;
+static uint64_t frame_next_flip(uint64_t *before)
 {
-    return atomic_load_explicit(&next_flip, memory_order_acquire);
+    for (unsigned i=0; i<4; ++i) {
+        const uint64_t at=atomic_load(&next_flip);
+        *before=atomic_load(&flip_before);
+        if (atomic_load(&next_flip)==at) return at;
+    }
+    return 0;
 }
 
 const PcFrameCallbacks *pc_frame_host_callbacks(void)
@@ -1296,28 +1300,25 @@ static uint32_t device_owner;
 static struct { uint64_t id; uint32_t target, cursor, context; } scheduled[2];
 static uint32_t tick_context, tick_serial;
 static uint64_t tick_time;
-/* The same tick without the delay of its delivery. */
-static EvenTick tick_even;
 /* How far the clock had been moved at this tick, and how far it will be at the
  * next one. */
 static int64_t tick_shift, next_shift;
 
-/* The tick that comes after this many others. The clock itself knows, with
- * every move that is still to come. */
-static uint64_t tick_deadline(uint32_t ticks)
-{
-    const uint64_t at=pc_display_next_tick(ticks);
-    return at ? at : tick_even.time+period(ticks);
-}
-
+/* Both times come from the clock itself, with every move that is still to come:
+ * nothing is added to the last tick. */
 static void publish_next_flip(uint32_t context, const volatile uint32_t *q)
 {
-    uint64_t at=0;
+    uint64_t at=0, before=0;
     if (q && tick_time && tick_context==context && tick_serial==q[SERIAL]) {
         const uint32_t slot=FIRST_SLOT+SLOT_WORDS*(q[READ_INDEX]&1u), wait=q[slot+1]-tick_serial;
-        if (q[slot] && wait && wait<=8) at=tick_deadline(wait);
+        if (q[slot] && wait && wait<=8) {
+            at=pc_display_next_tick(wait);
+            before=wait>1u ? pc_display_next_tick(wait-1u) : tick_time;
+        }
     }
-    atomic_store_explicit(&next_flip,at,memory_order_release);
+    atomic_store(&next_flip,0);
+    atomic_store(&flip_before,before);
+    atomic_store(&next_flip,at);
 }
 
 static void schedule_request(uint32_t context, uint32_t cursor, uint32_t target, uint32_t raw)
@@ -1459,7 +1460,6 @@ static int display_tick(uint32_t object, uint32_t handler, uint32_t context)
     ++q[SERIAL];
 #ifdef TOPSPIN_PC_COMMANDS
     tick_time=pc_frame_clock_ns();
-    even_tick_step(&tick_even,context==tick_context && q[SERIAL]==tick_serial+1u,tick_time,period(1));
     tick_shift=next_shift;
     next_shift=pc_display_shift();
     tick_context=context;

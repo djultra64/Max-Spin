@@ -1,8 +1,8 @@
 /* A single PC display pulse with the rest of the machine idle. djultra64.
  * The optional reference uses the same memory, time, interrupt and event. */
 #include "pc_frame_queue.h"
-#include "even_tick.h"
 #include "kernel/nv2a_between_late.h"
+#include "kernel/pc_frame_tag.h"
 #include <stddef.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -15,7 +15,8 @@ void pc_display_connect(PcDisplayService fn) { service = fn; }
 static PcFrameService submit;
 void pc_display_connect_frame(PcFrameService fn) { submit = fn; }
 int64_t pc_display_shift(void) { return 0; }
-uint64_t pc_display_next_tick(unsigned ticks) { (void)ticks; return 0; }
+static uint64_t coming[4];             /* when the next ticks are due, from 1 */
+uint64_t pc_display_next_tick(unsigned ticks) { return ticks < 4 ? coming[ticks] : 0; }
 #endif
 
 _Thread_local uint32_t g_eax,g_ecx,g_edx,g_esp,g_ebx,g_esi,g_edi,g_ebp,g_seh_ebp;
@@ -216,44 +217,35 @@ static void reject_unknown(void)
 #include "display_submit.inc"
 
 #ifndef REFERENCE_ONLY
-/* The clock as the renderer expects it, against ticks delivered at known times. */
-static void check_even_tick(void)
+/* The slot of a waiting picture and the tick before it are what the clock says,
+ * also when it has been moved or a tick came late. */
+static void check_next_flip(void)
 {
-    const uint64_t period = 16666667, ms = 1000000;
-    EvenTick e = {0};
-    uint64_t at = 1000*ms;
-    even_tick_step(&e,0,at,period);
-    CHECK(e.time == at);
-    /* Ticks delivered late now and then do not move it. */
-    for (unsigned i=0;i<64;++i) {
-        at += period;
-        even_tick_step(&e,1,at+(i%4 ? 3*ms : 0),period);
-        CHECK(e.time >= at && e.time-at < ms);
-    }
-    /* The clock moves on by 5 ms and stays: known with the fourth tick. */
-    at += 5*ms;
-    for (unsigned i=0;i<12;++i) {
-        at += period;
-        even_tick_step(&e,1,at,period);
-        CHECK(e.time <= at && (i<3 || at-e.time < 10000));
-    }
-    /* The same, with delays on top of it. */
-    at += 4*ms;
-    for (unsigned i=0;i<16;++i) {
-        at += period;
-        even_tick_step(&e,1,at+(i%3)*ms/2,period);
-        CHECK(i<3 || (e.time+ms/10 >= at && e.time < at+ms/2));
-    }
-    /* An early tick, a missing one and a pause are taken as they are. */
-    at += period-2*ms;
-    even_tick_step(&e,1,at,period);
-    CHECK(e.time == at);
-    at += 2*period;
-    even_tick_step(&e,0,at,period);
-    CHECK(e.time == at);
-    at += 3*period;
-    even_tick_step(&e,1,at,period);
-    CHECK(e.time == at && !e.late[0] && !e.late[1] && !e.late[2]);
+#ifdef TOPSPIN_PC_COMMANDS
+    const uint64_t ms = 1000000;
+    uint64_t (*const flip)(uint64_t *) = pc_frame_host_callbacks()->next_flip;
+    uint64_t before;
+    if (!submit) return;
+    prepare(0,0,40,0);
+    CHECK(service(CONTEXT+0x14,ISR,CONTEXT) && !flip(&before));
+    coming[1] = 1000*ms;
+    coming[2] = 1017*ms;                /* the clock is about to fall back a little */
+    Q(0x1c8) = Q(0x1c0);
+    CHECK(submit(CONTEXT+0x14,ISR,CONTEXT,0x10180000u|2u<<5|1u));
+    CHECK(flip(&before) == 1017*ms && before == 1000*ms);
+    /* The tick between comes, three milliseconds late. */
+    const uint64_t from = pc_frame_clock_ns();
+    coming[1] = 1018*ms;
+    coming[2] = 1035*ms;
+    status = 1;
+    summary = 1u << 24;
+    CHECK(service(CONTEXT+0x14,ISR,CONTEXT) && !flips);
+    CHECK(flip(&before) == 1018*ms && before >= from && before <= pc_frame_clock_ns());
+    status = 1;
+    summary = 1u << 24;
+    CHECK(service(CONTEXT+0x14,ISR,CONTEXT) && flips == 1 && !flip(&before));
+    memset(coming,0,sizeof coming);
+#endif
 }
 
 /* Which of the two made a picture late: the one in between or the clock. */
@@ -287,7 +279,7 @@ int main(void)
     CHECK(topspin_frame_queue_init(1));
     if (!topspin_display_init(OWNER) || !service) return 2;
     reject_unknown();
-    check_even_tick();
+    check_next_flip();
     check_late_cause();
 #endif
     check_requests();

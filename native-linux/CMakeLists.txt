@@ -272,7 +272,7 @@ target_include_directories(topspin_frame_queue_test PRIVATE src)
 target_link_libraries(topspin_frame_queue_test PRIVATE pthread)
 add_executable(topspin_display_tick_test EXCLUDE_FROM_ALL tests/display_tick.c src/pc_frame_queue.c)
 target_include_directories(topspin_display_tick_test PRIVATE src "${SDK}/src")
-target_compile_definitions(topspin_display_tick_test PRIVATE
+target_compile_definitions(topspin_display_tick_test PRIVATE TOPSPIN_PC_COMMANDS
     TOPSPIN_DISPLAY_HANDLER=0x00110000u TOPSPIN_DISPLAY_ADDRESS=0x00100000u)
 target_link_libraries(topspin_display_tick_test PRIVATE pthread)
 add_executable(topspin_display_service_test EXCLUDE_FROM_ALL tests/display_service.c)
