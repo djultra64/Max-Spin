@@ -2920,8 +2920,10 @@ static VkStencilOp stencil_op(DWORD op)
 static pthread_mutex_t cache_lock = PTHREAD_MUTEX_INITIALIZER;
 static int cache_online, cache_closed;
 static unsigned cache_failures;
-static unsigned cache_snapshots;    /* taken on the calling thread, not the disk writes */
-static uint64_t cache_snapshot_us;
+/* Taken on the calling thread, not the disk writes. Shutdown can take the last
+ * one while the executor prints these totals, so both are atomic. */
+static atomic_uint cache_snapshots;
+static _Atomic uint64_t cache_snapshot_us;
 
 static VkResult create_cached_pipeline(const VkGraphicsPipelineCreateInfo *ci, VkPipeline *pipe)
 {
@@ -3178,7 +3180,7 @@ static void cache_snapshot(int final)
     if (cache_writing || !vk.pcache_new || atomic_load(&cache_device_failed))
         return;
     const uint64_t t0 = usec_now();
-    ++cache_snapshots;
+    atomic_fetch_add_explicit(&cache_snapshots, 1, memory_order_relaxed);
     job->size = 0;
     if (!vkc_pipeline_path(job->path, sizeof job->path) ||
         vkGetPipelineCacheData(vk.dev, vk.pcache, &job->size, NULL) != VK_SUCCESS || !job->size)
@@ -3199,11 +3201,11 @@ static void cache_snapshot(int final)
     }
     cache_writing = 1;
     vk.pcache_new = 0;
-    cache_snapshot_us += usec_now() - t0;
+    atomic_fetch_add_explicit(&cache_snapshot_us, usec_now() - t0, memory_order_relaxed);
     return;
 failed:
     /* Snapshot and launch failures also stop recurring work on the executor. */
-    cache_snapshot_us += usec_now() - t0;
+    atomic_fetch_add_explicit(&cache_snapshot_us, usec_now() - t0, memory_order_relaxed);
     ++cache_failures;
 }
 
@@ -3216,6 +3218,9 @@ static void cache_shutdown(void)
     if (!cache_closed && cache_online && cache_reap(deadline) && GetTickCount64() < deadline) {
         cache_snapshot(1); /* one last attempt even after three idle failures */
         cache_reap(deadline);
+        fprintf(stderr, "  [VKCACHE] shutdown: %u cache snapshots (%.1f ms)\n",
+                atomic_load_explicit(&cache_snapshots, memory_order_relaxed),
+                (double)atomic_load_explicit(&cache_snapshot_us, memory_order_relaxed) / 1000.0);
     }
     cache_closed = 1;
     pthread_mutex_unlock(&cache_lock);
@@ -3233,8 +3238,9 @@ static void cache_tick(ULONGLONG now)
 /* The cost of shaders and pipelines so far, when it changed. */
 static void cache_perf_line(void)
 {
+    const unsigned snapshots = atomic_load_explicit(&cache_snapshots, memory_order_relaxed);
     uint32_t n = vk.spv_builtin + vk.spv_hits + vk.spv_misses + vk.spv_reused + vk.pipes_made
-               + cache_snapshots;
+               + snapshots;
     if (n == vk.perf_printed)
         return;
     vk.perf_printed = n;
@@ -3244,7 +3250,8 @@ static void cache_perf_line(void)
             vk.spv_hits, (double)vk.spv_load_us / 1000.0, vk.spv_misses,
             (double)vk.spv_compile_us / 1000.0, vk.spv_reused, vk.pipes_made,
             (double)vk.pipes_us / 1000.0,vk.spv_builtin,vk.prepared_vertices,
-            cache_snapshots, (double)cache_snapshot_us / 1000.0);
+            snapshots,
+            (double)atomic_load_explicit(&cache_snapshot_us, memory_order_relaxed) / 1000.0);
 }
 
 /* ── Texture formats ───────────────────────────────────────────────────── */
