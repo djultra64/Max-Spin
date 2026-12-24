@@ -17,6 +17,7 @@
 #include <stdlib.h>
 #include <string.h>
 #ifndef _WIN32
+#include <errno.h>
 #include <execinfo.h>
 #else
 #include "host_windows.h"
@@ -200,9 +201,15 @@ static int handle_fault(uintptr_t host,void *context) {
         if (ac97_bm_owns_address(va) && ac97_bm_handle_mmio(context,va)) return 1;
         if (nv2a_regs_owns_address(va) && nv2a_regs_handle_mmio(context,va)) return 1;
     }
+#ifdef _WIN32
+    /* Linux reports from fault_handler, after its watchdog is armed. */
     fprintf(stderr,"[FAULT] host=%p guest=%08llx pc=%llx esp=%08x eax=%08x ecx=%08x edx=%08x\n",
             (void*)host,(unsigned long long)delta,(unsigned long long)HOST_PC(context),
             g_esp,g_eax,g_ecx,g_edx);
+    uintptr_t module=(uintptr_t)GetModuleHandleW(NULL);
+    fprintf(stderr,"[FAULT] image=%s module=%p pc_offset=%llx\n",TOPSPIN_XBE_NAME,(void*)module,
+            (unsigned long long)((uintptr_t)HOST_PC(context)-module));
+#endif
     return 0;
 }
 #ifdef _WIN32
@@ -213,8 +220,52 @@ static LONG CALLBACK fault_handler(EXCEPTION_POINTERS *exception) {
         ? EXCEPTION_CONTINUE_EXECUTION : EXCEPTION_CONTINUE_SEARCH;
 }
 #else
+/* Stack-only text for the fatal path. Another thread can hold the stdio,
+ * heap or loader lock when a fault stops this one. */
+static size_t fault_text(char *line,size_t used,size_t size,const char *text) {
+    while(*text&&used<size) line[used++]=*text++;
+    return used;
+}
+static size_t fault_hex(char *line,size_t used,size_t size,uint64_t value,unsigned digits) {
+    while(digits<16&&value>>(4*digits)) digits++;
+    while(digits&&used<size) line[used++]="0123456789abcdef"[(value>>(4*--digits))&15u];
+    return used;
+}
+static void report_fault(uintptr_t host,void *context) {
+    char line[320]; size_t used=0,sent=0;
+#define FAULT_FIELD(name,value,digits) \
+    used=fault_hex(line,fault_text(line,used,sizeof(line),name),sizeof(line),(value),(digits))
+    FAULT_FIELD("[FAULT] host=0x",host,1);
+    FAULT_FIELD(" guest=",(uint64_t)host-(uintptr_t)g_xbox_mem_offset,8);
+    FAULT_FIELD(" pc=",HOST_PC(context),1);
+    FAULT_FIELD(" esp=",g_esp,8); FAULT_FIELD(" eax=",g_eax,8);
+    FAULT_FIELD(" ecx=",g_ecx,8); FAULT_FIELD(" edx=",g_edx,8);
+#undef FAULT_FIELD
+    used=fault_text(line,used,sizeof(line),"\n[FAULT] image=" TOPSPIN_XBE_NAME "\n");
+    while(sent<used) {
+        ssize_t wrote=write(STDERR_FILENO,line+sent,used-sent);
+        if(wrote<0 && errno==EINTR) continue;
+        if(wrote<=0) break;
+        sent+=(size_t)wrote;
+    }
+}
 static void fault_handler(int sig,siginfo_t *info,void *context) {
-    if(!handle_fault((uintptr_t)info->si_addr,context)) _exit(128+sig);
+    if(handle_fault((uintptr_t)info->si_addr,context)) return;
+    /* The process is ending. Arm the watchdog before any output, so nothing
+     * below can keep it alive. SIG_IGN first discards an older pending alarm;
+     * the launcher may have left SIGALRM blocked or ignored. */
+    struct sigaction action={0}; sigset_t set;
+    sigemptyset(&action.sa_mask);
+    action.sa_handler=SIG_IGN; sigaction(SIGALRM,&action,NULL);
+    alarm(3);
+    action.sa_handler=SIG_DFL; sigaction(SIGALRM,&action,NULL);
+    sigemptyset(&set); sigaddset(&set,SIGALRM);
+    pthread_sigmask(SIG_UNBLOCK,&set,NULL);
+    report_fault((uintptr_t)info->si_addr,context);
+    /* Best effort: a damaged stack or a held loader lock can stop this. */
+    void *trace[32]; int count=backtrace(trace,32);
+    backtrace_symbols_fd(trace,count,STDERR_FILENO);
+    _exit(128+sig);
 }
 #endif
 
@@ -592,6 +643,8 @@ int main(int argc,char **argv) {
     setenv("RECOMP_RUNTIME_QUIET",getenv("TOPSPIN_MANUAL_DIAGNOSTICS")&&!strcmp(getenv("TOPSPIN_MANUAL_DIAGNOSTICS"),"1")?"0":"1",0);
 #endif
 #ifndef _WIN32
+    /* The first call loads the unwinder. Do it here, not inside a fault. */
+    void *warm_up[1]; (void)backtrace(warm_up,1);
     struct sigaction sa={0}; sa.sa_sigaction=fault_handler; sa.sa_flags=SA_SIGINFO; sigemptyset(&sa.sa_mask);
     sigaddset(&sa.sa_mask,SIGUSR2);
     sigaction(SIGSEGV,&sa,NULL); sigaction(SIGBUS,&sa,NULL);

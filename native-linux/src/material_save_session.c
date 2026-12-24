@@ -35,7 +35,9 @@ static int diagnostic_enabled;static atomic_uint save_diagnostic_state,copy_diag
 static _Thread_local McSaveDiagnostic current_diagnostic;static _Thread_local int borrowed_source;
 McSaveDiagnostic topspin_material_save_first_failure;
 int topspin_material_save_first_failure_ready(void){return atomic_load_explicit(&save_diagnostic_state,memory_order_acquire)==2;}
+static _Thread_local unsigned last_stage; /* First failure of this Save, for the log. */
 static int save_fail(unsigned stage){
+ if(!borrowed_source&&!last_stage)last_stage=stage;
  if(diagnostic_enabled&&!borrowed_source){unsigned zero=0;if(atomic_compare_exchange_strong_explicit(&save_diagnostic_state,&zero,1,memory_order_acq_rel,memory_order_acquire)){
   McSaveDiagnostic d=current_diagnostic;d.version=1;d.stage=stage;topspin_material_save_first_failure=d;
   atomic_store_explicit(&save_diagnostic_state,2,memory_order_release);
@@ -179,13 +181,14 @@ int mc_save_before(void){
  if(!enabled)return 1;
  if(session){session->depth++;return 1;} /* original path-normalization recursion */
  Cpu saved;cpu_save(&saved);Session*s=NULL;if(diagnostic_enabled)memset(&current_diagnostic,0,sizeof current_diagnostic);
+ last_stage=0;
  int ok=mc_save_operation_active()&&span(g_esp,8)?prepare(&s):save_fail(MCS_STACK);
  if(ok){ok=mc_save_operation_phase_begin();if(!ok)save_fail(MCS_TRANSACTION);}
  if(!ok){release(s);mc_save_operation_reject();}
  cpu_restore(&saved);
  if(ok){session=s;return 1;}
  unsigned n=atomic_fetch_add_explicit(&notices,1,memory_order_relaxed);if(n<8){
-  fprintf(stderr,"[CREATOR-MATERIAL] Save rejected before original C66A0: coherent source set incomplete; no original Save writer invoked\n");
+  fprintf(stderr,"[CREATOR-MATERIAL] Save rejected before original C66A0: coherent source set incomplete; no original Save writer invoked stage=%u\n",last_stage);
   /* Decision is already final. Only acquire-published HOST-owned facts are
    * printed here; no VM reads, owner calls or new source authority. */
   if(diagnostic_enabled&&topspin_material_first_failure_ready()){

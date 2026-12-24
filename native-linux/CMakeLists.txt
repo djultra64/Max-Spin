@@ -2,6 +2,7 @@ cmake_minimum_required(VERSION 3.25)
 project(MaxSpin LANGUAGES C CXX)
 set(CMAKE_C_STANDARD 11)
 set(CMAKE_C_STANDARD_REQUIRED ON)
+include("${CMAKE_CURRENT_SOURCE_DIR}/cmake/version.cmake")
 # A newer build machine can link against the oldest supported host's libm.
 # Its SONAME remains libm.so.6; no extra library is shipped or loaded at runtime.
 set(TOPSPIN_MATH_LIBRARY m CACHE STRING "Math library matching the supported host ABI")
@@ -136,6 +137,12 @@ foreach(index RANGE 0 ${last_reader})
     target_link_libraries(${port_test} PRIVATE platform)
     add_dependencies(topspin_input_readers_test ${port_test})
 endforeach()
+# On Windows controls.c shares the bounded reader used for graphics.ini.
+set(TOPSPIN_TEST_CONTROLS_SOURCES src/controls.c src/controller_actions.c)
+if(WIN32)
+    list(APPEND TOPSPIN_TEST_CONTROLS_SOURCES src/graphics_settings.c
+        "${ROOT}/windows/native/src/graphics_settings_windows.c")
+endif()
 # Opt in with a private USA Menu translation. This target only exercises the
 # isolated reader, player-state and UI dispatch functions with synthetic RAM.
 set(TOPSPIN_TEST_MENU_GENERATED "" CACHE PATH "Private Menu sources for the input activation test")
@@ -149,7 +156,7 @@ if(TOPSPIN_TEST_MENU_GENERATED)
         DEPENDS tests/activation_subset.py ${activation_inputs}
         VERBATIM)
     add_executable(topspin_menu_activation_test EXCLUDE_FROM_ALL tests/menu_activation.c
-        src/controls.c src/controller_actions.c "${activation_unit}")
+        ${TOPSPIN_TEST_CONTROLS_SOURCES} "${activation_unit}")
     target_include_directories(topspin_menu_activation_test PRIVATE src "${SDK}/src"
         "${TOPSPIN_TEST_MENU_GENERATED}")
     # Match the translation flags used by all nine title modules.
@@ -178,7 +185,7 @@ target_link_options(topspin_menu_input_sdl_test PRIVATE
 target_compile_definitions(topspin_menu_input_sdl_test PRIVATE TOPSPIN_PAD_OPEN_TEST=1)
 # Host input focus, held buttons, prompt families and launcher hint (virtual pads).
 add_executable(topspin_input_host_sdl_test EXCLUDE_FROM_ALL
-    tests/input_host_sdl.c src/controls.c src/controller_actions.c)
+    tests/input_host_sdl.c ${TOPSPIN_TEST_CONTROLS_SOURCES})
 target_include_directories(topspin_input_host_sdl_test PRIVATE src "${SDK}/src")
 target_link_libraries(topspin_input_host_sdl_test PRIVATE xbox_input SDL3::SDL3)
 add_dependencies(topspin_input_readers_test topspin_input_host_sdl_test)
@@ -304,6 +311,7 @@ target_link_libraries(topspin_vulkan_video_plane PRIVATE xbox_d3d8 SDL3::SDL3 ${
 if(NOT WIN32)
 add_executable(topspin_window_host src/window_host.c src/window_host_sdl.c src/graphics_settings.c src/graphics_settings_posix.c)
 target_include_directories(topspin_window_host PRIVATE src)
+target_compile_definitions(topspin_window_host PRIVATE MAXSPIN_VERSION="${MAXSPIN_VERSION}")
 target_link_libraries(topspin_window_host PRIVATE SDL3::SDL3 ${CMAKE_DL_LIBS})
 # XTest belongs only to the optional isolated-display test.
 find_library(TOPSPIN_TEST_X11 NAMES X11 libX11.so.6)

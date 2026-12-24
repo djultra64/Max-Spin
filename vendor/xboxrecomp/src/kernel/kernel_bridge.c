@@ -1106,17 +1106,17 @@ static void bridge_NtAllocateVirtualMemory(void)
      * main -- on a console with 64 MB, asking for 128 MB is normal, not an
      * error.
      *
-     * So a reserve that does not fit is clamped to what the heap can actually
-     * back, and the caller is told the real size through the IN/OUT RegionSize
-     * parameter, which is where the API already reports the rounded figure.
+     * So a reserve larger than the whole heap is clamped to what the heap can
+     * back, and the caller is told the real size through the IN/OUT RegionSize.
      *
-     * ponytail: the honest fix is a reserve that costs nothing and a commit
-     * that backs pages on demand, which needs the allocator to separate the
-     * two. This clamp is enough for a title that reserves generously and
-     * commits little, and it fails loudly and later rather than silently and
-     * at startup if one does not. */
-    uint32_t xbox_va = xbox_HeapAlloc(size, 4096);
-    if (!xbox_va && (alloc_type & 0x2000) && !(alloc_type & 0x1000)) {
+     * A smaller one that would leave too little for committed memory fails
+     * instead (xbox_HeapReserve). The title's heap growth doubles its request
+     * each time, halves it on failure and stops at the size it needs, so it
+     * settles on a block that still leaves room. Own work: djultra64. */
+    int pure_reserve = (alloc_type & 0x3000) == 0x2000;
+    uint32_t xbox_va = pure_reserve ? xbox_HeapReserve(size)
+                                    : xbox_HeapAlloc(size, 4096);
+    if (!xbox_va && pure_reserve) {
         /* A pure reservation too big for the heap. Take it from the mapped
          * space above RAM, where it costs no heap and the pages are distinct.
          *
@@ -1135,11 +1135,11 @@ static void bridge_NtAllocateVirtualMemory(void)
             fflush(stderr);
         }
     }
-    if (!xbox_va && (alloc_type & 0x2000) && !(alloc_type & 0x1000)) {
+    if (!xbox_va && pure_reserve && size > XBOX_HEAP_TOP - XBOX_HEAP_BASE) {
         uint32_t want = size;
-        while (want > 0x10000 && !xbox_va) {
+        while (want > 0x200000 && !xbox_va) {
             want /= 2;
-            xbox_va = xbox_HeapAlloc(want, 4096);
+            xbox_va = xbox_HeapReserve(want);
         }
         if (xbox_va) {
             fprintf(stderr, "  [KERNEL] NtAllocateVirtualMemory: reserve of %u "
@@ -4858,19 +4858,19 @@ static void bridge_RtlRaiseException(void)
     if (raise_count <= 10) {
         fprintf(stderr, "  [KERNEL] RtlRaiseException: record=0x%08X code=0x%08X (#%d)\n",
                 record_ptr, code, raise_count);
+        if (code == 0xE06D7363u)   /* Visual C++ throw */
+            fprintf(stderr, "  [KERNEL] game C++ exception cannot be dispatched;"
+                            " the next error is a consequence\n");
         fflush(stderr);
     }
 
-    /* Handle float exceptions by clearing the FPU status.
-     *
-     * On the real Xbox, RtlRaiseException dispatches through the SEH chain.
-     * For float exceptions (0xC0000090-0xC0000096), the CRT exception handler
-     * clears the x87/SSE status word and continues execution. Without clearing,
-     * the caller re-checks the FPU status, sees the exception still pending,
+    /* Float exceptions: clear the FPU status. On the real Xbox,
+     * RtlRaiseException dispatches through the SEH chain, and for
+     * 0xC0000090-0xC0000096 the CRT handler clears the x87/SSE status word and
+     * continues. Without clearing, the caller sees the exception still pending
      * and re-raises in an infinite loop.
      *
-     * _clearfp() clears both x87 and SSE exception flags on Windows x64.
-     */
+     * _clearfp() clears both x87 and SSE exception flags on Windows x64. */
     if (code >= 0xC0000090u && code <= 0xC0000096u) {
         _clearfp();
     }

@@ -15,6 +15,8 @@
 extern _Thread_local uint32_t g_esp;
 extern ptrdiff_t g_xbox_mem_offset;
 extern void __real_sub_0001DBC0(void);
+/* kernel_file.c */
+extern int xbox_LastEmptyRead(char *text, size_t size);
 
 static int menu_identity_matches;
 
@@ -40,11 +42,19 @@ static void trace_disk_error(void)
      * the fourth attempt or with the -1 argument for an immediate error. */
     if (call.attempts <= 3 && call.attempts != -1)
         return;
+    const char *reason;
     switch (call.code) {
     case 2:
+        reason = "a stream read failed";
+        break;
     case 4:
+        reason = "a copy to the cache failed";
+        break;
     case 5:
+        reason = "a data file read failed";
+        break;
     case 7:
+        reason = "a file is missing";
         break;
     default:
         return;
@@ -56,9 +66,14 @@ static void trace_disk_error(void)
 #endif
     fenv_t fp_environment;
     const int have_environment = fegetenv(&fp_environment) == 0;
+    /* The last read is only a hint. It can belong to another file. */
+    char last_read[192];
+    if (!xbox_LastEmptyRead(last_read, sizeof last_read))
+        strcpy(last_read, "none");
     fprintf(stderr,
-        "[MENU-DISK] caller_return=0x%08" PRIx32 " code=%" PRIu32 " attempts=%" PRId32 "\n",
-        call.caller_return, call.code, call.attempts);
+        "[MENU-DISK] caller_return=0x%08" PRIx32 " code=%" PRIu32 " attempts=%" PRId32
+        ": %s; last failed or empty read: %s\n",
+        call.caller_return, call.code, call.attempts, reason, last_read);
     fflush(stderr);
     if (have_environment)
         fesetenv(&fp_environment);

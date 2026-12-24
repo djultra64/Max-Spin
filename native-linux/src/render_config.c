@@ -115,7 +115,8 @@ int topspin_configure_render_scale(void)
                                         height*multiplier,640,480)){
   fputs("[RENDER-CONFIG] raster configuration rejected; device must not exist yet\n",stderr);return 0;
  }
- if(setenv("RECOMP_VIDEO_WIDESCREEN","1",1)||setenv("RECOMP_VIDEO_MODE","720p",1)){
+ if(setenv("RECOMP_VIDEO_WIDESCREEN","1",1)||setenv("RECOMP_VIDEO_MODE","720p",1)||
+    setenv("RECOMP_LANGUAGE",topspin_graphics_language_code(saved.language),1)){
   perror("[RENDER-CONFIG] video settings");return 0;
  }
  d3d8_present_enable_scaling(1);d3d8_present_set_render_scale(scale);

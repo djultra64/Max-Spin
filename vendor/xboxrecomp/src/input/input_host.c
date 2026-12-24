@@ -561,6 +561,15 @@ static int reconcile_gamepads(void)
 
 static void describe_device(Device *d);
 
+/* Tells a support log which hardware or virtual pad this is. Log only. */
+static void log_gamepad(SDL_Gamepad *gp)
+{
+    const char *name = SDL_GetGamepadName(gp);
+    fprintf(stderr, "[INPUT] Gamepad %s: vendor=%04x product=%04x steam_handle=%llx\n",
+            name ? name : "unknown", SDL_GetGamepadVendor(gp), SDL_GetGamepadProduct(gp),
+            (unsigned long long)SDL_GetGamepadSteamHandle(gp));
+}
+
 static int open_sdl_gamepad(SDL_JoystickID id)
 {
     SDL_Gamepad *gp;
@@ -577,6 +586,7 @@ static int open_sdl_gamepad(SDL_JoystickID id)
     H.dev[d].is_virtual = is_virtual_id(id);
     H.dev[d].vjoy = virtual_joystick(id);
     describe_device(&H.dev[d]);
+    log_gamepad(gp);
     EnterCriticalSection(&H.cs);
     assign_device(d);
     LeaveCriticalSection(&H.cs);
@@ -1034,6 +1044,7 @@ static DWORD WINAPI reader_thread(LPVOID unused)
             H.dev[d].is_virtual = is_virtual_id(ids[i]);
             H.dev[d].vjoy = virtual_joystick(ids[i]);
             describe_device(&H.dev[d]);
+            log_gamepad(gp);
             H.found++;
         }
         SDL_free(ids);

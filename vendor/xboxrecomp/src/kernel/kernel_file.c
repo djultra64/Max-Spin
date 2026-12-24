@@ -16,6 +16,7 @@
 
 #define _GNU_SOURCE   /* FNM_CASEFOLD */
 #include "kernel.h"
+#include <stdatomic.h>
 #include <string.h>
 #include <stdio.h>
 
@@ -67,6 +68,55 @@ uint32_t g_xbox_last_file_error;
 uint32_t xbox_LastFileError(void)
 {
     return g_xbox_last_file_error;
+}
+
+/* The last read that failed or returned nothing, for the Menu's disc error
+ * line. Only the file name is kept, never its folder. Log only: a caller that
+ * finds the record busy skips it, so a read never waits here.
+ * Own work: djultra64. */
+static atomic_flag g_empty_read_busy = ATOMIC_FLAG_INIT;
+static struct {
+    int set;
+    unsigned error;   /* host error, 0 at the end of the file */
+    unsigned wanted;
+    long long offset;
+    char name[64];
+} g_empty_read;
+
+static const char *file_leaf(const char *path)
+{
+    const char *name = path;
+    for (; *path; path++)
+        if (*path == '/' || *path == '\\')
+            name = path + 1;
+    return *name ? name : "unknown";
+}
+
+static void record_empty_read(unsigned error, long long offset, unsigned wanted, const char *name)
+{
+    if (atomic_flag_test_and_set(&g_empty_read_busy))
+        return;
+    g_empty_read.set = 1;
+    g_empty_read.error = error;
+    g_empty_read.wanted = wanted;
+    g_empty_read.offset = offset;
+    snprintf(g_empty_read.name, sizeof(g_empty_read.name), "%.63s", name);
+    atomic_flag_clear(&g_empty_read_busy);
+}
+
+/* Returns 1 with "error=<n> offset=<n> wanted=<n> file=<name>", or 0 when no
+ * read has failed or come back empty yet. error=0 is the end of the file. */
+int xbox_LastEmptyRead(char *text, size_t size)
+{
+    int set;
+    if (atomic_flag_test_and_set(&g_empty_read_busy))
+        return 0;
+    set = g_empty_read.set;
+    if (set)
+        snprintf(text, size, "error=%u offset=%lld wanted=%u file=%s", g_empty_read.error,
+                 g_empty_read.offset, g_empty_read.wanted, g_empty_read.name);
+    atomic_flag_clear(&g_empty_read_busy);
+    return set;
 }
 
 #if defined(_WIN32)
@@ -231,12 +281,36 @@ NTSTATUS __stdcall xbox_NtCreateFile(
     return STATUS_SUCCESS;
 }
 
+/* Log only. The caller's Win32 error code survives. */
+static void note_empty_read(HANDLE file, DWORD error, const LARGE_INTEGER *asked, ULONG wanted)
+{
+    const DWORD saved = GetLastError();
+    LARGE_INTEGER position = {0}, none = {0};
+    WCHAR path[1024];
+    char name[4096];
+    DWORD units = GetFinalPathNameByHandleW(file, path, 1024, VOLUME_NAME_NONE);
+
+    if (asked && asked->QuadPart >= 0)
+        position = *asked;
+    else if (!SetFilePointerEx(file, none, &position, FILE_CURRENT))
+        position.QuadPart = -1;
+    if (!units || units >= 1024 ||
+        !WideCharToMultiByte(CP_UTF8, 0, path, -1, name, sizeof(name), NULL, NULL))
+        name[0] = 0;
+    record_empty_read(error, position.QuadPart, wanted, file_leaf(name));
+    if (error)
+        fprintf(stderr, "[PC-IO] read failed win32=%lu offset=%lld wanted=%lu file=%s\n",
+                (unsigned long)error, (long long)position.QuadPart, (unsigned long)wanted,
+                file_leaf(name));
+    SetLastError(saved);
+}
+
 NTSTATUS __stdcall xbox_NtReadFile(
     HANDLE FileHandle, HANDLE Event, PIO_APC_ROUTINE ApcRoutine, PVOID ApcContext,
     PXBOX_IO_STATUS_BLOCK IoStatusBlock, PVOID Buffer, ULONG Length,
     PLARGE_INTEGER ByteOffset)
 {
-    DWORD bytes_read = 0;
+    DWORD bytes_read = 0, read_error;
     BOOL result;
     OVERLAPPED ov;
     (void)ApcRoutine; (void)ApcContext;
@@ -252,10 +326,12 @@ NTSTATUS __stdcall xbox_NtReadFile(
     } else {
         result = ReadFile(FileHandle, Buffer, Length, &bytes_read, NULL);
     }
+    read_error = result ? 0 : GetLastError();
 
-    if (result || GetLastError() == ERROR_HANDLE_EOF) {
+    if (result || read_error == ERROR_HANDLE_EOF) {
         IoStatusBlock->Information = bytes_read;
         if (bytes_read == 0 && Length > 0) {
+            note_empty_read(FileHandle, 0, ByteOffset, Length);
             IoStatusBlock->Status = STATUS_END_OF_FILE;
             return STATUS_END_OF_FILE;
         }
@@ -264,8 +340,7 @@ NTSTATUS __stdcall xbox_NtReadFile(
         return STATUS_SUCCESS;
     }
 
-    fprintf(stderr, "[PC-IO] read failed win32=%lu offset=%lld wanted=%lu file=%p\n",
-            (unsigned long)GetLastError(), ByteOffset ? (long long)ByteOffset->QuadPart : -1LL, (unsigned long)Length, FileHandle);
+    note_empty_read(FileHandle, read_error, ByteOffset, Length);
     IoStatusBlock->Status = STATUS_UNSUCCESSFUL;
     IoStatusBlock->Information = 0;
     return STATUS_UNSUCCESSFUL;
@@ -1017,6 +1092,25 @@ NTSTATUS __stdcall xbox_NtCreateFile(
     return STATUS_SUCCESS;
 }
 
+/* Log only. The caller's errno survives. */
+static void note_empty_read(int fd, int error, const LARGE_INTEGER *asked, ULONG wanted)
+{
+    const int saved = errno;
+    char link[64], path[4096];
+    ssize_t used;
+    long long offset = asked && asked->QuadPart >= 0
+        ? (long long)asked->QuadPart : (long long)lseek(fd, 0, SEEK_CUR);
+
+    snprintf(link, sizeof(link), "/proc/self/fd/%d", fd);
+    used = readlink(link, path, sizeof(path) - 1);
+    path[used > 0 ? used : 0] = 0;
+    record_empty_read((unsigned)error, offset, (unsigned)wanted, file_leaf(path));
+    if (error)
+        fprintf(stderr, "[PC-IO] read failed errno=%d offset=%lld wanted=%lu file=%s\n",
+                error, offset, (unsigned long)wanted, file_leaf(path));
+    errno = saved;
+}
+
 NTSTATUS __stdcall xbox_NtReadFile(
     HANDLE FileHandle, HANDLE Event, PIO_APC_ROUTINE ApcRoutine, PVOID ApcContext,
     PXBOX_IO_STATUS_BLOCK IoStatusBlock, PVOID Buffer, ULONG Length,
@@ -1036,6 +1130,7 @@ NTSTATUS __stdcall xbox_NtReadFile(
 
     ssize_t n = read(fd, Buffer, Length);
     if (n < 0) {
+        note_empty_read(fd, errno, ByteOffset, Length);
         XBOX_TRACE(XBOX_LOG_FILE, "NtReadFile(handle=%p) errno=%d", FileHandle, errno);
         IoStatusBlock->Status = STATUS_UNSUCCESSFUL;
         IoStatusBlock->Information = 0;
@@ -1044,6 +1139,7 @@ NTSTATUS __stdcall xbox_NtReadFile(
 
     IoStatusBlock->Information = (ULONG_PTR)n;
     if (n == 0 && Length > 0) {
+        note_empty_read(fd, 0, ByteOffset, Length);
         IoStatusBlock->Status = STATUS_END_OF_FILE;
         return STATUS_END_OF_FILE;
     }

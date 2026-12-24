@@ -5,6 +5,7 @@
 #include <errno.h>
 #include <fenv.h>
 #include <stdint.h>
+#include <stdio.h>
 #include <string.h>
 
 #ifdef _WIN32
@@ -21,6 +22,20 @@ static int expected_rounding;
 
 _Thread_local uint32_t g_esp, g_eax, g_ebx, g_ecx, g_edx, g_esi, g_edi, g_ebp, g_seh_ebp;
 ptrdiff_t g_xbox_mem_offset;
+
+/* Stands in for kernel_file.c. The trace must preserve the error codes. */
+int xbox_LastEmptyRead(char *text, size_t size)
+{
+    static unsigned asked;
+    errno = ERANGE;
+#ifdef _WIN32
+    SetLastError(ERROR_ACCESS_DENIED);
+#endif
+    if (!asked++)
+        return 0;
+    snprintf(text, size, "error=5 offset=2048 wanted=512 file=TEST.DAT");
+    return 1;
+}
 
 /* This relocation stands in for the separate generated dispatch table. */
 void sub_0001DBC0(void);

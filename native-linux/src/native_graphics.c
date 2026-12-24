@@ -2,17 +2,27 @@
 #define _POSIX_C_SOURCE 200809L
 #include "native_graphics.h"
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
 static const unsigned heights[]={TOPSPIN_RESOLUTION_HEIGHTS};
 static const char*const aa_labels[]={"GAME SETTINGS","OFF","MSAA 2X","MSAA 4X","MSAA 8X","SSAA 2X2"};
 static const char*const filter_labels[]={"ORIGINAL","SUPER-XBR 2X","SUPER-XBR 4X"};
-static int same(const TopspinGraphicsSettings*a,const TopspinGraphicsSettings*b){return a->resolution_height==b->resolution_height&&a->aa==b->aa&&a->filter2d==b->filter2d&&a->frame_cap==b->frame_cap&&a->window_mode==b->window_mode;}
+/* Under Gamescope the launcher forces fullscreen in the session copy only, so
+ * a saved windowed mode is not a pending change. */
+static int window_mode_forced(void){const char*display=getenv("GAMESCOPE_WAYLAND_DISPLAY");return display&&*display;}
+static int same(const TopspinGraphicsSettings*a,const TopspinGraphicsSettings*b){return a->resolution_height==b->resolution_height&&a->aa==b->aa&&a->filter2d==b->filter2d&&a->frame_cap==b->frame_cap&&(a->window_mode==b->window_mode||window_mode_forced())&&a->language==b->language;}
+/* render_config exported the language this session started with. */
+static TopspinLanguage running_language(void){
+ const char*code=getenv("RECOMP_LANGUAGE");
+ for(unsigned i=0;code&&i<TOPSPIN_LANGUAGE_COUNT;i++)if(!strcmp(code,topspin_graphics_language_code((TopspinLanguage)i)))return (TopspinLanguage)i;
+ return TOPSPIN_LANGUAGE_ENGLISH;
+}
 static int available(TopspinNativeGraphics*m,const TopspinGraphicsSettings*s){return topspin_graphics_settings_validate(s,NULL,0)&&m->ready&&m->ready(s,m->user);}
 int topspin_native_graphics_configure(TopspinNativeGraphics*m,const char*path,TopspinNativeGraphicsReady ready,void*user,unsigned height,TopspinGraphicsAA aa,TopspinGraphicsFilter filter){
  if(!m||m->configured||!path||!*path||strlen(path)>=sizeof m->path||!topspin_graphics_resolution_width(height)||(unsigned)aa>=TOPSPIN_AA_COUNT||(unsigned)filter>=TOPSPIN_FILTER_COUNT)return 0;
  TopspinNativeGraphics v={0};strcpy(v.path,path);v.ready=ready;v.user=user;
- topspin_graphics_settings_defaults(&v.running);v.running.resolution_height=height;v.running.aa=aa;v.running.filter2d=filter;v.running.window_mode=topspin_graphics_session_window_mode();v.saved=v.running;
+ topspin_graphics_settings_defaults(&v.running);v.running.resolution_height=height;v.running.aa=aa;v.running.filter2d=filter;v.running.window_mode=topspin_graphics_session_window_mode();v.running.language=running_language();v.saved=v.running;
  struct stat st;if(!lstat(path,&st)){
   if(!S_ISREG(st.st_mode)||!topspin_graphics_settings_load(path,&v.saved,NULL,0))strcpy(v.status,"INVALID PREFERENCES");
  }
