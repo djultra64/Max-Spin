@@ -5,8 +5,16 @@
  * and the executor has a new one ready long before its turn. In that wait the
  * new picture is drawn a second time with every position halfway back to the
  * previous one, and shown at the refresh in between. The title's own pictures
- * keep their content and their time. Without enough time, or when the two
- * steps do not fit together, nothing is shown in between, as without this.
+ * keep their content and their time. When the two steps do not fit together
+ * nothing is shown in between, as without this.
+ *
+ * Nor is there without enough time. The host says when the new picture's slot
+ * comes. The one in between is only begun if, going by the times of recent
+ * ones, it will be ready for the refresh before that slot. The renderer looks
+ * again once the new picture is finished and gives up before the GPU gets any
+ * of it. Work already begun cannot be taken back: when it, or its present, ends
+ * after the slot, the title's picture waited for it, and this ends for the rest
+ * of the passage.
  *
  * TOPSPIN_INTERP=1 turns it on, TOPSPIN_INTERP=pan only for the pan. Off by
  * default. The title's code, memory and clocks are not involved.
@@ -17,7 +25,13 @@
  * ones. Text, lighting, textures and rewritten vertices are the new step's. */
 #include "../d3d/pc_vulkan.h"
 
-enum { BT_DRAWS = 2560, BT_BANKS = 1024, BT_WINDOW = 32, BT_NONE = 0xffff, BT_WORLDS = 3 };
+enum { BT_DRAWS = 2560, BT_BANKS = 1024, BT_WINDOW = 32, BT_NONE = 0xffff, BT_WORLDS = 3,
+       BT_STRIKES = 3,                  /* failed attempts in a row that end a passage's */
+       BT_PAUSE = 8,                    /* steps with room again before the next attempt */
+       BT_SILENT = 30,                  /* other images that end a passage */
+       BT_REFRESH = 16666667,           /* ns */
+       BT_GRACE = 3000000,              /* ns after the refresh: later is not halfway any more */
+       BT_MARGIN = 2000000 };           /* ns kept free before the slot */
 typedef struct {
     uint64_t key;
     float point[4];
@@ -27,7 +41,7 @@ typedef struct {
 typedef struct {
     BetweenDraw draw[BT_DRAWS];
     float bank[BT_BANKS][NV2A_VSH_CONSTANTS][4];
-    uint32_t n, banks, revision, sequence, update, shot;
+    uint32_t n, banks, revision, phase, sequence, update, shot;
     int full;
     int cut;                            /* the title marks a cut, a seek or a resume here */
     int placed;                         /* the camera shot is known, or there are none (pan) */
@@ -38,10 +52,16 @@ static struct {
     float out[NV2A_VSH_CONSTANTS][4];
     uint16_t last_bank, last_pair_bank;
     uint8_t last_how, last_base, last_dots;
-    uint64_t cost;                      /* recent time from deciding to ready, ns */
-    uint32_t asked, shown, late, dropped, unlike, cut, refused, camera, own, alone, busy_us, most_us;
-    const char *why;
-} mid;
+    /* Expected times, ns: beside the GPU's work, of the second picture on the
+     * GPU, and of its present. */
+    uint64_t cpu, second, present;
+    uint32_t strikes, pause, empty, warm;
+    /* For the line of the current passage. */
+    uint32_t phase, sequence, steps, attempted, shown, limited, other, overran;
+    uint32_t own, camera, failed, timed, most_us, present_us;
+    uint64_t cpu_sum, title_sum, second_sum;
+    const char *why, *limit_why;
+} mid = { .cpu = 1000000, .present = 1000000 };
 static int between_on;                  /* the current picture's draws are recorded */
 
 static int between_mode(void)
@@ -76,6 +96,7 @@ static void between_draw(const float *vertices, uint32_t count, uint32_t used, u
     const PcFrameTag *t = probe_tag();
     if (!between_wanted(t) || (t->flags & PC_TAG_MIXED)) return;
     if (!s->n) {
+        s->phase = t->phase;
         s->sequence = t->sequence;
         s->update = t->update;
         s->shot = 0;
@@ -265,7 +286,7 @@ static int between_camera(const BetweenStep *old, const BetweenStep *now)
     }
     if (best < 12 || best * 2 < seen_by_best) {
         mid.why = "camera";
-        if (!mid.cut) fprintf(stderr, "[BETWEEN] pairs=%u visible=%u fit=%u draws=%u\n", pairs, seen_by_best, best, now->n);
+        if (!mid.failed) fprintf(stderr, "[BETWEEN] pairs=%u visible=%u fit=%u draws=%u\n", pairs, seen_by_best, best, now->n);
         return 0;
     }
     /* A fifth of half the width in one step is a cut, not a movement. */
@@ -321,64 +342,167 @@ static int between_bank(uint32_t id, const float **rows)
     return 1;
 }
 
+static uint32_t between_us(uint64_t sum, uint32_t n) { return n ? (uint32_t)(sum / n / 1000) : 0; }
+
+/* One line for each passage. steps = shown + limit + other. */
 static void between_line(void)
 {
-    if (!mid.asked) return;
-    fprintf(stderr, "[BETWEEN] steps=%u shown=%u late=%u dropped=%u unlike=%u cut=%u refused=%u last=%s "
-            "own=%u camera=%u cpu_us mean=%u max=%u\n", mid.asked, mid.shown, mid.late, mid.dropped, mid.unlike,
-            mid.cut, mid.refused, mid.why ? mid.why : "none", mid.own, mid.camera,
-            mid.shown + mid.dropped ? mid.busy_us / (mid.shown + mid.dropped) : 0, mid.most_us);
-    mid.asked = mid.shown = mid.late = mid.dropped = mid.unlike = mid.cut = mid.refused = 0;
-    mid.own = mid.camera = mid.busy_us = mid.most_us = 0;
-    mid.why = NULL;
+    if (mid.steps) {
+        fprintf(stderr, "[BETWEEN] %s sequence=%u steps=%u attempted=%u shown=%u limit=%u (%s) other=%u (%s) "
+                "overran=%u own=%u camera=%u mean_us cpu=%u gpu=%u+%u max_us total=%u present=%u\n",
+                mid.phase == PC_TAG_PHASE_INTRO ? "pan" : "walk-on", mid.sequence, mid.steps, mid.attempted,
+                mid.shown, mid.limited, mid.limit_why ? mid.limit_why : "none", mid.other,
+                mid.why ? mid.why : "none", mid.overran, mid.own, mid.camera,
+                between_us(mid.cpu_sum, mid.timed), between_us(mid.title_sum, mid.timed),
+                between_us(mid.second_sum, mid.timed), mid.most_us, mid.present_us);
+    }
+    mid.steps = mid.attempted = mid.shown = mid.limited = mid.other = mid.overran = 0;
+    mid.own = mid.camera = mid.timed = mid.most_us = mid.present_us = mid.failed = mid.empty = 0;
+    mid.cpu_sum = mid.title_sum = mid.second_sum = 0;
+    mid.why = mid.limit_why = NULL;
 }
 
-/* The new picture is complete and waits for its display slot. released: when
- * the previous one got its own. */
-static void between_show(const PcFrameTag *tag, const LARGE_INTEGER *released)
+/* Expected times rise at once and fall slowly. */
+static uint64_t between_expect(uint64_t old, uint64_t now) { return now > old ? now : (old * 15 + now) / 16; }
+
+/* No time for this one. The next ones are not tried either, or the picture
+ * would change between 30 and 60 a second all the time. */
+static void between_limit(const char *why, int tried)
+{
+    ++mid.limited;
+    mid.limit_why = why;
+    mid.pause = BT_PAUSE;
+    mid.strikes += (uint32_t)tried;
+}
+
+/* The title's own picture had to wait: no more in this passage. */
+static void between_overran(void)
+{
+    ++mid.overran;
+    mid.strikes = BT_STRIKES;
+    mid.limit_why = "overran";
+}
+
+/* Two steps that fit together. The new one is complete and its display slot is
+ * known. Everything here must end before that slot. */
+static void between_try(BetweenStep *old, BetweenStep *now)
+{
+    const PcFrameCallbacks *host = pc_frame_callbacks();
+    const uint64_t begun = pc_commands_now(), slot = host->next_flip ? host->next_flip() : 0;
+    /* The recent time falls by an eighth after a present that only copies. */
+    const uint64_t recent = pc_vk_recent_gpu_ns(), title = recent + recent / 7;
+    if (!slot || slot > begun + 3 * BT_REFRESH || !recent) {
+        ++mid.other;
+        mid.why = slot ? "gpu time unknown" : "slot unknown";
+        return;
+    }
+    if (mid.strikes >= BT_STRIKES) {
+        ++mid.limited;                  /* limit_why keeps the reason */
+        return;
+    }
+    const uint64_t due = slot - BT_REFRESH, end = slot - mid.present - BT_MARGIN;
+    const uint64_t latest = end < due + BT_GRACE ? end : due + BT_GRACE;
+    if (begun + mid.cpu + title + (mid.second ? mid.second : title) > latest) {
+        between_limit("no room", 0);
+        mid.cpu -= mid.cpu / 16;        /* or it would never be measured again */
+        mid.second -= mid.second / 16;
+        mid.present -= mid.present / 16;
+        return;
+    }
+    if (mid.pause) {
+        --mid.pause;
+        ++mid.limited;
+        return;
+    }
+    const int left = guest_turn_leave();
+    mid.last_how = 0;
+    between_pair(old, now);
+    if (!between_camera(old, now)) {
+        ++mid.other;
+        if (!mid.failed++) fprintf(stderr, "[BETWEEN] update=%u %s\n", now->update, mid.why);
+        guest_turn_return(left);
+        return;
+    }
+    PcVkBetweenCost cost;
+    ++mid.attempted;
+    const PcVkBetweenResult result = pc_vk_draw_between(between_bank, latest, &cost);
+    const uint64_t spent = pc_commands_now() - begun;
+    if (result != PC_VK_BETWEEN_REFUSED) {
+        const uint64_t second = cost.second_ns == PC_VK_NS_UNKNOWN ? 0 : cost.second_ns;
+        const uint64_t gpu = cost.title_ns + second, cpu = spent > gpu ? spent - gpu : 0;
+        if (second) {
+            mid.second = between_expect(mid.second, second);
+            ++mid.timed;
+            mid.cpu_sum += cpu;
+            mid.title_sum += cost.title_ns;
+            mid.second_sum += second;
+        }
+        /* The first one of a passage also makes the images. */
+        if (mid.warm) mid.cpu = between_expect(mid.cpu, cpu);
+        mid.warm = 1;
+        if (spent / 1000 > mid.most_us) mid.most_us = (uint32_t)(spent / 1000);
+    }
+    if (result == PC_VK_BETWEEN_REFUSED) {
+        ++mid.other;
+        mid.why = pc_vk_between_refusal();
+    } else if (result != PC_VK_BETWEEN_DRAWN) {
+        between_limit(pc_vk_between_refusal(), 1);
+        if (begun + spent > slot) between_overran();
+    } else if (!nv2a_flip_wait_until(due)) {
+        between_limit("slot came early", 1);
+    } else {
+        const uint64_t at = pc_commands_now();
+        if (at + mid.present + BT_MARGIN > slot) between_limit("woke late", 1);
+        else if (!pgraph_d3d11_between(1)) {
+            ++mid.other;
+            mid.why = "not presented";
+        } else {
+            const uint64_t after = pc_commands_now();
+            mid.present = between_expect(mid.present, after - at);
+            if ((after - at) / 1000 > mid.present_us) mid.present_us = (uint32_t)((after - at) / 1000);
+            ++mid.shown;
+            mid.strikes = 0;
+            if (after > slot || !nv2a_flip_stalled()) between_overran();
+        }
+    }
+    guest_turn_return(left);
+}
+
+/* The new picture is complete and waits for its display slot. */
+static void between_show(const PcFrameTag *tag)
 {
     BetweenStep *old = mid.step[0], *now = mid.step[1];
     const int two = tag->valid & PC_TAG_HAS_INTERVAL && tag->interval == 2;
-    /* The host repeats the image before instead of this one, or shows neither.
-     * What nobody sees is not the older half of the next pair either. */
-    if (between_on && now->n && !pgraph_d3d11_between(0)) {
-        now->n = 0;
-        ++mid.refused;
-        mid.why = "held";
-    }
-    if (between_on && now->n && two && old->n && !old->full && !now->full && nv2a_flip_stalled()) {
-        LARGE_INTEGER count, hz;
-        QueryPerformanceCounter(&count);
-        QueryPerformanceFrequency(&hz);
-        const uint64_t scale = UINT64_C(1000000000), f = (uint64_t)hz.QuadPart;
-        const uint64_t start = (uint64_t)count.QuadPart / f * scale + (uint64_t)count.QuadPart % f * scale / f;
-        const uint64_t before = (uint64_t)released->QuadPart / f * scale + (uint64_t)released->QuadPart % f * scale / f;
-        const uint64_t due = before + scale / 60;
-        ++mid.asked;
-        if (old->sequence != now->sequence || old->shot != now->shot || now->update - old->update != 1 ||
-            now->cut || !old->placed || !now->placed) ++mid.unlike;
-        else if (start + mid.cost > due + 1500000) ++mid.late;
-        else {
-            const int left = guest_turn_leave();
-            mid.last_how = 0;
-            between_pair(old, now);
-            if (!between_camera(old, now)) {
-                if (!mid.cut++) fprintf(stderr, "[BETWEEN] update=%u %s\n", now->update, mid.why);
-            }
-            else if (!pc_vk_draw_between(between_bank)) ++mid.refused, mid.why = pc_vk_between_refusal();
-            else {
-                const uint64_t spent = pc_commands_now() - start;
-                mid.cost = spent > mid.cost ? spent : (mid.cost * 15 + spent) / 16;
-                mid.busy_us += (uint32_t)(spent / 1000);
-                if (spent / 1000 > mid.most_us) mid.most_us = (uint32_t)(spent / 1000);
-                if (nv2a_flip_wait_until(due) && pgraph_d3d11_between(1)) ++mid.shown;
-                else ++mid.dropped;
-            }
-            guest_turn_return(left);
+    if (between_on && now->n) {
+        if (now->phase != mid.phase || now->sequence != mid.sequence) {
+            between_line();
+            mid.phase = now->phase;
+            mid.sequence = now->sequence;
+            mid.strikes = mid.pause = 0;
+            mid.warm = 0;
         }
-    }
+        mid.empty = 0;
+        ++mid.steps;
+        const char *why = NULL;
+        /* The host repeats the image before instead of this one, or shows
+         * neither. What nobody sees is not the older half of the next pair. */
+        if (!pgraph_d3d11_between(0)) {
+            now->n = 0;
+            why = "held";
+        } else if (!two) why = "interval";
+        else if (!old->n) why = "first";
+        else if (old->full || now->full) why = "too many draws";
+        else if (now->cut) why = "cut";
+        else if (!old->placed || !now->placed) why = "shot unknown";
+        else if (old->phase != now->phase || old->sequence != now->sequence || old->shot != now->shot ||
+                 now->update - old->update != 1) why = "unlike";
+        if (why) {
+            ++mid.other;
+            mid.why = why;
+        } else if (!nv2a_flip_stalled()) between_limit("title's image late", 0);
+        else between_try(old, now);
+    } else if (mid.steps && ++mid.empty >= BT_SILENT) between_line();
     /* This step is the older one of the next pair. */
-    if (!now->n || mid.asked >= 120) between_line();
     mid.step[0] = now;
     mid.step[1] = old;
     old->n = old->banks = old->revision = 0;

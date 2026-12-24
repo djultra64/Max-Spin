@@ -1193,11 +1193,20 @@ static void gpu_work_add(GpuWork *sum, const GpuWork *part)
     if (part->peak_targets > sum->peak_targets) sum->peak_targets = part->peak_targets;
 }
 
+/* GPU time of recent presentations, 0 if the last one has none. Rises at once
+ * and falls slowly: one of them can be no more than a copy. */
+static _Atomic uint64_t gpu_recent_ns;
+
 /* Add a finished presentation to the sums, once: closed, and with every
  * submission it made retired. */
 static void gpu_settle(const GpuFrame *frame)
 {
     const PcVkFrameEvent *event = &frame->event;
+    if (event->submissions) {
+        const uint64_t last = atomic_load_explicit(&gpu_recent_ns, memory_order_relaxed), now = event->gpu_ns;
+        atomic_store_explicit(&gpu_recent_ns, now == PC_VK_NS_UNKNOWN ? 0 : now > last ? now : (last * 7u + now) / 8u,
+                              memory_order_relaxed);
+    }
     if (!gpu_sum.presents++) gpu_sum.first_id = event->present_id;
     gpu_sum.last_id = event->present_id;
     gpu_sum.compile_ns += event->compile_ns;
@@ -1580,7 +1589,7 @@ static void pipeline_drop(VkPipeline pipe)
  * The host must never record, reset or retire executor-owned resources. */
 static pthread_mutex_t submit_lock = PTHREAD_MUTEX_INITIALIZER;
 static VkDevice submit_device;
-static VkFence submit_fences[FRAME_SLOTS];
+static VkFence submit_fences[FRAME_SLOTS + 1];  /* the last one is d3d8_vk_between.inc's */
 static int submit_closed;
 static atomic_int host_stopping;
 
@@ -1603,9 +1612,9 @@ static int stop_submissions(int wait)
     }
     if (!submit_closed) {
         submit_closed = 1;
-        VkFence fences[FRAME_SLOTS];
+        VkFence fences[FRAME_SLOTS + 1];
         unsigned count = 0;
-        for (unsigned i = 0; i < FRAME_SLOTS; ++i)
+        for (unsigned i = 0; i <= FRAME_SLOTS; ++i)
             if (submit_fences[i]) fences[count++] = submit_fences[i];
         finished = !count;
         if (wait && count) {

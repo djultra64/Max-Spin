@@ -107,9 +107,24 @@ void pc_vk_finish_draws(void);
  * gives the 192 float4 for a replay_id: 0 leaves the draw as it was, 1 is a
  * new bank and 2 is the same one as in the previous call. */
 typedef int (*PcVkBetweenBank)(uint32_t replay_id, const float **bank);
+typedef enum {
+    PC_VK_BETWEEN_REFUSED,      /* these draws cannot be used again */
+    PC_VK_BETWEEN_DRAWN,        /* the canvas now holds the second picture, finished */
+    PC_VK_BETWEEN_NO_TIME,      /* given up before the GPU had any work of it */
+    PC_VK_BETWEEN_LATE          /* finished, but after latest_ns */
+} PcVkBetweenResult;
+typedef struct {
+    uint64_t title_ns;          /* GPU time of the title's picture */
+    uint64_t second_ns;         /* from the second one's submission to its end */
+} PcVkBetweenCost;              /* PC_VK_NS_UNKNOWN if not measured */
 void pc_vk_keep_draws(int keep);
-int pc_vk_draw_between(PcVkBetweenBank bank);   /* 1 if the canvas now holds the second picture */
+/* Submits the title's picture and waits for it, and for the second one if that
+ * is drawn. latest_ns, on the clock of PcVkFrameEvent, is when the second one
+ * must be finished; 0 for no limit. */
+PcVkBetweenResult pc_vk_draw_between(PcVkBetweenBank bank, uint64_t latest_ns, PcVkBetweenCost *cost);
 const char *pc_vk_between_refusal(void);        /* why the last one was not drawn */
+/* GPU time of recent presents, 0 if unknown. */
+uint64_t pc_vk_recent_gpu_ns(void);
 
 typedef struct VkTex PcVkTexture;
 PcVkTexture *pc_vk_texture_create(uint32_t width,uint32_t height,uint32_t format,uint32_t levels);

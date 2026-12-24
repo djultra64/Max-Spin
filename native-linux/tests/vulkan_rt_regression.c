@@ -731,9 +731,10 @@ static void second_picture(void)
     resting[97 * 4 + 1] = 0.5f; resting[98 * 4 + 1] = 1; resting[98 * 4 + 3] = 1;       /* green, above */
     memcpy(g_half, moving, sizeof g_half);
     g_half[97 * 4] = 0;                                                                 /* red, in the middle */
-    CHECK(!pc_vk_draw_between(half_bank), "nothing is kept yet");
+    PcVkBetweenCost cost;
+    CHECK(pc_vk_draw_between(half_bank, 0, &cost) == PC_VK_BETWEEN_REFUSED, "nothing is kept yet");
     pc_vk_keep_draws(1);
-    for (unsigned step = 0; step < 4; ++step) {
+    for (unsigned step = 0; step < 6; ++step) {
         CHECK(select_surface(surface(color, 0x80500000u, 640, 480, 0x128)) == 1, "select");
         combiner(NV2A_REG_V0, 0);
         g_dev->lpVtbl->Clear(g_dev, 0, NULL, D3DCLEAR_TARGET | D3DCLEAR_ZBUFFER, 0xFF000030u, 1.0f, 0);
@@ -743,10 +744,14 @@ static void second_picture(void)
         CHECK(pc_vk_draw_mesh(&mesh) == PC_VK_MESH_DRAWN, "resting draw");
         pc_vk_stage_display(color);
         g_asked = 0;
-        const int drawn = pc_vk_draw_between(half_bank);
+        /* Step 5 has no time left when it begins. */
+        const PcVkBetweenResult result = pc_vk_draw_between(half_bank, step == 5, &cost);
+        const int drawn = result == PC_VK_BETWEEN_DRAWN;
         /* The first picture waits for new pipelines, and reading the canvas
          * after step 1 divides the next one: neither can be drawn again. */
-        if (!(step & 1)) CHECK(!drawn, "step %u is incomplete", step);
+        if (!(step & 1)) CHECK(result == PC_VK_BETWEEN_REFUSED, "step %u is incomplete", step);
+        else if (step == 5) CHECK(result == PC_VK_BETWEEN_NO_TIME && cost.second_ns == PC_VK_NS_UNKNOWN,
+                                  "step %u is given up before its submission", step);
         else {
             CHECK(drawn && g_asked == 2, "step %u not drawn: %s", step, pc_vk_between_refusal());
             /* Shown at step 1, given up at step 3. */

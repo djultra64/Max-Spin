@@ -139,6 +139,9 @@ typedef struct PcFrameCallbacks {
     void (*present)(const PcFrameTag *tag, const PcFrameCost *cost);
     /* Any thread, possibly several at once. */
     void (*span)(const PcFrameSpan *span);
+    /* Any thread. When the oldest image that waits for its display slot gets
+     * it, on the shared clock. 0 if none waits or it is not known. */
+    uint64_t (*next_flip)(void);
 } PcFrameCallbacks;
 
 /* Once per process, before the guest or the executor starts. Copies both

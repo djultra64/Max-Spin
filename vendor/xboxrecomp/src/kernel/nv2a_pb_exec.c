@@ -4500,7 +4500,7 @@ void nv2a_pb_exec_method(uint32_t subch, uint32_t method, uint32_t param)
             pc_vk_finish_draws();
             frame_stage(PC_FRAME_STAGE_STALLED, 0);
             flip_wait_enter();
-            if (between_mode()) between_show(&staged, &flip_left);
+            if (between_mode()) between_show(&staged);
             nv2a_flip_wait();
             s_gpu.flip_read=(nv2a_flip_surface()>>24)&7u;
         } else {
