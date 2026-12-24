@@ -6,6 +6,15 @@
 #ifndef _GNU_SOURCE
 #define _GNU_SOURCE
 #endif
+/* Include first among SDK headers. The tagged command API exports the
+ * frame tag and the idle/cost helpers together. The earlier command stub
+ * still needs the standalone tag declarations for host registration. */
+#include "kernel/pc_commands.h"
+#ifdef PC_FRAME_TAG_VERSION
+#define TOPSPIN_TAGGED_EXECUTOR 1
+#else
+#include "kernel/pc_frame_tag.h"
+#endif
 #include <SDL3/SDL.h>
 #include <SDL3/SDL_vulkan.h>
 #include <pthread.h>
@@ -103,8 +112,6 @@ static int menu_pc_enabled;
 #include "kernel/kernel.h"
 #include "kernel/xbox_memory_layout.h"
 #include "kernel/nv2a_flip.h"
-#include "kernel/pc_commands.h"
-#include "kernel/pc_frame_tag.h"
 #include "kernel/pc_geometry.h"
 #include "kernel/pc_texture_bindings.h"
 #include "kernel/pc_material_state.h"
@@ -584,6 +591,16 @@ static void present(void) {
     }
 }
 
+#if TOPSPIN_FRAMEWORK_VIDEO_PROFILE == 2
+static void present_idle_movie(void) {
+    /* Only the idle service bypasses the tagged PGRAPH callback. */
+#ifdef TOPSPIN_TAGGED_EXECUTOR
+    nv2a_pb_idle_present();
+#endif
+    present();
+}
+#endif
+
 /* These addresses were matched against the identical 50 original bytes in
  * each image, then translated through that image's section table. The bridge
  * still validates all 50 bytes before accepting any instruction. */
@@ -732,7 +749,7 @@ static void *run_guest(void *unused) {
         atomic_store(&host_window_presented,1);
     pgraph_d3d11_init(); pgraph_d3d11_set_frame_end_callback(present);
 #if TOPSPIN_FRAMEWORK_VIDEO_PROFILE == 2
-    if (!topspin_overlay_start(present))
+    if (!topspin_overlay_start(present_idle_movie))
         fputs("[VIDEO] video composition unavailable, continuing without the intro plane\n",stderr);
 #endif
     xbox_kernel_init(); xbox_path_init(game_dir,save_dir);
@@ -754,6 +771,10 @@ static void *run_guest(void *unused) {
  * supervisor must receive the failure before it can start another image. */
 static void host_stop(int status) {
     report_frame_stats();
+#ifdef TOPSPIN_TAGGED_EXECUTOR
+    /* _exit bypasses both firmware return and normal executor teardown. */
+    nv2a_pb_cost_report();
+#endif
     topspin_host_input_shutdown();
     uint64_t elapsed=SDL_GetTicksNS();
     topspin_timing_trace_poll(elapsed,1);
