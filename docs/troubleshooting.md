@@ -263,19 +263,31 @@ for normal play and before comparing frame times.
 
 At some camera changes the original game moves or hides the players one or two
 frames before it moves the camera. Max Spin leaves the previous image on for
-that moment, so the players do not blink. This happens only in scenes between
-points and in the first 30 images after a scene or replay, until you pause. A
+that moment, so the players do not blink. This happens in scenes between points
+and when a scene or replay ends. There it always leaves out the first image of
+live play. If a replay plays to its end, it also leaves out the last two images,
+which the game draws after the recording has stopped and its cameras are gone.
+It can leave out two more images of live play if a player still jumps to another
+place or disappears. It never leaves out more than three images of live play,
+all of them among the first six, and it does not delay the game or your input. A
 player who walks out of the picture does not cause it. Each scene or replay gets
 a line, and the end of the match another with the totals:
 
 ```text
-[SCENE-HOLD] <replay|scene> seq=<n> mode=<on|count> images=<n> held=<n> after=<n> after_held=<n> ...
+[SCENE-HOLD] <replay|scene> seq=<n> mode=<on|count> images=<n> held=<n> after=<n> after_held=<n> ... over=<n> first=<n> jumped=<n> needed=<n> wrong=<n> wrong_at=<n> wrong_sq=<n> jumps=<n> dropped=<n> missed=<n>
 [SCENE-HOLD] total gen=<n> asked=<n> repeated=<n>
 ```
 
 | Field | Meaning |
 | --- | --- |
-| `held`, `after_held` | Images left out in a scene, and after its end. |
+| `held`, `after_held` | Images left out in a scene or replay, and after its end. |
+| `dropped`, `over` | Of those, the last two of a replay: the one that lost the cameras of the replay, and the one after it. Each should be 1 if the replay played to its end. `dropped` is 0 if the replay already ended on the camera of the match. |
+| `first`, `jumped` | The first one of live play, and those left out because a player jumped. |
+| `needed` | How many of `dropped`, `over` and `first` had a player more than one meter from the image before. |
+| `missed` | Images at the end of a sequence that should have been left out and were shown, because of a pause, a wipe or a gap before them. It should be 0 otherwise. |
+| `wrong` | Images shown although a player had jumped or was missing, because no more could be left out. It should be 0. |
+| `wrong_at`, `wrong_sq` | The first of them, counted from the end of the sequence (0 is inside it), and the longest jump, in square centimeters. |
+| `jumps` | Images shown in a scene in which a player jumped and the camera did not cut. |
 | `left` | Times a player left the picture and the image was shown, because nothing told that the game had moved or hidden the player. |
 | `passed` | Times a player was missing in the first image after a camera cut. This is normal. |
 | `asked`, `repeated` | Images to leave out and images really left out. They should be the same. |
