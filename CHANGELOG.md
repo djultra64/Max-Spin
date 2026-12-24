@@ -55,6 +55,13 @@ Notable changes to Max Spin. Dates are GitHub publication dates (UTC).
 - Big Picture starts Max Spin in fullscreen the first time you play. After
   that, your saved display mode is used.
 
+- Shaders, pipelines and textures that a scene needs for the first time are made
+  by up to six threads while the game draws. When the players walk on, the
+  picture used to stand still for up to half a second the first time, and for
+  up to a tenth of a second in every match. On the Linux test PC the first
+  pause is now about a tenth of a second and the later ones are gone. This was
+  not measured on Windows. Set `TOPSPIN_HELPERS=0` to turn the threads off.
+
 ### Fixed
 
 - The Player Creator no longer closes or freezes after you look through many
@@ -100,8 +107,8 @@ Notable changes to Max Spin. Dates are GitHub publication dates (UTC).
 - Seat rims and some flowers still look stepped, because the steps are painted
   in the original textures. The players' hair, Training and Online keep their
   original edges.
-- The first scene can pause once for several tenths of a second while shaders
-  are compiled.
+- The very first walk-on after installing can pause once for about a tenth of a
+  second while shaders are compiled, longer on slower processors.
 - The help page opened from the Career world map stays bright and its prompts
   overlap, as in the original game.
 - The "1P" flag over a player can collapse for one or two images, and a scene can
