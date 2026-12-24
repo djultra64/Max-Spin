@@ -10,10 +10,15 @@ versión ni fecha. La introducción a 60 sigue en diagnóstico.
 El final de las escenas y repeticiones, el contorno de los recortes, el ritmo y el
 registro ya se comprobaron en juego, y el sonido con medidores y grabaciones. La
 parada rara de la imagen no ha vuelto a aparecer, sin que eso la descarte. Faltan
-escuchar el sonido, una pantalla real de 120 Hz, una consola portátil en Game Mode y
-abrir Tienda, Entrenamiento y Online con las copias 2D de texturas. Siguen abiertos
-la geometría en Raphael, el recorrido completo de Carrera, Online y el juego en
-francés y alemán.
+escuchar el sonido, una pantalla real de 120 Hz y una consola portátil en Game Mode.
+Siguen abiertos la geometría en Raphael, Online y el juego en francés y alemán.
+
+Los torneos de Carrera ya se abren y se juegan. Falta recorrer el resto: otras
+regiones, las categorías superiores, los entrenadores, los patrocinadores y una
+temporada completa. Con Wayland nativo cada modo abre su propia ventana. Conservar
+una sola exige una ventana permanente que muestre las imágenes de todos los modos.
+En Windows, a pantalla completa, el cambio de modo pasa por negro porque conservar la
+última imagen añadía retardo a la entrada.
 
 ## Versión intermedia 0.2.0
 

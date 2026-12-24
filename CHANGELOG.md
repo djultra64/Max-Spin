@@ -36,11 +36,12 @@ Notable changes to Max Spin. Dates are GitHub publication dates (UTC).
 - The renderer does less repeated texture and material work per frame and
   saves pipeline cache snapshots in the background.
 - In automated play sessions, live play stayed at 60 images per second. On
-  Windows with a GeForce RTX 2060 6 GB, at 1920 × 1080 with SSAA 2×2, 0.09% of
+  Windows with a GeForce RTX 2060 6 GB, at 1920 × 1080 with SSAA 2×2, 0.12% of
   the images were late, and 99% took 17.00 ms or less. On Linux with a Radeon
-  RX 9070 XT, at 3840 × 2160 with SSAA 2×2, 0.08% were late. Both were measured
-  on the release candidate, before its last two fixes. Each figure comes from
-  one PC, and the Linux session ran without a real display.
+  RX 9070 XT, at 3840 × 2160 with SSAA 2×2, 0.07% were late. Both were measured
+  before the last fixes, which are for Career tournaments and for the window on
+  Windows. Each figure comes from one PC, and the Linux session ran without a
+  real display.
 - On Windows, `MaxSpin.log` is written line by line and by a separate thread. It
   used to be written one character at a time by the parts of the game themselves.
   What the game wrote stays in the file even if its process is killed.
@@ -62,9 +63,11 @@ Notable changes to Max Spin. Dates are GitHub publication dates (UTC).
 - Hair and hats show correctly in the Salon after you change the style. In
   v0.2.x the player could turn bald, and hair and hats could be flat black. The
   game copies their textures, and Max Spin did not carry out those copies.
-- Opening a tournament from the Career world map no longer closes the game.
-  Two separate faults ended it, the second right behind the first. v0.2.2
-  closes at the same place.
+- Opening a tournament from the Career world map no longer closes the game, as
+  it did in v0.2.x. Two separate faults ended it, the second right behind the
+  first. On Linux, a tournament in Lisbon was played through its quarterfinal and
+  back to the map, along with a coach lesson and a sponsor match. The player was
+  saved and continued after a restart.
 - The Career world map is drawn with the right 16:9 projection. Its black
   opening sheet covers the whole screen, and the region title is no longer
   too wide.
@@ -82,7 +85,8 @@ Notable changes to Max Spin. Dates are GitHub publication dates (UTC).
   Linux and 31 on Windows. That cannot prove that such a rare fault is gone.
 - On Windows, a change of game mode no longer shows a white window, or the
   desktop in fullscreen, for about a second. A window keeps the last image
-  until the next mode has one. In fullscreen the screen is black meanwhile.
+  until the next mode has one. In fullscreen the screen is black meanwhile. The
+  change itself still takes a little over a second.
 - Closing the window on Windows ends every part of the game, and waits for the
   graphics driver on exit have a limit.
 - Disc errors name the last file that could not be read.
@@ -125,6 +129,12 @@ Notable changes to Max Spin. Dates are GitHub publication dates (UTC).
   on Linux with a virtual output. Steam Deck Game Mode has not been checked with
   this version.
 - Sound was checked with level meters and recordings, not by ear.
+- With native Wayland, each game mode opens its own window, so one closes and
+  another opens at a change of mode. X11, the default where it is available, and
+  Windows keep one window.
+- Most of Career has not been played: the other tournaments and regions, the
+  higher classes, most coaches and the later sponsor events. If the game closes
+  there, please report it with `MaxSpin.log`.
 - French, German, online play and a full Career season have not been verified.
 
 ## [0.2.2] - 2026-12-16

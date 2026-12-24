@@ -87,6 +87,20 @@ several times. Update to v0.2.1 or newer. If it still happens, keep
 `MaxSpin.log` and note every screen you visited, including
 **Regenerate player**, before choosing Begin Career.
 
+### Opening a Career tournament closes the game
+
+In v0.2.x the game closed when you opened a tournament on the Career world map.
+`MaxSpin.log` shows this line:
+
+```text
+[ICALL] unresolved guest target 0003ca55
+```
+
+This is fixed in v0.3.0. A player saved before that still loads. Most of Career
+has not been played yet, so another part could still end the game. If you see an
+`unresolved guest target` line in v0.3.0 or newer, report it with the log and say
+which tournament, coach or sponsor you had opened.
+
 ### Hair disappears or hats are black in the Salon
 
 In v0.2.x, changing the style in the Salon could leave the player bald, or show
@@ -119,6 +133,17 @@ the renderer could not supply a complete set of appearance resources. A
 `Save transaction rejected` line indicates the file transaction failed.
 
 ## Graphics, controls and language
+
+### The screen goes black between the menu, a match and Career
+
+Each of these is a separate program, and changing takes a little over a second.
+On Windows, a window keeps the last image during that time and fullscreen shows
+black. This is normal. In v0.2.x the window turned white and fullscreen showed
+the desktop. With native Wayland on Linux, each part opens its own window, so one
+closes and another opens.
+
+If the next part never appears, close the window and report it with
+`MaxSpin.log`.
 
 ### The court is covered by stretched triangles
 

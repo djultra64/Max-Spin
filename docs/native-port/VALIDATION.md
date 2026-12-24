@@ -3,19 +3,21 @@
 ## Versión 0.3.0
 
 Los resultados de versiones anteriores que aparecen más abajo no acreditan
-0.3.0. Estos proceden de cuatro sesiones de juego automáticas por sistema, en un
+0.3.0. Estos proceden de cinco sesiones de juego automáticas por sistema, en un
 equipo por sistema. Las tres primeras usaron versiones de desarrollo. La cuarta usó
-la candidata a publicación, antes de sus dos últimas correcciones, y de ella salen
-el ritmo, el sonido, el registro, el cierre y la prueba a 120 Hz.
+la candidata a publicación, y de ella salen el sonido, el registro y la prueba a
+120 Hz. La quinta incluye las correcciones de Salon y del guardado, y da el ritmo en
+vivo. Después se corrigieron los torneos de Carrera, probados en Linux, y el cambio
+de modo en Windows, probado allí. Ninguna sesión larga reúne todavía esos dos cambios.
 
 | | Linux | Windows |
 | --- | --- | --- |
 | Equipo | Radeon RX 9070 XT | GeForce RTX 2060 de 6 GB, Ryzen 5 5600X |
 | Salida | 3840 × 2160 a 60 Hz, sin pantalla real | 1920 × 1080 a 60 Hz, pantalla completa |
 | Ajuste y lienzo | 2160p con SSAA 2×2, 7680 × 4320 | 1080p con SSAA 2×2, 3840 × 2160 |
-| Tiempo de juego | 18,6, 10,5, 25 y unos 30 minutos | 26,5, 18,5, 29 y unos 35 minutos |
-| Imágenes en vivo | 3627, p95 17,00 ms, p99 17,50 ms, 0,08 % tarde | 13 756, p95 17,00 ms, p99 17,00 ms, 0,09 % tarde |
-| Repeticiones | p95 34,25 ms (30 por segundo) | p95 33,50 ms (30 por segundo) |
+| Tiempo de juego | 18,6, 10,5, 25, unos 30 y unos 15 minutos, y unos 32 en Carrera | 26,5, 18,5, 29, unos 35 y unos 43 minutos |
+| Imágenes en vivo, quinta sesión | 4425, p95 17,00 ms, p99 17,25 ms, 0,07 % tarde | 9030, p95 17,00 ms, p99 17,00 ms, 0,12 % tarde |
+| Repeticiones | p95 34,25 ms (30 por segundo), 34,75 ms en la quinta sesión | p95 33,50 ms (30 por segundo) |
 | Primera escena | una parada de 0,44 s | una parada de 0,52 s |
 | Dos fotogramas en vuelo, opcional | 1 imagen tarde de 4127 | 0,04 % tarde de 10 692 |
 | Creador de jugadores | 15 muestras, sin `out of memory` | 25 muestras, sin `out of memory` y con una reserva rechazada |
@@ -29,7 +31,11 @@ el ritmo, el sonido, el registro, el cierre y la prueba a 120 Hz.
 | Registro al terminar el proceso del juego desde fuera | no se pierde nada | no se pierde nada |
 | Salida de 120 Hz | virtual, el juego sigue a 60 | sin comprobar |
 | Cierre | correcto, código 0 | correcto, código 0 |
-| Pelo y gorros en Salon, tras la corrección | correctos en Salon, Carrera y partido | sin comprobar |
+| Pelo y gorros en Salon, tras la corrección | correctos en Salon, Carrera y partido | correctos en Salon, Carrera y partido, 20 estilos y 4 gorros |
+| Guardar desde el Creador a otra escala | correcto, ventana de 2560 × 1440 | correcto, ventana de 1712 × 963 |
+| Tienda, Entrenamiento y Online con las copias de texturas | sin defectos en la imagen | sin defectos en la imagen |
+| Torneo de Carrera, entrenador y patrocinador | jugados, ver más abajo | sin comprobar |
+| Cambio de modo | la ventana compartida de X11 no se ha grabado | en ventana queda la última imagen, a pantalla completa negro, 6 cambios de cada tipo |
 
 Una imagen llega tarde cuando supera en 1,5 ms o más el intervalo pedido.
 
@@ -54,23 +60,42 @@ y las sesiones tercera y cuarta dieron estos resultados:
   tan raro no se puede dar por eliminado con ese número. El orden de la
   posición de lectura de la GPU también supera una prueba de modelo, sin juego.
 
-Después de la cuarta sesión se hicieron dos correcciones, probadas en juego en Linux
-con 1080p, SSAA 2×2 y una salida de 2560 × 1440:
+Después de la cuarta sesión se hicieron dos correcciones. La quinta las comprobó en
+los dos sistemas:
 
 - **Pelo y gorros en Salon.** Al cambiar de estilo, el jugador quedaba calvo o con
   el pelo y los gorros en negro plano, también en 0.2.x. El motor no realizaba las
-  copias de texturas que pide el título. Se vieron bien 15 peinados y varios gorros
-  en Salon. Un jugador con un gorro comprado se guardó y se volvió a cargar, y se
-  vio igual en Carrera, en una escena, en juego y en una repetición.
+  copias de texturas que pide el título. Ahora se ven bien 27 de los 29 estilos de
+  hombre en Linux y 20 en Windows, gorros incluidos. Los demás no se han mirado. Un
+  jugador con un gorro comprado se guardó y se volvió a cargar, y se vio igual en
+  Carrera, en juego y en una repetición.
 - **Guardar desde el Creador en Wayland.** Defecto de las versiones de desarrollo de
   0.3.0. Con un lienzo de más de 1080 líneas y una ventana menor que el lienzo y
-  distinta de su mitad exacta, el nuevo filtro de área impedía guardar. Con la salida
-  indicada, que cumple esas condiciones, ya se guarda bien.
+  distinta de su mitad exacta, el nuevo filtro de área impedía guardar. Con ventanas
+  que cumplen esas condiciones ya se guarda bien, también en Windows.
 
-El ritmo no se ha medido de nuevo con estas correcciones. No se han comprobado el
-sonido de oído, un mando físico, una pantalla real de 120 Hz, una consola portátil en
-Game Mode, una pantalla real en Linux, francés y alemán, dobles, otras canchas, un
-partido o torneo completo, una temporada de Carrera ni Online.
+Tras la quinta sesión quedaron estos dos cambios, cada uno probado en un sistema:
+
+- **Torneos de Carrera.** Al abrir un torneo el juego se cerraba, también en 0.2.2.
+  En Linux se abrió uno en Lisboa, se jugó y se perdió su cuarto de final completo y
+  se volvió al mapa. También se jugaron una lección con un entrenador y el partido
+  de prueba de un patrocinador. Tras guardar, cerrar y continuar, el dinero, el
+  patrocinador y la ropa seguían ahí. El cuadro, el trofeo y el camino del ganador
+  se vieron aparte con el marcador alterado por la prueba, así que no acreditan tres
+  partidos ganados. El resto de Carrera no se ha jugado: otras sedes, las categorías
+  superiores, casi todos los entrenadores, los demás retos de los patrocinadores,
+  guardar a mitad de un torneo y una temporada completa. En Windows no se ha abierto
+  todavía ningún torneo.
+- **Cambio de modo en Windows.** La ventana quedaba en blanco algo más de un segundo
+  y a pantalla completa se veía el escritorio. Ahora la ventana conserva la última
+  imagen y la pantalla completa queda en negro. Se grabaron a 60 Hz seis cambios de
+  cada tipo en una tarjeta NVIDIA, entre menú, partido, mapa, tienda y entrenamiento.
+  El cambio sigue durando unos 1,2 s.
+
+No se han comprobado el sonido de oído, un mando físico, una pantalla real de 120 Hz,
+una consola portátil en Game Mode, una pantalla real en Linux, francés y alemán,
+dobles, la mayoría de las canchas, un torneo ganado sin ayuda, una temporada de
+Carrera ni un partido por Online.
 
 Quedan estas comprobaciones, por separado en cada sistema:
 
@@ -78,9 +103,9 @@ Quedan estas comprobaciones, por separado en cada sistema:
 | --- | --- |
 | Final de una repetición completa, a velocidad normal y en una pantalla real. | Los 0,1 s de su última vista no se notan como un tirón. En `[SCENE-HOLD]`, `wrong=0`, `missed=0`, y `asked` igual a `repeated`. |
 | Recortes con SSAA 2×2 en movimiento. Acercarse despacio a las plantas en una repetición. | Los bordes no tiemblan ni cambian de golpe al ampliarse. |
-| Salon. Ver 12 peinados y 4 gorros, comprar, guardar, reiniciar, cargar y jugar un partido. En Windows no se ha hecho. | Cada estilo tiene su pelo o su gorro, y el jugador se ve igual al cargarlo y en el partido. |
-| Tienda, Entrenamiento y una pantalla de Online, con las copias de texturas activas. | Se abren sin defectos en la imagen. |
-| Guardar desde el Creador con una ventana que no mida la mitad exacta del lienzo. En Windows no se ha hecho. | `output=area` en `[RASTER]` y `Save transaction committed`. |
+| Carrera. Abrir un torneo de una región distinta de Lisboa, jugar un partido y volver al mapa. Abrir otro y retirarse, también mientras se prepara el cuadro. Guardar, reiniciar y continuar. En Windows no se ha hecho nada de esto. | El juego no se cierra ni se detiene. Ninguna línea `unresolved guest target` en el registro. |
+| Cambios de modo en Windows con una tarjeta AMD o Intel, en ventana y a pantalla completa. | Ni blanco ni escritorio entre los modos. En ventana, la imagen que queda es la última que se vio. |
+| Salon. Estilos de mujer y los de hombre que faltan. | Cada estilo tiene su pelo o su gorro. |
 | Sonido, escuchado por una persona en el menú y en un partido. | Sin cortes, chasquidos ni sonidos que falten. |
 | Menú principal. Abrirlo y dejarlo en marcha en muchos arranques. | La imagen no se detiene. Un resultado limpio no demuestra que el fallo haya desaparecido. |
 | Creador de jugadores. Elegir hombre, generar al menos 21 muestras de ADN sin salir de la pantalla y pasar a Salon y Sculpt. | Una línea `[HEAP] reserve <n> refused (...)` y ninguna `out of memory`. |

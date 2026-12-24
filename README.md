@@ -25,8 +25,11 @@ package, see [Getting started](#getting-started).
 - **Sharper picture:** SSAA 2×2 now works at every resolution, up to a
   7680 × 4320 canvas for a 4K screen. Spectators are drawn in more detail, and
   in matches the edges of plants and fences look smoother.
-- **Career world map:** the map, its title and its opening transition now fit
-  a 16:9 screen.
+- **Career:** opening a tournament no longer closes the game, as it did in
+  v0.2.x. The world map, its title and its opening transition now fit a 16:9
+  screen.
+- **Windows:** the game window no longer turns white, or shows the desktop in
+  fullscreen, between the menu, a match and Career.
 - **Scenes and replays:** at some camera changes the original game hides or
   moves the players a moment too early. Max Spin now keeps the previous image
   on instead, so players no longer go missing when a scene or replay ends. Inset
@@ -57,7 +60,10 @@ The [changelog](CHANGELOG.md) has the full list, including earlier versions.
   shows one image of the next shot just before play.
 - French and German have not been verified in play. Menus added for PC, such as
   Graphics Options, stay in English.
-- Online play and a full Career season have not been verified.
+- Most of Career has not been played. One tournament in Lisbon, a coach lesson and
+  a sponsor match were tried on Linux. The other tournaments, the higher classes
+  and a full season are unverified.
+- Online play has not been verified.
 
 The [changelog](CHANGELOG.md) lists the other known issues. See
 [troubleshooting](docs/troubleshooting.md) for workarounds. When you update, keep

@@ -1,11 +1,11 @@
 # Estado de la conversión nativa
 
-**0.3.0 · Alcance.** Cuatro sesiones de juego automáticas por sistema
-cubrieron Exhibición, repeticiones, el Creador de jugadores, el guardado con
+**0.3.0 · Alcance.** Cinco sesiones de juego automáticas por sistema
+cubrieron Exhibición, repeticiones, el Creador de jugadores, Salon, el guardado con
 recarga tras reiniciar y la entrada al mapa de Carrera. En Linux se usó una
-Radeon RX 9070 XT y en Windows una GeForce RTX 2060 de 6 GB. La cuarta se hizo
-con la candidata a publicación, antes de sus dos últimas correcciones, e incluyó
-el sonido y el registro. Esas dos correcciones se probaron después en Linux.
+Radeon RX 9070 XT y en Windows una GeForce RTX 2060 de 6 GB. La cuarta incluyó el
+sonido y el registro. Después se corrigieron los torneos de Carrera, probados en
+Linux, y el cambio de modo en Windows, probado allí.
 [Resultados y lo que queda por comprobar](VALIDATION.md#versión-030).
 
 **0.3.0 · Memoria del Creador de jugadores (#5).** El montón del juego
@@ -26,6 +26,28 @@ copias y las texturas nuevas quedaban a cero. Ahora las hace en el orden de los
 comandos y solo dentro de la memoria contigua. Una copia cuyo origen se dibujó en
 la GPU se sigue omitiendo, como antes. `RECOMP_PB_BLIT_TRACE=1` las enumera. La
 misma rutina existe en los demás modos.
+
+**0.3.0 · Torneos de Carrera.** Abrir un torneo cerraba el juego, también en 0.2.2,
+por dos defectos seguidos. La rutina `0003C950` quedaba cortada en su propio final y
+su salida saltaba a código sin traducir. Ese tipo de destino recibe ahora una entrada
+propia en los nueve programas. Después, `ObOpenObjectByName` decía haber abierto un
+evento sin entregar ninguno, y Carrera fallaba al usarlo. Ahora los eventos con
+nombre son compartidos y un nombre que no existe falla. En Linux, además, una espera
+conserva su objeto hasta que termina: el hilo que prepara el cuadro cierra su propio
+identificador, y al retirarse en ese momento el hilo principal podía quedar esperando
+sobre memoria ya liberada. Ese último defecto se encontró leyendo el código y tiene
+su prueba, pero no se vio en juego. En Linux se jugaron un cuarto de final completo
+en Lisboa, una lección con un entrenador y un partido de un patrocinador, y la partida
+continuó tras reiniciar. El resto de Carrera no se ha jugado, y en Windows no se ha
+abierto todavía ningún torneo.
+
+**0.3.0 · Cambio de modo en Windows.** Cada modo dibuja en una vista propia que
+Windows destruye con su proceso. Debajo, la ventana del lanzador no pintaba nada: se
+veía blanca y, a pantalla completa, dejaba ver el escritorio. El lanzador conserva
+ahora la última imagen en una ventana y pinta negro a pantalla completa, y la vista
+del modo siguiente aparece cuando ya tiene su primera imagen. `[WINDOW] between modes`
+indica cuál de los dos. El cambio sigue durando algo más de un segundo, porque cada
+modo es un proceso nuevo.
 
 **0.3.0 · Memoria de superficies del Creador.** Cada jugador nuevo añade superficies
 de dibujo a una caché hasta llenar su presupuesto, 1486 MiB en la RTX 2060. Entonces
@@ -77,11 +99,11 @@ hubo paradas en 59 pasos por el menú principal, 28 en Linux y 31 en Windows. El
 fallo es demasiado raro para que eso demuestre su ausencia.
 
 **0.3.0 · Rendimiento.** Se evita repetir trabajo de texturas y materiales. Las
-cifras se midieron en la candidata a publicación, antes de sus dos últimas
-correcciones. En Windows (RTX 2060 de 6 GB, Ryzen 5 5600X, salida de 1920 × 1080
-y lienzo de 3840 × 2160) llegó tarde el 0,09 % de 13 756 imágenes en vivo, con un
-p99 de 17,00 ms. En Linux (RX 9070 XT, salida de 3840 × 2160 sin pantalla real y
-lienzo de 7680 × 4320) fue el 0,08 % de 3627. La primera escena de una sesión
+cifras en vivo son de la quinta sesión, antes de los cambios en los torneos de Carrera
+y en la ventana de Windows. En Windows (RTX 2060 de 6 GB, Ryzen 5 5600X, salida de
+1920 × 1080 y lienzo de 3840 × 2160) llegó tarde el 0,12 % de 9030 imágenes en vivo,
+con un p99 de 17,00 ms. En Linux (RX 9070 XT, salida de 3840 × 2160 sin pantalla real
+y lienzo de 7680 × 4320) fue el 0,07 % de 4425. La primera escena de una sesión
 se detuvo una vez, 0,52 s en Windows y 0,44 s en Linux, mientras se compilaban
 sombreadores. `RECOMP_FRAMES_IN_FLIGHT=2` prepara un fotograma mientras la GPU
 termina el anterior. Es opcional y está menos probado: dio un ritmo algo más
