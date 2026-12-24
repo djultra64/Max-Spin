@@ -22,6 +22,72 @@ void pc_frame_stats_present(const char *image, uint64_t now, uint32_t interval,
                             uint32_t pipelines, int accepted);
 void pc_frame_stats_report(const char *image);
 
+/* ---- Frames joined by tag ----------------------------------------------
+ * Only forward declarations of the SDK types here: standalone clients build
+ * this pair of files without the SDK include path. Q itself never calls the
+ * SDK. main.c registers the callbacks and forwards the renderer's events. */
+#define PC_FRAME_STATS_VERSION 1u
+struct PcFrameTag;                      /* kernel/pc_frame_tag.h */
+struct PcFrameCallbacks;                /* kernel/pc_frame_tag.h */
+struct PcVkFrameEvent;                  /* d3d/pc_vulkan.h */
+
+/* PcFrameTag.image, in the order of config/images.json. */
+typedef enum {
+    PC_IMAGE_UNKNOWN, PC_IMAGE_BOOT, PC_IMAGE_MENU, PC_IMAGE_GAME, PC_IMAGE_CAREER,
+    PC_IMAGE_TRAINING, PC_IMAGE_PLAYER_CREATOR, PC_IMAGE_SHOP, PC_IMAGE_ONLINE, PC_IMAGE_STOP
+} PcFrameImage;
+
+/* Why the guest produced no commands for an update serial it consumed. */
+typedef enum {
+    PC_FRAME_OMIT_DEADLINE = 1,         /* the next whole step was threatened */
+    PC_FRAME_OMIT_HELD                  /* no safe intermediate pose for this pair */
+} PcFrameOmission;
+
+/* PcFrameSample.missed */
+enum {
+    PC_FRAME_MISS_SERVICE = 1u << 0,    /* work still pending at its scheduled deadline */
+    PC_FRAME_MISS_GPU     = 1u << 1,    /* measured GPU time above the requested period */
+    PC_FRAME_READY_UNKNOWN = 1u << 2    /* readiness not measured: not a miss, not a success */
+};
+
+/* One presentation of a sequence. Times are on the clock of pc_frame_tag.h,
+ * UINT64_MAX if unknown. */
+typedef struct {
+    uint64_t ordinal;                   /* from 1 in the sequence, without gaps */
+    uint64_t present_id;                /* logical presentation, 0 if unknown */
+    uint64_t deadline_ns;               /* scheduled deadline from the fixed phase origin */
+    uint64_t service_ns;                /* serialized critical path without pacing waits */
+    uint64_t gpu_ns;                    /* measured GPU time of all its submissions */
+    int64_t debt_ns;                    /* elapsed minus expected foreground time, positive is late */
+    uint32_t update;                    /* guest update serial, 0 if unknown */
+    uint32_t phase;                     /* PC_TAG_PHASE_* */
+    uint32_t flags;                     /* flags of the tag, with discontinuities */
+    uint32_t interval;                  /* actual requested vblanks, 0 if unknown */
+    uint32_t missed;                    /* PC_FRAME_MISS_* and PC_FRAME_READY_UNKNOWN */
+    int32_t result;                     /* PcVkResult */
+} PcFrameSample;
+
+/* Guest update thread. Opens tag->sequence before its first update is marked.
+ * Returns 1 if tracked, 0 if refused. The caller continues either way. */
+int pc_frame_sequence_begin(const struct PcFrameTag *tag);
+/* Guest update thread. Nothing after last_update belongs to the sequence. Its
+ * report waits until the last submission retires. */
+void pc_frame_sequence_end(uint32_t sequence, uint32_t last_update);
+/* Guest update thread. Presentations with an ordinal above `after`, oldest
+ * first and at most `limit` of the last PC_EXEC_HISTORY. A sample appears
+ * once its GPU work retired. Returns the number copied. */
+unsigned pc_frame_sequence_samples(uint32_t sequence, uint64_t after,
+                                   PcFrameSample *out, unsigned limit);
+/* Guest update thread. Explains the serial in tag->update that will never
+ * reach the renderer. */
+void pc_frame_omitted(const struct PcFrameTag *tag, PcFrameOmission reason);
+
+/* Host thread, before the guest starts. Callbacks for pc_frame_tag_register,
+ * NULL if there are none. The table is static. */
+const struct PcFrameCallbacks *pc_frame_host_callbacks(void);
+/* Render owner. One event drained from pc_vk_frame_events, in order. */
+void pc_frame_gpu_event(const struct PcVkFrameEvent *event);
+
 int topspin_frame_queue_init(int verified);
 #ifdef TOPSPIN_DISPLAY_HANDLER
 int topspin_display_init(uint32_t device_pointer);

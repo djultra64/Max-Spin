@@ -147,6 +147,45 @@ void pc_frame_stats_present(const char *image, uint64_t now, uint32_t interval,
     }
 }
 
+/* Tagged frames are not collected yet. Callers treat these answers as unknown. */
+int pc_frame_sequence_begin(const struct PcFrameTag *tag)
+{
+    (void)tag;
+    return 0;
+}
+
+void pc_frame_sequence_end(uint32_t sequence, uint32_t last_update)
+{
+    (void)sequence;
+    (void)last_update;
+}
+
+unsigned pc_frame_sequence_samples(uint32_t sequence, uint64_t after,
+                                   PcFrameSample *out, unsigned limit)
+{
+    (void)sequence;
+    (void)after;
+    (void)out;
+    (void)limit;
+    return 0;
+}
+
+void pc_frame_omitted(const struct PcFrameTag *tag, PcFrameOmission reason)
+{
+    (void)tag;
+    (void)reason;
+}
+
+const struct PcFrameCallbacks *pc_frame_host_callbacks(void)
+{
+    return NULL;
+}
+
+void pc_frame_gpu_event(const struct PcVkFrameEvent *event)
+{
+    (void)event;
+}
+
 extern _Thread_local uint32_t g_eax, g_ecx, g_edx, g_esp;
 extern ptrdiff_t g_xbox_mem_offset;
 extern size_t xbox_GetMappedSize(void);
