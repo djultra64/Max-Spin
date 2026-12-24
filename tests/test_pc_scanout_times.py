@@ -284,8 +284,12 @@ int main(void)
     present(1);
     next();
     CHECK(scanout.lock.mode == PC_SCANOUT_WAITING);
-    duration = interval = 20000000;             /* the driver says that something changed */
+    duration = interval = 17535000;             /* the driver says so, but the images do not */
     ++mode_counter;
+    table[0].ready = 1;
+    for (unsigned i = 1; i < 60; ++i) { present(1); table[i].ready = 1; next(); }
+    CHECK(scanout.lock.mode == PC_SCANOUT_WAITING && count(PC_VK_EVENT_DISPLAYED, 1) == 60);
+    pc_vk_display_changed();                    /* nor did the display change until now */
     present(1);
     next();
     CHECK(scanout.lock.mode == PC_SCANOUT_RATE);

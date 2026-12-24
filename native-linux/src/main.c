@@ -585,9 +585,9 @@ static void report_frame_stats(int leaving) {
     pc_display_clock(&clock);
     if(clock.ticks) {
         const char *scanout=getenv("RECOMP_SCANOUT"), *steer=getenv("RECOMP_SCANOUT_CLOCK");
-        fprintf(stderr,"[DISPLAY-CLOCK] mode=%s ticks=%llu elapsed_ms=%.3f stalled_ms=%.3f moved_ms=%.3f"
+        fprintf(stderr,"[DISPLAY-CLOCK] mode=%s ticks=%llu elapsed_ms=%.3f stalled_ms=%.3f settled_ms=%.3f moved_ms=%.3f"
                 " scanout=%s steer=%s\n",TOPSPIN_XBE_NAME,(unsigned long long)clock.ticks,(double)clock.elapsed_ns/1e6,
-                (double)clock.dropped_ns/1e6,(double)clock.moved_ns/1e6,
+                (double)clock.dropped_ns/1e6,(double)clock.settled_ns/1e6,(double)clock.moved_ns/1e6,
                 scanout?scanout:"default",steer?steer:"default");
     }
     uint64_t times[2];

@@ -493,7 +493,7 @@ static void scanout_poll(uint64_t now)
         return;
     }
     if (atomic_exchange_explicit(&scanout_moved, 0, memory_order_relaxed)) {
-        pc_scanout_reset(&scanout.lock, "the window or its display changed");
+        pc_scanout_forget(&scanout.lock, "the window or its display changed");
         scanout.sure.serial = 0;
         scanout.mode_read = 0;
     }
@@ -555,12 +555,13 @@ static void scanout_text(char *text, size_t size)
     if (scanout.span_ns) snprintf(rate, sizeof rate, "%.1f/s", scanout.span * 1e9 / (double)scanout.span_ns);
     snprintf(text, size, " screen=%s results=%u certain=%u doubtful=%u replaced=%u no_time=%u lost=%u unasked=%u"
              " pending=%u screen_interval_ms p50=%.2f p95=%.2f max=%.2f delay_ms mean=%.2f max=%.2f"
-             " waited_extra=%u clock=%s moved_ms=%.2f corrections=%u returns=%u",
+             " waited_extra=%u clock=%s moved_ms=%.2f corrections=%u returns=%u misses=%u",
              rate, results, scanout.shown, scanout.doubtful, scanout.replaced, scanout.untimed, scanout.lost,
              scanout.unasked, scanout.count, (double)gaps.p50 / 1e6, (double)gaps.p95 / 1e6, (double)gaps.high / 1e6,
              scanout.shown ? (double)scanout.delay_sum / scanout.shown / 1e6 : 0, (double)scanout.delay_max / 1e6,
              scanout.extra, scanout.steer ? pc_scanout_state(scanout.lock.state) : "off",
-             (double)scanout.shift / 1e6, scanout.lock.corrections, scanout.lock.returns);
+             (double)scanout.shift / 1e6, scanout.lock.corrections, scanout.lock.returns,
+             scanout.lock.misses);
     scanout.span = 0;
     scanout.span_ns = 0;
     scanout.delay_sum = scanout.delay_max = 0;

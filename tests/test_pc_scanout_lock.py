@@ -18,10 +18,11 @@ static uint32_t seed = 1;
 static double chance(double n) { return n * ((seed = seed * 1103515245u + 12345u) >> 16 & 32767) / 32768; }
 
 /* argv: display Hz, seconds, seconds between stalls of the host (0 none), images
- * the driver keeps too many after each of them, and a word for special cases.
- * Every time is also compared with a clock that nothing moves. */
+ * the driver keeps too many after each of them, a word for special cases and
+ * where in a refresh the clock begins, in ms. Every time is also compared with a
+ * clock that nothing moves. */
 int main(int argc, char **argv) {
-    if (argc != 6) return 2;
+    if (argc != 7) return 2;
     const double hz = atof(argv[1]), refresh = 1e9 / hz;
     const long ticks = atol(argv[2]) * 60, stall = atol(argv[3]) * 60;
     const int depth = atoi(argv[4]);
@@ -31,27 +32,26 @@ int main(int argc, char **argv) {
     struct { double flip, real; uint64_t called, done; int certain; } image[LATE + 1] = {{0}};
     PcScanoutLock lock = {0};
     PcFrameClock clock, plain;
-    const uint64_t begin = 1000000000, told = (uint64_t)refresh;
+    const uint64_t begin = (uint64_t)(ceil(1e9 / refresh) * refresh + atof(argv[6]) * 1e6), told = (uint64_t)refresh;
     pc_scanout_begin(&lock, "start");
     if (!IS("silent")) pc_scanout_mode(&lock, told, IS("variable") ? told * 2 : told);
     if (!pc_frame_clock_init(&clock, 1000000000, 60) || !pc_frame_clock_init(&plain, 1000000000, 60)) return 2;
     uint64_t due = begin, plain_due = begin, stalls = 0;
-    double last = 0, loss = 0, worst = 0, error_low = 0, error_high = 0;
-    long repeated = 0, replaced = 0, slow = 0, quiet = 0, wrong = 0;
+    double last = 0, loss = 0, worst = 0, error_low = 0, error_high = 0, over = 0, delay = 0;
+    long repeated = 0, replaced = 0, slow = 0, quiet = 0, wrong = 0, missed = 0;
     int64_t highest = 0;
     unsigned extra = 0, settle = 0;
     double slack = 0;
     for (long i = 0; i < ticks; ++i) {
         uint64_t now = due + (uint64_t)chance(200000);
-        const int stopped = stall && i % stall == stall - 1;
-        if (stopped) {
-            now += (uint64_t)(5e6 + chance(400e6));
-            stalls += now - due;
+        const int due_stop = stall && i % stall == stall - 1, stopped = due_stop && !IS("ticks");
+        if (due_stop) {
+            now += (uint64_t)(IS("ticks") ? 3e6 + chance(40e6) : 5e6 + chance(400e6));
+            stalls += now - due + clock.period * 5 / 8;
         }
         /* What the clock drops by its own rules, whatever else happens. */
-        const uint64_t late = now - due, eighth = clock.period / 8;
-        loss += late >= clock.period ? (double)late : late > eighth ? (double)(late - eighth) : 0;
-        plain_due = pc_frame_clock_next(&plain, plain_due + late, plain_due);
+        plain_due = pc_frame_clock_next(&plain, plain_due + (now - due), plain_due);
+        loss = (double)plain_due - (double)begin - (double)(i + 1) * 1e9 / 60;
 
         int64_t target;
         const int64_t shift = pc_frame_shift;
@@ -65,12 +65,16 @@ int main(int argc, char **argv) {
         const double error = (double)due - (double)begin - (double)(i + 1) * 1e9 / 60 - loss;
         if (error < error_low) error_low = error;
         if (error > error_high) error_high = error;
-        const double apart = fabs((double)due - (double)plain_due - (double)pc_frame_shift);
+        /* Six periods, and what its own schedule can have taken over by now. */
+        const double most = (double)clock.period * (6 + (double)(i + 1) / PC_FRAME_SHIFT_SETTLE);
+        if (error - most > over) over = error - most;
+        const double apart = fabs((double)due - (double)plain_due - (double)(pc_frame_shift + pc_frame_settled));
         if (apart > worst) worst = apart;
         if (pc_frame_shift > highest) highest = pc_frame_shift;
         if (half && i % 2) continue;
 
-        const uint64_t called = now + 1000000 + (uint64_t)chance(500000), done = called + 1500000;
+        const uint64_t called = now + 1000000 + (uint64_t)chance(500000)
+            + (IS("work") && i % 1200 == 1199 ? (uint64_t)(4e6 + chance(12e6)) : 0), done = called + 1500000;
         double flip = (double)done + 900000;
         int answered = 1;
         if (IS("loose")) flip += chance(9e6);
@@ -78,6 +82,11 @@ int main(int argc, char **argv) {
             flip = (floor(flip / refresh) + 1) * refresh;
             if (stopped) extra = (unsigned)depth;
             if (IS("always")) flip += refresh;          /* it has room, and takes the time */
+            /* An image less than 5 ms before a refresh does not always get it. */
+            if (IS("latch") && flip >= last + refresh / 2 && flip - (double)done < 5e6 && chance(300) < 1) {
+                flip += refresh;
+                ++missed;
+            }
             while (flip < last + refresh / 2) flip += refresh;
             if (extra && flip < last + 1.5 * refresh) {
                 flip += refresh * extra;
@@ -97,6 +106,7 @@ int main(int argc, char **argv) {
         if (settle > 240 && answered && !half) {
             ++quiet;
             slow += slack > refresh + 1e6;
+            delay += flip - (double)called;
         }
         double reported = flip;
         if (IS("half") && half && i % 8 < 4) reported -= refresh / (i % 8 ? 2 : 3);
@@ -120,17 +130,30 @@ int main(int argc, char **argv) {
     }
     printf("{'state': '%s', 'shift': %.6f, 'highest': %.6f, 'low': %.6f, 'high': %.6f, 'apart': %.6f, 'loss': %.6f,"
            " 'stalls': %.6f, 'slow': %ld, 'quiet': %ld, 'repeated': %ld, 'replaced': %ld, 'corrections': %u,"
-           " 'returns': %u, 'wrong': %ld, 'slack': %.3f, 'changes': %u}\n", pc_scanout_state(lock.state),
+           " 'returns': %u, 'wrong': %ld, 'slack': %.3f, 'changes': %u, 'over': %.6f, 'settled': %.6f, 'missed': %ld,"
+           " 'misses': %u, 'rest': %.3f, 'delay': %.3f}\n", pc_scanout_state(lock.state),
            (double)pc_frame_shift / 1e6, (double)highest / 1e6, error_low / 1e6, error_high / 1e6, worst / 1e6,
            loss / 1e6, (double)stalls / 1e6, slow, quiet, repeated, replaced, lock.corrections, lock.returns,
-           wrong, slack / 1e6, lock.changes);
+           wrong, slack / 1e6, lock.changes, over / 1e6, (double)pc_frame_settled / 1e6, missed, lock.misses,
+           (double)lock.rest / 1e6, quiet ? delay / quiet / 1e6 : 0);
     return 0;
 }
 '''
-LIMIT = 1000 / 60 * 6       # ms, how far the clock may ever be behind its own schedule
+LIMIT = 1000 / 60 * 6       # ms, how far the clock may be behind its own schedule
+SETTLE = 1000 / 60 / 20     # ms, what that schedule takes over of it in a second
 FLIGHT = r'''
 #include <stdio.h>
 #include "d3d/pc_scanout_lock.h"
+
+/* So many images with this wait, the last of them judged. */
+static void images(PcScanoutLock *lock, uint64_t *now, int count, uint64_t gap, int64_t wait) {
+    for (int i = 0; i < count; ++i) {
+        *now += gap;
+        pc_scanout_queued(lock, *now);
+        (void)pc_scanout_certain(lock, *now + 2000000 + (uint64_t)wait, *now, *now + 2000000, *now + 100000000);
+        pc_scanout_image(lock, 1, *now, wait, 0, *now);
+    }
+}
 
 /* 24 images that wait too long begin a movement. What stops it? */
 static void begin(PcScanoutLock *lock, uint64_t *now) {
@@ -152,8 +175,8 @@ int main(void) {
     uint64_t now = 1000000000;
     int64_t target = -1;
     begin(&lock, &now);
-    CHECK(lock.state == PC_SCANOUT_DRAINING && pc_scanout_pace(&lock, 0, now, &target) && target == 16666667);
-    CHECK(pc_scanout_pace(&lock, 5000000, now + 200000000, &target) && target == 16666667);
+    CHECK(lock.state == PC_SCANOUT_DRAINING && pc_scanout_pace(&lock, 0, now, &target) && target == 19000000);
+    CHECK(pc_scanout_pace(&lock, 5000000, now + 200000000, &target) && target == 19000000);
     /* No display time for a quarter of a second. */
     CHECK(!pc_scanout_pace(&lock, 5000000, now + 300000000, &target) && lock.state == PC_SCANOUT_WAITING);
     CHECK(!lock.run && !lock.good && !pc_scanout_pace(&lock, 5000000, now + 300000000, &target));
@@ -166,8 +189,48 @@ int main(void) {
     pc_scanout_mode(&lock, 16683350, 16683350);
     CHECK(lock.state == PC_SCANOUT_WAITING && !pc_scanout_pace(&lock, 0, now, &target));
     begin(&lock, &now);
+    /* Only once the images are shown 20 ms apart. */
+    pc_scanout_mode(&lock, 20000000, 20000000);
+    CHECK(lock.state == PC_SCANOUT_DRAINING && lock.refresh == 16666667);
+    images(&lock, &now, 20, 16666667, 8000000);
+    CHECK(lock.mode == PC_SCANOUT_WAITING && lock.refresh == 16666667);
+    images(&lock, &now, 7, 20000000, 8000000);
+    CHECK(lock.mode == PC_SCANOUT_WAITING);
+    images(&lock, &now, 1, 20000000, 8000000);
+    CHECK(lock.state == PC_SCANOUT_RATE && lock.refresh == 20000000 && !pc_scanout_pace(&lock, 0, now, &target));
+    /* At once if the display itself changed. */
+    begin(&lock, &now);
+    pc_scanout_forget(&lock, "changed");
     pc_scanout_mode(&lock, 20000000, 20000000);
     CHECK(lock.state == PC_SCANOUT_RATE && !pc_scanout_pace(&lock, 0, now, &target));
+
+    /* A miss at an even beat: more is left the next time. Not after a late image. */
+    pc_scanout_begin(&lock, "start");
+    pc_scanout_mode(&lock, 16666667, 16666667);
+    images(&lock, &now, 30, 16666667, 9500000);
+    CHECK(lock.state == PC_SCANOUT_WATCHING && !lock.misses);
+    images(&lock, &now, 1, 27000000, 15800000);
+    images(&lock, &now, 1, 6333334, 26100000);
+    CHECK(!lock.misses && !lock.rest);
+    images(&lock, &now, 3, 16666667, 9500000);
+    images(&lock, &now, 60, 16666667, 26166667);
+    CHECK(lock.misses == 1 && lock.state == PC_SCANOUT_DRAINING && lock.target == 26166667 - 12500000);
+
+    /* A correction that changes nothing is not repeated for ten seconds. */
+    const unsigned made = lock.corrections;
+    CHECK(pc_scanout_pace(&lock, 0, now, &target) && !pc_scanout_pace(&lock, target, now, &target));
+    images(&lock, &now, 25, 16666667, 26166667);
+    CHECK(lock.state == PC_SCANOUT_NO_EFFECT && lock.corrections == made);
+    images(&lock, &now, 560, 16666667, 26166667);
+    CHECK(lock.state == PC_SCANOUT_NO_EFFECT && lock.corrections == made);
+    images(&lock, &now, 80, 16666667, 26166667);
+    CHECK(lock.corrections == made + 1);
+    /* Unless something came late while it was at it: that says nothing. */
+    CHECK(pc_scanout_pace(&lock, 0, now, &target) && !pc_scanout_pace(&lock, target, now, &target));
+    images(&lock, &now, 1, 40000000, 26166667);
+    images(&lock, &now, 26, 16666667, 26166667);
+    CHECK(lock.corrections == made + 2 && lock.state == PC_SCANOUT_DRAINING);
+
     begin(&lock, &now);
     pc_scanout_mode(&lock, 16666700, 16666700); /* the driver improved its figure */
     CHECK(lock.state == PC_SCANOUT_DRAINING);
@@ -215,14 +278,17 @@ def build(tmp_path_factory):
 def simulate(build):
     binary = build('simulate', SOURCE)
 
-    def run(hz, seconds=60, stall=0, depth=0, word='-'):
-        raw = subprocess.check_output([binary, str(hz), str(seconds), str(stall), str(depth), word], text=True)
+    def run(hz, seconds=60, stall=0, depth=0, word='-', begin=6):
+        raw = subprocess.check_output([binary, str(hz), str(seconds), str(stall), str(depth), word, str(begin)], text=True)
         result = eval(raw)
         # Whatever the display does: the clock is never ahead of its own
-        # schedule, and never more than six periods behind it.
+        # schedule, never more than six periods behind it, and all movements
+        # together never exceed these and one period in 20 s. Checked at every
+        # tick against the time that has passed by then.
         assert 0 <= result['shift'] <= result['highest'] <= LIMIT
         assert result['low'] >= -0.001
-        assert result['high'] <= LIMIT + 0.001
+        assert result['over'] <= 0.001
+        assert result['high'] <= LIMIT + SETTLE * seconds + 0.001
         # It is the clock that nothing moves, and that displacement. The other
         # losses are those of stalls, as without any of this.
         assert result['apart'] < 0.001
@@ -249,8 +315,8 @@ def test_an_image_too_many_leaves_without_a_repeated_one(simulate, hz, depth):
     # One stall. Before and after it, each image is shown for one refresh,
     # except where the display itself gains or loses one in a while.
     result = simulate(hz, 90, 60, depth)
-    assert 1 <= result['corrections'] <= (1 if hz == 60 else 3)
-    assert result['highest'] <= (depth + abs(hz - 60) * 90) * 1000 / 60 + 0.1
+    assert 1 <= result['corrections'] <= (1 if hz == 60 else 5)
+    assert result['highest'] <= (depth + abs(hz - 60) * 90 + 1) * 1000 / 60 + 0.1
     assert result['state'] == 'watching'
     assert result['slow'] <= (0 if hz == 60 else result['quiet'] / 25)
     assert result['repeated'] + result['replaced'] <= 3
@@ -258,18 +324,63 @@ def test_an_image_too_many_leaves_without_a_repeated_one(simulate, hz, depth):
 
 
 def test_the_displacement_ends_at_its_limit(simulate):
-    # Without scenes at half the rate nothing is ever given back.
+    # Two images too many every 10 s are more than its schedule takes over. An
+    # image that cannot be taken back as a whole costs nothing.
     result = simulate(60, 600, 10, 2)
     assert result['state'] == 'limit'
-    assert result['highest'] > LIMIT - 2
+    assert LIMIT / 2 < result['highest'] <= LIMIT
+    assert result['settled'] <= SETTLE * 600
+
+
+def test_an_image_too_many_twice_a_minute_never_reaches_the_limit(simulate):
+    # As often as in the menus. An hour of that is 1.4 s longer.
+    result = simulate(60, 3600, 30, 1)
+    assert result['state'] == 'watching'
+    assert result['highest'] < LIMIT / 2
+    assert result['slow'] == 0 and 110 <= result['corrections'] <= 121
+
+
+def test_images_are_not_left_where_they_miss_refreshes(simulate):
+    # The driver that was seen in the menus. Each correction used to leave the
+    # images 4 ms before a refresh, and one of the next few hundred missed it.
+    for begin in range(0, 16, 2):
+        result = simulate(60, 300, 0, 0, 'latch', begin)
+        assert result['corrections'] <= 1, result
+        assert result['missed'] <= 1
+        assert result['highest'] < 1000 / 60
+
+
+def test_late_work_is_taken_back_once_each_time(simulate):
+    result = simulate(60, 600, 0, 0, 'work')
+    assert result['state'] == 'watching'
+    assert result['corrections'] <= 31 and result['highest'] < LIMIT / 2
+
+
+def test_late_ticks_leave_no_image_too_many(simulate):
+    # 3 to 43 ms late, every other second: the clock keeps its beat.
+    for begin in range(0, 16, 2):
+        result = simulate(60, 300, 2, 0, 'ticks', begin)
+        assert result['corrections'] <= 1, result
+        assert result['slow'] < 60
+
+
+def test_the_usual_delay_does_not_depend_on_where_the_clock_began(simulate):
+    delays = [simulate(60, 120, 0, 0, '-', begin)['delay'] for begin in range(0, 16, 1)]
+    assert max(delays) < 17
+
+
+def test_a_faster_display_does_not_repeat_more_images(simulate):
+    # It shows an image twice now and then, for want of another one.
+    result = simulate(60.05, 600)
+    assert result['repeated'] <= 0.05 * 600 * 1.6
 
 
 def test_scenes_at_half_the_rate_give_it_back(simulate):
     # Half of the times are reported wrongly there, as a driver did.
-    result = simulate(60, 600, 50, 1, 'half')
+    result = simulate(60, 600, 11, 1, 'half')
     assert result['returns'] >= 3
     assert result['corrections'] >= 3
-    assert result['highest'] < LIMIT / 2
+    assert result['highest'] < LIMIT * 2 / 3
     assert result['slow'] < result['quiet'] / 20
 
 

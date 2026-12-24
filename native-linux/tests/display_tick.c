@@ -14,7 +14,7 @@ static PcDisplayService service;
 void pc_display_connect(PcDisplayService fn) { service = fn; }
 static PcFrameService submit;
 void pc_display_connect_frame(PcFrameService fn) { submit = fn; }
-int64_t pc_display_shift(void) { return 0; }
+int64_t pc_display_moved(void) { return 0; }
 static uint64_t coming[4];             /* when the next ticks are due, from 1 */
 uint64_t pc_display_next_tick(unsigned ticks) { return ticks < 4 ? coming[ticks] : 0; }
 #endif

@@ -1461,7 +1461,7 @@ static int display_tick(uint32_t object, uint32_t handler, uint32_t context)
 #ifdef TOPSPIN_PC_COMMANDS
     tick_time=pc_frame_clock_ns();
     tick_shift=next_shift;
-    next_shift=pc_display_shift();
+    next_shift=pc_display_moved();
     tick_context=context;
     tick_serial=q[SERIAL];
     stamp_due(context,q);

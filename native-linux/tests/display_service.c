@@ -87,29 +87,65 @@ int main(void)
     for (steps = 0; pc_display_shift() && steps < 100; ++steps) due = pc_frame_clock_tick(&clock, due, due);
     CHECK(steps == 8);
 
+    /* What a late tick has left to make up for is part of it, while the clock
+     * is moved as well. */
+    pc_display_steer(8000000);
+    due = pc_frame_clock_tick(&clock, due + 60000, due);
+    CHECK(clock.behind > 39000 && clock.behind < 39300);
+    for (steps = 0; steps < 6; ++steps) {
+        const uint64_t second = pc_display_next_tick(2), third = pc_display_next_tick(3);
+        due = pc_frame_clock_tick(&clock, due, due);
+        CHECK(llabs((long long)(second - due * 100)) <= 200);
+        CHECK(llabs((long long)(third - pc_display_next_tick(2))) <= 200);
+    }
+    CHECK(!clock.behind);
+    for (steps = 0; pc_display_shift() && steps < 100; ++steps) {
+        pc_display_steer(0);
+        due = pc_frame_clock_tick(&clock, due, due);
+    }
+
     /* A request ends by itself, wherever the clock is by then, and at once if
      * it is withdrawn. No request reaches farther than six periods. */
     pc_display_steer(90000000);
     for (steps = 0; steps < 200; ++steps) due = pc_frame_clock_tick(&clock, due, due);
-    CHECK(pc_display_shift() == PC_FRAME_SHIFT_LEASE * 520800);
-    before = (uint64_t)pc_display_shift();
+    /* In the other 170 ticks its own schedule took a part of that over. */
+    CHECK(pc_display_moved() == PC_FRAME_SHIFT_LEASE * 520800);
+    CHECK(pc_display_shift() == pc_display_moved() - 170 * 13800);
+    before = (uint64_t)pc_display_moved();
+    const uint64_t place = due;
     pc_display_steer(0);
     pc_display_hold();
     due = pc_frame_clock_tick(&clock, due, due);
-    CHECK((uint64_t)pc_display_shift() == before && pc_display_shift_after(9) == (int64_t)before);
+    CHECK((uint64_t)pc_display_moved() == before && due - place <= SECOND / 60 + 1);
+    CHECK(pc_display_shift_after(9) == pc_display_shift());
     for (steps = 0; steps < 400; ++steps) {
         pc_display_steer(INT64_C(3600000000000));
         due = pc_frame_clock_tick(&clock, due, due);
     }
     CHECK(pc_display_shift() == 6 * 16666600);
     pc_display_hold();
+    /* The clock itself does not change while that goes on. */
+    before = (uint64_t)pc_display_moved();
+    for (steps = 0; steps < 8000 && pc_display_shift(); ++steps) {
+        const uint64_t last = due;
+        due = pc_frame_clock_tick(&clock, due, due);
+        CHECK(due - last - SECOND / 60 <= 1);
+    }
+    CHECK(steps > 6 * PC_FRAME_SHIFT_SETTLE && steps < 6 * PC_FRAME_SHIFT_SETTLE + 50);
+    CHECK((uint64_t)pc_display_moved() == before);
+    for (steps = 0; steps < 400; ++steps) {
+        pc_display_steer(INT64_C(3600000000000));
+        due = pc_frame_clock_tick(&clock, due, due);
+    }
+    pc_display_hold();
 
     /* Every tick is accounted for, with a stall of half a second as well. */
     for (steps = 0; steps < 1000; ++steps) due = pc_frame_clock_tick(&clock, due + (steps == 500 ? SECOND / 2 : 0), due);
     pc_display_clock(&told);
-    CHECK(told.elapsed_ns == (int64_t)(due - 5 * SECOND) * 100 && told.moved_ns == 6 * 16666600);
+    CHECK(told.elapsed_ns == (int64_t)(due - 5 * SECOND) * 100 && told.moved_ns == 6 * 16666600 - 1000 * 13800);
     CHECK(told.dropped_ns > 499999000 && told.dropped_ns < 500001000);
-    CHECK(llabs(told.elapsed_ns - told.dropped_ns - told.moved_ns - (int64_t)told.ticks * 1000000000 / 60) < 1000);
+    CHECK(llabs(told.elapsed_ns - told.dropped_ns - told.settled_ns - told.moved_ns
+                - (int64_t)told.ticks * 1000000000 / 60) < 1000);
     for (unsigned bits=0; bits<256; ++bits) {
         ++trials;
         notified = attempts = 0;

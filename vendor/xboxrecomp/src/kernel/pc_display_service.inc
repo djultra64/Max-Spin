@@ -52,6 +52,12 @@ int64_t pc_display_shift(void)
     return pc_display_ns(atomic_load_explicit(&pc_frame_shift, memory_order_relaxed));
 }
 
+int64_t pc_display_moved(void)
+{
+    return pc_display_ns(atomic_load_explicit(&pc_frame_shift, memory_order_relaxed)
+                         + atomic_load_explicit(&pc_frame_settled, memory_order_relaxed));
+}
+
 int64_t pc_display_shift_after(unsigned ticks)
 {
     return pc_display_ns(pc_frame_shift_after(ticks));
@@ -64,7 +70,8 @@ uint64_t pc_display_next_tick(unsigned ticks)
     if (!deadline || !period || !ticks) return 0;
     const int64_t moved = pc_frame_shift_after(ticks - 1u)
         - atomic_load_explicit(&pc_frame_shift, memory_order_relaxed);
-    return (uint64_t)pc_display_ns((int64_t)(deadline + (ticks - 1u) * period) + moved);
+    return (uint64_t)pc_display_ns((int64_t)(deadline + (ticks - 1u) * period - pc_frame_made_up(ticks - 1u))
+                                   + moved);
 }
 
 void pc_display_clock(PcDisplayClock *clock)
@@ -74,8 +81,10 @@ void pc_display_clock(PcDisplayClock *clock)
     clock->elapsed_ns = clock->ticks ? pc_display_ns((int64_t)(atomic_load(&pc_frame_deadline)
                                                               - atomic_load(&pc_frame_first))) : 0;
     clock->moved_ns = pc_display_shift();
-    clock->dropped_ns = clock->elapsed_ns - pc_display_ns((int64_t)ideal) - clock->moved_ns;
+    clock->settled_ns = pc_display_moved() - clock->moved_ns;
+    clock->dropped_ns = clock->elapsed_ns - pc_display_ns((int64_t)ideal) - clock->moved_ns - clock->settled_ns;
 }
+
 void pc_display_acknowledge(uint32_t event_address)
 {
     /* Only the display bit belongs to this clock. Keep other sources live. */
