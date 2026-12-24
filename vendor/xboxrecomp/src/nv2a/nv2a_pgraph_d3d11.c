@@ -1836,6 +1836,7 @@ void pgraph_d3d11_set_combiners(const uint32_t *a, const uint32_t *b, const uint
 }
 
 static void (*s_frame_end_callback)(void);
+static int (*s_between_callback)(int present);
 void pgraph_d3d11_set_frame_end_callback(void (*callback)(void))
 {
     s_frame_end_callback = callback;
@@ -1847,6 +1848,16 @@ void pgraph_d3d11_frame_end_tagged(void (*before_present)(void))
         if (before_present) before_present();
         s_frame_end_callback();
     }
+}
+
+void pgraph_d3d11_set_between_callback(int (*callback)(int present))
+{
+    s_between_callback = callback;
+}
+int pgraph_d3d11_between_available(void) { return s_between_callback != NULL; }
+int pgraph_d3d11_between(int present)
+{
+    return s_between_callback ? s_between_callback(present) : 0;
 }
 
 void pgraph_d3d11_frame_end(void)
@@ -2312,6 +2323,9 @@ int pgraph_d3d11_program_usable(uint32_t used,int points)
 #endif
 }
 
+static uint32_t s_replay_id;
+void pgraph_d3d11_replay_id(uint32_t id) { s_replay_id = id; }
+
 int pgraph_d3d11_draw_program(uint32_t primitive,const float *verts, uint32_t nverts, uint32_t used,
                               const uint16_t *idx, uint32_t nidx,
                               float tex_u_scale, float tex_v_scale)
@@ -2320,6 +2334,9 @@ int pgraph_d3d11_draw_program(uint32_t primitive,const float *verts, uint32_t nv
     uint32_t hash, version;
     float zscale, ts[2];
     int r;
+    /* For this draw only, also when it is not recorded. */
+    const uint32_t replay_id = s_replay_id;
+    s_replay_id = 0;
 
 #if defined(XBOXRECOMP_HAVE_VULKAN)
     if (!g_pg.initialized || !pc_vk_ready())
@@ -2339,10 +2356,11 @@ int pgraph_d3d11_draw_program(uint32_t primitive,const float *verts, uint32_t nv
     ts[1] = tex_v_scale;
 #if defined(XBOXRECOMP_HAVE_VULKAN)
     PcVkMesh mesh={pc_modes[primitive-1],
-        hash,used,NULL,consts,version,zscale,{ts[0],ts[1]},verts,nverts,idx,nidx};
+        hash,used,NULL,consts,version,zscale,{ts[0],ts[1]},verts,nverts,idx,nidx,replay_id};
     r=pc_vk_draw_mesh(&mesh);
     if(r<=0 && !pc_vk_ready()) return 0;
 #else
+    (void)replay_id;
     dev->lpVtbl->BeginScene(dev);
     r = d3d8_Nv2aProgramDraw(hash, NULL, used, consts, version, zscale, ts,
                              verts, nverts, idx, nidx);

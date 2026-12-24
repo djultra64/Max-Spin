@@ -85,6 +85,23 @@ static inline VkPipeline pc_pipeline_get(PcPipelineCache *cache,const PipeKey *k
     return item->pipe;
 }
 
+/* An entry made with a stand-in gets its real handle, or goes away when there
+ * is none. It belongs to the open recording, so it cannot have been trimmed. */
+static inline void pc_pipeline_settle(PcPipelineCache *cache,const PipeKey *key,VkPipeline pipe)
+{
+    PcPipeEntry **at=&cache->buckets[pc_pipe_bucket(key)];
+    while(*at && memcmp(&(*at)->key,key,sizeof *key)) at=&(*at)->collision;
+    PcPipeEntry *item=*at;
+    if(!item || (item->pipe=pipe)!=VK_NULL_HANDLE) return;
+    *at=item->collision;
+    if(item->older) item->older->newer=item->newer;
+    else cache->oldest=item->newer;
+    if(item->newer) item->newer->older=item->older;
+    else cache->newest=item->older;
+    free(item);
+    cache->count--;
+}
+
 /* Access moves an entry to the tail. All pipeline handles referenced by
  * commands since the last successful fence form a protected suffix. */
 static inline void pc_pipeline_trim_idle(PcPipelineCache *cache,size_t keep,void (*drop)(VkPipeline))

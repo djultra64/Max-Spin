@@ -690,6 +690,95 @@ static void present_survives_free(void)
     present();
 }
 
+/* The canvas as a present leaves it. */
+static uint32_t canvas_pixel(const PcVkFrame *frame, unsigned x, unsigned y)
+{
+    PcVkPixels pixels = {0};
+    if (!pc_vk_read_rgba(frame, &pixels) || !pixels.rgba) return 0x1000000u;
+    const uint8_t *p = pixels.rgba + (size_t)(y * frame->height / 480) * pixels.pitch +
+                       (size_t)(x * frame->width / 640) * 4;
+    return (uint32_t)p[0] << 16 | (uint32_t)p[1] << 8 | p[2];
+}
+
+static float g_half[192 * 4];
+static unsigned g_asked;
+static int half_bank(uint32_t id, const float **bank)
+{
+    ++g_asked;
+    if (id != 7) return 0;
+    *bank = g_half;
+    return 1;
+}
+
+/* The second picture moves the draw it is asked to move and nothing else. The
+ * title's surface and its own present stay as they were. */
+static void second_picture(void)
+{
+    static const char vs[] =
+        VS_OUT_DECL
+        "cbuffer C : register(b1) { float4 c[192]; };\n"
+        "VS_OUT main(float4 pos : ATTR0) {\n"
+        "    VS_OUT o = (VS_OUT)0; o.pos = float4(pos.xy + c[97].xy, 0.5, 1); o.diffuse = c[98];\n"
+        "    return o;\n}";
+    static const float square[] = {-0.1f,-0.1f,0,1, 0.1f,-0.1f,0,1, 0.1f,0.1f,0,1, -0.1f,0.1f,0,1};
+    static const uint16_t indices[] = {0,1,2,0,2,3};
+    static float moving[192 * 4], resting[192 * 4];
+    PcVkMesh mesh = {PC_VK_TRIANGLES, 0xA5510002, 1, vs, moving, 1, 1, {1,1}, square, 4, indices, 6, 7};
+    const uint32_t color = 0x80100000u;
+    PcVkFrame frame;
+    if (!device(1, 1)) { CHECK(0, "no Vulkan device"); return; }
+    moving[97 * 4] = 0.5f; moving[98 * 4] = 1; moving[98 * 4 + 3] = 1;                  /* red, right */
+    resting[97 * 4 + 1] = 0.5f; resting[98 * 4 + 1] = 1; resting[98 * 4 + 3] = 1;       /* green, above */
+    memcpy(g_half, moving, sizeof g_half);
+    g_half[97 * 4] = 0;                                                                 /* red, in the middle */
+    PcVkBetweenCost cost;
+    CHECK(pc_vk_draw_between(half_bank, 0, &cost) == PC_VK_BETWEEN_REFUSED, "nothing is kept yet");
+    pc_vk_keep_draws(1);
+    for (unsigned step = 0; step < 6; ++step) {
+        CHECK(select_surface(surface(color, 0x80500000u, 640, 480, 0x128)) == 1, "select");
+        combiner(NV2A_REG_V0, 0);
+        g_dev->lpVtbl->Clear(g_dev, 0, NULL, D3DCLEAR_TARGET | D3DCLEAR_ZBUFFER, 0xFF000030u, 1.0f, 0);
+        mesh.constants = moving; mesh.constant_revision = step * 2 + 1; mesh.replay_id = 7;
+        CHECK(pc_vk_draw_mesh(&mesh) == PC_VK_MESH_DRAWN, "moving draw");
+        mesh.constants = resting; mesh.constant_revision = step * 2 + 2; mesh.replay_id = 8;
+        CHECK(pc_vk_draw_mesh(&mesh) == PC_VK_MESH_DRAWN, "resting draw");
+        pc_vk_stage_display(color);
+        g_asked = 0;
+        /* Step 5 has no time left when it begins. */
+        const PcVkBetweenResult result = pc_vk_draw_between(half_bank, step == 5, &cost);
+        const int drawn = result == PC_VK_BETWEEN_DRAWN;
+        /* The first picture waits for new pipelines, and reading the canvas
+         * after step 1 divides the next one: neither can be drawn again. */
+        if (!(step & 1)) CHECK(result == PC_VK_BETWEEN_REFUSED, "step %u is incomplete", step);
+        else if (step == 5) CHECK(result == PC_VK_BETWEEN_NO_TIME && cost.second_ns == PC_VK_NS_UNKNOWN,
+                                  "step %u is given up before its submission", step);
+        else {
+            CHECK(drawn && g_asked == 2, "step %u not drawn: %s", step, pc_vk_between_refusal());
+            /* Shown at step 1, given up at step 3. */
+            if (step == 1) {
+                CHECK(pc_vk_present(&frame) == PC_VK_OFFSCREEN, "present the second picture");
+                CHECK(canvas_pixel(&frame, 320, 240) == 0xFF0000u, "moved draw");
+                CHECK(canvas_pixel(&frame, 480, 240) == 0x000030u, "its old place is empty");
+                CHECK(canvas_pixel(&frame, 320, 120) == 0x00FF00u, "resting draw");
+            }
+        }
+        CHECK(pc_vk_select_display(color) == 1, "select the title's picture");
+        CHECK(pc_vk_present(&frame) == PC_VK_OFFSCREEN, "present the title's picture");
+        if (!(step & 1)) continue;
+        CHECK(canvas_pixel(&frame, 480, 240) == 0xFF0000u, "step %u: the title's draw", step);
+        CHECK(canvas_pixel(&frame, 320, 240) == 0x000030u, "step %u: nothing of the second picture", step);
+        CHECK(canvas_pixel(&frame, 320, 120) == 0x00FF00u, "step %u: resting draw", step);
+    }
+    uint8_t *p = read_surface(color, 640, 480);
+    CHECK(p != NULL, "readback");
+    if (p) {
+        CHECK_PIXEL(p, 640, 480, 240, 0xFF0000u);
+        CHECK_PIXEL(p, 640, 320, 240, 0x000030u);
+    }
+    free(p);
+    pc_vk_keep_draws(0);
+}
+
 static const struct { const char *name; void (*run)(void); } g_cases[] = {
 #define CASE(x) { #x, x }
     CASE(basic_surface_and_alias),
@@ -713,6 +802,7 @@ static const struct { const char *name; void (*run)(void); } g_cases[] = {
     CASE(parked_color_owner_changed),
     CASE(active_depth_owner_changed),
     CASE(grown_depth_owner_changed),
+    CASE(second_picture),
 };
 
 int main(int argc, char **argv)

@@ -579,6 +579,13 @@ static void bench(int large)
 
 int main(int argc,char **argv)
 {
+    /* A refused pipeline has to reach the caller of that same draw here.
+     * topspin_vulkan_pipeline covers the draws held back for the helpers. */
+#ifdef _WIN32
+    if (_putenv_s("TOPSPIN_HELPERS","0")) return 2;
+#else
+    if (setenv("TOPSPIN_HELPERS","0",1)) return 2;
+#endif
     if(argc==3 && !strcmp(argv[1],"--materials")) return run_materials(0,argv[2]);
     if(argc==3 && !strcmp(argv[1],"--materials-reference")) return run_materials(1,argv[2]);
     if(argc>2 || (argc==2 && strcmp(argv[1],"--bench"))) return 2;

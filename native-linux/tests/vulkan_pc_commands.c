@@ -131,6 +131,8 @@ void nv2a_flip_set_write(uint32_t x) {(void)x;abort();}
 void nv2a_flip_set_modulo(uint32_t x) {(void)x;abort();}
 void nv2a_flip_increment_write(void) {abort();}
 void nv2a_flip_wait(void) {abort();}
+int nv2a_flip_stalled(void) {return 0;}
+int nv2a_flip_wait_until(uint64_t deadline) {(void)deadline;abort();}
 
 static void method(unsigned offset,uint32_t value) {nv2a_pb_exec_method(0,offset,value);}
 static void real_value(unsigned offset,float x)
@@ -603,6 +605,13 @@ static int check_display(void)
 
 int main(int argc,char **argv)
 {
+    /* A refused pipeline has to reach the caller of that same draw here.
+     * topspin_vulkan_pipeline covers the draws held back for the helpers. */
+#ifdef _WIN32
+    if (_putenv_s("TOPSPIN_HELPERS","0")) return 2;
+#else
+    if (setenv("TOPSPIN_HELPERS","0",1)) return 2;
+#endif
     int large=argc==2 && !strcmp(argv[1],"--display-1440");
     int display=large || (argc==2 && !strcmp(argv[1],"--display"));
     int prepared=argc==2 && !strcmp(argv[1],"--prepared");

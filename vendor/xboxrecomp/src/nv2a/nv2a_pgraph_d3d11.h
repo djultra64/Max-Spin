@@ -199,6 +199,13 @@ void pgraph_d3d11_set_chyron_scroll(uint32_t frame);
 /* The host supplies presentation for its swap chain. */
 #define RECOMP_PGRAPH_FRAME_END_CALLBACK 1
 void pgraph_d3d11_set_frame_end_callback(void (*callback)(void));
+/* A picture between two of the title's. Called on the executor while the
+ * newer one waits for its display slot: with 0 to ask whether one may be
+ * drawn, with 1 to present the canvas. Returns 0 if not. */
+void pgraph_d3d11_set_between_callback(int (*callback)(int present));
+int pgraph_d3d11_between_available(void);
+int pgraph_d3d11_between(int present);
+void pgraph_d3d11_replay_id(uint32_t id);   /* PcVkMesh.replay_id of the next program draw */
 void pgraph_d3d11_frame_end(void);
 void pgraph_d3d11_set_combiner_state(const Nv2aCombiner *state);
 

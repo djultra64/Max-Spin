@@ -264,23 +264,23 @@ static int reduce_draw(VkImage from, VkImageView view, uint32_t width, uint32_t 
     }
 
     vsj_backend_untracked();
-    image_layout(vk.cmd, from, VK_IMAGE_ASPECT_COLOR_BIT,
+    image_layout(draw_cmd(), from, VK_IMAGE_ASPECT_COLOR_BIT,
                  VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
     const VkRenderPassBeginInfo begin = {
         .sType = VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO,
         .renderPass = reduce.pass, .framebuffer = reduce.framebuffer,
         .renderArea = { .extent = { width, height } } };
     const VkViewport viewport = { 0, 0, (float)width, (float)height, 0, 1 };
-    vkCmdBeginRenderPass(vk.cmd, &begin, VK_SUBPASS_CONTENTS_INLINE);
-    vkCmdSetViewport(vk.cmd, 0, 1, &viewport);
-    vkCmdSetScissor(vk.cmd, 0, 1, &begin.renderArea);
-    vkCmdBindPipeline(vk.cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, reduce.pipeline);
-    vkCmdBindDescriptorSets(vk.cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, reduce.layout, 0, 1,
+    vkCmdBeginRenderPass(draw_cmd(), &begin, VK_SUBPASS_CONTENTS_INLINE);
+    vkCmdSetViewport(draw_cmd(), 0, 1, &viewport);
+    vkCmdSetScissor(draw_cmd(), 0, 1, &begin.renderArea);
+    vkCmdBindPipeline(draw_cmd(), VK_PIPELINE_BIND_POINT_GRAPHICS, reduce.pipeline);
+    vkCmdBindDescriptorSets(draw_cmd(), VK_PIPELINE_BIND_POINT_GRAPHICS, reduce.layout, 0, 1,
                             &reduce.slot[at].set, 0, NULL);
-    vkCmdDraw(vk.cmd, 3, 1, 0, 0);
+    vkCmdDraw(draw_cmd(), 3, 1, 0, 0);
     sn_touch(reduce.image);
-    vkCmdEndRenderPass(vk.cmd);
-    image_layout(vk.cmd, from, VK_IMAGE_ASPECT_COLOR_BIT,
+    vkCmdEndRenderPass(draw_cmd());
+    image_layout(draw_cmd(), from, VK_IMAGE_ASPECT_COLOR_BIT,
                  VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
     return 1;
 }

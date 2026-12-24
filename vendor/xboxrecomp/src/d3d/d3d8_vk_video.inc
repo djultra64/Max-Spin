@@ -95,12 +95,12 @@ static int video_upload(void)
         .bufferOffset = at,
         .imageSubresource = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1 },
         .imageExtent = { video.width, video.height, 1 } };
-    image_layout(vk.cmd, video.source, VK_IMAGE_ASPECT_COLOR_BIT,
+    image_layout(draw_cmd(), video.source, VK_IMAGE_ASPECT_COLOR_BIT,
                  VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
-    vkCmdCopyBufferToImage(vk.cmd, vk.work->stage.buf, video.source,
+    vkCmdCopyBufferToImage(draw_cmd(), vk.work->stage.buf, video.source,
                            VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &region);
     sn_touch(video.source);
-    image_layout(vk.cmd, video.source, VK_IMAGE_ASPECT_COLOR_BIT,
+    image_layout(draw_cmd(), video.source, VK_IMAGE_ASPECT_COLOR_BIT,
                  VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
     video.fresh = 0;
     return 1;
@@ -120,12 +120,12 @@ static void video_compose(VkImage canvas)
 {
     double left = 0, top = 0, width = vk.tw, height = vk.th;
     vsj_backend_untracked();
-    image_layout(vk.cmd, video.out, VK_IMAGE_ASPECT_COLOR_BIT,
+    image_layout(draw_cmd(), video.out, VK_IMAGE_ASPECT_COLOR_BIT,
                  VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
     if (video.cover) {
         const VkClearColorValue black = { .float32 = { 0, 0, 0, 1 } };
         const VkImageSubresourceRange range = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1 };
-        vkCmdClearColorImage(vk.cmd, video.out, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+        vkCmdClearColorImage(draw_cmd(), video.out, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
                              &black, 1, &range);
         const double display = s_keep_aspect ? (double)s_aspect_num / s_aspect_den
                                              : (double)vk.tw / vk.th;
@@ -139,11 +139,11 @@ static void video_compose(VkImage canvas)
             .srcSubresource = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1 },
             .dstSubresource = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1 },
             .extent = { vk.tw, vk.th, 1 } };
-        vkCmdCopyImage(vk.cmd, canvas, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+        vkCmdCopyImage(draw_cmd(), canvas, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
                        video.out, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &copy);
     }
     /* Write-after-write: the clear or copy must finish before the blit. */
-    image_layout(vk.cmd, video.out, VK_IMAGE_ASPECT_COLOR_BIT,
+    image_layout(draw_cmd(), video.out, VK_IMAGE_ASPECT_COLOR_BIT,
                  VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
     VkImageBlit blit = {
         .srcSubresource = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1 },
@@ -155,11 +155,11 @@ static void video_compose(VkImage canvas)
             { video_edge(left + (video.x + video.w) * width, vk.tw),
               video_edge(top + (video.y + video.h) * height, vk.th), 1 } } };
     if (blit.dstOffsets[1].x > blit.dstOffsets[0].x && blit.dstOffsets[1].y > blit.dstOffsets[0].y)
-        vkCmdBlitImage(vk.cmd, video.source, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+        vkCmdBlitImage(draw_cmd(), video.source, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
                        video.out, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &blit,
                        VK_FILTER_LINEAR);
     sn_touch(video.out);
-    image_layout(vk.cmd, video.out, VK_IMAGE_ASPECT_COLOR_BIT,
+    image_layout(draw_cmd(), video.out, VK_IMAGE_ASPECT_COLOR_BIT,
                  VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
     display_effect = video.out;
 }
@@ -176,7 +176,7 @@ static int display_readback(void)
     const VkBufferImageCopy region = {
         .imageSubresource = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1 },
         .imageExtent = { vk.tw, vk.th, 1 } };
-    vkCmdCopyImageToBuffer(vk.cmd, display_effect, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+    vkCmdCopyImageToBuffer(draw_cmd(), display_effect, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
                            vk.readback.buf, 1, &region);
     frame_submit();
     if (vk.device_failed || !device_ok(ring_invalidate(&vk.readback), "invalidate display readback"))

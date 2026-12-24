@@ -450,10 +450,17 @@ static void frame_span(const PcFrameSpan *span)
     atomic_fetch_add_explicit(&spans[i].bytes, span->bytes, memory_order_relaxed);
 }
 
+/* Written by the timer thread, which owns the display slots. */
+static _Atomic uint64_t next_flip;
+static uint64_t frame_next_flip(void)
+{
+    return atomic_load_explicit(&next_flip, memory_order_acquire);
+}
+
 const PcFrameCallbacks *pc_frame_host_callbacks(void)
 {
     static const PcFrameCallbacks callbacks = {
-        PC_FRAME_TAG_VERSION, frame_stage, frame_present, frame_span
+        PC_FRAME_TAG_VERSION, frame_stage, frame_present, frame_span, frame_next_flip
     };
     return &callbacks;
 }
@@ -1244,6 +1251,27 @@ static uint32_t device_owner;
 static struct { uint64_t id; uint32_t target, cursor, context; } scheduled[2];
 static uint32_t tick_context, tick_serial;
 static uint64_t tick_time;
+/* The same tick without the delay of its delivery, which can only add to it:
+ * one that comes early is taken as it is, a late one moves this slowly. */
+static uint64_t tick_even;
+
+static void even_tick(uint32_t context, uint32_t serial, uint64_t now)
+{
+    const uint64_t due=tick_even+period(1);
+    if (tick_even && context==tick_context && serial==tick_serial+1u && now>due && now-due<period(1))
+        tick_even=due+(now-due)/16;
+    else tick_even=now;
+}
+
+static void publish_next_flip(uint32_t context, const volatile uint32_t *q)
+{
+    uint64_t at=0;
+    if (q && tick_time && tick_context==context && tick_serial==q[SERIAL]) {
+        const uint32_t slot=FIRST_SLOT+SLOT_WORDS*(q[READ_INDEX]&1u), wait=q[slot+1]-tick_serial;
+        if (q[slot] && wait && wait<=8) at=tick_even+period(wait);
+    }
+    atomic_store_explicit(&next_flip,at,memory_order_release);
+}
 
 static void schedule_request(uint32_t context, uint32_t cursor, uint32_t target, uint32_t raw)
 {
@@ -1317,7 +1345,12 @@ static int display_submit(uint32_t object, uint32_t handler,
     enum { SWAP_CALLBACK = 0x18c/4, SCHEDULED = 0x1c8/4, WRITER = 0x1cc/4 };
     if ((request & 31u) != 1u) return 0;
     volatile uint32_t *q = ready_queue(object, handler, context);
-    if (!q || q[SWAP_CALLBACK]) return 0;
+    if (!q || q[SWAP_CALLBACK]) {
+#ifdef TOPSPIN_PC_COMMANDS
+        publish_next_flip(context,NULL);
+#endif
+        return 0;
+    }
 
     const uint32_t interval = (request >> 5) & 7u;
     const uint32_t serial = q[SERIAL], cursor = q[WRITER];
@@ -1339,6 +1372,9 @@ static int display_submit(uint32_t object, uint32_t handler,
     stamp_due(context,q);
 #endif
     consume(q, words(TOPSPIN_DISPLAY_ADDRESS));
+#ifdef TOPSPIN_PC_COMMANDS
+    publish_next_flip(context,q);
+#endif
     return 1;
 }
 
@@ -1346,7 +1382,12 @@ static int display_tick(uint32_t object, uint32_t handler, uint32_t context)
 {
     enum { PERIOD = 0x1d4/4, LAST_TICK = 0x1d8/4 };
     volatile uint32_t *q = ready_queue(object, handler, context);
-    if (!q) return 0;
+    if (!q) {
+#ifdef TOPSPIN_PC_COMMANDS
+        publish_next_flip(context,NULL);
+#endif
+        return 0;
+    }
 
     const uint32_t mode = q[VIDEO_MODE], field = output_field(q[2]);
     volatile uint32_t *displayed = words(TOPSPIN_DISPLAY_ADDRESS);
@@ -1369,11 +1410,15 @@ static int display_tick(uint32_t object, uint32_t handler, uint32_t context)
     ++q[SERIAL];
 #ifdef TOPSPIN_PC_COMMANDS
     tick_time=pc_frame_clock_ns();
+    even_tick(context,q[SERIAL],tick_time);
     tick_context=context;
     tick_serial=q[SERIAL];
     stamp_due(context,q);
 #endif
     if (!consume(q, displayed).count && q[SERIAL] == q[EXPECTED]) ++q[EXPECTED];
+#ifdef TOPSPIN_PC_COMMANDS
+    publish_next_flip(context,q);
+#endif
     if (!(mode & 0x01000000u)) q[FIELD] = field;
     pc_display_acknowledge(context + EVENT);
     q[EARLY] = 0;

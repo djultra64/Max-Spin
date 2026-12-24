@@ -624,6 +624,22 @@ static void present(void) {
     }
 }
 
+/* A picture between two of the title's. It has no number and is in no count of
+ * the title's frames. The renderer's own lines ([D3D], [GPU-FRAME] and the
+ * queued presents) do count it. */
+static int present_between(int now) {
+    if(repeating || !canvas_kept) return 0;
+    if(!now) return 1;
+    PcVkFrame canvas;
+    pthread_mutex_lock(&present_lock);
+    if(atomic_load(&frame_closing)) { pthread_mutex_unlock(&present_lock); return 0; }
+    pc_vk_identify_present(0);
+    PcVkResult result=pc_vk_present(&canvas);
+    drain_frame_events();
+    pthread_mutex_unlock(&present_lock);
+    return result==PC_VK_QUEUED || result==PC_VK_OFFSCREEN;
+}
+
 #if TOPSPIN_FRAMEWORK_VIDEO_PROFILE == 2
 static void present_idle_movie(void) {
     /* Only the idle service bypasses the tagged PGRAPH callback. */
@@ -780,6 +796,8 @@ static void *run_guest(void *unused) {
     if(startup==PC_VK_QUEUED)
         atomic_store(&host_window_presented,1);
     pgraph_d3d11_init(); pgraph_d3d11_set_frame_end_callback(present);
+    /* Only matches have the two passages that TOPSPIN_INTERP concerns. */
+    if(!strcmp(TOPSPIN_XBE_NAME,"TopSpin(Game).xbe")) pgraph_d3d11_set_between_callback(present_between);
 #if TOPSPIN_FRAMEWORK_VIDEO_PROFILE == 2
     if (!topspin_overlay_start(present_idle_movie))
         fputs("[VIDEO] video composition unavailable, continuing without the intro plane\n",stderr);

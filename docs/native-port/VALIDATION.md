@@ -620,7 +620,23 @@ Usar una copia de desarrollo y los programas sintéticos de CMake.
 - V05. Ejecutar `topspin_vulkan_pc_commands` sin argumentos, con `--display`
   y con `--display-1440`. Probar `topspin_vulkan_pipeline` con `init-loss`,
   `fragment-loss`, `vertex-loss`, `pipeline-loss`, `retry-loss`,
-  `retry-budget`, `pressure` y `fence-loss` en procesos separados.
+  `retry-budget`, `pressure`, `fence-loss`, `helpers`, `helpers-loss` y
+  `helpers-refusal` en procesos separados. `helpers` compara la imagen
+  preparada por los hilos auxiliares con la grabada directamente.
+  `helpers-refusal` rechaza shaders y un pipeline en esos hilos y comprueba
+  que ningún dibujo falta. Ejecutar también
+  `topspin_dxt_decode_test`, que compara el decodificador por bloques con el
+  de texeles.
+- Imagen intermedia. `topspin_vulkan_rt_regression second_picture` comprueba
+  que solo se mueve el dibujo pedido, que la superficie del título no cambia y
+  que su imagen vuelve después, también cuando la segunda se abandona por falta de
+  tiempo. `native-linux/tests/pc_flip_wait.c` cubre la espera con plazo. En
+  partida, `TOPSPIN_INTERP=1` escribe una línea `[BETWEEN]` por pasaje: pasos
+  del título (`steps`), imágenes empezadas (`attempted`), mostradas (`shown`),
+  omitidas por el límite de tiempo (`limit`) y por otras causas (`other`).
+  `overran` cuenta las que retrasaron una imagen del título y debe ser cero.
+  El tiempo de GPU de la segunda imagen solo está en esa línea, no en
+  `[GPU-FRAME]`.
 - V09. `tests/check_native_mode_supervisor.py` con `--present`,
   `--wsi-recovery` y las dos variantes de gestión de datos. El primer envío
   debe corresponder al primer cuadro pintado. El programa solo instala sus

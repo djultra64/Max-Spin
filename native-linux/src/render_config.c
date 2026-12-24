@@ -130,6 +130,11 @@ int topspin_configure_render_scale(void)
     setenv("RECOMP_LANGUAGE",topspin_graphics_language_code(saved.language),1)){
   perror("[RENDER-CONFIG] video settings");return 0;
  }
+ /* The variable wins over the saved choice, also to turn it off. */
+ if(saved.interpolation!=TOPSPIN_INTERPOLATION_OFF&&
+    setenv("TOPSPIN_INTERP",saved.interpolation==TOPSPIN_INTERPOLATION_PAN?"pan":"1",0)){
+  perror("[RENDER-CONFIG] interpolation");return 0;
+ }
  d3d8_present_enable_scaling(1);d3d8_present_set_render_scale(scale);
  d3d8_present_set_canvas_aspect(0,0);d3d8_present_set_aspect(1,16,9);
  /* Preserve AF quality default; explicit diagnostic0 remains available. */
