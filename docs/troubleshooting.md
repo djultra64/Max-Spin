@@ -261,6 +261,28 @@ writes the images in which a player left a view. The lines of the sequences are
 written while the match runs and can cause a small hitch, so remove the variable
 for normal play and before comparing frame times.
 
+At some camera changes the original game moves or hides the players one or two
+frames before it moves the camera. Max Spin leaves the previous image on for
+that moment, so the players do not blink. This happens only in scenes between
+points and in the first 30 images after a scene or replay, until you pause. A
+player who walks out of the picture does not cause it. Each scene or replay gets
+a line, and the end of the match another with the totals:
+
+```text
+[SCENE-HOLD] <replay|scene> seq=<n> mode=<on|count> images=<n> held=<n> after=<n> after_held=<n> ...
+[SCENE-HOLD] total gen=<n> asked=<n> repeated=<n>
+```
+
+| Field | Meaning |
+| --- | --- |
+| `held`, `after_held` | Images left out in a scene, and after its end. |
+| `left` | Times a player left the picture and the image was shown, because nothing told that the game had moved or hidden the player. |
+| `passed` | Times a player was missing in the first image after a camera cut. This is normal. |
+| `asked`, `repeated` | Images to leave out and images really left out. They should be the same. |
+
+To compare with the original images, start Max Spin with `TOPSPIN_SCENE_HOLD=0`.
+The lines then say `mode=count`, and nothing is left out.
+
 ## Reporting a problem
 
 Use the [bug report form](https://github.com/djultra64/Max-Spin/issues/new/choose).

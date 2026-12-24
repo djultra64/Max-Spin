@@ -10,6 +10,7 @@
 #include <stdatomic.h>
 #include <stddef.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 extern ptrdiff_t g_xbox_mem_offset;
@@ -23,7 +24,13 @@ enum {
     DUMPS = 8,                          /* in one worker, and one in a sequence */
     LINES = 4000, NOTICES = 16,         /* of any kind in one worker, notices included */
     MODELS = 8,
-    BLINK = 6                           /* updates: a longer absence is a choice */
+    BLINK = 6,                          /* updates: a longer absence is a choice */
+    TAIL = 30,                          /* images still watched after a sequence */
+    HOLD_RUN = 2, HOLD_LIMIT = 32,      /* images held in a row, and in a sequence */
+    /* World units are centimetres. A body this far from its place in the last
+     * image shown did not walk there: that image is at most two steps old and
+     * it would have moved at 15 m/s. */
+    HOLD_AWAY = 100
 };
 
 /* Bit and index of a body: player * tracks + track. */
@@ -34,6 +41,7 @@ typedef struct {
     /* Each mask is one gate, in the order of the title. */
     uint16_t asked, visible, started, refused, drawn;
     uint16_t early;                     /* drawn by an extra pass, not by its own */
+    uint16_t hidden;                    /* the title told it not to draw */
     uint8_t tier[SLOTS];                /* tier + 1, 0 if none was chosen */
     /* Meshes of the body and of what it carries: with triangles, without. */
     uint8_t own[SLOTS], carried[SLOTS], silent[SLOTS];
@@ -150,6 +158,22 @@ static _Thread_local struct {
     int dumped;
 } s;
 static _Thread_local UpdateTrace ring[RING];
+
+/* The last main view that reached the display, kept between sequences, and what
+ * was held in one sequence and in the images after it. */
+static _Thread_local struct {
+    int known, run, mode;               /* mode: 0 not read, 1 on, -1 only counts */
+    uint8_t tracks;
+    uint16_t drawn, roots;
+    float root[SLOTS][3];
+    Applied camera;
+    uint32_t update;                    /* of the last image judged */
+    uint32_t tail;                      /* images left to watch */
+    uint32_t id, phase, images, after;
+    uint32_t held, held_after, hidden, moved, both, cut, back, gone, capped, unclear;
+    uint32_t left, passed;              /* images that lost a body and were shown */
+    float left_max, passed_min;         /* squared: move of the body, step of the camera */
+} hold;
 
 static int ram(uint32_t p, uint32_t n)
 {
@@ -281,6 +305,8 @@ void topspin_motion_discontinuity(void)
     m.cut = 1;
 }
 
+static void report_holds(void);
+
 /* Nothing is marked or opened yet: a sequence exists for the renderer from its
  * first image on, and one that ends before it has none. */
 uint32_t topspin_motion_begin(uint32_t phase, uint32_t app)
@@ -293,6 +319,9 @@ uint32_t topspin_motion_begin(uint32_t phase, uint32_t app)
     s.cut_min = -1;
     m.app = app;
     m.cut = 1;
+    report_holds();
+    hold.id = s.id;
+    hold.phase = phase;
     return s.id;
 }
 
@@ -641,7 +670,14 @@ static int plain_scene(void)
 /* This image belongs to the sequence that is still open. */
 static int observing(void) { return m.rendering && s.id && m.image == s.id; }
 
+/* The first images after a sequence are watched too, but only to hold them. */
+static int watching(void)
+{
+    return observing() || (m.rendering && !s.id && hold.tail && m.phase == PC_TAG_PHASE_LIVE);
+}
+
 static void examine(void) __attribute__((noinline));
+static void judge_main(void) __attribute__((noinline));
 
 /* What an image says of itself is decided here and holds until the next update,
  * even if its sequence ends while it is being drawn. */
@@ -655,6 +691,8 @@ static void identify(uint32_t app, uint32_t phase, uint32_t flags)
         m.now.tracks = m.now.returned = m.now.unclear = 0;
     }
     if (m.phase == PC_TAG_PHASE_PAUSED && phase != PC_TAG_PHASE_PAUSED) m.cut = 1;
+    /* A pause can last, and what follows it is live play. */
+    if (phase == PC_TAG_PHASE_PAUSED && hold.tail) report_holds();
     m.phase = m.tag.phase = phase;
     m.tag.valid |= PC_TAG_HAS_PHASE;
     m.image = s.id;
@@ -727,6 +765,7 @@ void topspin_motion_leave(uint32_t pc)
 {
     if (!m.rendering || (pc != 0xeb664 && pc != 0xf071e)) return;
     if (m.view >= 0 && (m.view == 0) == (pc == 0xeb664)) m.now.returned |= (uint8_t)(1u << m.view);
+    if (pc == 0xeb664) judge_main();
     /* Borders come next, and after the main view only the end of the image. */
     enter(current_view(),pc == 0xeb664 ? PASS_NONE : PASS_OVERLAY);
 }
@@ -784,7 +823,7 @@ static void confirm_view(uint32_t esp)
 
 /* ---- Bodies -------------------------------------------------------------- */
 
-static ViewTrace *view(void) { return observing() && m.view >= 0 ? &m.now.view[m.view] : NULL; }
+static ViewTrace *view(void) { return watching() && m.view >= 0 ? &m.now.view[m.view] : NULL; }
 
 /* The object that owns the bodies keeps two groups of two managers. */
 enum { OWNER = 0x1bc, MANAGERS = 0x50, GROUP = 0xb0, TRACK = 0x58 };
@@ -819,6 +858,10 @@ static void gather(ViewTrace *v)
             continue;
         }
         m.manager[slot] = manager;
+        /* 79040 gives every tier the same mode: 0 test, 1 never, 2 always. */
+        const uint32_t list = word(manager+0xa0);
+        if (word(manager+0xa4) && ram(list,4) && ram(word(list),0x14c) &&
+            word(word(list)+0x148) == 1) v->hidden |= (uint16_t)(1u << slot);
         /* Every view of an image must find a body in the same place. */
         if (!(m.now.roots & (1u << slot))) {
             memcpy(m.now.root[slot],address(manager+0x10),sizeof m.now.root[slot]);
@@ -839,7 +882,7 @@ void topspin_motion_actors(uint32_t owner, uint32_t esp, int begin)
     m.route = ROUTE_NONE;
     m.models = m.meshes = 0;
     m.choosing = 0;
-    if (!begin || !observing()) return;
+    if (!begin || !watching()) return;
     const unsigned n = tracks();
     if (!v || !n || (m.now.tracks && m.now.tracks != n) || !ram(owner,OWNER) ||
         word(owner) != 0x236940) {
@@ -877,10 +920,13 @@ static int start_body(uint32_t manager, int route)
     m.route = route;
     m.models = m.meshes = 0;
     if (route == ROUTE_MAIN) v->started |= (uint16_t)(1u << slot);
-    m.tag.actor = (uint32_t)slot+1;
-    m.tag.valid |= PC_TAG_HAS_ACTOR;
-    if (route == ROUTE_MAIN && plain_scene()) m.tag.flags |= PC_TAG_VERIFIED_SCENE;
-    mark();
+    /* Outside a sequence the renderer is told nothing new. */
+    if (observing()) {
+        m.tag.actor = (uint32_t)slot+1;
+        m.tag.valid |= PC_TAG_HAS_ACTOR;
+        if (route == ROUTE_MAIN && plain_scene()) m.tag.flags |= PC_TAG_VERIFIED_SCENE;
+        mark();
+    }
     if (++m.token <= 0) m.token = 1;
     return m.token;
 }
@@ -909,6 +955,7 @@ void topspin_motion_body_end(int token)
     m.current = -1;
     m.route = ROUTE_NONE;
     m.models = m.meshes = 0;
+    if (!observing()) return;
     m.tag.actor = 0;
     m.tag.valid &= ~PC_TAG_HAS_ACTOR;
     m.tag.flags &= ~PC_TAG_VERIFIED_SCENE;
@@ -1015,7 +1062,7 @@ void topspin_motion_palette(uint32_t esp)
 {
     if (!detailed) return;
     ViewTrace *v = view();
-    if (!m.owner || !v || m.route != ROUTE_MAIN || !own()) return;
+    if (!m.owner || !v || !observing() || m.route != ROUTE_MAIN || !own()) return;
     const uint32_t palette = ram(esp,16) ? word(esp+4) : 0;
     const uint32_t indices = palette ? word(esp+8) : 0;
     const uint32_t count = palette ? word(esp+12) : 0;
@@ -1178,6 +1225,137 @@ static float distance(const float *a, const float *b)
     return sum;
 }
 
+/* ---- Images shown instead of others --------------------------------------
+ * The title hands its camera to the renderer at the start of an update and
+ * moves or hides the bodies later in it. At a cut it can draw one or two images
+ * of the next shot, or of nobody, from the place of the last one. On the display
+ * they are a blink. The bodies of the main view are known here, before the title
+ * asks for the swap, so the host can leave the last good image on for that long.
+ * The title still draws everything, at its own pace, and knows nothing of it. */
+
+static void report_holds(void)
+{
+    if ((hold.images || hold.after) && topspin_motion_line())
+        fprintf(stderr,"[SCENE-HOLD] %s seq=%u mode=%s images=%u held=%u after=%u after_held=%u"
+                " hidden=%u moved=%u both=%u cut=%u back=%u gone=%u capped=%u unclear=%u"
+                " left=%u left_sq=%.0f passed=%u passed_sq=%.0f\n",
+                hold.phase == PC_TAG_PHASE_REPLAY ? "replay" : "scene",hold.id,
+                hold.mode < 0 ? "count" : "on",hold.images,hold.held,hold.after,hold.held_after,
+                hold.hidden,hold.moved,hold.both,hold.cut,hold.back,hold.gone,hold.capped,
+                hold.unclear,hold.left,hold.left_max,hold.passed,hold.passed_min);
+    hold.id = hold.phase = hold.images = hold.after = hold.tail = 0;
+    hold.held = hold.held_after = hold.hidden = hold.moved = hold.both = 0;
+    hold.cut = hold.back = hold.gone = hold.capped = hold.unclear = 0;
+    hold.left = hold.passed = 0;
+    hold.left_max = hold.passed_min = 0;
+}
+
+/* The longest way, squared, between where one of these bodies was last shown and
+ * where it is now. */
+static float moved(unsigned bodies)
+{
+    float most = 0;
+    bodies &= hold.roots & m.now.roots;
+    for (unsigned k=0; k<SLOTS; ++k) if (bodies & (1u << k)) {
+        const float d = distance(hold.root[k],m.now.root[k]);
+        if (d > most && d < 1e18f) most = d;
+    }
+    return most;
+}
+
+/* This image lost these bodies and its camera did not cut. 1 if it is held.
+ * Leaving the picture is not enough, because a body can walk out of it or the
+ * camera can turn away: the title has to hide one of them or put it somewhere
+ * else. Two that vanish in the same step and leave nobody are enough for one
+ * image, but not for a second. */
+static int keep_last(const ViewTrace *v, unsigned lost, int after)
+{
+    const float way = moved(lost);
+    const int hidden = (lost & v->hidden) != 0, away = way > (float)HOLD_AWAY*HOLD_AWAY;
+    const int both = !hold.run && !v->drawn && (lost & (lost-1));
+    if (!hidden && !away && !both) {
+        if (!hold.run) ++hold.left;
+        if (way > hold.left_max) hold.left_max = way;
+        return 0;
+    }
+    if (hold.run >= HOLD_RUN) return 0;
+    if (hold.held+hold.held_after >= HOLD_LIMIT) {
+        ++hold.capped;
+        return 0;
+    }
+    ++hold.run;
+    ++*(after ? &hold.held_after : &hold.held);
+    hold.hidden += hidden;
+    hold.moved += away;
+    hold.both += both;
+    if (hold.mode > 0) pc_frame_hold(m.serial);
+    return 1;
+}
+
+/* The image being drawn takes the place of the one last shown, unless it lost a
+ * body that one had, under a camera that did not cut. Live play is never held,
+ * nor the steps of a replay, whose recording may hide a body. */
+static void judge(void)
+{
+    const ViewTrace *v = &m.now.view[0];
+    const uint16_t all = (uint16_t)((1u << m.now.tracks*PLAYERS)-1);
+    const int after = !s.id;
+    const int next = m.serial == hold.update+1;
+    ++*(after ? &hold.after : &hold.images);
+    if (after) --hold.tail;
+    hold.update = m.serial;
+    if (!m.now.tracks || v->traversals != 1 || v->unread || v->known != all ||
+        !(m.now.returned & 1) || !m.applied.known) {
+        ++hold.unclear;
+        hold.known = hold.run = 0;
+        return;
+    }
+    /* The display may no longer show the image that was judged before a gap. */
+    if (hold.known && !next) {
+        ++hold.unclear;
+        hold.known = hold.run = 0;
+    }
+    float step = -1;
+    int why = 0;
+    const int same = hold.known && hold.tracks == m.now.tracks;
+    const int cut = hold.known && (!same || hold.camera.object != m.applied.object ||
+                                   (why = leap(&hold.camera,&m.applied,&step)));
+    const unsigned lost = same && (m.phase == PC_TAG_PHASE_REACTION || after) ?
+                          hold.drawn & v->enabled & ~v->drawn : 0;
+    if (lost && !cut && keep_last(v,lost,after)) return;
+    if (lost && cut && !hold.run) {
+        /* Usual at a real cut. A short step here is a cut that was none. */
+        ++hold.passed;
+        if ((why & LEAP_FAR) && step > 0 && (hold.passed_min <= 0 || step < hold.passed_min))
+            hold.passed_min = step;
+    }
+    if (hold.run) ++*(cut ? &hold.cut : lost ? &hold.gone : &hold.back);
+    hold.run = 0;
+    hold.known = 1;
+    hold.tracks = m.now.tracks;
+    hold.drawn = v->drawn;
+    hold.roots = m.now.roots;
+    memcpy(hold.root,m.now.root,sizeof hold.root);
+    hold.camera = m.applied;
+}
+
+static void judge_main(void)
+{
+    if (!watching()) {
+        hold.known = hold.run = 0;
+        return;
+    }
+    if (!hold.mode) {
+        const char *choice = getenv("TOPSPIN_SCENE_HOLD");
+        hold.mode = choice && !strcmp(choice,"0") ? -1 : 1;
+    }
+    fenv_t environment;
+    const int saved = !fegetenv(&environment);
+    judge();
+    if (saved) fesetenv(&environment);
+    if (!s.id && !hold.tail) report_holds();
+}
+
 static void examine(void)
 {
     const uint32_t h = s.history;
@@ -1303,6 +1481,7 @@ void topspin_motion_end(void)
     if (s.reason) dump();
     report();
     s.id = 0;
+    hold.tail = TAIL;
     m.owner = 0;
     m.cut = 1;
     if (m.rendering || !(m.tag.valid & PC_TAG_HAS_SEQUENCE)) return;

@@ -169,6 +169,28 @@ void __wrap_sub_001A8F60(void)
 
 int topspin_game_video_selected_size(const char *,uint32_t out[2]);
 
+/* F0330 only keeps the top left corner inside its 640x480 canvas. An inset that
+ * grows or slides can pass the right and bottom edges, and the setter clips it
+ * against the target afterwards, as on the console. So every rectangle has to
+ * be scaled, and not only those that fit. The renderer reads an empty clip as
+ * no clip at all, which leaves one pixel as the smallest size. */
+static int scale_replay_rect(const uint32_t authored[4],const uint32_t size[2],uint32_t rect[4])
+{
+    static const int32_t canvas[2]={640,480};
+    for(unsigned i=0;i<2;i++) {
+        const int32_t at=(int32_t)authored[i],extent=(int32_t)authored[i+2];
+        /* The inner rectangle starts two units later and is four shorter, so
+         * it can begin past the last pixel or have less than no size. */
+        if(at<0 || at>canvas[i]+2 || extent<-4 || extent>4096)return 0;
+        uint32_t low=(uint32_t)at*size[i]/(uint32_t)canvas[i];
+        uint32_t high=at+extent>0?(uint32_t)(at+extent)*size[i]/(uint32_t)canvas[i]:0;
+        if(low>=size[i])low=size[i]-1;
+        if(high<=low)high=low+1;
+        rect[i]=low;rect[i+2]=high-low;
+    }
+    return 1;
+}
+
 /* F0330 authors its replay camera rectangles in a 640x480 canvas. Its two
  * setters select the clear rectangle and the inset draw rectangle; F079D
  * restores the main view afterward. Map all three on the owned native target.
@@ -207,11 +229,9 @@ void __wrap_sub_0006D150(void)
         int replay=args[0]==0x000F0527u || args[0]==0x000F0716u;
         int restore=args[0]==0x000F07A2u && args[1]==0 && args[2]==0
             && args[3]==640 && args[4]==480;
-        if((replay || restore) && args[1]<640 && args[2]<480 && args[3] && args[4]
-           && args[3]<=640-args[1] && args[4]<=480-args[2]) {
-                uint32_t rect[4]={args[1]*size[0]/640,args[2]*size[1]/480,
-                    (args[1]+args[3])*size[0]/640,(args[2]+args[4])*size[1]/480};
-                rect[2]-=rect[0];rect[3]-=rect[1];
+        uint32_t rect[4];
+        if(replay || restore) {
+            if(scale_replay_rect(args+1,size,rect)) {
                 memcpy(stack+4,rect,sizeof rect);
                 static unsigned reported;
                 const char *trace=getenv("TOPSPIN_VIDEO_TRACE");
@@ -220,6 +240,13 @@ void __wrap_sub_0006D150(void)
                     fprintf(stderr,"[VIDEO-REPLAY-VIEWPORT] caller=%08x camera=%08x authored=%u,%u,%u,%u selected=%u,%u,%u,%u\n",
                         args[0],selected_720_device,args[1],args[2],args[3],args[4],rect[0],rect[1],rect[2],rect[3]);
                 }
+            } else {
+                static unsigned refused;
+                ++refused;
+                if(!(refused&(refused-1)))
+                    fprintf(stderr,"[VIDEO-REPLAY-VIEWPORT] unscaled=%u caller=%08x authored=%d,%d,%d,%d\n",refused,
+                        args[0],(int32_t)args[1],(int32_t)args[2],(int32_t)args[3],(int32_t)args[4]);
+            }
         }
     }
     __real_sub_0006D150();
