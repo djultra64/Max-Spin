@@ -183,9 +183,11 @@ void guest_turn_set_code(const void *start,size_t size) {
     code_end=size>UINTPTR_MAX-code_start?UINTPTR_MAX:code_start+size;ReleaseSRWLockExclusive(&turn_lock);
 }
 static void checkpoint(int voluntary) {
-    if(!self||!self->holding||interrupts_disabled||critical_depth)return;
+    /* First, and alone: nearly every call ends here, and generated backedges
+     * make thousands of them in an image. */
     int hint=atomic_load_explicit(&checkpoint_hint,memory_order_relaxed);
     if(hint==TURN_IDLE)return;
+    if(!self||!self->holding||interrupts_disabled||critical_depth)return;
     /* Generated backedges can run millions of times while saving one player.
      * Bound ordinary contention by time. Do not delay explicit yields, a
      * suspended holder, or a newly runnable time-critical audio/timer thread. */
