@@ -130,8 +130,12 @@ void __wrap_sub_001A8F60(void)
 {
     uint32_t caller=0,parent=0,pointer=0,viewport[6]={0};
     int valid=0;
-    const char *trace=getenv("TOPSPIN_VIDEO_TRACE");
-    int enabled=trace && !strcmp(trace,"1");
+    /* Asked once. The title sets a viewport many times in every image. */
+    static int enabled=-1;
+    if(enabled<0) {
+        const char *trace=getenv("TOPSPIN_VIDEO_TRACE");
+        enabled=trace && !strcmp(trace,"1");
+    }
     if(enabled && g_esp>=0x10000u && g_esp<=0x03fffff8u) {
         const uint8_t *stack=(const uint8_t*)((uintptr_t)g_xbox_mem_offset+g_esp);
         memcpy(&caller,stack,4);memcpy(&pointer,stack+4,4);
@@ -280,9 +284,14 @@ void __wrap_sub_0018565F(void)
 /* Read-only ownership query for the separately scoped original RUI resize. */
 int topspin_game_video_selected_size(const char *label,uint32_t out[2])
 {
-    const char *wide=getenv("RECOMP_VIDEO_WIDESCREEN"),*mode=getenv("RECOMP_VIDEO_MODE"),*off=getenv("TOPSPIN_NATIVE720");
-    if(!label||strcmp(label,"GAME")||!out||!selected_720_context||!selected_720_device
-       ||!wide||strcmp(wide,"1")||!mode||strcmp(mode,"720p")||(off&&!strcmp(off,"0")))return 0;
+    if(!label||strcmp(label,"GAME")||!out||!selected_720_context||!selected_720_device)return 0;
+    /* The worker sets these before the title starts. */
+    static int allowed=-1;
+    if(allowed<0) {
+        const char *wide=getenv("RECOMP_VIDEO_WIDESCREEN"),*mode=getenv("RECOMP_VIDEO_MODE"),*off=getenv("TOPSPIN_NATIVE720");
+        allowed=wide&&!strcmp(wide,"1")&&mode&&!strcmp(mode,"720p")&&!(off&&!strcmp(off,"0"));
+    }
+    if(!allowed)return 0;
     uint32_t size[2],device,aspect;
     if(selected_720_context<0x10000u||(uint64_t)selected_720_context+12u>0x4000000u
        ||selected_720_device<0x10000u||(uint64_t)selected_720_device+0x198u>0x4000000u)return 0;
