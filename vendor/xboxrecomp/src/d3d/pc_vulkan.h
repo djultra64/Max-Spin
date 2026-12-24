@@ -194,10 +194,19 @@ PcVkResult pc_vk_present(PcVkFrame *frame);
 /* Render owner only. Consume this frame's fence waits and compile counts. */
 uint64_t pc_vk_frame_timing(uint32_t *shaders, uint32_t *pipelines);
 
+/* Render owner, immediately before pc_vk_present. shift_ns is how far the host
+ * clock has been moved. Returns 1 and how far it should be if it has to move, so
+ * that no image waits in the driver for a second refresh. With 0 it stays where
+ * it is: there is nothing to do or nothing certain to go by. */
+int pc_vk_pace(int64_t shift_ns, int64_t *target_ns);
+/* Any thread. The window, its display or the mode of that display may be another
+ * one now, so nothing measured before counts for the clock. */
+void pc_vk_display_changed(void);
+
 /* ---- Frame events -------------------------------------------------------
  * Identity comes from kernel/pc_frame_tag.h. Times use the same clock and
  * PC_VK_NS_UNKNOWN has the value of PC_FRAME_NS_UNKNOWN. */
-#define PC_VK_FRAME_EVENT_VERSION 1u
+#define PC_VK_FRAME_EVENT_VERSION 2u
 #define PC_VK_NS_UNKNOWN UINT64_MAX
 struct PcFrameTag;
 
@@ -207,11 +216,19 @@ void pc_vk_tag_draws(const struct PcFrameTag *tag);
 /* Render owner, immediately before pc_vk_present. Names that presentation and
  * every submission since the previous one. Used once. Zero means unknown. */
 void pc_vk_identify_present(uint64_t present_id);
+/* The same for a picture between two of the title's. It has no number of its
+ * own. source_id is that of the title's picture it was made after. */
+void pc_vk_identify_between(uint64_t source_id);
+typedef enum { PC_VK_PICTURE_TITLE, PC_VK_PICTURE_BETWEEN } PcVkPicture;
 
 typedef enum {
     PC_VK_EVENT_QUEUED = 1,             /* pc_vk_present returned: one for each call, any result */
     PC_VK_EVENT_RETIRED,                /* all submissions of the presentation finished on the GPU */
-    PC_VK_EVENT_DISPLAYED               /* actual presentation time, only where supported */
+    /* One of these at most for each image that was queued, some images later
+     * and in order. None if the driver was not asked. */
+    PC_VK_EVENT_DISPLAYED,              /* the driver gave a time, see certain */
+    PC_VK_EVENT_UNSEEN,                 /* it was replaced: its neighbours were shown at two refreshes in a row */
+    PC_VK_EVENT_UNTIMED                 /* the driver gave no time, and why is not known */
 } PcVkEventKind;
 /* GPU timestamp spans of one presentation, summed over its submissions. */
 typedef enum {
@@ -240,6 +257,15 @@ typedef struct PcVkFrameEvent {
     uint32_t slot;                      /* recording slot, from 0 */
     uint32_t submissions;               /* queue submissions it needed, with forced flushes */
     uint32_t queries_lost;              /* timestamps unavailable, overflowed or not requested */
+    uint32_t picture;                   /* PcVkPicture, in every kind */
+    uint64_t source_id;                 /* from pc_vk_identify_between, else present_id */
+    /* Valid in DISPLAYED, UNSEEN and UNTIMED. */
+    uint64_t serial;                    /* of the images the driver was asked about, from 1 */
+    uint64_t queued_ns;                 /* time_ns of its QUEUED event */
+    uint32_t certain;                   /* 0: time_ns, always as reported, cannot be true or is not known to be */
+    /* Only if certain, else PC_VK_NS_UNKNOWN. */
+    uint64_t waited_ns;                 /* at least this long from the end of its work to its display */
+    uint64_t display_gap_ns;            /* since the image shown before it, if both are certain and nothing unknown lies between */
 } PcVkFrameEvent;
 
 /* Copy and remove pending events, oldest first. One consumer at a time: the

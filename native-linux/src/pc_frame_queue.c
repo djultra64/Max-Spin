@@ -333,6 +333,7 @@ typedef struct {
     PcFrameSample sample;
     PcVkFrameEvent queue, retire;
     uint64_t tick, queue_gap, post_gap;
+    int64_t shift;                      /* of the clock at that tick */
     unsigned group;
     int ready;
 } JoinedFrame;
@@ -345,7 +346,8 @@ static HostPresent current;
 static uint64_t latest_return, checkpoint;
 static JoinedFrame pending_frames[IN_FLIGHT];
 static unsigned first_frame, frame_count;
-static struct { uint64_t id, time; unsigned phase, interval; } feedback[PC_EXEC_HISTORY];
+static struct { uint64_t id; unsigned phase, interval; int answered; } feedback[PC_EXEC_HISTORY];
+static unsigned shown_phase, shown_interval;    /* of the last image of the title */
 static uint64_t lost_events, unknown_ids, unmatched, mixed, overflow, missing_queue;
 static _Atomic uint64_t stage_loss, span_loss;
 static _Atomic int hidden;
@@ -356,6 +358,7 @@ void pc_frame_visible(int visible) { atomic_store(&hidden, !visible); }
  * request can never match a later reuse of the same buffer address. */
 static struct {
     _Atomic uint64_t id, tick;
+    _Atomic int64_t shift;
     _Atomic uint32_t detail;
 } requests[IN_FLIGHT];
 static _Atomic uint64_t dispatch_id;
@@ -494,9 +497,9 @@ typedef struct {
 } Intervals;
 typedef struct {
     Intervals post, queue;
-    FrameHistogram exec, fence, service, gpu, wake, retirement, display;
+    FrameHistogram exec, fence, service, gpu, wake, retirement, display, delay, waited;
     uint64_t outcomes[5], shaders, pipelines, misses, unknown, gpu_misses;
-    uint64_t whole, half, no_tick, retired, displayed, first_id, last_id, count;
+    uint64_t whole, half, no_tick, retired, displayed, doubtful, unseen, untimed, between, first_id, last_id, count;
     int64_t debt, peak;
     uint64_t debt_samples;
 } Pacing;
@@ -513,7 +516,7 @@ static const char *const phase_names[PC_TAG_PHASES] = {
 };
 static const char *worker_image;
 static uint32_t generation, leg;
-static uint64_t worker_start, first_queue, first_draw, last_queue, last_post, last_display;
+static uint64_t worker_start, first_queue, first_draw, last_queue, last_post;
 static uint64_t repeated, unexplained;
 static uint64_t no_time, group_loss, anomalies, transitions, sequences_done, truncated_total;
 typedef struct {
@@ -523,6 +526,7 @@ typedef struct {
 static OutlierRing played_ring, replay_ring;
 static struct {
     uint64_t origin, ticks;
+    int64_t shift;
     uint32_t phase, sequence, interval, update;
 } grid;
 
@@ -582,7 +586,9 @@ static void print_pacing(const Pacing *s, const char *phase, unsigned interval,
             " service_n=%"PRIu64" service_p95=%.2f gpu_n=%"PRIu64" gpu_p95=%.2f gpu_misses=%"PRIu64
             " wake_n=%"PRIu64" wake_p95=%.2f wake_max_ns=%"PRIu64" fence_n=%"PRIu64
             " retired=%"PRIu64" retire_p95=%.2f scanout=%s displayed=%"PRIu64" display_n=%"PRIu64
-            " display_p95=%.2f display_max_ns=%"PRIu64"\n",
+            " display_p95=%.2f display_max_ns=%"PRIu64" display_p50=%.2f doubtful=%"PRIu64
+            " unseen=%"PRIu64" untimed=%"PRIu64" between=%"PRIu64
+            " delay_p50=%.2f delay_p95=%.2f delay_max_ns=%"PRIu64" waited_p50=%.2f waited_p95=%.2f\n",
             worker_image,phase,interval,scope,generation,leg,sequence,views,
             b->h.n,percentile(&b->h,50),percentile(&b->h,95),percentile(&b->h,99),
             b->h.maximum/1e6,b->h.maximum,b->late,b->over20,b->over50,
@@ -592,7 +598,9 @@ static void print_pacing(const Pacing *s, const char *phase, unsigned interval,
             s->service.n,percentile(&s->service,95),s->gpu.n,percentile(&s->gpu,95),s->gpu_misses,
             s->wake.n,percentile(&s->wake,95),s->wake.maximum,s->fence.n,s->retired,
             percentile(&s->retirement,95),s->displayed?"feedback":"unknown",s->displayed,
-            s->display.n,percentile(&s->display,95),s->display.maximum);
+            s->display.n,percentile(&s->display,95),s->display.maximum,percentile(&s->display,50),
+            s->doubtful,s->unseen,s->untimed,s->between,percentile(&s->delay,50),percentile(&s->delay,95),s->delay.maximum,
+            percentile(&s->waited,50),percentile(&s->waited,95));
 }
 
 /* The renderer only copies snapshots. The host formats them after input
@@ -761,8 +769,10 @@ static void schedule_frame(JoinedFrame *f)
         p->service_ns=cost->busy_ns+cost->software_ns;
     unsigned i=p->present_id%IN_FLIGHT;
     if (p->present_id && atomic_load(&requests[i].id)==p->present_id &&
-        ((f->host.stages.detail>>5)&7u)==p->interval)
+        ((f->host.stages.detail>>5)&7u)==p->interval) {
         f->tick=atomic_load_explicit(&requests[i].tick,memory_order_acquire);
+        f->shift=atomic_load_explicit(&requests[i].shift,memory_order_relaxed);
+    }
     /* A cut changes the shot, not the clock. MIXED may describe only a
      * view or actor conflict. Use the fields that survived intersection. */
     if (p->phase!=grid.phase || seq!=grid.sequence) {
@@ -799,11 +809,13 @@ static void schedule_frame(JoinedFrame *f)
         }
     } else if (valid_time(f->tick)) {
         grid.origin=f->tick;
+        grid.shift=f->shift;
         grid.ticks=0;
     }
     grid.update=p->update;
     if (!valid_time(f->tick)) return;
-    p->deadline_ns=grid.origin+period(grid.ticks);
+    /* The clock follows the display. Its grid moves with it. */
+    p->deadline_ns=grid.origin+period(grid.ticks)+(uint64_t)(f->shift-grid.shift);
     /* A queue return follows its target tick even at perfect cadence.
      * Signed debt includes that baseline latency. Judge growth within
      * this grid, not the absolute offset or a change between grids. */
@@ -894,6 +906,46 @@ static void publish_sample(JoinedFrame *f)
     pthread_mutex_unlock(&sequence_lock);
 }
 
+/* What became of an image, some images after it was queued: one of the title, a
+ * picture between two of them, which belongs with the title's picture it was
+ * made after, or one without a number (video). Only certain times are measured. */
+static void observe_display(const PcVkFrameEvent *e)
+{
+    if (e->source_id) {
+        const unsigned i = e->source_id % PC_EXEC_HISTORY;
+        const int title = e->picture == PC_VK_PICTURE_TITLE;
+        if (feedback[i].id != e->source_id || (title && feedback[i].answered) ||
+            (e->kind == PC_VK_EVENT_DISPLAYED && !valid_time(e->time_ns))) { ++unmatched; return; }
+        shown_phase=feedback[i].phase;
+        shown_interval=feedback[i].interval;
+        feedback[i].answered|=title;
+    }
+    Pacing *const sums[]={&phases[shown_phase][shown_interval],&totals};
+    for (unsigned i=0; i<2; ++i) {
+        Pacing *s=sums[i];
+        if (e->kind == PC_VK_EVENT_UNSEEN) ++s->unseen;
+        else if (e->kind == PC_VK_EVENT_UNTIMED) ++s->untimed;
+        else if (!e->certain) ++s->doubtful;
+        else {
+            ++s->displayed;
+            duration(&s->display,e->display_gap_ns);
+            duration(&s->delay,difference(e->time_ns,e->queued_ns));
+            duration(&s->waited,e->waited_ns);
+        }
+    }
+}
+
+/* A picture between two of the title's was queued. The host keeps no record of
+ * it, so its queue and retirement have nothing to join. */
+static void observe_between(const PcVkFrameEvent *e)
+{
+    if (e->kind != PC_VK_EVENT_QUEUED || e->result != PC_VK_QUEUED) return;
+    const unsigned i = e->source_id % PC_EXEC_HISTORY;
+    ++totals.between;
+    if (e->source_id && feedback[i].id == e->source_id) ++phases[feedback[i].phase][feedback[i].interval].between;
+    else ++phases[shown_phase][shown_interval].between;
+}
+
 /* Retire in queue order, even when a no-submission result overtakes an
  * outstanding fence. Never manufacture a retired sample on overflow. */
 static void publish_ready(void)
@@ -919,6 +971,10 @@ void pc_frame_gpu_event(const PcVkFrameEvent *e)
 {
     if (!e || e->version != PC_VK_FRAME_EVENT_VERSION ||
         e->result<PC_VK_FAILED || e->result>PC_VK_DEFERRED) { ++unmatched; return; }
+    if (e->picture == PC_VK_PICTURE_BETWEEN && e->kind <= PC_VK_EVENT_RETIRED) {
+        observe_between(e);
+        return;
+    }
     if (e->kind == PC_VK_EVENT_QUEUED) {
         if (!e->present_id) ++unknown_ids;
         if (!current.post || e->present_id != current.tag.present_id ||
@@ -949,7 +1005,7 @@ void pc_frame_gpu_event(const PcVkFrameEvent *e)
         if (e->present_id && e->result == PC_VK_QUEUED) {
             unsigned i = e->present_id % PC_EXEC_HISTORY;
             feedback[i].id = e->present_id;
-            feedback[i].time = PC_VK_NS_UNKNOWN;
+            feedback[i].answered = 0;
             feedback[i].phase = f->sample.phase;
             feedback[i].interval = f->sample.interval;
         }
@@ -962,20 +1018,8 @@ void pc_frame_gpu_event(const PcVkFrameEvent *e)
         f->retire = *e;
         f->sample.gpu_ns = e->queries_lost ? PC_VK_NS_UNKNOWN : e->gpu_ns;
         f->ready = 1;
-    } else if (e->kind == PC_VK_EVENT_DISPLAYED && e->present_id) {
-        unsigned i = e->present_id % PC_EXEC_HISTORY;
-        if (feedback[i].id != e->present_id || feedback[i].time != PC_VK_NS_UNKNOWN ||
-            !valid_time(e->time_ns)) ++unmatched;
-        else {
-            feedback[i].time=e->time_ns;
-            Pacing *s=&phases[feedback[i].phase][feedback[i].interval];
-            ++s->displayed;
-            ++totals.displayed;
-            uint64_t gap=difference(e->time_ns,last_display);
-            duration(&s->display,gap);
-            duration(&totals.display,gap);
-            last_display=e->time_ns;
-        }
+    } else if (e->kind >= PC_VK_EVENT_DISPLAYED && e->kind <= PC_VK_EVENT_UNTIMED) {
+        observe_display(e);
     } else {
         ++unmatched;
         return;
@@ -1254,12 +1298,16 @@ static uint32_t tick_context, tick_serial;
 static uint64_t tick_time;
 /* The same tick without the delay of its delivery. */
 static EvenTick tick_even;
+/* How far the clock had been moved at this tick, and how far it will be at the
+ * next one. */
+static int64_t tick_shift, next_shift;
 
-/* The tick that comes after this many others, as far as it is known now. A
- * clock that knows of a move to come answers with it here. */
+/* The tick that comes after this many others. The clock itself knows, with
+ * every move that is still to come. */
 static uint64_t tick_deadline(uint32_t ticks)
 {
-    return tick_even.time+period(ticks);
+    const uint64_t at=pc_display_next_tick(ticks);
+    return at ? at : tick_even.time+period(ticks);
 }
 
 static void publish_next_flip(uint32_t context, const volatile uint32_t *q)
@@ -1296,8 +1344,10 @@ static void stamp_due(uint32_t context, const volatile uint32_t *q)
         if (!q[at] || q[at+1]!=tick_serial) break;
         uint64_t id=scheduled[slot].id;
         if (id && scheduled[slot].context==context && scheduled[slot].cursor==cursor &&
-            scheduled[slot].target==tick_serial && atomic_load(&requests[id%IN_FLIGHT].id)==id)
+            scheduled[slot].target==tick_serial && atomic_load(&requests[id%IN_FLIGHT].id)==id) {
+            atomic_store_explicit(&requests[id%IN_FLIGHT].shift,tick_shift,memory_order_relaxed);
             atomic_store_explicit(&requests[id%IN_FLIGHT].tick,tick_time,memory_order_release);
+        }
         scheduled[slot].id=0;
     }
 }
@@ -1410,6 +1460,8 @@ static int display_tick(uint32_t object, uint32_t handler, uint32_t context)
 #ifdef TOPSPIN_PC_COMMANDS
     tick_time=pc_frame_clock_ns();
     even_tick_step(&tick_even,context==tick_context && q[SERIAL]==tick_serial+1u,tick_time,period(1));
+    tick_shift=next_shift;
+    next_shift=pc_display_shift();
     tick_context=context;
     tick_serial=q[SERIAL];
     stamp_due(context,q);

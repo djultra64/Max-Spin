@@ -2563,7 +2563,7 @@ static void kernel_vblank_tick(void)
                               clock.period, q.QuadPart >= g_vblank_wait_deadline);
     if (q.QuadPart < g_vblank_wait_deadline)
         return;
-    g_vblank_wait_deadline = (LONGLONG)pc_frame_clock_next(
+    g_vblank_wait_deadline = (LONGLONG)pc_frame_clock_tick(
         &clock, (uint64_t)q.QuadPart, (uint64_t)g_vblank_wait_deadline);
     count++;
     {
