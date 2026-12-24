@@ -180,9 +180,11 @@ static _Thread_local struct {
     uint16_t drew_roots;
     float drew_root[SLOTS][3];
     Applied drew_camera;
+    uint8_t drew_views;                 /* by bit, 0 in live play */
     int fresh;                          /* no live image yet after the sequence */
-    uint32_t over, first, jumped;       /* held for the end of a sequence, by rule */
-    uint32_t needed;                    /* of over and first, those with a body moved away */
+    uint32_t dropped, over, first;      /* held for the end of a sequence, by rule */
+    uint32_t jumped;
+    uint32_t needed;                    /* of the first three, those with a body moved away */
     uint32_t wrong, wrong_at;           /* shown against a rule, and the first live one */
     uint32_t jumps;                     /* shown in a scene with a body moved away */
     float wrong_max;                    /* squared */
@@ -1263,18 +1265,20 @@ static void report_holds(void)
         fprintf(stderr,"[SCENE-HOLD] %s seq=%u mode=%s images=%u held=%u after=%u after_held=%u"
                 " hidden=%u moved=%u both=%u cut=%u back=%u gone=%u capped=%u unclear=%u"
                 " left=%u left_sq=%.0f passed=%u passed_sq=%.0f"
-                " over=%u first=%u jumped=%u needed=%u wrong=%u wrong_at=%u wrong_sq=%.0f jumps=%u\n",
+                " over=%u first=%u jumped=%u needed=%u wrong=%u wrong_at=%u wrong_sq=%.0f jumps=%u"
+                " dropped=%u\n",
                 hold.phase == PC_TAG_PHASE_REPLAY ? "replay" : "scene",hold.id,
                 hold.mode < 0 ? "count" : "on",hold.images,hold.held,hold.after,hold.held_after,
                 hold.hidden,hold.moved,hold.both,hold.cut,hold.back,hold.gone,hold.capped,
                 hold.unclear,hold.left,hold.left_max,hold.passed,hold.passed_min,hold.over,
-                hold.first,hold.jumped,hold.needed,hold.wrong,hold.wrong_at,hold.wrong_max,hold.jumps);
+                hold.first,hold.jumped,hold.needed,hold.wrong,hold.wrong_at,hold.wrong_max,hold.jumps,
+                hold.dropped);
     hold.id = hold.phase = hold.images = hold.after = hold.tail = 0;
     hold.held = hold.held_after = hold.hidden = hold.moved = hold.both = 0;
     hold.cut = hold.back = hold.gone = hold.capped = hold.unclear = 0;
     hold.left = hold.passed = 0;
     hold.left_max = hold.passed_min = 0;
-    hold.over = hold.first = hold.jumped = hold.needed = 0;
+    hold.dropped = hold.over = hold.first = hold.jumped = hold.needed = 0;
     hold.wrong = hold.wrong_at = hold.jumps = 0;
     hold.wrong_max = 0;
     hold.fresh = 0;
@@ -1342,17 +1346,20 @@ static int keep_last(const ViewTrace *v, unsigned lost, int after)
     return 1;
 }
 
-/* The recording has ended, and the title learns it from an event that arrives
- * in the next update. This one has already put the live match back. */
-static int playback_over(void)
+/* The recording is no longer playing, although the replay is still open. */
+static int playback_stopped(void)
 {
-    if (m.phase != PC_TAG_PHASE_REPLAY || !s.rendered || m.now.stepped || !ram(m.app,0x647c)) return 0;
+    if (m.phase != PC_TAG_PHASE_REPLAY || !s.rendered || !ram(m.app,0x647c)) return 0;
     const uint32_t r = word(m.app+0x6418);
     return ram(r,0xb10) && word(r) == 0x237c1c && word(r+0xaa0) != 2;
 }
 
 /* The image being drawn takes the place of the one last shown, unless
- * - it is the one that a replay draws after its recording has ended,
+ * - it is one of the two that a replay draws after its recording has stopped.
+ *   100560 stops it in its last step, and EFF40 drops the cameras of the replay
+ *   in that same update. That leaves the camera of the match, with the players
+ *   still where the recording had them. The title gets the event of the end in
+ *   the next update, which has already put the live match back,
  * - it is the first of live play after a sequence. The title gets the event of
  *   the end after it has handed over its camera. It answers with the camera of
  *   the match for the places the players have, and then moves them,
@@ -1366,7 +1373,11 @@ static void judge(void)
     const uint16_t all = (uint16_t)((1u << m.now.tracks*PLAYERS)-1);
     const int after = !s.id;
     const int next = m.serial == hold.update+1;
-    const int first = after && hold.fresh, over = playback_over();
+    const int first = after && hold.fresh, stopped = playback_stopped();
+    /* A replay that already ended on the camera of the match lost nothing, and a
+     * recording that the player stops keeps its cameras in that image. */
+    const int dropped = stopped && hold.drew_views > 1 && m.now.expected == 1;
+    const int over = stopped && !dropped && !m.now.stepped;
     ++*(after ? &hold.after : &hold.images);
     if (after) --hold.tail;
     hold.fresh = 0;
@@ -1383,14 +1394,17 @@ static void judge(void)
     hold.drew_roots = m.now.roots;
     memcpy(hold.drew_root,m.now.root,sizeof hold.drew_root);
     hold.drew_camera = m.applied;
-    const int ending = first || (over && !hold.over), settling = after && stale;
+    hold.drew_views = m.now.expected;
+    uint32_t *ending = first ? &hold.first : dropped && !hold.dropped ? &hold.dropped :
+                       over && !hold.over ? &hold.over : NULL;
+    const int settling = after && stale;
     if (next && (ending || settling) && room(after)) {
-        ++*(first ? &hold.first : ending ? &hold.over : &hold.jumped);
+        ++*(ending ? ending : &hold.jumped);
         hold.needed += ending && away;
         keep(after);
         return;
     }
-    const int due = settling || ((first || over) && away);
+    const int due = settling || ((ending || over) && away);
     if (!m.now.tracks || v->traversals != 1 || v->unread || v->known != all ||
         !(m.now.returned & 1) || !m.applied.known) {
         ++hold.unclear;
@@ -1433,6 +1447,7 @@ static void judge_main(void)
 {
     if (!watching()) {
         hold.known = hold.run = hold.drew = 0;
+        hold.drew_views = 0;
         /* A sequence that ended while its last image was being drawn leaves it on
          * the display. After a wipe the players have long been in their place. */
         if (m.image) hold.update = m.serial;
