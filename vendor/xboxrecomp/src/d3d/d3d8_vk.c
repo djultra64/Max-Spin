@@ -412,6 +412,7 @@ typedef struct {
     uint64_t serial; /* zero until accepted, cleared only on proven completion */
     VkQueryPool queries;            /* none if the queue has no usable timestamps */
     uint64_t presentation;          /* gpu_frame that owns the submission */
+    uint64_t submitted_ns;          /* clock just before its queue submission */
     int stamped, span_open;         /* this recording has queries, open pair or -1 */
     unsigned spans, spans_lost;
     uint8_t span_stage[GPU_SPANS];
@@ -908,10 +909,10 @@ static uint64_t clock_ns(void)
     return QueryPerformanceCounter(&now) ? ticks_ns(now.QuadPart) : PC_VK_NS_UNKNOWN;
 }
 
-/* An unknown part makes the sum unknown. */
+/* An unknown part, or a sum that does not fit, makes the sum unknown. */
 static void ns_add(uint64_t *sum, uint64_t ns)
 {
-    *sum = *sum == PC_VK_NS_UNKNOWN || ns == PC_VK_NS_UNKNOWN ? PC_VK_NS_UNKNOWN : *sum + ns;
+    *sum = *sum >= PC_VK_NS_UNKNOWN - ns ? PC_VK_NS_UNKNOWN : *sum + ns;
 }
 
 static void gpu_event(const PcVkFrameEvent *event)
@@ -996,11 +997,12 @@ static void gpu_recording_end(void)
     vkCmdWriteTimestamp(vk.cmd, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, vk.work->queries, STAMP_END);
 }
 
-static void gpu_submitted(void)
+static void gpu_submitted(uint64_t before_ns)
 {
     FrameSlot *slot = vk.work;
     PcVkFrameEvent *event = &gpu_frames[gpu_frame % GPU_FRAMES].event;
     slot->presentation = gpu_frame;
+    slot->submitted_ns = before_ns;
     event->submissions++;
     event->recording = vk.frame;
     event->submission = slot->serial;
@@ -1009,9 +1011,45 @@ static void gpu_submitted(void)
     gpu_work.upload_bytes += slot->stage.at;
 }
 
-static uint64_t stamp_span(uint64_t from, uint64_t to)
+static int stamp_ns(uint64_t ticks, uint64_t *ns)
 {
-    return (uint64_t)((double)((to - from) & vk.stamp_mask) * vk.stamp_ns);
+    const double value = (double)ticks * vk.stamp_ns;
+    if (!(value >= 0.0 && value < 9e18)) return 0;
+    *ns = (uint64_t)value;
+    return 1;
+}
+
+/* The times of one finished submission, 0 if they cannot be trusted. The
+ * counter can pass zero once, never a whole cycle: everything it timed lies
+ * between the moment before the submission and the observed retirement, so a
+ * longer interval than one cycle is ambiguous. Every stamp waits for the work
+ * before it, so ticks out of order are not a measurement either. */
+static int gpu_slot_times(const FrameSlot *slot, const uint64_t *at, uint64_t observed_ns,
+                          uint64_t *total, uint64_t stage[PC_VK_GPU_STAGES])
+{
+    uint64_t ticks[PC_VK_GPU_STAGES] = {0}, spans = 0;
+#define STAMP_TICKS(i) ((at[i] - at[STAMP_BEGIN]) & vk.stamp_mask)
+    const uint64_t uploaded = STAMP_TICKS(STAMP_UPLOADED), end = STAMP_TICKS(STAMP_END);
+    if (vk.stamp_mask != UINT64_MAX) {
+        if (slot->submitted_ns == PC_VK_NS_UNKNOWN || observed_ns == PC_VK_NS_UNKNOWN
+            || observed_ns < slot->submitted_ns
+            || (double)(observed_ns - slot->submitted_ns) >= (double)vk.stamp_mask * vk.stamp_ns) return 0;
+    }
+    if (uploaded > end) return 0;
+    uint64_t last = uploaded;
+    for (unsigned i = 0; i < slot->spans; ++i) {
+        const uint64_t from = STAMP_TICKS(GPU_STAMPS + 2u * i), to = STAMP_TICKS(GPU_STAMPS + 2u * i + 1u);
+        if (from < last || to < from || to > end) return 0;
+        ticks[slot->span_stage[i]] += to - from;
+        spans += to - from;
+        last = to;
+    }
+#undef STAMP_TICKS
+    ticks[PC_VK_GPU_UPLOAD] = uploaded;
+    ticks[PC_VK_GPU_DRAW] = end - uploaded - spans;     /* the spans do not overlap */
+    for (unsigned i = 0; i < PC_VK_GPU_STAGES; ++i)
+        if (!stamp_ns(ticks[i], &stage[i])) return 0;
+    return stamp_ns(end, total);
 }
 
 static void gpu_event_retired(GpuFrame *frame)
@@ -1040,30 +1078,28 @@ static void gpu_retired(FrameSlot *slot, uint64_t wait_ns)
     GpuFrame *frame = &gpu_frames[slot->presentation % GPU_FRAMES];
     PcVkFrameEvent *event = &frame->event;
     const unsigned count = GPU_STAMPS + 2u * slot->spans;
-    uint64_t at[GPU_QUERIES];
+    const uint64_t observed_ns = clock_ns();
+    uint64_t at[GPU_QUERIES], total, stage[PC_VK_GPU_STAGES];
+    VkResult read = VK_NOT_READY;
 
     ns_add(&event->fence_ns, wait_ns);
     event->queries_lost += 2u * slot->spans_lost;
-    if (slot->stamped && vkGetQueryPoolResults(vk.dev, slot->queries, 0, count, sizeof at, at,
-                                               sizeof at[0], VK_QUERY_RESULT_64_BIT) == VK_SUCCESS) {
-        uint64_t draw = stamp_span(at[STAMP_UPLOADED], at[STAMP_END]);
-        ns_add(&event->gpu_ns, stamp_span(at[STAMP_BEGIN], at[STAMP_END]));
-        ns_add(&event->gpu_stage_ns[PC_VK_GPU_UPLOAD], stamp_span(at[STAMP_BEGIN], at[STAMP_UPLOADED]));
-        for (unsigned i = 0; i < slot->spans; ++i) {
-            const uint64_t ns = stamp_span(at[GPU_STAMPS + 2u * i], at[GPU_STAMPS + 2u * i + 1u]);
-            ns_add(&event->gpu_stage_ns[slot->span_stage[i]], ns);
-            draw = draw > ns ? draw - ns : 0;
-        }
-        ns_add(&event->gpu_stage_ns[PC_VK_GPU_DRAW], draw);
+    if (slot->stamped)
+        read = vkGetQueryPoolResults(vk.dev, slot->queries, 0, count, sizeof at, at,
+                                     sizeof at[0], VK_QUERY_RESULT_64_BIT);
+    if (read == VK_SUCCESS && gpu_slot_times(slot, at, observed_ns, &total, stage)) {
+        ns_add(&event->gpu_ns, total);
+        for (unsigned i = 0; i < PC_VK_GPU_STAGES; ++i) ns_add(&event->gpu_stage_ns[i], stage[i]);
     } else {
         event->queries_lost += count;       /* also when they were not requested */
         event->gpu_ns = PC_VK_NS_UNKNOWN;
         for (unsigned i = 0; i < PC_VK_GPU_STAGES; ++i)
             event->gpu_stage_ns[i] = PC_VK_NS_UNKNOWN;
     }
-    frame->retired_ns = clock_ns();
+    frame->retired_ns = observed_ns;
     if (++frame->retired == event->submissions && frame->closed)
         gpu_event_retired(frame);
+    if (read == VK_ERROR_DEVICE_LOST) device_ok(read, "read GPU times");
 }
 
 /* pc_vk_present returns. With one slot its work has usually retired already,
@@ -1405,6 +1441,7 @@ static void frame_enqueue(VkSemaphore wait,VkSemaphore signal)
     dpt_result(DPT_COMMAND, (int32_t)result);
     const int reset = result == VK_SUCCESS;
     if (reset) {
+        const uint64_t before_ns = clock_ns();
         result = vkQueueSubmit(vk.queue, 1, &si, vk.work->fence);
         dpt_result(DPT_SUBMIT, (int32_t)result);
         if (result == VK_SUCCESS) {
@@ -1412,7 +1449,7 @@ static void frame_enqueue(VkSemaphore wait,VkSemaphore signal)
             submit_fences[vk.work - vk.slots] = vk.work->fence;
             vk.work->serial = ++g_submits_issued;
             pc_pipeline_submitted(&vk.pipelines);
-            gpu_submitted();
+            gpu_submitted(before_ns);
             vk.frame_open = 0;
         }
     }
@@ -6591,12 +6628,17 @@ static int device_make(void)
     const char *timing = getenv("RECOMP_GPU_TIMING");
     if ((!timing || strcmp(timing, "0")) && isfinite(props.limits.timestampPeriod)
             && props.limits.timestampPeriod > 0) {
-        VkQueueFamilyProperties families[32];
-        uint32_t count = 32;
-        vkGetPhysicalDeviceQueueFamilyProperties(vk.phys, &count, families);
-        const uint32_t bits = vk.qfam < count ? families[vk.qfam].timestampValidBits : 0;
-        vk.stamp_mask = bits >= 64 ? UINT64_MAX : bits ? (UINT64_C(1) << bits) - 1u : 0;
-        vk.stamp_ns = props.limits.timestampPeriod;
+        uint32_t count = 0;
+        vkGetPhysicalDeviceQueueFamilyProperties(vk.phys, &count, NULL);
+        VkQueueFamilyProperties *families = count ? calloc(count, sizeof *families) : NULL;
+        if (families) {
+            vkGetPhysicalDeviceQueueFamilyProperties(vk.phys, &count, families);
+            /* 36 to 64 bits, or no timestamps at all. */
+            const uint32_t bits = vk.qfam < count ? families[vk.qfam].timestampValidBits : 0;
+            vk.stamp_mask = bits == 64 ? UINT64_MAX : bits >= 36 && bits < 64 ? (UINT64_C(1) << bits) - 1u : 0;
+            vk.stamp_ns = props.limits.timestampPeriod;
+            free(families);
+        }
     }
 
     if (want_surface)
