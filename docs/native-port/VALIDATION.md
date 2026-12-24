@@ -634,7 +634,11 @@ Usar una copia de desarrollo y los programas sintéticos de CMake.
   partida, `TOPSPIN_INTERP=1` escribe una línea `[BETWEEN]` por pasaje: pasos
   del título (`steps`), imágenes empezadas (`attempted`), mostradas (`shown`),
   omitidas por el límite de tiempo (`limit`) y por otras causas (`other`).
-  `overran` cuenta las que retrasaron una imagen del título y debe ser cero.
+  `overran` y `delayed` cuentan las que retrasaron una imagen del título y
+  deben ser cero. `clock` cuenta las veces que el propio reloj de pantalla se
+  desplazó; también ocurre en juego en directo. La línea con `late_us` dice
+  cuál fue: `cause=between` termina el pasaje, `cause=clock` solo omite unos
+  pasos.
   El tiempo de GPU de la segunda imagen solo está en esa línea, no en
   `[GPU-FRAME]`.
 - V09. `tests/check_native_mode_supervisor.py` con `--present`,

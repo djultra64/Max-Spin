@@ -1,6 +1,8 @@
 /* A single PC display pulse with the rest of the machine idle. djultra64.
  * The optional reference uses the same memory, time, interrupt and event. */
 #include "pc_frame_queue.h"
+#include "even_tick.h"
+#include "kernel/nv2a_between_late.h"
 #include <stddef.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -211,6 +213,69 @@ static void reject_unknown(void)
 
 #include "display_submit.inc"
 
+#ifndef REFERENCE_ONLY
+/* The clock as the renderer expects it, against ticks delivered at known times. */
+static void check_even_tick(void)
+{
+    const uint64_t period = 16666667, ms = 1000000;
+    EvenTick e = {0};
+    uint64_t at = 1000*ms;
+    even_tick_step(&e,0,at,period);
+    CHECK(e.time == at);
+    /* Ticks delivered late now and then do not move it. */
+    for (unsigned i=0;i<64;++i) {
+        at += period;
+        even_tick_step(&e,1,at+(i%4 ? 3*ms : 0),period);
+        CHECK(e.time >= at && e.time-at < ms);
+    }
+    /* The clock moves on by 5 ms and stays: known with the fourth tick. */
+    at += 5*ms;
+    for (unsigned i=0;i<12;++i) {
+        at += period;
+        even_tick_step(&e,1,at,period);
+        CHECK(e.time <= at && (i<3 || at-e.time < 10000));
+    }
+    /* The same, with delays on top of it. */
+    at += 4*ms;
+    for (unsigned i=0;i<16;++i) {
+        at += period;
+        even_tick_step(&e,1,at+(i%3)*ms/2,period);
+        CHECK(i<3 || (e.time+ms/10 >= at && e.time < at+ms/2));
+    }
+    /* An early tick, a missing one and a pause are taken as they are. */
+    at += period-2*ms;
+    even_tick_step(&e,1,at,period);
+    CHECK(e.time == at);
+    at += 2*period;
+    even_tick_step(&e,0,at,period);
+    CHECK(e.time == at);
+    at += 3*period;
+    even_tick_step(&e,1,at,period);
+    CHECK(e.time == at && !e.late[0] && !e.late[1] && !e.late[2]);
+}
+
+/* Which of the two made a picture late: the one in between or the clock. */
+static void check_late_cause(void)
+{
+    const uint64_t ms = 1000000, slot = 1000*ms;
+#define CAUSE(...) between_cause(&(BetweenTurn){ .slot = slot, __VA_ARGS__ },4*ms,2*ms)
+    CHECK(CAUSE(.ended=slot-9*ms,.released=slot,.presented=slot+ms,.drawn=1) == BETWEEN_IN_TIME);
+    CHECK(CAUSE(.ended=slot-9*ms,.released=slot+ms,.presented=slot+2*ms,.drawn=1) == BETWEEN_IN_TIME);
+    /* Its work: past the slot, waited for, or in the way of the present. */
+    CHECK(CAUSE(.ended=slot+1,.released=slot+5*ms,.presented=slot+6*ms) == BETWEEN_OVERRAN);
+    CHECK(CAUSE(.ended=slot-ms,.released=slot-2*ms,.presented=slot,.again=1) == BETWEEN_OVERRAN);
+    CHECK(CAUSE(.ended=slot-9*ms,.released=slot,.presented=slot+ms,.waited=1) == BETWEEN_WAITED);
+    CHECK(CAUSE(.ended=slot-9*ms,.released=slot,.presented=slot+5*ms,.drawn=1) == BETWEEN_PRESENT);
+    /* The clock: let go late with nothing at work. */
+    CHECK(CAUSE(.ended=slot-9*ms,.released=slot+5*ms,.presented=slot+6*ms,.drawn=1) == BETWEEN_CLOCK);
+    CHECK(CAUSE(.ended=slot-9*ms,.released=slot+3*ms,.presented=slot+4*ms) == BETWEEN_CLOCK);
+    /* Both at once is not excused. */
+    CHECK(CAUSE(.ended=slot-9*ms,.released=slot+5*ms,.presented=slot+10*ms,.drawn=1) == BETWEEN_PRESENT);
+    CHECK(CAUSE(.ended=slot-9*ms,.released=slot+5*ms,.presented=slot+6*ms,.waited=1) == BETWEEN_WAITED);
+#undef CAUSE
+}
+#endif
+
 int main(void)
 {
     g_xbox_mem_offset = (ptrdiff_t)(uintptr_t)memory;
@@ -220,6 +285,8 @@ int main(void)
     CHECK(topspin_frame_queue_init(1));
     if (!topspin_display_init(OWNER) || !service) return 2;
     reject_unknown();
+    check_even_tick();
+    check_late_cause();
 #endif
     check_requests();
     unsigned long long legacy = 0;

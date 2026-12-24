@@ -74,7 +74,7 @@ Leave `Saves` alone.
 | `window_mode` | `windowed` or `fullscreen` |
 | `language` | `english`, `french` or `german`. Optional. Without it the game uses English. |
 | `cinematic_fps` | `60` (default if omitted) or `original`. No visible effect in a match. |
-| `interpolation` | `off` (default if omitted), `pan` or `on`. Trial of 60 images per second for the camera pan before a match, or also for the players' walk-on. |
+| `interpolation` | `off` (default if omitted), `pan` or `on`. Trial of 60 images per second for the camera pan before a match, or also for the players' walk-on and the scenes between points. Not for replays. |
 
 The `language`, `cinematic_fps` and `interpolation` keys need v0.3.0 or newer.
 Saving Graphics Options preserves the three choices. Older versions reject an
@@ -82,10 +82,21 @@ INI with any of these keys and use default graphics settings. Back up the file
 and remove the lines before using it with an older version.
 
 With `interpolation`, Max Spin draws a picture between two of the game's own and
-leaves it out when the PC has no time for it. It has only been tried on one Linux
-PC, and needs about 100 MB more graphics memory at 1080p and 400 MB at 4K with
-SSAA. Every cut, and some of the crowd, light and overlays, still change 30 times
-per second.
+shows it only if that cannot delay the game's next one. It has only been tried
+on one Linux PC. If a picture of the game ever has to wait for one of these,
+there are none in the rest of that scene. There are none at all unless the
+window can replace an image that it has not shown yet (`present_mode=MAILBOX` in
+`MaxSpin.log`), or while a display curve or a video is in use or something is
+drawn over the window.
+
+The extra pictures need graphics memory of their own: up to 190 MiB when the
+game is drawn at 3840x2160 (1080p with SSAA) and up to 665 MiB at 7680x4320 (4K
+with SSAA). They only use what the game leaves of the limit for drawing surfaces
+and give it back when the game needs it. Without room, `MaxSpin.log` says so
+once and the scene plays at 30.
+
+Replays stay at 30. So does the image right after a cut, and some of the crowd,
+light and overlays still change 30 times per second.
 
 ## Replays and cutscenes
 

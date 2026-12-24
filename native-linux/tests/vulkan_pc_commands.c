@@ -475,8 +475,48 @@ static int choose_surface(const PgraphRenderSurface *s)
         s->format,s->clip_x,s->clip_y,s->clip_width,s->clip_height,s->extent_is_minimum};
     return d3d8_vk_rt_select(&target);
 }
+/* A picture between two of the title's, as the executor tries one before each
+ * of its presents. The title's is uniform and so is the other one, in another
+ * color. */
+enum { SECOND_OFF, SECOND_SHOWN, SECOND_SKIPPED, SECOND_LATE, SECOND_REFUSED };
+static unsigned second_wanted, second_pixel;
+static const char *second_refusal;
+static float second_bank[192*4];
+static int second_rows(uint32_t id,int light,const float **bank)
+{
+    (void)light;
+    *bank=second_bank;
+    return id==1;
+}
+static uint32_t uniform_pixel(const PcVkFrame *frame)
+{
+    PcVkPixels view;
+    if(!pc_vk_read_rgba(frame,&view) || !view.rgba) return 0x01010101u;
+    const uint8_t *p=view.rgba;
+    for(unsigned y=0;y<output_height;++y)
+        for(unsigned x=0;x<output_width;++x)
+            if(memcmp(p+(size_t)y*view.pitch+x*4,p,4)) return 0x02020202u;
+    return ((uint32_t)p[3]<<24)|(p[0]<<16)|(p[1]<<8)|p[2];
+}
+static void second_try(void)
+{
+    static const char *const name[]={"off","shown","skipped","late","refused"};
+    PcVkBetweenCost cost;
+    PcVkFrame frame;
+    const PcVkBetweenResult result=pc_vk_draw_between(second_rows,second_wanted==SECOND_LATE,&cost);
+    int ok=second_wanted==SECOND_LATE ? result==PC_VK_BETWEEN_NO_TIME :
+           second_wanted==SECOND_REFUSED ? result==PC_VK_BETWEEN_REFUSED : result==PC_VK_BETWEEN_DRAWN;
+    if(ok && second_wanted==SECOND_REFUSED) ok=!strcmp(pc_vk_between_refusal(),second_refusal);
+    if(ok && second_wanted==SECOND_SHOWN)
+        ok=pc_vk_present_between(&frame)==PC_VK_OFFSCREEN && uniform_pixel(&frame)==second_pixel;
+    printf("%s second picture %s: %s\n",ok?"PASS":"FAIL",name[second_wanted],
+           result==PC_VK_BETWEEN_DRAWN?"drawn":pc_vk_between_refusal());
+    failures+=!ok;
+    last_submit=submissions;            /* the title's present is one more, as always */
+}
 static void choose_display(uint32_t address)
 {
+    if(second_wanted) second_try();
     selected_color=address;
     int found=pc_vk_select_display(address);
     if(found!=1 && pc_vk_select_display(0)!=1) abort();
@@ -510,6 +550,7 @@ static void host_display(void)
     }
     ++display_count;
 }
+static uint32_t paint_zeta;             /* also a depth, cleared with the color */
 static void paint(uint32_t address,uint32_t color,unsigned aa)
 {
     uint32_t w=aa && logical_width==1280?640:logical_width;
@@ -517,12 +558,12 @@ static void paint(uint32_t address,uint32_t color,unsigned aa)
     uint32_t pitch=w*4*(aa?2:1);
     method(NV097_SET_SURFACE_FORMAT,aa?0x1128:0x0128);
     method(NV097_SET_SURFACE_COLOR_OFFSET,address);
-    method(NV097_SET_SURFACE_ZETA_OFFSET,0);
+    method(NV097_SET_SURFACE_ZETA_OFFSET,paint_zeta);
     method(NV097_SET_SURFACE_PITCH,(pitch<<16)|pitch);
     method(NV097_SET_SURFACE_CLIP_HORIZONTAL,w<<16);
     method(NV097_SET_SURFACE_CLIP_VERTICAL,h<<16);
     method(NV097_SET_COLOR_CLEAR_VALUE,color);
-    method(NV097_CLEAR_SURFACE,0xf0);
+    method(NV097_CLEAR_SURFACE,paint_zeta?0xf3:0xf0);
 }
 static void expect_display(const char *name,uint32_t address,uint32_t pixel)
 {
@@ -533,6 +574,78 @@ static void expect_display(const char *name,uint32_t address,uint32_t pixel)
     printf("%s %s source=%08x rgba=%08x expected=%08x/%08x\n",
            ok?"PASS":"FAIL",name,selected_color,presented_pixel,address,pixel);
     failures+=!ok;
+}
+/* The same picture from a draw that the second one can move or color. */
+static void paint_mesh(uint32_t address,uint32_t color,unsigned aa,uint32_t revision)
+{
+    static const char source[]=
+        "cbuffer C : register(b1) { float4 c[192]; };\n"
+        "struct VS_OUT { float4 pos : SV_Position; float4 diffuse : COLOR0; float4 specular : COLOR1;\n"
+        "    float4 tex0 : TEXCOORD0; float4 tex1 : TEXCOORD1; float4 tex2 : TEXCOORD2; float4 tex3 : TEXCOORD3;\n"
+        "    float fog : TEXCOORD4; };\n"
+        "VS_OUT main(float4 pos : ATTR0) { VS_OUT o=(VS_OUT)0; o.pos=float4(pos.xy,0.5,1); o.diffuse=c[98]; return o; }";
+    static const float all[]={-1,-1,0,1, 1,-1,0,1, 1,1,0,1, -1,1,0,1};
+    static const uint16_t indices[]={0,1,2,0,2,3};
+    static float bank[192*4];
+    paint(address,0xff000000u,aa);
+    for(unsigned i=0;i<3;++i) bank[98*4+i]=(float)((color>>(16-8*i))&255u)/255.0f;
+    bank[98*4+3]=1;
+    const PcVkMesh mesh={.topology=PC_VK_TRIANGLES,.program=0xA5510009u,.attributes=1,.source=source,
+        .constants=bank,.constant_revision=revision,.depth_scale=1,.texture_scale={1,1},
+        .vertices=all,.vertex_count=4,.indices=indices,.index_count=6,.replay_id=1};
+    const PcVkMeshResult result=pc_vk_draw_mesh(&mesh);
+    if(result!=PC_VK_MESH_DRAWN) {printf("FAIL mesh result %d\n",(int)result);++failures;}
+}
+/* The same address comes back for the next picture, and the present before it
+ * has to show the older content whatever became of the second picture. */
+static void check_display_second(void)
+{
+    const uint32_t a=0x80104000u,b=0x80500000u;
+    const uint32_t red=0xffff0000u,green=0xff00ff00u,white=0xffffffffu;
+    uint32_t revision=1;
+    for(unsigned i=0;i<3;++i) second_bank[98*4+i]=1;
+    second_bank[98*4+3]=1;
+    second_pixel=white;
+    paint_zeta=0x81200000u;
+    /* The first of each has new pipelines or a recording that began early. */
+    pc_vk_keep_draws(1);
+    for(unsigned i=0;i<2;++i) {
+        paint_mesh(i?b:a,red,0,revision++);
+        method(NV097_FLIP_INCREMENT_WRITE,0);
+        expect_display("mesh",i?b:a,red);
+        if(pc_vk_present(NULL)==PC_VK_FAILED) abort();      /* reading divided the recording */
+        last_submit=submissions;
+    }
+    for(unsigned i=SECOND_SHOWN;i<=SECOND_LATE;++i) {
+        const uint32_t now=i&1?red:green,next=i&1?green:red;
+        paint_mesh(a,now,0,revision++);
+        method(NV097_FLIP_INCREMENT_WRITE,0);
+        second_wanted=i;
+        expect_display("same-address-after-second",a,now);
+        second_wanted=SECOND_OFF;
+        paint_mesh(a,next,0,revision++);
+        method(NV097_FLIP_INCREMENT_WRITE,0);
+        expect_display("same-address-next",a,next);
+        if(pc_vk_present(NULL)==PC_VK_FAILED) abort();
+        last_submit=submissions;
+    }
+    /* Already written again when its turn comes: over the same image, and as
+     * another surface at its address. */
+    for(unsigned aa=0;aa<2;++aa) {
+        paint_mesh(b,red,0,revision++);
+        method(NV097_FLIP_INCREMENT_WRITE,0);
+        paint(b,green,aa);
+        second_wanted=SECOND_REFUSED;
+        second_refusal="changed after it was finished";
+        expect_display(aa?"new-generation-with-second":"overwritten-with-second",b,red);
+        second_wanted=SECOND_OFF;
+        method(NV097_FLIP_INCREMENT_WRITE,0);
+        expect_display("and-the-next",b,green);
+        if(pc_vk_present(NULL)==PC_VK_FAILED) abort();
+        last_submit=submissions;
+    }
+    pc_vk_keep_draws(0);
+    paint_zeta=0;
 }
 static int check_display(void)
 {
@@ -593,6 +706,7 @@ static int check_display(void)
     expect_display("unavailable-until-next-frame",0x80900000u,green);
     expect_display("now-available",0x80900000u,blue);
     if(resolves!=13) {printf("FAIL %u resolves (expected 13)\n",resolves);++failures;}
+    check_display_second();
     if(legacy_blits){printf("FAIL %u legacy framebuffer events\n",legacy_blits);++failures;}
     printf("Display checks: flips=%u GPU transfers=%u legacy=%u failures=%u\n",
            completed_flips,resolves,legacy_blits,failures);

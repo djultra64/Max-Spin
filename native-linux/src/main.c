@@ -630,12 +630,9 @@ static void present(void) {
 static int present_between(int now) {
     if(repeating || !canvas_kept) return 0;
     if(!now) return 1;
-    PcVkFrame canvas;
-    pthread_mutex_lock(&present_lock);
-    if(atomic_load(&frame_closing)) { pthread_mutex_unlock(&present_lock); return 0; }
-    pc_vk_identify_present(0);
-    PcVkResult result=pc_vk_present(&canvas);
-    drain_frame_events();
+    /* It is not worth a wait: the title's next image could come late. */
+    if(pthread_mutex_trylock(&present_lock)) return -1;
+    const PcVkResult result=atomic_load(&frame_closing)?PC_VK_SKIPPED:pc_vk_present_between(NULL);
     pthread_mutex_unlock(&present_lock);
     return result==PC_VK_QUEUED || result==PC_VK_OFFSCREEN;
 }

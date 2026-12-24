@@ -176,7 +176,7 @@ typedef struct {
         VkViewport viewport;
         VkRect2D scissor;
         HeldPipeline pipeline;
-        struct { VkPipelineLayout layout; VkDescriptorSet set; uint32_t count, offsets[3], id; } set;
+        struct { VkPipelineLayout layout; VkDescriptorSet set; uint32_t count, offsets[3], id, use, state; } set;
         struct { float constant, slope; } bias;
         float blend[4];
         uint32_t stencil[3];            /* reference, compare mask, write mask */
@@ -199,13 +199,31 @@ static struct {
     int skip;                           /* the pipeline last recorded has no replacement */
 } held;
 
+/* What a draw samples, if any of it is a surface that draws write: the image
+ * of each such stage, and all it takes to bind another one in its place. */
+typedef struct {
+    VkImage img[STAGES];
+    VkImageView view[STAGES];
+    VkSampler sampler[STAGES];
+} KeptUse;
+
+/* What a draw does with its target. KEPT_WHOLE: it writes the color of every
+ * pixel, whatever that was before. */
+enum { KEPT_COLOR = 1, KEPT_ZTEST = 2, KEPT_ZWRITE = 4, KEPT_STENCIL = 8, KEPT_WHOLE = 16 };
+
 /* The commands of the current picture, kept for a second picture halfway to
  * the previous one (d3d8_vk_between.inc). Off unless the host asks for it. */
 static struct {
     HeldCommand *list;
-    size_t count, cap, end;             /* end: where the title's picture was finished */
-    int wanted, begun, on, broken;
-    int canvas;                         /* the canvas holds the second picture */
+    KeptUse *uses;
+    uint32_t uses_n, uses_cap;
+    uint32_t use, state;                /* of the draw being recorded; use counts from 1, 0: none */
+    int whole;                          /* it is a rectangle over all of the target */
+    size_t count, cap;
+    size_t end, staged;                 /* where the title's picture was finished and staged; 0: not yet */
+    int wanted, begun, first, on;       /* first: nothing of this picture was submitted yet */
+    uint32_t passes;                    /* gpu_work.passes when the recording began */
+    const char *broken;                 /* why the list cannot be used, or NULL */
     uint32_t id;                        /* PcVkMesh.replay_id of the draw being recorded */
 } kept;
 
@@ -216,31 +234,80 @@ static void kept_add(const HeldCommand *c)
         HeldCommand *grown = realloc(kept.list, cap * sizeof *grown);
         if (!grown) {
             kept.on = 0;
-            kept.broken = 1;
+            kept.broken = "no memory";
             return;
         }
         kept.list = grown;
         kept.cap = cap;
     }
-    kept.list[kept.count++] = *c;
+    kept.list[kept.count] = *c;
+    if (c->kind == HELD_SET) {
+        kept.list[kept.count].u.set.use = kept.use;
+        kept.list[kept.count].u.set.state = kept.state;
+        kept.use = kept.state = 0;
+    }
+    ++kept.count;
+}
+
+/* Which surfaces the draw samples, for its set command. */
+static void kept_sampled(const VkImageView views[STAGES], const VkSampler samplers[STAGES])
+{
+    KeptUse now = {0};
+    int any = 0;
+    for (unsigned i = 0; i < STAGES; ++i) {
+        const VkTex *t = vk.tex[i];
+        now.view[i] = views[i];
+        now.sampler[i] = samplers[i];
+        if (!t || !t->borrowed) continue;
+        now.img[i] = t->img;
+        any |= t->img != VK_NULL_HANDLE;
+    }
+    if (!any) return;
+    for (uint32_t i = kept.uses_n; i > 0 && kept.uses_n - i < 8; --i)
+        if (!memcmp(&kept.uses[i - 1], &now, sizeof now)) {
+            kept.use = i;
+            return;
+        }
+    if (kept.uses_n == kept.uses_cap) {
+        const uint32_t cap = kept.uses_cap ? kept.uses_cap * 2 : 256;
+        KeptUse *grown = realloc(kept.uses, cap * sizeof *grown);
+        if (!grown) {
+            kept.on = 0;
+            kept.broken = "no memory";
+            return;
+        }
+        kept.uses = grown;
+        kept.uses_cap = cap;
+    }
+    kept.uses[kept.uses_n++] = now;
+    kept.use = kept.uses_n;
 }
 
 /* The copy a draw samples of a surface that is being drawn: refreshed twice in
  * a recording, its earlier content is gone when the draws are used again. */
 static void kept_copy(uint64_t *recording)
 {
-    if (kept.on && *recording == vk.frame) kept.broken = 1;
+    if (kept.on && *recording == vk.frame) kept.broken = "surface copied twice";
     *recording = vk.frame;
 }
 
 /* A picture has to fit in one recording to be drawn again from it. */
+static void kept_start(void)
+{
+    kept.on = 1;
+    kept.count = kept.end = kept.staged = 0;
+    kept.uses_n = kept.use = kept.state = 0;
+    kept.whole = 0;
+    kept.broken = NULL;
+}
+
 static void kept_recording(void)
 {
-    kept.on = kept.wanted && !kept.begun;
-    if (kept.on) {
-        kept.count = kept.end = 0;
-        kept.broken = 0;
-    } else kept.broken = 1;
+    kept.on = 0;
+    kept.broken = kept.wanted ? "picture divided" : "not kept";
+    kept.first = !kept.begun;
+    kept.passes = gpu_work.passes;
+    if (kept.wanted && kept.first) kept_start();
     kept.begun = 1;
 }
 

@@ -97,6 +97,35 @@ fail:
     return 0;
 }
 
+/* Both aspects of a depth image, for the pass below. */
+static void packed_depth_set(VkDescriptorSet set, VkImageView depth, VkImageView stencil)
+{
+    const VkDescriptorImageInfo views[]={
+        {VK_NULL_HANDLE,depth,VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL},
+        {VK_NULL_HANDLE,stencil,VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL}
+    };
+    const VkWriteDescriptorSet writes[]={
+        {.sType=VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,.dstSet=set,.dstBinding=8,
+         .descriptorCount=1,.descriptorType=VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE,.pImageInfo=&views[0]},
+        {.sType=VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,.dstSet=set,.dstBinding=9,
+         .descriptorCount=1,.descriptorType=VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE,.pImageInfo=&views[1]}
+    };
+    vkUpdateDescriptorSets(vk.dev,2,writes,0,NULL);
+}
+
+static void packed_depth_pass(VkFramebuffer fb, VkDescriptorSet set, uint32_t w, uint32_t h)
+{
+    const VkViewport vp={0,0,(float)w,(float)h,0,1};
+    const VkRect2D rect={{0,0},{w,h}};
+    put_pass(vk.packed_depth_pass,fb,rect);
+    put_viewport(&vp);
+    put_scissor(&rect);
+    put_pipeline(vk.packed_depth_pipe);
+    put_set(vk.packed_depth_pl,set,0,NULL);
+    put_draw(3,1);
+    put_pass_end();
+}
+
 static int rt_packed_depth_make(RtDepth *z)
 {
     if(z->packed) return 1;
@@ -132,17 +161,7 @@ static int rt_packed_depth_make(RtDepth *z)
         .descriptorPool=packed->pool,.descriptorSetCount=1,.pSetLayouts=&vk.packed_depth_dsl
     };
     if(vkAllocateDescriptorSets(vk.dev,&alloc,&packed->set)!=VK_SUCCESS) goto fail;
-    const VkDescriptorImageInfo views[]={
-        {VK_NULL_HANDLE,z->sample.view,VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL},
-        {VK_NULL_HANDLE,packed->stencil_view,VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL}
-    };
-    const VkWriteDescriptorSet writes[]={
-        {.sType=VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,.dstSet=packed->set,.dstBinding=8,
-         .descriptorCount=1,.descriptorType=VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE,.pImageInfo=&views[0]},
-        {.sType=VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,.dstSet=packed->set,.dstBinding=9,
-         .descriptorCount=1,.descriptorType=VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE,.pImageInfo=&views[1]}
-    };
-    vkUpdateDescriptorSets(vk.dev,2,writes,0,NULL);
+    packed_depth_set(packed->set,z->sample.view,packed->stencil_view);
     t->iface.lpVtbl=&g_tex_vtbl;
     t->ref=1;
     t->borrowed=1;
@@ -171,15 +190,7 @@ static int rt_snapshot_packed_depth(RtDepth *z)
     rt_depth_layout(z,VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
     VkImageLayout from=packed->written==UINT64_MAX?VK_IMAGE_LAYOUT_UNDEFINED:VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
     image_layout(vk.cmd,packed->tex.img,VK_IMAGE_ASPECT_COLOR_BIT,from,VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
-    const VkViewport vp={0,0,(float)z->raster_width,(float)z->raster_height,0,1};
-    const VkRect2D rect={{0,0},{z->raster_width,z->raster_height}};
-    put_pass(vk.packed_depth_pass,packed->framebuffer,rect);
-    put_viewport(&vp);
-    put_scissor(&rect);
-    put_pipeline(vk.packed_depth_pipe);
-    put_set(vk.packed_depth_pl,packed->set,0,NULL);
-    put_draw(3,1);
-    put_pass_end();
+    packed_depth_pass(packed->framebuffer,packed->set,z->raster_width,z->raster_height);
     image_layout(vk.cmd,packed->tex.img,VK_IMAGE_ASPECT_COLOR_BIT,VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
                  VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
     rt_depth_layout(z,VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL);

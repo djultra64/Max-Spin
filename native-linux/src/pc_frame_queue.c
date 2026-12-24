@@ -2,6 +2,7 @@
  * the queue and the vertical clock. Only the render owner touches Vulkan.
  * Own work: djultra64. */
 #include "pc_frame_queue.h"
+#include "even_tick.h"
 #include <pthread.h>
 #include <stdatomic.h>
 #include <stddef.h>
@@ -1251,16 +1252,14 @@ static uint32_t device_owner;
 static struct { uint64_t id; uint32_t target, cursor, context; } scheduled[2];
 static uint32_t tick_context, tick_serial;
 static uint64_t tick_time;
-/* The same tick without the delay of its delivery, which can only add to it:
- * one that comes early is taken as it is, a late one moves this slowly. */
-static uint64_t tick_even;
+/* The same tick without the delay of its delivery. */
+static EvenTick tick_even;
 
-static void even_tick(uint32_t context, uint32_t serial, uint64_t now)
+/* The tick that comes after this many others, as far as it is known now. A
+ * clock that knows of a move to come answers with it here. */
+static uint64_t tick_deadline(uint32_t ticks)
 {
-    const uint64_t due=tick_even+period(1);
-    if (tick_even && context==tick_context && serial==tick_serial+1u && now>due && now-due<period(1))
-        tick_even=due+(now-due)/16;
-    else tick_even=now;
+    return tick_even.time+period(ticks);
 }
 
 static void publish_next_flip(uint32_t context, const volatile uint32_t *q)
@@ -1268,7 +1267,7 @@ static void publish_next_flip(uint32_t context, const volatile uint32_t *q)
     uint64_t at=0;
     if (q && tick_time && tick_context==context && tick_serial==q[SERIAL]) {
         const uint32_t slot=FIRST_SLOT+SLOT_WORDS*(q[READ_INDEX]&1u), wait=q[slot+1]-tick_serial;
-        if (q[slot] && wait && wait<=8) at=tick_even+period(wait);
+        if (q[slot] && wait && wait<=8) at=tick_deadline(wait);
     }
     atomic_store_explicit(&next_flip,at,memory_order_release);
 }
@@ -1410,7 +1409,7 @@ static int display_tick(uint32_t object, uint32_t handler, uint32_t context)
     ++q[SERIAL];
 #ifdef TOPSPIN_PC_COMMANDS
     tick_time=pc_frame_clock_ns();
-    even_tick(context,q[SERIAL],tick_time);
+    even_tick_step(&tick_even,context==tick_context && q[SERIAL]==tick_serial+1u,tick_time,period(1));
     tick_context=context;
     tick_serial=q[SERIAL];
     stamp_due(context,q);

@@ -80,6 +80,8 @@ typedef struct {
     const uint16_t *indices;
     uint32_t index_count;
     uint32_t replay_id;            /* the caller's number for pc_vk_draw_between, 0 for none */
+    const float (*screen)[4];      /* where the six corners of two triangles land, in the title's
+                                    * pixels, with depth 0 to 1 and w; NULL if the caller does not say */
 } PcVkMesh;
 
 typedef enum {
@@ -99,30 +101,51 @@ PcVkMeshResult pc_vk_draw_mesh(const PcVkMesh *mesh);
 void pc_vk_finish_draws(void);
 
 /* A second picture from the draws of the one just finished, with other vertex
- * constants. It is drawn into images of its own and then replaces the canvas
- * until the next pc_vk_select_display and present, which show the title's
- * picture as always. Render thread only.
+ * constants. It is drawn into images of its own and shown from there. The
+ * title's picture stays on the canvas for its own present. Render thread only.
  *
- * keep: whether the following pictures keep their draws. The bank function
- * gives the 192 float4 for a replay_id: 0 leaves the draw as it was, 1 is a
- * new bank and 2 is the same one as in the previous call. */
-typedef int (*PcVkBetweenBank)(uint32_t replay_id, const float **bank);
+ * keep: whether this picture and the following ones keep their draws. The bank
+ * function gives the 192 float4 for a replay_id: 0 leaves the draw as it was, 1
+ * is a new bank and 2 is the same one as in the previous call. light: the draw
+ * goes into a surface with depth alone, which later draws sample as a shadow
+ * map. */
+typedef int (*PcVkBetweenBank)(uint32_t replay_id, int light, const float **bank);
 typedef enum {
     PC_VK_BETWEEN_REFUSED,      /* these draws cannot be used again */
-    PC_VK_BETWEEN_DRAWN,        /* the canvas now holds the second picture, finished */
+    PC_VK_BETWEEN_DRAWN,        /* finished, for pc_vk_present_between */
     PC_VK_BETWEEN_NO_TIME,      /* given up before the GPU had any work of it */
-    PC_VK_BETWEEN_LATE          /* finished, but after latest_ns */
+    PC_VK_BETWEEN_LATE          /* not finished by latest_ns */
 } PcVkBetweenResult;
 typedef struct {
     uint64_t title_ns;          /* GPU time of the title's picture */
     uint64_t second_ns;         /* from the second one's submission to its end */
 } PcVkBetweenCost;              /* PC_VK_NS_UNKNOWN if not measured */
 void pc_vk_keep_draws(int keep);
+/* Why there can be none whatever is drawn, or NULL: how the window shows
+ * images, something else that reads the display, or what is laid over it. */
+const char *pc_vk_between_off(void);
 /* Submits the title's picture and waits for it, and for the second one if that
  * is drawn. latest_ns, on the clock of PcVkFrameEvent, is when the second one
- * must be finished; 0 for no limit. */
+ * must be finished, and the end of any wait; 0 for no limit. */
 PcVkBetweenResult pc_vk_draw_between(PcVkBetweenBank bank, uint64_t latest_ns, PcVkBetweenCost *cost);
-const char *pc_vk_between_refusal(void);        /* why the last one was not drawn */
+/* Shows it, once. Never waits: PC_VK_SKIPPED if the window cannot have it now. */
+PcVkResult pc_vk_present_between(PcVkFrame *frame);
+const char *pc_vk_between_refusal(void);        /* why the last one was not drawn or shown */
+/* How often work of the title's had to wait for that of a second picture. */
+unsigned pc_vk_between_delayed(void);
+/* Changes whenever an image that a second picture can have been shown from is
+ * written again or destroyed. */
+uint64_t pc_vk_between_generation(void);
+/* Once for each picture of the title's: gives the memory back after a while. */
+void pc_vk_between_rest(void);
+/* For a log. The order in which the picture drew into and sampled the surfaces
+ * that it changed after a use is only noted with the log on. check: what stops
+ * these draws from being used again, "ok" if nothing does; that order goes to
+ * `surfaces`. Changes nothing. */
+void pc_vk_between_log(int on);
+const char *pc_vk_between_check(char *surfaces, uint32_t size);
+const char *pc_vk_between_detail(void);          /* the draw that stopped it, "" if none did */
+unsigned pc_vk_between_redone(void);             /* surfaces it drew beside the displayed one */
 /* GPU time of recent presents, 0 if unknown. */
 uint64_t pc_vk_recent_gpu_ns(void);
 

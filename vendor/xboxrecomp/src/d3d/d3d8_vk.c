@@ -311,6 +311,12 @@ typedef struct {
     uint64_t written;               /* rt_serial of the last GPU write */
     VkDeviceSize charge;
 } RtLife;
+/* For the second picture: the recording whose passes into this surface are
+ * drawn once more, the look through its commands that last saw it drawn into,
+ * sampled by a draw that is drawn once more, and drawn into by a figure as a
+ * shadow map, which of its aspects have been written completely, whether it
+ * begins as a copy of the title's, and whether something has read it. */
+typedef struct { uint64_t recording; uint32_t drawn, sampled, light; VkImageAspectFlags ready; uint8_t copied, read; } RtAgain;
 typedef struct {
     VkTex tex;
     VkImageView stencil_view;
@@ -318,6 +324,7 @@ typedef struct {
     VkDescriptorPool pool;
     VkDescriptorSet set;
     uint64_t written, copied;       /* copied: the recording that last refreshed it */
+    RtAgain again;
     VkDeviceSize charge;
 } RtPackedDepth;
 typedef struct {
@@ -327,7 +334,8 @@ typedef struct {
     VkTex sample; /* borrowed image, depth-only view for sampler2D */
     RtPackedDepth *packed;
     RtLife life;
-    uint64_t sampled, sampled_state; /* recording that last sampled it, and what it held then */
+    uint64_t sampled;               /* the recording that last sampled it */
+    RtAgain again;
 } RtDepth;
 typedef struct {
     D3D8VkTarget desc;
@@ -343,11 +351,13 @@ typedef struct {
     VkFramebuffer fb;
     RtDepth *depth;
     RtLife life;
-    uint64_t sampled, sampled_state; /* as in RtDepth */
+    uint64_t sampled;               /* as in RtDepth */
+    RtAgain again;
     /* A copy that a draw into this target samples, as the NV2A reads the
      * surface it is writing. Refreshed only after the target changed. */
     VkTex feedback, feedback_normalized;
     uint64_t feedback_written, feedback_copied; /* copied: as in RtPackedDepth */
+    RtAgain feedback_again;
     VkDeviceSize feedback_charge;
 } RtColor;
 /* The index may grow, but objects and embedded borrowed interfaces never move.
@@ -1722,10 +1732,18 @@ static void frame_enqueue(VkSemaphore wait,VkSemaphore signal)
     device_ok(result, reset ? "vkQueueSubmit" : "vkResetFences");
 }
 
+/* The slot whose draws a second picture in flight still uses, or NULL. */
+static const FrameSlot *between_slot;
+static uint64_t between_blit;           /* the submission that showed the last one */
+static void between_settle(void);
+static void between_shown_wait(const FrameSlot *slot);
+
 static void frame_finish(FrameSlot *slot)
 {
     uint64_t wait_ns = PC_VK_NS_UNKNOWN;
     if (!slot->serial || vk.device_failed) return;
+    if (between_slot == slot) between_settle();
+    if (between_blit == slot->serial) between_shown_wait(slot);
     {
         LARGE_INTEGER a, b;
         int dpt_a_ok=QueryPerformanceCounter(&a);
@@ -2045,8 +2063,10 @@ static void rt_destroy_depth(unsigned at)
  * its address (or a depth nothing draws with), then the least recently used.
  * The active, presented and bound ones and the caller's own stay. 0 when
  * nothing qualifies. */
+static int between_reclaim(void);
 static int rt_evict(const RtColor *keep,const RtDepth *keep_depth)
 {
+    if(between_reclaim()) return 1;
     int best_tier=3,best_depth=0;
     unsigned best=0;
     uint64_t best_used=UINT64_MAX;
@@ -2530,7 +2550,6 @@ int d3d8_vk_rt_present_vsj_body(uint32_t addr)
     const uint32_t missing=rt_missing_at_completion;
     rt_missing_at_completion=0;
     if(addr && addr==missing) return 0;
-    if(kept.canvas) kept.canvas=rt_display_resolved=0; /* take the title's picture again */
     if(rt_display_resolved && rt_presented && rt_presented->desc.color==addr) return 1;
     rt_display_resolved=0;
     if(!addr) { rt_presented=NULL;return 1; }
@@ -2582,7 +2601,7 @@ int d3d8_vk_rt_bind_pitched(unsigned stage,uint32_t addr,uint32_t w,uint32_t h,u
             if(z->zformat!=1 || z->w!=w || z->h!=h)continue;
             rt_depth_layout(z,VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
             if(vk.device_failed) return -1;
-            z->sampled=vk.frame;z->sampled_state=z->life.written;
+            z->sampled=vk.frame;
             vk.tex[stage]=&z->sample;vk.bound_set=VK_NULL_HANDLE;
             rt_note_use(&z->life);
             return 1;
@@ -2605,7 +2624,7 @@ int d3d8_vk_rt_bind_pitched(unsigned stage,uint32_t addr,uint32_t w,uint32_t h,u
     } else {
         rt_layout(c,VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
         if(vk.device_failed) return -1;
-        c->sampled=vk.frame;c->sampled_state=c->life.written;
+        c->sampled=vk.frame;
         vk.tex[stage]=fmt==D3DFMT_A8R8G8B8?&c->normalized:&c->tex;
     }
     vk.bound_set=VK_NULL_HANDLE;
@@ -2886,7 +2905,7 @@ static uint32_t shader_later(const char *hlsl, size_t len, const char *name, Sha
     j->id = seen->id = ++vk.shader_n;
     vk.shaders[j->id - 1] = VK_NULL_HANDLE;
     held.active = 1;
-    kept.broken = 1;                    /* names pipelines that do not exist yet */
+    kept.broken = "new pipeline";       /* names pipelines that do not exist yet */
     help_add(&j->job);
     return j->id;
 }
@@ -3791,7 +3810,7 @@ static VkPipeline pipeline_make(const PipeKey *k)
     j->optional = cut_optional;
     j->status = VK_ERROR_UNKNOWN;
     held.active = 1;
-    kept.broken = 1;                    /* names pipelines that do not exist yet */
+    kept.broken = "new pipeline";       /* names pipelines that do not exist yet */
     help_add(&j->job);
     return (VkPipeline)(uintptr_t)j;
 }
@@ -5080,6 +5099,109 @@ static SetEntry *set_find(const VkImageView views[STAGES], const VkSampler sampl
     return NULL;
 }
 
+/* A new set of these images, with the constants of the current slot. */
+static VkDescriptorSet set_make(VkDescriptorPool pool, const VkImageView views[STAGES],
+                                const VkSampler samplers[STAGES])
+{
+    static const VkDeviceSize range[3] = { sizeof(NV2APSConstants), 192 * 16, 48 };
+    VkDescriptorSetAllocateInfo ai = { VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO };
+    VkWriteDescriptorSet w[3 + 2 * STAGES];
+    VkDescriptorBufferInfo bi[3];
+    VkDescriptorImageInfo ii[2 * STAGES];
+    VkDescriptorSet set;
+
+    ai.descriptorPool = pool;
+    ai.descriptorSetCount = 1;
+    ai.pSetLayouts = &vk.dsl;
+    if (vkAllocateDescriptorSets(vk.dev, &ai, &set) != VK_SUCCESS) return VK_NULL_HANDLE;
+    memset(w, 0, sizeof w);
+    memset(ii, 0, sizeof ii);
+    for (uint32_t i = 0; i < 3; i++) {
+        bi[i].buffer = vk.work->ubo.buf;
+        bi[i].offset = 0;
+        bi[i].range = range[i];
+        w[i].dstBinding = i;
+        w[i].descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC;
+        w[i].pBufferInfo = &bi[i];
+    }
+    for (uint32_t i = 0; i < STAGES; i++) {
+        VkWriteDescriptorSet *wi = &w[3 + i], *ws = &w[3 + STAGES + i];
+        ii[i].imageView = views[i];
+        ii[i].imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+        wi->dstBinding = 8 + i;
+        wi->descriptorType = VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE;
+        wi->pImageInfo = &ii[i];
+        ii[STAGES + i].sampler = samplers[i];
+        ws->dstBinding = 16 + i;
+        ws->descriptorType = VK_DESCRIPTOR_TYPE_SAMPLER;
+        ws->pImageInfo = &ii[STAGES + i];
+    }
+    for (uint32_t i = 0; i < 3 + 2 * STAGES; i++) {
+        w[i].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+        w[i].dstSet = set;
+        w[i].descriptorCount = 1;
+    }
+    vkUpdateDescriptorSets(vk.dev, 3 + 2 * STAGES, w, 0, NULL);
+    return set;
+}
+
+static int kept_log;
+
+/* Whether these two triangles are a rectangle over every pixel centre of the
+ * target. In the title's pixels, with one w for all. */
+static int kept_covers(const float p[6][4])
+{
+    const RtColor *c = rt_active;
+    float x0 = p[0][0], x1 = x0, y0 = p[0][1], y1 = y0;
+    unsigned missing[2];
+    if (!c || !c->desc.width || !c->desc.height) return 0;
+    for (unsigned i = 0; i < 6; ++i) {
+        if (!(p[i][3] > 0) || p[i][3] != p[0][3] || !(p[i][2] >= 0 && p[i][2] <= 1)) return 0;
+        x0 = fminf(x0, p[i][0]); x1 = fmaxf(x1, p[i][0]);
+        y0 = fminf(y0, p[i][1]); y1 = fmaxf(y1, p[i][1]);
+    }
+    /* Each triangle has three of the corners, and the ones they lack are opposite. */
+    for (unsigned t = 0; t < 2; ++t) {
+        unsigned have = 0;
+        for (unsigned i = t * 3; i < t * 3 + 3; ++i) {
+            if ((p[i][0] != x0 && p[i][0] != x1) || (p[i][1] != y0 && p[i][1] != y1)) return 0;
+            have |= 1u << ((p[i][0] == x1) + 2 * (p[i][1] == y1));
+        }
+        missing[t] = have == 14 ? 0 : have == 13 ? 1 : have == 11 ? 2 : have == 7 ? 3 : 4;
+    }
+    if (missing[0] > 3 || missing[1] > 3 || (missing[0] ^ missing[1]) != 3) return 0;
+    const float sx = (float)c->raster_width / (float)c->desc.width, sy = (float)c->raster_height / (float)c->desc.height;
+    const int all = x0 * sx <= 0.5f && y0 * sy <= 0.5f && x1 * sx > (float)c->raster_width - 0.5f &&
+                    y1 * sy > (float)c->raster_height - 0.5f;
+    static unsigned said;
+    if (kept_log && !all && x1 - x0 > 0.9f * (float)c->desc.width && said < 24)
+        LOG("[BETWEEN] rectangle %u: %g..%g x %g..%g of %ux%u, raster %ux%u", ++said, x0, x1, y0, y1, c->desc.width,
+            c->desc.height, c->raster_width, c->raster_height);
+    return all;
+}
+
+/* What a kept draw does with its target. */
+static uint32_t kept_state(const PipeKey *k)
+{
+    uint32_t state = 0;
+    const int always = !k->ztest || k->zfunc == D3DCMP_ALWAYS;
+    if (k->cw && k->color_format != VK_FORMAT_UNDEFINED) state |= KEPT_COLOR;
+    if (!always) state |= KEPT_ZTEST;
+    if (k->zwrite) state |= KEPT_ZWRITE;
+    if (k->stencil) state |= KEPT_STENCIL;
+    if (!kept.whole || !always || k->stencil || k->blend || k->cw != 0xF || k->cull != D3DCULL_NONE ||
+        !(state & KEPT_COLOR) || (vk.rs[D3DRS_ALPHATESTENABLE] && vk.rs[D3DRS_ALPHAFUNC] != D3DCMP_ALWAYS))
+        return state;
+    /* A shader can leave pixels out by their texture's color or a clip plane. */
+    const NV2ACombinerState *cs = d3d8_combiners_binding(NULL);
+    for (unsigned st = 0; st < STAGES && cs; ++st)
+        if ((cs->texture_control[st] & 3u) == 3u || ((cs->texture_program >> (st * 5)) & 31u) == 5u) return state;
+    const VkRect2D area = draw_scissor();
+    if (area.offset.x || area.offset.y || area.extent.width < rt_active->raster_width ||
+        area.extent.height < rt_active->raster_height) return state;
+    return state | KEPT_WHOLE;
+}
+
 /* Everything but the vertex data: pipeline, descriptor set, dynamic state.
  * The caller has taken its ring space already and is inside the pass. */
 static int bind_draw(uint32_t vs, uint8_t layout, uint8_t instanced, VkPrimitiveTopology topo)
@@ -5223,54 +5345,12 @@ static int bind_draw(uint32_t vs, uint8_t layout, uint8_t instanced, VkPrimitive
         same = 1;
     }
     if (!same) {
-        VkDescriptorSetAllocateInfo ai = { VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO };
-        VkWriteDescriptorSet w[3 + 2 * STAGES];
-        VkDescriptorBufferInfo bi[3];
-        VkDescriptorImageInfo ii[2 * STAGES];
-        VkDescriptorSet set;
-        static const VkDeviceSize range[3] = { sizeof(NV2APSConstants), 192 * 16, 48 };
-
-        ai.descriptorPool = vk.work->dpool;
-        ai.descriptorSetCount = 1;
-        ai.pSetLayouts = &vk.dsl;
-        if (vkAllocateDescriptorSets(vk.dev, &ai, &set) != VK_SUCCESS)
-            return 0;                       /* draw_reserve keeps the pool from filling */
+        VkDescriptorSet set = set_make(vk.work->dpool, views, samplers);
+        if (!set) return 0;                 /* draw_reserve keeps the pool from filling */
         vk.sets_used++;
         gpu_work.set_writes++;
-        memset(w, 0, sizeof w);
-        memset(ii, 0, sizeof ii);
-        for (i = 0; i < 3; i++) {
-            bi[i].buffer = vk.work->ubo.buf;
-            bi[i].offset = 0;
-            bi[i].range = range[i];
-            w[i].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
-            w[i].dstSet = set;
-            w[i].dstBinding = (uint32_t)i;
-            w[i].descriptorCount = 1;
-            w[i].descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC;
-            w[i].pBufferInfo = &bi[i];
-        }
-        for (i = 0; i < STAGES; i++) {
-            VkWriteDescriptorSet *wi = &w[3 + i], *ws = &w[3 + STAGES + i];
-            ii[i].imageView = views[i];
-            ii[i].imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
-            wi->sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
-            wi->dstSet = set;
-            wi->dstBinding = 8 + (uint32_t)i;
-            wi->descriptorCount = 1;
-            wi->descriptorType = VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE;
-            wi->pImageInfo = &ii[i];
-            ii[STAGES + i].sampler = samplers[i];
-            ws->sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
-            ws->dstSet = set;
-            ws->dstBinding = 16 + (uint32_t)i;
-            ws->descriptorCount = 1;
-            ws->descriptorType = VK_DESCRIPTOR_TYPE_SAMPLER;
-            ws->pImageInfo = &ii[STAGES + i];
-            vk.set_views[i] = views[i];
-            vk.set_samplers[i] = samplers[i];
-        }
-        vkUpdateDescriptorSets(vk.dev, 3 + 2 * STAGES, w, 0, NULL);
+        memcpy(vk.set_views, views, sizeof views);
+        memcpy(vk.set_samplers, samplers, sizeof samplers);
         vk.bound_set = set;
         if (known) {
             known->recording = vk.frame;
@@ -5278,6 +5358,10 @@ static int bind_draw(uint32_t vs, uint8_t layout, uint8_t instanced, VkPrimitive
             memcpy(known->views, views, sizeof views);
             memcpy(known->samplers, samplers, sizeof samplers);
         }
+    }
+    if (kept.on) {
+        kept.state = kept_state(&k);
+        kept_sampled(views, samplers);
     }
     /* Every draw binds its own offsets, also when they did not change. */
     gpu_work.set_binds++;
@@ -5573,8 +5657,10 @@ static PcVkMeshResult record_mesh(const PcVkMesh *m)
     if(!vk.frame_open) return PC_VK_MESH_FAILED;
     pass_begin();
     kept.id = m->replay_id;
+    if (kept.on) kept.whole = m->screen && kept_covers(m->screen);
     const int bound = bind_draw(e->shader, (uint8_t)nattr, (uint8_t)points, topo);
     kept.id = 0;
+    kept.whole = 0;
     if (!bound) return PC_VK_MESH_FAILED;
     put_vertices(vk.work->vtx.buf, vat);
     if (points) {
@@ -5613,7 +5699,7 @@ int d3d8_Nv2aProgramDraw(uint32_t hash,const char *hlsl,uint32_t used,const floa
                         const float *verts,uint32_t nv,const uint16_t *indices,uint32_t ni)
 {
     PcVkMesh m={vk.points?PC_VK_POINTS:PC_VK_TRIANGLES,hash,used,hlsl,constants,revision,
-        zscale,{texscale?texscale[0]:1.0f,texscale?texscale[1]:1.0f},verts,nv,indices,ni,0};
+        zscale,{texscale?texscale[0]:1.0f,texscale?texscale[1]:1.0f},verts,nv,indices,ni,0,NULL};
     return pc_vk_draw_mesh(&m);
 }
 
@@ -6232,14 +6318,78 @@ void pc_vk_stage_display(uint32_t color)
     c->displayed=1;
     rt_missing_at_completion=0;
     rt_note_use(&c->life);
+    if(kept.on && kept.staged) kept.broken="two pictures";
     kept.end=kept.count;
     rt_present_copy();
     rt_display_resolved=1;
+    kept.staged=kept.count;
+}
+
+#include "d3d8_vk_reduce.inc"
+
+static int reduce_between;      /* reduce.image holds a second picture that the window did not get */
+
+/* A finished picture of the canvas's size, a transfer source, to the window's
+ * image, a transfer destination. The view is for a reduction by area. 0 if the
+ * device failed. */
+static int window_blit(VkImage from, VkImageView view, uint32_t image)
+{
+    VkImageBlit blit;
+    const VkClearColorValue black = { .float32 = { 0, 0, 0, 1 } };
+    const VkImageSubresourceRange range = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1 };
+
+    memset(&blit, 0, sizeof blit);
+    blit.srcSubresource.aspectMask = blit.dstSubresource.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
+    blit.srcSubresource.layerCount = blit.dstSubresource.layerCount = 1;
+    blit.srcOffsets[1].x = (int32_t)vk.tw;
+    blit.srcOffsets[1].y = (int32_t)vk.th;
+    blit.srcOffsets[1].z = 1;
+    present_rect(vk.swap_ext.width, vk.swap_ext.height, blit.dstOffsets);
+    const uint32_t out_width = (uint32_t)(blit.dstOffsets[1].x - blit.dstOffsets[0].x);
+    const uint32_t out_height = (uint32_t)(blit.dstOffsets[1].y - blit.dstOffsets[0].y);
+    output_kind = output_choose(out_width, out_height);
+    if (output_kind == OUTPUT_AREA) {
+        if (reduce_draw(from, view, out_width, out_height)) {
+            from = reduce.image;
+            reduce_between = 0;
+            blit.srcOffsets[1] = (VkOffset3D){(int32_t)out_width, (int32_t)out_height, 1};
+        } else {
+            output_kind = OUTPUT_LINEAR;
+            gpu_work.reduce_failures++;
+        }
+        if (vk.device_failed) return 0;
+    }
+    /* A full-extent blit overwrites every pixel. Only letterboxing or
+     * pillarboxing needs a black background and the extra barrier. */
+    if (blit.dstOffsets[0].x || blit.dstOffsets[0].y ||
+        blit.dstOffsets[1].x != (int32_t)vk.swap_ext.width ||
+        blit.dstOffsets[1].y != (int32_t)vk.swap_ext.height) {
+        vkCmdClearColorImage(draw_cmd(), vk.swap_img[image], VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                             &black, 1, &range);
+        /* Final swapchain WAW: command order alone does not make the clear
+         * visible before the overlapping blit. Own integration: djultra64. */
+        VkImageMemoryBarrier clear_to_blit = {
+            .sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER,
+            .srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT,
+            .dstAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT,
+            .oldLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+            .newLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+            .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+            .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+            .image = vk.swap_img[image],
+            .subresourceRange = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1 }
+        };
+        vkCmdPipelineBarrier(draw_cmd(), VK_PIPELINE_STAGE_TRANSFER_BIT,
+                             VK_PIPELINE_STAGE_TRANSFER_BIT, 0,
+                             0, NULL, 0, NULL, 1, &clear_to_blit);
+    }
+    vkCmdBlitImage(draw_cmd(), from, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+                   vk.swap_img[image], VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &blit,
+                   s_linear ? VK_FILTER_LINEAR : VK_FILTER_NEAREST);
+    return 1;
 }
 
 #include "d3d8_vk_between.inc"
-
-#include "d3d8_vk_reduce.inc"
 
 /* Whether this recording will be shown at exactly half the canvas, from the
  * window as it is now. The swap chain must already have the window's size and
@@ -6407,13 +6557,7 @@ static PcVkResult canvas_present(void)
     if (vk.device_failed) return PC_VK_FAILED;
     if (ramped) display_effect = vk.final;
     if (have) {
-        VkImageBlit blit;
-        VkClearColorValue black;
-        VkImageSubresourceRange range = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1 };
-
         VkImage from = vk.color;
-        memset(&black, 0, sizeof black);
-        black.float32[3] = 1.0f;
         if (ramped)
             from = vk.final;                /* already a transfer source */
         else
@@ -6427,54 +6571,8 @@ static PcVkResult canvas_present(void)
             from = video.out;
         }
         gpu_span_begin(PC_VK_GPU_OUTPUT);
-        memset(&blit, 0, sizeof blit);
-        blit.srcSubresource.aspectMask = blit.dstSubresource.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
-        blit.srcSubresource.layerCount = blit.dstSubresource.layerCount = 1;
-        blit.srcOffsets[1].x = (int32_t)vk.tw;
-        blit.srcOffsets[1].y = (int32_t)vk.th;
-        blit.srcOffsets[1].z = 1;
-        present_rect(vk.swap_ext.width, vk.swap_ext.height, blit.dstOffsets);
-        const uint32_t out_width = (uint32_t)(blit.dstOffsets[1].x - blit.dstOffsets[0].x);
-        const uint32_t out_height = (uint32_t)(blit.dstOffsets[1].y - blit.dstOffsets[0].y);
-        output_kind = output_choose(out_width, out_height);
-        if (output_kind == OUTPUT_AREA) {
-            const VkImageView view = plane ? video.out_view : ramped ? vk.final_view : vk.color_view;
-            if (reduce_draw(from, view, out_width, out_height)) {
-                from = reduce.image;
-                blit.srcOffsets[1] = (VkOffset3D){(int32_t)out_width, (int32_t)out_height, 1};
-            } else {
-                output_kind = OUTPUT_LINEAR;
-                gpu_work.reduce_failures++;
-            }
-            if (vk.device_failed) return PC_VK_FAILED;
-        }
-        /* A full-extent blit overwrites every pixel. Only letterboxing or
-         * pillarboxing needs a black background and the extra barrier. */
-        if (blit.dstOffsets[0].x || blit.dstOffsets[0].y ||
-            blit.dstOffsets[1].x != (int32_t)vk.swap_ext.width ||
-            blit.dstOffsets[1].y != (int32_t)vk.swap_ext.height) {
-            vkCmdClearColorImage(draw_cmd(), vk.swap_img[image], VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
-                                 &black, 1, &range);
-            /* Final swapchain WAW: command order alone does not make the clear
-             * visible before the overlapping blit. Own integration: djultra64. */
-            VkImageMemoryBarrier clear_to_blit = {
-                .sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER,
-                .srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT,
-                .dstAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT,
-                .oldLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
-                .newLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
-                .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
-                .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
-                .image = vk.swap_img[image],
-                .subresourceRange = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1 }
-            };
-            vkCmdPipelineBarrier(draw_cmd(), VK_PIPELINE_STAGE_TRANSFER_BIT,
-                                 VK_PIPELINE_STAGE_TRANSFER_BIT, 0,
-                                 0, NULL, 0, NULL, 1, &clear_to_blit);
-        }
-        vkCmdBlitImage(draw_cmd(), from, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
-                       vk.swap_img[image], VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &blit,
-                       s_linear ? VK_FILTER_LINEAR : VK_FILTER_NEAREST);
+        if (!window_blit(from, plane ? video.out_view : ramped ? vk.final_view : vk.color_view, image))
+            return PC_VK_FAILED;
         if (overlay_draw(image))
             shot = shot_record(image);
         else
@@ -6581,7 +6679,8 @@ PcVkResult pc_vk_present(PcVkFrame *frame)
     vsj_backend_boundary(VSJ_HOST_ENTER, 0, 0);
     PcVkResult result = canvas_present();
     dpt_end_present(result == PC_VK_FAILED ? (int32_t)D3DERR_INVALIDCALL : 0);
-    if (!kept.canvas) kept.begun = 0;
+    kept.begun = 0;
+    between.shown = NULL;
     vsj_backend_boundary(VSJ_HOST_LEAVE, 0, 0);
     if (result != PC_VK_FAILED) {
         vk.canvas_present_submission = vk.frame;
@@ -6920,8 +7019,21 @@ int pc_vk_draw_screen(PcVkTopology topology,const PcVkScreenVertex *vertices,
         memcpy(base+(size_t)i*sizeof gpu,&gpu,sizeof gpu);
     }
     movie_trace_fixed(base,sizeof(ScreenGpu),(uint32_t)n);
-    if(!vsj_backend_enabled())
-        return SUCCEEDED(record_screen_vertices(native,offset,(uint32_t)n));
+    if(kept.on) {
+        /* Two triangles, or a strip of them. */
+        static const unsigned strip[6]={0,1,2,2,1,3};
+        const int two=native==VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST && n==6;
+        const ScreenGpu *v=(const ScreenGpu *)base;
+        float p[6][4];
+        for(unsigned i=0;i<6 && (two || (native==VK_PRIMITIVE_TOPOLOGY_TRIANGLE_STRIP && n==4));++i) {
+            const ScreenGpu *c=&v[two?i:strip[i]];
+            p[i][0]=c->x;p[i][1]=c->y;p[i][2]=c->z;p[i][3]=c->rhw;
+            if(i==5) kept.whole=kept_covers(p);
+        }
+    }
+    const int drawn=vsj_backend_enabled()?-1:SUCCEEDED(record_screen_vertices(native,offset,(uint32_t)n));
+    kept.whole=0;
+    if(drawn>=0) return drawn;
     /* Keep the diagnostic replay stream in its established packed format. */
     uint32_t primitive=D3DPT_TRIANGLELIST,primitives=(uint32_t)n/3;
     if(native==VK_PRIMITIVE_TOPOLOGY_TRIANGLE_STRIP){primitive=D3DPT_TRIANGLESTRIP;primitives=(uint32_t)n-2;}

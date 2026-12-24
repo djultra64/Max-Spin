@@ -702,10 +702,10 @@ static uint32_t canvas_pixel(const PcVkFrame *frame, unsigned x, unsigned y)
 
 static float g_half[192 * 4];
 static unsigned g_asked;
-static int half_bank(uint32_t id, const float **bank)
+static int half_bank(uint32_t id, int light, const float **bank)
 {
     ++g_asked;
-    if (id != 7) return 0;
+    if (id != (light ? 9 : 7)) return 0;
     *bank = g_half;
     return 1;
 }
@@ -723,7 +723,7 @@ static void second_picture(void)
     static const float square[] = {-0.1f,-0.1f,0,1, 0.1f,-0.1f,0,1, 0.1f,0.1f,0,1, -0.1f,0.1f,0,1};
     static const uint16_t indices[] = {0,1,2,0,2,3};
     static float moving[192 * 4], resting[192 * 4];
-    PcVkMesh mesh = {PC_VK_TRIANGLES, 0xA5510002, 1, vs, moving, 1, 1, {1,1}, square, 4, indices, 6, 7};
+    PcVkMesh mesh = {PC_VK_TRIANGLES, 0xA5510002, 1, vs, moving, 1, 1, {1,1}, square, 4, indices, 6, 7, NULL};
     const uint32_t color = 0x80100000u;
     PcVkFrame frame;
     if (!device(1, 1)) { CHECK(0, "no Vulkan device"); return; }
@@ -756,7 +756,7 @@ static void second_picture(void)
             CHECK(drawn && g_asked == 2, "step %u not drawn: %s", step, pc_vk_between_refusal());
             /* Shown at step 1, given up at step 3. */
             if (step == 1) {
-                CHECK(pc_vk_present(&frame) == PC_VK_OFFSCREEN, "present the second picture");
+                CHECK(pc_vk_present_between(&frame) == PC_VK_OFFSCREEN, "present the second picture");
                 CHECK(canvas_pixel(&frame, 320, 240) == 0xFF0000u, "moved draw");
                 CHECK(canvas_pixel(&frame, 480, 240) == 0x000030u, "its old place is empty");
                 CHECK(canvas_pixel(&frame, 320, 120) == 0x00FF00u, "resting draw");
@@ -768,6 +768,7 @@ static void second_picture(void)
         CHECK(canvas_pixel(&frame, 480, 240) == 0xFF0000u, "step %u: the title's draw", step);
         CHECK(canvas_pixel(&frame, 320, 240) == 0x000030u, "step %u: nothing of the second picture", step);
         CHECK(canvas_pixel(&frame, 320, 120) == 0x00FF00u, "step %u: resting draw", step);
+        CHECK(pc_vk_present_between(&frame) == PC_VK_SKIPPED, "shown only before the title's own");
     }
     uint8_t *p = read_surface(color, 640, 480);
     CHECK(p != NULL, "readback");
@@ -775,6 +776,524 @@ static void second_picture(void)
         CHECK_PIXEL(p, 640, 480, 240, 0xFF0000u);
         CHECK_PIXEL(p, 640, 320, 240, 0x000030u);
     }
+    free(p);
+    pc_vk_keep_draws(0);
+}
+
+static void clear_part(const D3DRECT *area, uint32_t argb)
+{
+    g_dev->lpVtbl->Clear(g_dev, 1, area, D3DCLEAR_TARGET, argb, 1.0f, 0);
+}
+
+/* As the title's own rectangles arrive: in its pixels, by the other entry. */
+static int rectangle(float x0, float y0, float x1, float y1, uint32_t color)
+{
+    const PcVkScreenVertex v[4] = {{x0, y0, 0, 0, 0, color, 1, 1}, {x1, y0, 0, 1, 0, color, 1, 1},
+                                   {x1, y1, 0, 1, 1, color, 1, 1}, {x0, y1, 0, 0, 1, color, 1, 1}};
+    return pc_vk_draw_screen(PC_VK_QUADS, v, 4, 1.0f);
+}
+
+/* What the second picture samples. A copy of the picture shows the second
+ * one, a surface drawn twice shows at each use what it held then, and one that
+ * was sampled before it was drawn has lost what it held at that time. */
+static void second_picture_surfaces(void)
+{
+    static const char vs[] =
+        VS_OUT_DECL
+        "cbuffer C : register(b1) { float4 c[192]; };\n"
+        "VS_OUT main(float4 pos : ATTR0) {\n"
+        "    VS_OUT o = (VS_OUT)0; o.pos = float4(pos.xy + c[97].xy, 0.5, 1); o.diffuse = c[98];\n"
+        "    return o;\n}";
+    static const float square[] = {-0.1f,-0.1f,0,1, 0.1f,-0.1f,0,1, 0.1f,0.1f,0,1, -0.1f,0.1f,0,1};
+    static const uint16_t indices[] = {0,1,2,0,2,3};
+    static float moving[192 * 4];
+    PcVkMesh mesh = {PC_VK_TRIANGLES, 0xA5510003, 1, vs, moving, 1, 1, {1,1}, square, 4, indices, 6, 7, NULL};
+    const uint32_t color = 0x80100000u, copy = 0x80900000u, figure = 0x80A00000u;
+    PcVkFrame frame;
+    PcVkBetweenCost cost;
+    if (!device(1, 1)) { CHECK(0, "no Vulkan device"); return; }
+    moving[97 * 4] = 0.5f; moving[98 * 4] = 1; moving[98 * 4 + 3] = 1;                  /* red, right */
+    memcpy(g_half, moving, sizeof g_half);
+    g_half[97 * 4] = 0;                                                                 /* red, in the middle */
+    pc_vk_keep_draws(1);
+    for (unsigned step = 0; step < 5; ++step) {
+        const int early = step == 3;
+        CHECK(select_surface(surface(color, 0x80500000u, 640, 480, 0x128)) == 1, "select");
+        g_dev->lpVtbl->Clear(g_dev, 0, NULL, D3DCLEAR_TARGET | D3DCLEAR_ZBUFFER, 0xFF000030u, 1.0f, 0);
+        mesh.constant_revision = step + 1;
+        CHECK(pc_vk_draw_mesh(&mesh) == PC_VK_MESH_DRAWN, "moving draw");
+        for (unsigned use = 0; use < 2; ++use) {
+            /* Red for the left use, green for the right one. */
+            if (!early || use) {
+                CHECK(select_surface(surface(figure, 0x80B00000u, 64, 64, 0x128)) == 1, "select figure");
+                clear(use ? 0xFF00FF00u : 0xFFFF0000u);
+                quad(0, 0, 64, 32, 0, 0xFFFFFFFFu, 0, 0, 1, 1);
+                CHECK(select_surface(surface(color, 0x80500000u, 640, 480, 0x128)) == 1, "select again");
+            }
+            CHECK(d3d8_vk_rt_bind(0, figure, 64, 64, D3DFMT_LIN_A8R8G8B8) == 1, "sample figure");
+            quad(use ? 100.f : 0.f, 380, use ? 200.f : 100.f, 480, 0, 0xFFFFFFFFu, 0, 0, 1, 1);
+            g_dev->lpVtbl->SetTexture(g_dev, 0, NULL);
+        }
+        /* The whole picture, at a quarter of its size, in its upper left. */
+        CHECK(select_surface(surface(copy, 0, 320, 240, 0x128)) == 1, "select copy");
+        CHECK(d3d8_vk_rt_bind(0, color, 640, 480, D3DFMT_LIN_A8R8G8B8) == 1, "sample the picture");
+        CHECK(rectangle(0, 0, 320, 240, 0xFFFFFFFFu), "draw the copy");
+        g_dev->lpVtbl->SetTexture(g_dev, 0, NULL);
+        CHECK(select_surface(surface(color, 0x80500000u, 640, 480, 0x128)) == 1, "select last");
+        CHECK(d3d8_vk_rt_bind(0, copy, 320, 240, D3DFMT_LIN_A8R8G8B8) == 1, "sample copy");
+        quad(0, 0, 160, 120, 0, 0xFFFFFFFFu, 0, 0, 1, 1);
+        g_dev->lpVtbl->SetTexture(g_dev, 0, NULL);
+        pc_vk_stage_display(color);
+        const PcVkBetweenResult result = pc_vk_draw_between(half_bank, 0, &cost);
+        if (!step) CHECK(result == PC_VK_BETWEEN_REFUSED, "new pipelines");
+        else if (early) CHECK(result == PC_VK_BETWEEN_REFUSED && !strcmp(pc_vk_between_refusal(), "sampled before written"),
+                              "sampled before it was drawn: %s", pc_vk_between_refusal());
+        else CHECK(result == PC_VK_BETWEEN_DRAWN && pc_vk_between_redone() == 2, "step %u: %s, %u redone", step,
+                   pc_vk_between_refusal(), pc_vk_between_redone());
+        for (unsigned second = step == 2; second < 2; --second) {
+            CHECK(second || pc_vk_select_display(color) == 1, "select the title's picture");
+            CHECK((second ? pc_vk_present_between(&frame) : pc_vk_present(&frame)) == PC_VK_OFFSCREEN, "present");
+            if (step != 2) break;
+            CHECK(canvas_pixel(&frame, second ? 320 : 480, 240) == 0xFF0000u, "%u: the draw", second);
+            CHECK(canvas_pixel(&frame, second ? 480 : 320, 240) == 0x000030u, "%u: not elsewhere", second);
+            CHECK(canvas_pixel(&frame, second ? 80 : 120, 60) == 0xFF0000u, "%u: the draw in the copy", second);
+            CHECK(canvas_pixel(&frame, second ? 120 : 80, 60) == 0x000030u, "%u: not elsewhere in it", second);
+            CHECK(canvas_pixel(&frame, 50, 460) == 0xFF0000u, "%u: the first figure", second);
+            CHECK(canvas_pixel(&frame, 150, 460) == 0x00FF00u, "%u: the second figure", second);
+            CHECK(canvas_pixel(&frame, 150, 400) == 0xFFFFFFu, "%u: drawn in the figure", second);
+        }
+        /* Reading the canvas divides the next recording. */
+        if (step == 2) {
+            pc_vk_keep_draws(0);
+            CHECK(pc_vk_present(&frame) == PC_VK_OFFSCREEN, "an extra present");
+            pc_vk_keep_draws(1);
+        }
+    }
+    uint8_t *p = read_surface(copy, 320, 240);
+    CHECK(p != NULL, "readback");
+    if (p) {
+        CHECK_PIXEL(p, 320, 240, 120, 0xFF0000u);       /* the title's own copy */
+        CHECK_PIXEL(p, 320, 160, 120, 0x000030u);
+    }
+    free(p);
+    pc_vk_keep_draws(0);
+}
+
+/* A shadow map that is drawn and then sampled only once. In the second picture
+ * the figure in it moves as the figure in the picture does; the title's map
+ * stays as it was. */
+static void second_picture_shadow(void)
+{
+    static const char vs[] =
+        VS_OUT_DECL
+        "cbuffer C : register(b1) { float4 c[192]; };\n"
+        "VS_OUT main(float4 pos : ATTR0) {\n"
+        "    VS_OUT o = (VS_OUT)0; o.pos = float4(pos.xy + c[97].xy, 0.25, 1); o.diffuse = c[98];\n"
+        "    return o;\n}";
+    static const float square[] = {-0.1f,-0.1f,0,1, 0.1f,-0.1f,0,1, 0.1f,0.1f,0,1, -0.1f,0.1f,0,1};
+    static const uint16_t indices[] = {0,1,2,0,2,3};
+    static float moving[192 * 4];
+    PcVkMesh mesh = {PC_VK_TRIANGLES, 0xA5510004, 1, vs, moving, 1, 1, {1,1}, square, 4, indices, 6, 9, NULL};
+    const uint32_t color = 0x80100000u, map = 0x80900000u;
+    uint32_t seen[2][2] = {{0}};        /* title or second; at the figure's place, in the middle */
+    D3D8VkTarget light;
+    PcVkFrame frame;
+    PcVkBetweenCost cost;
+    if (!device(1, 1)) { CHECK(0, "no Vulkan device"); return; }
+    memset(&light, 0, sizeof light);
+    light.zeta = map; light.width = light.height = 256; light.zeta_pitch = light.color_pitch = 512;
+    light.format = 0x0113; light.clip_width = light.clip_height = 256;
+    moving[97 * 4] = 0.5f; moving[98 * 4] = 1; moving[98 * 4 + 3] = 1;
+    memcpy(g_half, moving, sizeof g_half);
+    g_half[97 * 4] = 0;
+    pc_vk_keep_draws(1);
+    for (unsigned step = 0; step < 3; ++step) {
+        CHECK(d3d8_vk_rt_select(&light) == 1, "select the map");
+        g_dev->lpVtbl->Clear(g_dev, 0, NULL, D3DCLEAR_ZBUFFER, 0, 1.0f, 0);
+        g_dev->lpVtbl->SetRenderState(g_dev, D3DRS_ZENABLE, 1);
+        g_dev->lpVtbl->SetRenderState(g_dev, D3DRS_ZWRITEENABLE, 1);
+        g_dev->lpVtbl->SetRenderState(g_dev, D3DRS_ZFUNC, D3DCMP_LESSEQUAL);
+        mesh.constant_revision = step + 1;
+        CHECK(pc_vk_draw_mesh(&mesh) == PC_VK_MESH_DRAWN, "draw into the map");
+        CHECK(select_surface(surface(color, 0x80500000u, 640, 480, 0x128)) == 1, "select");
+        g_dev->lpVtbl->Clear(g_dev, 0, NULL, D3DCLEAR_TARGET | D3DCLEAR_ZBUFFER, 0xFF000030u, 1.0f, 0);
+        CHECK(d3d8_vk_rt_bind(0, map, 256, 256, D3DFMT_LIN_D16) == 1, "sample the map");
+        quad(0, 0, 256, 256, 0, 0xFFFFFFFFu, 0, 0, 1, 1);
+        g_dev->lpVtbl->SetTexture(g_dev, 0, NULL);
+        pc_vk_stage_display(color);
+        const PcVkBetweenResult result = pc_vk_draw_between(half_bank, 0, &cost);
+        if (!step) CHECK(result == PC_VK_BETWEEN_REFUSED, "new pipelines");
+        else CHECK(result == PC_VK_BETWEEN_DRAWN && pc_vk_between_redone() == 1, "step %u: %s, %u redone", step,
+                   pc_vk_between_refusal(), pc_vk_between_redone());
+        for (unsigned second = step == 2; second < 2; --second) {
+            CHECK(second || pc_vk_select_display(color) == 1, "select the title's picture");
+            CHECK((second ? pc_vk_present_between(&frame) : pc_vk_present(&frame)) == PC_VK_OFFSCREEN, "present");
+            if (step != 2) break;
+            seen[second][0] = canvas_pixel(&frame, 192, 128);
+            seen[second][1] = canvas_pixel(&frame, 128, 128);
+        }
+    }
+    CHECK(seen[0][0] != seen[0][1], "the map shows the figure: %06x %06x", seen[0][0], seen[0][1]);
+    CHECK(seen[1][0] == seen[0][1] && seen[1][1] == seen[0][0], "moved in the second picture: %06x %06x",
+          seen[1][0], seen[1][1]);
+    pc_vk_keep_draws(0);
+}
+
+/* The two copies that a draw samples of the surface it draws into: the depth
+ * as a color, and the color. In the second picture both show the second one. */
+static void second_picture_copies(void)
+{
+    static const char vs[] =
+        VS_OUT_DECL
+        "cbuffer C : register(b1) { float4 c[192]; };\n"
+        "VS_OUT main(float4 pos : ATTR0) {\n"
+        "    VS_OUT o = (VS_OUT)0; o.pos = float4(pos.xy + c[97].xy, 0.25, 1); o.diffuse = c[98];\n"
+        "    return o;\n}";
+    static const float square[] = {-0.1f,-0.1f,0,1, 0.1f,-0.1f,0,1, 0.1f,0.1f,0,1, -0.1f,0.1f,0,1};
+    static const uint16_t indices[] = {0,1,2,0,2,3};
+    static float moving[192 * 4];
+    PcVkMesh mesh = {PC_VK_TRIANGLES, 0xA5510005, 1, vs, moving, 1, 1, {1,1}, square, 4, indices, 6, 11, NULL};
+    const uint32_t color = 0x80100000u, zeta = 0x80500000u;
+    uint32_t seen[2][2][2] = {{{0}}};   /* title or second; depth or color; at the figure's place, in the middle */
+    PcVkFrame frame;
+    PcVkBetweenCost cost;
+    if (!device(1, 1)) { CHECK(0, "no Vulkan device"); return; }
+    moving[97 * 4] = 0.5f; moving[98 * 4] = 1; moving[98 * 4 + 3] = 1;
+    mesh.replay_id = 7;
+    memcpy(g_half, moving, sizeof g_half);
+    g_half[97 * 4] = 0;
+    pc_vk_keep_draws(1);
+    for (unsigned step = 0; step < 3; ++step) {
+        const D3D8VkTarget target = surface(color, zeta, 640, 480, 0x128);
+        CHECK(select_surface(target) == 1, "select");
+        g_dev->lpVtbl->Clear(g_dev, 0, NULL, D3DCLEAR_TARGET | D3DCLEAR_ZBUFFER | D3DCLEAR_STENCIL,
+                             0xFF000030u, 1.0f, 0x5A);
+        g_dev->lpVtbl->SetRenderState(g_dev, D3DRS_ZENABLE, 1);
+        g_dev->lpVtbl->SetRenderState(g_dev, D3DRS_ZWRITEENABLE, 1);
+        g_dev->lpVtbl->SetRenderState(g_dev, D3DRS_ZFUNC, D3DCMP_LESSEQUAL);
+        mesh.constant_revision = step + 1;
+        CHECK(pc_vk_draw_mesh(&mesh) == PC_VK_MESH_DRAWN, "moving draw");
+        /* The whole depth, at a quarter of its size, in the upper left, and
+         * the whole color in the lower left. */
+        CHECK(d3d8_vk_rt_bind_pitched(0, zeta, 640, 480, D3DFMT_LIN_A8B8G8R8, target.zeta_pitch) == 1,
+              "sample the depth");
+        quad(0, 0, 160, 120, 0, 0xFFFFFFFFu, 0, 0, 1, 1);
+        CHECK(d3d8_vk_rt_bind(0, color, 640, 480, D3DFMT_LIN_A8R8G8B8) == 1, "sample the color");
+        quad(0, 360, 160, 480, 0, 0xFFFFFFFFu, 0, 0, 1, 1);
+        g_dev->lpVtbl->SetTexture(g_dev, 0, NULL);
+        pc_vk_stage_display(color);
+        const PcVkBetweenResult result = pc_vk_draw_between(half_bank, 0, &cost);
+        if (!step) CHECK(result == PC_VK_BETWEEN_REFUSED, "new pipelines");
+        else CHECK(result == PC_VK_BETWEEN_DRAWN, "step %u: %s", step, pc_vk_between_refusal());
+        for (unsigned second = step == 2; second < 2; --second) {
+            CHECK(second || pc_vk_select_display(color) == 1, "select the title's picture");
+            CHECK((second ? pc_vk_present_between(&frame) : pc_vk_present(&frame)) == PC_VK_OFFSCREEN, "present");
+            if (step != 2) break;
+            for (unsigned which = 0; which < 2; ++which) {
+                seen[second][which][0] = canvas_pixel(&frame, 120, which ? 420 : 60);
+                seen[second][which][1] = canvas_pixel(&frame, 80, which ? 420 : 60);
+            }
+        }
+    }
+    for (unsigned which = 0; which < 2; ++which) {
+        const char *name = which ? "color" : "depth";
+        CHECK(seen[0][which][0] != seen[0][which][1], "the copy of the %s shows the draw: %06x %06x", name,
+              seen[0][which][0], seen[0][which][1]);
+        CHECK(seen[1][which][0] == seen[0][which][1] && seen[1][which][1] == seen[0][which][0],
+              "the copy of the %s in the second picture: %06x %06x", name, seen[1][which][0], seen[1][which][1]);
+    }
+    /* The stencil is the lowest byte of the copy of the depth. */
+    for (unsigned i = 0; i < 4; ++i)
+        CHECK(seen[i >> 1][0][i & 1] >> 16 == 0x5A, "stencil in the copy of the depth: %06x", seen[i >> 1][0][i & 1]);
+    CHECK(seen[0][1][0] == 0xFF0000u, "the color itself: %06x", seen[0][1][0]);
+    pc_vk_keep_draws(0);
+}
+
+/* A second picture is drawn into images that hold nothing. Each step of this
+ * leaves something out that a draw then reads, or changes something after the
+ * picture was finished. Without the depth or the stencil there is no second
+ * one. Without all of the color, what no draw reaches is as in the title's. */
+static void second_picture_unwritten(void)
+{
+    static const char vs[] =
+        VS_OUT_DECL
+        "cbuffer C : register(b1) { float4 c[192]; };\n"
+        "VS_OUT main(float4 pos : ATTR0) {\n"
+        "    VS_OUT o = (VS_OUT)0; o.pos = float4(pos.xy + c[97].xy, 0.25, 1); o.diffuse = c[98];\n"
+        "    return o;\n}";
+    static const float square[] = {-0.1f,-0.1f,0,1, 0.1f,-0.1f,0,1, 0.1f,0.1f,0,1, -0.1f,0.1f,0,1};
+    static const uint16_t indices[] = {0,1,2,0,2,3};
+    static float moving[192 * 4];
+    enum { WHOLE, PART, ONLY_DEPTH, NO_STENCIL, RECTANGLE, SHORT_RECTANGLE, SHARED_DEPTH, CLEARED_LATER, DRAWN_LATER,
+           STEPS };
+    static const struct { const char *name, *refusal; } expected[STEPS] = {
+        {"everything cleared", NULL}, {"a part of the color cleared", NULL},
+        {"only the depth cleared", NULL}, {"stencil kept from before", "stencil not cleared"},
+        {"a rectangle over everything", NULL}, {"a rectangle over almost everything", NULL},
+        {"depth of another surface", "shared depth"}, {"cleared after it was finished", "changed after it was finished"},
+        {"drawn into after it was finished", "changed after it was finished"}};
+    PcVkMesh mesh = {PC_VK_TRIANGLES, 0xA5510006, 1, vs, moving, 1, 1, {1,1}, square, 4, indices, 6, 7, NULL};
+    const uint32_t color = 0x80100000u, zeta = 0x80500000u, other = 0x80900000u;
+    const D3DRECT part = {0, 0, 640, 479};
+    uint32_t edge[2] = {0};             /* the last row, that a part and a short rectangle leave out */
+    PcVkFrame frame;
+    PcVkBetweenCost cost;
+    if (!device(1, 1)) { CHECK(0, "no Vulkan device"); return; }
+    moving[97 * 4] = 0.5f; moving[98 * 4] = 1; moving[98 * 4 + 3] = 1;
+    memcpy(g_half, moving, sizeof g_half);
+    g_half[97 * 4] = 0;
+    pc_vk_keep_draws(1);
+    /* Twice: the first time has new pipelines. */
+    for (unsigned i = 0; i < 2 * STEPS; ++i) {
+        const unsigned step = i % STEPS;
+        const DWORD flags = step == PART || step == ONLY_DEPTH || step == RECTANGLE || step == SHORT_RECTANGLE ?
+            D3DCLEAR_ZBUFFER | D3DCLEAR_STENCIL : step == NO_STENCIL ? D3DCLEAR_TARGET | D3DCLEAR_ZBUFFER :
+            D3DCLEAR_TARGET | D3DCLEAR_ZBUFFER | D3DCLEAR_STENCIL;
+        CHECK(select_surface(surface(color, zeta, 640, 480, 0x128)) == 1, "select");
+        combiner(NV2A_REG_V0, 0);
+        g_dev->lpVtbl->SetRenderState(g_dev, D3DRS_ZENABLE, 0);
+        g_dev->lpVtbl->SetRenderState(g_dev, D3DRS_CULLMODE, D3DCULL_NONE);
+        if (step == PART) clear_part(&part, 0xFF000030u);
+        g_dev->lpVtbl->Clear(g_dev, 0, NULL, flags, 0xFF000030u, 1.0f, 0x5A);
+        if (step == RECTANGLE || step == SHORT_RECTANGLE)
+            CHECK(rectangle(0, 0, 640, step == RECTANGLE ? 480 : 479, 0xFF000030u), "rectangle");
+        g_dev->lpVtbl->SetRenderState(g_dev, D3DRS_STENCILENABLE, step == NO_STENCIL);
+        g_dev->lpVtbl->SetRenderState(g_dev, D3DRS_STENCILFUNC, D3DCMP_EQUAL);
+        g_dev->lpVtbl->SetRenderState(g_dev, D3DRS_STENCILREF, 0x5A);
+        g_dev->lpVtbl->SetRenderState(g_dev, D3DRS_STENCILMASK, 0xFF);
+        g_dev->lpVtbl->SetRenderState(g_dev, D3DRS_ZENABLE, 1);
+        g_dev->lpVtbl->SetRenderState(g_dev, D3DRS_ZWRITEENABLE, 1);
+        g_dev->lpVtbl->SetRenderState(g_dev, D3DRS_ZFUNC, D3DCMP_LESSEQUAL);
+        mesh.constant_revision = i + 1;
+        CHECK(pc_vk_draw_mesh(&mesh) == PC_VK_MESH_DRAWN, "moving draw");
+        g_dev->lpVtbl->SetRenderState(g_dev, D3DRS_STENCILENABLE, 0);
+        if (step == SHARED_DEPTH) {
+            CHECK(select_surface(surface(other, zeta, 640, 480, 0x128)) == 1, "select another color");
+            clear(0xFF000000u);
+            quad(0, 0, 64, 64, 0.5f, 0xFFFFFFFFu, 0, 0, 1, 1);
+            CHECK(select_surface(surface(color, zeta, 640, 480, 0x128)) == 1, "select again");
+        }
+        pc_vk_stage_display(color);
+        if (step == CLEARED_LATER) clear(0xFF00FF00u);
+        if (step == DRAWN_LATER) quad(0, 0, 64, 64, 0, 0xFFFFFFFFu, 0, 0, 1, 1);
+        const PcVkBetweenResult result = pc_vk_draw_between(half_bank, 0, &cost);
+        const char *refusal = pc_vk_between_refusal();
+        if (i >= STEPS) {
+            if (expected[step].refusal)
+                CHECK(result == PC_VK_BETWEEN_REFUSED && !strcmp(refusal, expected[step].refusal), "%s: %s",
+                      expected[step].name, result == PC_VK_BETWEEN_DRAWN ? "drawn" : refusal);
+            else CHECK(result == PC_VK_BETWEEN_DRAWN, "%s: %s", expected[step].name, refusal);
+        }
+        if (result == PC_VK_BETWEEN_DRAWN) {
+            CHECK(pc_vk_present_between(&frame) == PC_VK_OFFSCREEN, "present the second one");
+            CHECK(canvas_pixel(&frame, 320, 240) == 0xFF0000u, "%s: moved", expected[step].name);
+            CHECK(canvas_pixel(&frame, 600, 20) == 0x000030u, "%s: background", expected[step].name);
+            edge[0] = canvas_pixel(&frame, 200, 479);
+        }
+        CHECK(pc_vk_select_display(color) == 1, "select the title's picture");
+        CHECK(pc_vk_present(&frame) == PC_VK_OFFSCREEN, "present the title's picture");
+        edge[1] = canvas_pixel(&frame, 200, 479);
+        if (result == PC_VK_BETWEEN_DRAWN)
+            CHECK(edge[0] == edge[1], "%s: the last row is %06x, not %06x", expected[step].name, edge[0], edge[1]);
+        CHECK(canvas_pixel(&frame, 480, 240) == 0xFF0000u, "%s: the title's draw", expected[step].name);
+        CHECK(canvas_pixel(&frame, 320, 240) == 0x000030u, "%s: nothing of the second one", expected[step].name);
+        /* Reading the canvas divided the next recording. */
+        CHECK(pc_vk_present(&frame) == PC_VK_OFFSCREEN, "an extra present");
+    }
+    pc_vk_keep_draws(0);
+}
+
+/* A secondary surface that is never cleared. Written once and then sampled, its
+ * finished content is what the title sampled, also where nothing was drawn. If
+ * its other half follows after that, it is not. */
+static void second_picture_parts(void)
+{
+    static const char vs[] =
+        VS_OUT_DECL
+        "cbuffer C : register(b1) { float4 c[192]; };\n"
+        "VS_OUT main(float4 pos : ATTR0) {\n"
+        "    VS_OUT o = (VS_OUT)0; o.pos = float4(pos.xy + c[97].xy, 0.25, 1); o.diffuse = c[98];\n"
+        "    return o;\n}";
+    static const float square[] = {-0.1f,-0.1f,0,1, 0.1f,-0.1f,0,1, 0.1f,0.1f,0,1, -0.1f,0.1f,0,1};
+    static const uint16_t indices[] = {0,1,2,0,2,3};
+    static float moving[192 * 4];
+    PcVkMesh mesh = {PC_VK_TRIANGLES, 0xA551000A, 1, vs, moving, 1, 1, {1,1}, square, 4, indices, 6, 7, NULL};
+    const uint32_t color = 0x80100000u, other = 0x80900000u;
+    PcVkFrame frame;
+    PcVkBetweenCost cost;
+    if (!device(1, 1)) { CHECK(0, "no Vulkan device"); return; }
+    moving[97 * 4] = 0.5f; moving[98 * 4] = 1; moving[98 * 4 + 3] = 1;
+    memcpy(g_half, moving, sizeof g_half);
+    g_half[97 * 4] = 0;
+    CHECK(select_surface(surface(other, 0, 64, 64, 0x128)) == 1, "select the other one");
+    clear(0xFF0000FFu);                                                                 /* long before */
+    pc_vk_keep_draws(1);
+    for (unsigned step = 0; step < 4; ++step) {
+        const int parts = step & 1;
+        CHECK(select_surface(surface(color, 0x80500000u, 640, 480, 0x128)) == 1, "select");
+        combiner(NV2A_REG_V0, 0);
+        g_dev->lpVtbl->Clear(g_dev, 0, NULL, D3DCLEAR_TARGET | D3DCLEAR_ZBUFFER | D3DCLEAR_STENCIL, 0xFF000030u, 1.0f, 0);
+        mesh.constant_revision = step + 1;
+        CHECK(pc_vk_draw_mesh(&mesh) == PC_VK_MESH_DRAWN, "moving draw");
+        /* It shows the picture so far in its left half, so it is drawn again. */
+        g_dev->lpVtbl->SetTextureStageState(g_dev, 0, D3DTSS_COLOROP, D3DTOP_MODULATE);
+        for (unsigned use = 0; use <= (unsigned)parts; ++use) {
+            CHECK(select_surface(surface(other, 0, 64, 64, 0x128)) == 1, "select the other one");
+            CHECK(d3d8_vk_rt_bind(0, color, 640, 480, D3DFMT_LIN_A8R8G8B8) == 1, "sample the picture");
+            CHECK(rectangle(use ? 32.f : 0.f, 0, use ? 64.f : 32.f, 64, 0xFFFFFFFFu), "draw one half");
+            g_dev->lpVtbl->SetTexture(g_dev, 0, NULL);
+            CHECK(select_surface(surface(color, 0x80500000u, 640, 480, 0x128)) == 1, "select again");
+            CHECK(d3d8_vk_rt_bind(0, other, 64, 64, D3DFMT_LIN_A8R8G8B8) == 1, "sample the other one");
+            quad(use ? 64.f : 0.f, 0, use ? 128.f : 64.f, 64, 0, 0xFFFFFFFFu, 0, 0, 1, 1);
+            g_dev->lpVtbl->SetTexture(g_dev, 0, NULL);
+        }
+        pc_vk_stage_display(color);
+        const PcVkBetweenResult result = pc_vk_draw_between(half_bank, 0, &cost);
+        if (step > 1) {
+            if (parts) CHECK(result == PC_VK_BETWEEN_REFUSED && !strcmp(pc_vk_between_refusal(), "written in parts"),
+                             "two halves: %s", result == PC_VK_BETWEEN_DRAWN ? "drawn" : pc_vk_between_refusal());
+            else {
+                CHECK(result == PC_VK_BETWEEN_DRAWN, "one half: %s", pc_vk_between_refusal());
+                CHECK(pc_vk_present_between(&frame) == PC_VK_OFFSCREEN, "present the second one");
+                CHECK(canvas_pixel(&frame, 320, 240) == 0xFF0000u, "the draw");
+                CHECK(canvas_pixel(&frame, 48, 32) == canvas_pixel(&frame, 56, 8), "the half without a draw");
+                CHECK((canvas_pixel(&frame, 48, 32) & 0xFFu) > 0xC0u, "is what it was: %06x", canvas_pixel(&frame, 48, 32));
+            }
+        }
+        CHECK(pc_vk_select_display(color) == 1, "select the title's picture");
+        CHECK(pc_vk_present(&frame) == PC_VK_OFFSCREEN, "present the title's picture");
+        CHECK(pc_vk_present(&frame) == PC_VK_OFFSCREEN, "an extra present");
+        if (parts) {                    /* as at first */
+            CHECK(select_surface(surface(other, 0, 64, 64, 0x128)) == 1, "select the other one");
+            clear(0xFF0000FFu);
+            CHECK(pc_vk_present(&frame) == PC_VK_OFFSCREEN, "an extra present");
+        }
+    }
+    pc_vk_keep_draws(0);
+}
+
+/* The title goes on with its surface where it was, without selecting it again,
+ * after a second picture that was drawn and after one that had no time. The
+ * layers check the layouts, the pixels that nothing was lost. */
+static void second_picture_keeps_state(void)
+{
+    static const char vs[] =
+        VS_OUT_DECL
+        "cbuffer C : register(b1) { float4 c[192]; };\n"
+        "VS_OUT main(float4 pos : ATTR0) {\n"
+        "    VS_OUT o = (VS_OUT)0; o.pos = float4(pos.xy + c[97].xy, 0.25, 1); o.diffuse = c[98];\n"
+        "    return o;\n}";
+    static const float square[] = {-0.1f,-0.1f,0,1, 0.1f,-0.1f,0,1, 0.1f,0.1f,0,1, -0.1f,0.1f,0,1};
+    static const uint16_t indices[] = {0,1,2,0,2,3};
+    static float moving[192 * 4];
+    PcVkMesh mesh = {PC_VK_TRIANGLES, 0xA5510007, 1, vs, moving, 1, 1, {1,1}, square, 4, indices, 6, 7, NULL};
+    const uint32_t color = 0x80100000u, still = 0x80900000u;
+    PcVkFrame frame;
+    PcVkBetweenCost cost;
+    if (!device(1, 1)) { CHECK(0, "no Vulkan device"); return; }
+    moving[97 * 4] = 0.5f; moving[98 * 4] = 1; moving[98 * 4 + 3] = 1;
+    memcpy(g_half, moving, sizeof g_half);
+    g_half[97 * 4] = 0;
+    /* A surface that the picture only samples, and draws into afterwards. */
+    CHECK(select_surface(surface(still, 0, 64, 64, 0x128)) == 1, "select the still one");
+    clear(0xFF00FF00u);
+    pc_vk_keep_draws(1);
+    for (unsigned step = 0; step < 6; ++step) {
+        const int late = step > 1 && step & 1;
+        CHECK(select_surface(surface(color, 0x80500000u, 640, 480, 0x128)) == 1, "select");
+        combiner(NV2A_REG_V0, 0);
+        g_dev->lpVtbl->Clear(g_dev, 0, NULL, D3DCLEAR_TARGET | D3DCLEAR_ZBUFFER | D3DCLEAR_STENCIL, 0xFF000030u, 1.0f, 0);
+        mesh.constant_revision = step + 1;
+        CHECK(pc_vk_draw_mesh(&mesh) == PC_VK_MESH_DRAWN, "moving draw");
+        CHECK(d3d8_vk_rt_bind(0, still, 64, 64, D3DFMT_LIN_A8R8G8B8) == 1, "sample the still one");
+        quad(0, 0, 64, 64, 0, 0xFFFFFFFFu, 0, 0, 1, 1);
+        g_dev->lpVtbl->SetTexture(g_dev, 0, NULL);
+        pc_vk_stage_display(color);
+        const PcVkBetweenResult result = pc_vk_draw_between(half_bank, late, &cost);
+        if (step) CHECK(result == (late ? PC_VK_BETWEEN_NO_TIME : PC_VK_BETWEEN_DRAWN), "step %u: %s", step,
+                        pc_vk_between_refusal());
+        /* Of the next picture already, in the surface that is still active. */
+        g_dev->lpVtbl->SetRenderState(g_dev, D3DRS_ZENABLE, 0);
+        quad(0, 100, 64, 164, 0, 0xFFFF00FFu, 0, 0, 1, 1);
+        const D3DRECT area = {0, 200, 64, 264};
+        clear_part(&area, 0xFF123456u);
+        CHECK(select_surface(surface(still, 0, 64, 64, 0x128)) == 1, "draw into the still one");
+        quad(0, 0, 32, 64, 0, step & 2 ? 0xFF00FF00u : 0xFF00FE00u, 0, 0, 1, 1);
+        CHECK(pc_vk_select_display(color) == 1, "select the title's picture");
+        CHECK(pc_vk_present(&frame) == PC_VK_OFFSCREEN, "present the title's picture");
+        uint8_t *p = read_surface(color, 640, 480);
+        CHECK(p != NULL, "readback");
+        if (p) {
+            CHECK_PIXEL(p, 640, 480, 240, 0xFF0000u);
+            CHECK_PIXEL(p, 640, 320, 240, 0x000030u);
+            CHECK_PIXEL(p, 640, 32, 132, 0xFF00FFu);
+            CHECK_PIXEL(p, 640, 32, 232, 0x123456u);
+        }
+        free(p);
+        CHECK(pc_vk_present(&frame) == PC_VK_OFFSCREEN, "an extra present");
+    }
+    CHECK(!pc_vk_between_delayed(), "%u waits for it", pc_vk_between_delayed());
+    pc_vk_keep_draws(0);
+}
+
+/* The surfaces of a second picture take what the title's leave. The title gets
+ * it back when it asks, also while no draws are kept. Later they are asked for
+ * again from time to time, and nothing of an attempt without room stays. */
+static void second_picture_gives_way(void)
+{
+    static const char vs[] =
+        VS_OUT_DECL
+        "cbuffer C : register(b1) { float4 c[192]; };\n"
+        "VS_OUT main(float4 pos : ATTR0) {\n"
+        "    VS_OUT o = (VS_OUT)0; o.pos = float4(pos.xy + c[97].xy, 0.25, 1); o.diffuse = c[98];\n"
+        "    return o;\n}";
+    static const float square[] = {-0.1f,-0.1f,0,1, 0.1f,-0.1f,0,1, 0.1f,0.1f,0,1, -0.1f,0.1f,0,1};
+    static const uint16_t indices[] = {0,1,2,0,2,3};
+    static float moving[192 * 4];
+    PcVkMesh mesh = {PC_VK_TRIANGLES, 0xA5510008, 1, vs, moving, 1, 1, {1,1}, square, 4, indices, 6, 7, NULL};
+    const uint32_t color = 0x80100000u;
+    unsigned drawn = 0, waiting = 0, no_room = 0;
+    PcVkFrame frame;
+    PcVkBetweenCost cost;
+    /* A color and a depth of 1280x720 take between 7 and 8 MiB. */
+    set_env("RECOMP_RT_BUDGET_MB", "20");
+    if (!device(1, 1)) { CHECK(0, "no Vulkan device"); return; }
+    moving[97 * 4] = 0.5f; moving[98 * 4] = 1; moving[98 * 4 + 3] = 1;
+    memcpy(g_half, moving, sizeof g_half);
+    pc_vk_keep_draws(1);
+    for (unsigned step = 0; step < 300; ++step) {
+        if (step == 10) {
+            /* One more of the title's: there is room only without the others. */
+            pc_vk_keep_draws(0);
+            CHECK(select_surface(surface(0x81000000u, 0x81800000u, 1280, 720, 0x128)) == 1, "a target of the title's");
+            clear(0xFF00FF00u);
+            pc_vk_keep_draws(1);
+        }
+        CHECK(select_surface(surface(color, 0x80500000u, 1280, 720, 0x128)) == 1, "select");
+        combiner(NV2A_REG_V0, 0);
+        g_dev->lpVtbl->Clear(g_dev, 0, NULL, D3DCLEAR_TARGET | D3DCLEAR_ZBUFFER | D3DCLEAR_STENCIL, 0xFF000030u, 1.0f, 0);
+        mesh.constant_revision = step + 1;
+        CHECK(pc_vk_draw_mesh(&mesh) == PC_VK_MESH_DRAWN, "moving draw");
+        pc_vk_stage_display(color);
+        const PcVkBetweenResult result = pc_vk_draw_between(half_bank, 0, &cost);
+        const char *why = pc_vk_between_refusal();
+        if (result == PC_VK_BETWEEN_DRAWN) {
+            ++drawn;
+            CHECK(step < 10, "step %u is drawn beside a full budget", step);
+        } else if (!strcmp(why, "graphics memory needed elsewhere")) ++waiting;
+        else if (!strcmp(why, "no room for its surfaces")) ++no_room;
+        else CHECK(!step || step == 10, "step %u: %s", step, why);
+        CHECK(pc_vk_select_display(color) == 1, "select the title's picture");
+        CHECK(pc_vk_present(&frame) == PC_VK_OFFSCREEN, "present");
+    }
+    CHECK(drawn == 9 && waiting > 200 && no_room == 2, "%u drawn, %u waiting, %u without room", drawn, waiting, no_room);
+    uint8_t *p = read_surface(0x81000000u, 1280, 720);
+    CHECK(p != NULL, "the title's target is there");
+    if (p) CHECK_PIXEL(p, 1280, 640, 360, 0x00FF00u);
+    free(p);
+    p = read_surface(color, 1280, 720);
+    CHECK(p != NULL, "and the displayed one");
+    if (p) CHECK_PIXEL(p, 1280, 960, 360, 0xFF0000u);
     free(p);
     pc_vk_keep_draws(0);
 }
@@ -803,6 +1322,13 @@ static const struct { const char *name; void (*run)(void); } g_cases[] = {
     CASE(active_depth_owner_changed),
     CASE(grown_depth_owner_changed),
     CASE(second_picture),
+    CASE(second_picture_surfaces),
+    CASE(second_picture_shadow),
+    CASE(second_picture_copies),
+    CASE(second_picture_unwritten),
+    CASE(second_picture_parts),
+    CASE(second_picture_keeps_state),
+    CASE(second_picture_gives_way),
 };
 
 int main(int argc, char **argv)
