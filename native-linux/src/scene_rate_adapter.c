@@ -134,7 +134,7 @@ static _Thread_local struct {
     uint32_t first, last, rendered;     /* updates that reached an image */
     uint32_t shots, doubtful;           /* cuts of the main camera, and leaps */
     uint32_t distant, turned;           /* why those were leaps, or both */
-    float step_max, cut_min;            /* squared, longest step kept and shortest leap */
+    float step_max, cut_min;            /* squared, longest step kept and shortest leap by distance */
     uint32_t blinks, flashes;           /* of any body in any view */
     uint32_t uncounted;                 /* images whose cameras were not as counted */
     uint32_t unclear;                   /* and those with a view nobody recognized */
@@ -532,7 +532,8 @@ static void observe_main(void)
         ++s.doubtful;
         s.distant += (why & LEAP_FAR) != 0;
         s.turned += (why & LEAP_TURNED) != 0;
-        if (step >= 0 && (s.cut_min < 0 || step < s.cut_min)) s.cut_min = step;
+        /* A camera that only turned says nothing about the distance limit. */
+        if ((why & LEAP_FAR) && step >= 0 && (s.cut_min < 0 || step < s.cut_min)) s.cut_min = step;
         s.shot_unsure = 1;
         new_shot(0);
         m.cut = 1;
