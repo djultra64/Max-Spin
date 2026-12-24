@@ -475,6 +475,7 @@ static int window_case(const char *name)
 {
     int tiny = !strcmp(name, "window-tiny");
     int declared_4x3 = !strcmp(name, "window-4x3");
+    int fit = !strcmp(name, "window-fit");
     int ssaa = !strcmp(name, "window-ssaa");
     int width = tiny ? 1 : declared_4x3 ? 320 : ssaa ? 1280 : 321;
     int height = tiny ? 91 : declared_4x3 ? 240 : ssaa ? 720 : 300;
@@ -510,8 +511,8 @@ static int window_case(const char *name)
     d3d8_vk_set_overlay(&overlay);
     d3d8_present_enable_scaling(1);
     d3d8_present_set_aspect(1, declared_4x3 ? 4 : 16, declared_4x3 ? 3 : 9);
-    d3d8_present_set_linear_filter(ssaa || !strcmp(name, "window-fit"));
-    if (!start_device(ssaa ? &modes[3] : &modes[0])) return 2;
+    d3d8_present_set_linear_filter(ssaa || fit);
+    if (!start_device(ssaa || fit ? &modes[3] : &modes[0])) return 2;
 
     if (declared_4x3) {
         D3D8VkTarget aa1 = surface(AA1_PASS, 640, 480, 1);
@@ -562,7 +563,7 @@ static int window_case(const char *name)
         printf("SSAA half-pixel resolve #%06x\n", mix);
         bmp_check(file, w, (Pixel[]){ {63, 200, RED}, {65, 200, RED} }, 2);
     } else {
-        /* Centre pixel covers 1280/321 columns, including one red column.
+        /* Centre pixel covers 2560/321 columns, including two red columns.
          * A single linear sample would give equal red and green. */
         unsigned mix = bmp_pixel(file, w, 160, 149);
         CHECK(abs((int)(mix >> 16 & 255) - 64) <= 2 &&
