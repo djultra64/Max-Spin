@@ -437,6 +437,19 @@ static PcFrameTag packet, batch_tag, drawing, staged;
 static uint64_t next_present;
 static int have_draws, completed, requested;
 static int packet_indirect, batch_indirect, have_indirect_draws;
+/* Fields of the current image that two of its draws claimed with different
+ * values. No later draw can bring one of them back. JOIN_STEP stands for
+ * WHOLE against INTERMEDIATE. */
+enum { JOIN_STEP = 1u << 30, JOIN_TARGETS = 4 };
+static uint32_t disputed;
+/* How the draws of a worker joined into images. The executor counts in one and
+ * leaves a copy with each image, which is what the host may read. */
+static struct JoinCounts {
+    uint64_t draws, neutral, unmarked, split, images, silent, partial, other;
+    uint64_t disputed[6];               /* images: phase, sequence, update, shot, views, step */
+    struct { uint32_t w, h; uint64_t n; } target[JOIN_TARGETS]; /* of the neutral draws */
+} joined, joined_seen;
+static int lost_tag;                    /* a draw of the current image named nothing */
 /* One state clock, independent of the periodic legacy stall counters.
  * Exclude the synchronous host presentation itself. Only the portion of a
  * command wait beyond its one-millisecond bound moves from idle to late. */
@@ -521,9 +534,20 @@ static void remember_gap(const PcFrameTag *tag, PcReplay *r)
     slow[slot].tag = *tag;
     memcpy(slow[slot].count, r->count, sizeof r->count);
 }
-static TraceFrame trace_ring[TRACE_FRAMES], trace_frame;
-static unsigned trace_count, trace_next, after_trigger;
-static uint64_t trigger, group_lost;
+/* What made some replay images worth keeping, the least telling one first.
+ * LEFT: an actor is no longer drawn in a view, which its visibility test or
+ * the end of the shot also does. FAILED: draws were refused, or the image is
+ * empty. RETURNED: an actor left a view and came back after a few images. */
+enum { LOST_NONE, LOST_LEFT, LOST_FAILED, LOST_RETURNED, LOST_KINDS, LOST_GAP = 6 };
+typedef struct {
+    TraceFrame frames[TRACE_FRAMES];
+    uint64_t trigger;
+    unsigned count, next, kind;
+} TraceRing;
+static TraceRing trace, kept;           /* running, and the images around the last best trigger */
+static TraceFrame trace_frame;
+static unsigned after_trigger;          /* images still to add before keeping them */
+static uint64_t lost_kinds[LOST_KINDS], group_lost;
 static unsigned n_groups;
 static uint64_t last_summary;
 static atomic_int cost_owner;
@@ -539,7 +563,7 @@ static void observe_batch(PcReplay *r, uint64_t accepted, uint64_t meshes, uint6
     int drawn = r->count[PB_MESH] + r->count[PB_SCREEN] != accepted;
     int suppressed = r->count[PB_NO_WRITE] != masked;
     if (!drawn && !suppressed) ++r->count[rejected_reason];
-    if (batch_tag.phase != PC_TAG_PHASE_REPLAY || (trigger && !after_trigger)) return;
+    if (batch_tag.phase != PC_TAG_PHASE_REPLAY) return;
     unsigned i;
     for (i = 0; i < trace_frame.used; ++i) {
         TraceRow *row = &trace_frame.rows[i];
@@ -574,44 +598,102 @@ static void observe_batch(PcReplay *r, uint64_t accepted, uint64_t meshes, uint6
     if (drawn && r->count[PB_MESH] != meshes) row->mesh_revision = r->revision;
 }
 
-static int lost_actor(const TraceFrame *previous)
+/* The n-th image before the current one. */
+static const TraceFrame *past(unsigned n)
 {
-    if (!previous->used || !trace_frame.used) return 0;
-    const PcFrameTag *now = &trace_frame.rows[0].tag;
-    for (unsigned i = 0; i < previous->used; ++i) {
-        const TraceRow *row = &previous->rows[i];
-        const PcFrameTag *tag = &row->tag;
-        if (!row->accepted || !(tag->valid & PC_TAG_HAS_ACTOR) || tag->shot != now->shot ||
-            tag->sequence != now->sequence || tag->update + 1 != now->update ||
-            (now->flags & PC_TAG_DISCONTINUITY)) continue;
-        unsigned j;
-        for (j = 0; j < trace_frame.used; ++j) {
-            const TraceRow *next = &trace_frame.rows[j];
-            if (next->accepted && (next->tag.valid & PC_TAG_HAS_ACTOR) &&
-                next->tag.actor == tag->actor && next->tag.view == tag->view &&
-                next->tag.pass == tag->pass) break;
-        }
-        if (j == trace_frame.used) return 1;
+    return &trace.frames[(trace.next + TRACE_FRAMES - n) % TRACE_FRAMES];
+}
+
+/* b is the next image of the same shot. */
+static int follows(const TraceFrame *a, const TraceFrame *b)
+{
+    if (!a->used || !b->used) return 0;
+    const PcFrameTag *t = &a->rows[0].tag, *u = &b->rows[0].tag;
+    return t->shot == u->shot && t->sequence == u->sequence && t->update + 1 == u->update &&
+           !(u->flags & PC_TAG_DISCONTINUITY);
+}
+
+/* The main view is in every image. The insets open and close together with the
+ * number of views, and one that closed has lost nobody. */
+static int same_view(const TraceFrame *a, const TraceFrame *b, uint32_t view)
+{
+    const PcFrameTag *t = &a->rows[0].tag, *u = &b->rows[0].tag;
+    return !view || (t->view_count == u->view_count && !((t->valid ^ u->valid) & PC_TAG_HAS_VIEW_COUNT));
+}
+
+static int actor_row(const TraceRow *row)
+{
+    const uint32_t bits = PC_TAG_HAS_ACTOR | PC_TAG_HAS_VIEW;
+    return row->accepted && (row->tag.valid & bits) == bits;
+}
+
+static int draws_actor(const TraceFrame *f, const PcFrameTag *tag)
+{
+    for (unsigned i = 0; i < f->used; ++i) {
+        const PcFrameTag *t = &f->rows[i].tag;
+        if (actor_row(&f->rows[i]) && t->actor == tag->actor && t->view == tag->view &&
+            t->pass == tag->pass) return 1;
     }
     return 0;
 }
 
+static int actor_left(const TraceFrame *previous)
+{
+    if (!follows(previous, &trace_frame)) return 0;
+    for (unsigned i = 0; i < previous->used; ++i) {
+        const PcFrameTag *tag = &previous->rows[i].tag;
+        if (actor_row(&previous->rows[i]) && same_view(previous, &trace_frame, tag->view) &&
+            !draws_actor(&trace_frame, tag)) return 1;
+    }
+    return 0;
+}
+
+/* For how many images an actor of this one was gone, or 0. */
+static unsigned actor_returned(void)
+{
+    for (unsigned i = 0; i < trace_frame.used; ++i) {
+        const PcFrameTag *tag = &trace_frame.rows[i].tag;
+        if (!actor_row(&trace_frame.rows[i])) continue;
+        const TraceFrame *next = &trace_frame;
+        for (unsigned n = 1; n <= trace.count && n <= LOST_GAP + 1; ++n) {
+            const TraceFrame *f = past(n);
+            if (!follows(f, next) || !same_view(f, next, tag->view)) break;
+            if (draws_actor(f, tag)) {
+                if (n > 1) return n - 1;
+                break;
+            }
+            next = f;
+        }
+    }
+    return 0;
+}
+
+/* The ring never stops. A trigger keeps a copy of it, and a later one of the
+ * same kind or a more telling one takes its place, so that what every replay
+ * does cannot use up the only copy before the fault. */
 static void remember_trace(const PcFrameTag *tag, const PcReplay *r)
 {
-    if ((trace_frame.used || tag->phase == PC_TAG_PHASE_REPLAY) && (!trigger || after_trigger)) {
-        const TraceFrame *previous = &trace_ring[(trace_next + TRACE_FRAMES - 1) % TRACE_FRAMES];
-        if (trigger) --after_trigger;
-        else if (r->count[PB_ALIAS_FAILED] || r->count[PB_SHADOW_MISMATCH] ||
-                 r->count[PB_ROUTE] || r->count[PB_BACKEND] ||
-                 (trace_count && (lost_actor(previous) || (previous->used && !trace_frame.used)))) {
-            trigger = tag->present_id;
-            after_trigger = TRACE_FRAMES / 2;
-        }
-        trace_frame.id = tag->present_id;
-        trace_ring[trace_next] = trace_frame;
-        trace_next = (trace_next + 1) % TRACE_FRAMES;
-        if (trace_count < TRACE_FRAMES) ++trace_count;
-    }
+    if (!trace_frame.used && tag->phase != PC_TAG_PHASE_REPLAY) return;
+    const TraceFrame *previous = past(1);
+    const unsigned gone = actor_returned();
+    unsigned kind = LOST_NONE;
+    if (gone) kind = LOST_RETURNED;
+    else if (r->count[PB_ALIAS_FAILED] || r->count[PB_SHADOW_MISMATCH] ||
+             r->count[PB_ROUTE] || r->count[PB_BACKEND] ||
+             (trace.count && previous->used && !trace_frame.used)) kind = LOST_FAILED;
+    else if (trace.count && actor_left(previous)) kind = LOST_LEFT;
+    ++lost_kinds[kind];
+    trace_frame.id = tag->present_id;
+    trace.frames[trace.next] = trace_frame;
+    trace.next = (trace.next + 1) % TRACE_FRAMES;
+    if (trace.count < TRACE_FRAMES) ++trace.count;
+    if (kind && kind >= kept.kind && (!after_trigger || kind > trace.kind)) {
+        trace.trigger = tag->present_id;
+        trace.kind = kind;
+        /* Leave room for the last image that still had the actor. */
+        after_trigger = TRACE_FRAMES - 2 - gone;
+        if (after_trigger > TRACE_FRAMES / 2) after_trigger = TRACE_FRAMES / 2;
+    } else if (after_trigger && !--after_trigger) kept = trace;
     trace_frame.used = 0;
 }
 
@@ -749,6 +831,7 @@ static void finish_cost(const PcFrameTag *tag)
     if (!atomic_compare_exchange_strong(&cost_owner, &expected, COST_ADDING)) return;
     if (!totals.n) pc_frame_tag_init(&totals.tag);
     add_cost(&totals, tag, r);
+    joined_seen = joined;
     unsigned i;
     for (i = 0; i < n_groups; ++i) {
         PcFrameTag *key = &groups[i].tag;
@@ -770,6 +853,34 @@ static void finish_cost(const PcFrameTag *tag)
         last_summary = state_start;
         if (i < COST_GROUPS) pending_progress = &groups[i];
     }
+}
+
+/* neutral: draws that name their update and no phase. unmarked: neither. split:
+ * primitives whose own commands disagreed. disputed: images in which two draws
+ * claimed different values, by field. silent: images whose phase nobody told.
+ * partial: images with unmarked draws, whose fields come from the others. */
+static void join_report(const PcFrameTag *worker)
+{
+    char targets[JOIN_TARGETS*48] = " none";
+    size_t used = 0;
+    for (unsigned i = 0; i < JOIN_TARGETS && joined_seen.target[i].n; ++i) {
+        int n = snprintf(targets + used, sizeof targets - used, " %ux%u:%llu", joined_seen.target[i].w,
+                         joined_seen.target[i].h, (unsigned long long)joined_seen.target[i].n);
+        if (n < 0 || (size_t)n >= sizeof targets - used) break;
+        used += (size_t)n;
+    }
+    fprintf(stderr, "[REPLAY-TRACE] pb=join generation=%u image=%u leg=%u images=%llu silent=%llu draws=%llu"
+            " neutral=%llu unmarked=%llu split=%llu disputed_phase=%llu disputed_sequence=%llu"
+            " disputed_update=%llu disputed_shot=%llu disputed_views=%llu disputed_step=%llu"
+            " neutral_targets%s other=%llu partial=%llu\n",
+            worker->generation, worker->image, worker->leg,
+            (unsigned long long)joined_seen.images, (unsigned long long)joined_seen.silent,
+            (unsigned long long)joined_seen.draws, (unsigned long long)joined_seen.neutral,
+            (unsigned long long)joined_seen.unmarked, (unsigned long long)joined_seen.split,
+            (unsigned long long)joined_seen.disputed[0], (unsigned long long)joined_seen.disputed[1],
+            (unsigned long long)joined_seen.disputed[2], (unsigned long long)joined_seen.disputed[3],
+            (unsigned long long)joined_seen.disputed[4], (unsigned long long)joined_seen.disputed[5],
+            targets, (unsigned long long)joined_seen.other, (unsigned long long)joined_seen.partial);
 }
 
 void nv2a_pb_cost_report(void)
@@ -797,6 +908,7 @@ void nv2a_pb_cost_report(void)
     fprintf(stderr, "[REPLAY-TRACE] pb=marks generation=%u image=%u leg=%u refused=%llu discarded=%llu\n",
             worker.generation, worker.image, worker.leg,
             (unsigned long long)refused, (unsigned long long)discarded);
+    join_report(&worker);
     if (!totals.n) return;
     for (unsigned i = 0; i < COST_SLOW && slow[i].gap; ++i) {
         const PcFrameTag *t = &slow[i].tag;
@@ -812,16 +924,25 @@ void nv2a_pb_cost_report(void)
                 (unsigned long long)c[PB_GATHER_NS],(unsigned long long)c[PB_COMPARE_BYTES],
                 (unsigned long long)c[PB_UPDATE_BYTES]);
     }
-    fprintf(stderr,"[REPLAY-TRACE] pb=ring generation=%u image=%u leg=%u trigger=%llu frames=%u ungrouped=%llu\n",
-            totals.tag.generation,totals.tag.image,totals.tag.leg,(unsigned long long)trigger,
-            trace_count,(unsigned long long)group_lost);
-    /* Keep routine image handoffs short. Leg 3 is the validation worker. */
-    if (!trigger && totals.tag.leg != 3) return;
-    for (unsigned i = 0; i < trace_count; ++i) {
-        TraceFrame *f = &trace_ring[(trace_next + TRACE_FRAMES - trace_count + i) % TRACE_FRAMES];
+    static const char *const kinds[LOST_KINDS] = {"none", "left", "failed", "returned"};
+    if (after_trigger) kept = trace;    /* ended before its last images */
+    const TraceRing *ring = kept.kind ? &kept : &trace;
+    fprintf(stderr,"[REPLAY-TRACE] pb=ring generation=%u image=%u leg=%u trigger=%llu frames=%u ungrouped=%llu"
+            " kind=%s left=%llu failed=%llu returned=%llu\n",
+            totals.tag.generation,totals.tag.image,totals.tag.leg,(unsigned long long)ring->trigger,
+            ring->count,(unsigned long long)group_lost,kinds[ring->kind],
+            (unsigned long long)lost_kinds[LOST_LEFT],(unsigned long long)lost_kinds[LOST_FAILED],
+            (unsigned long long)lost_kinds[LOST_RETURNED]);
+    /* Keep routine image handoffs short: an actor that only left is no news
+     * unless the trace was asked for. Leg 3 is the validation worker. */
+    const char *detail = getenv("TOPSPIN_REPLAY_TRACE");
+    if (ring->kind < LOST_FAILED && !(ring->kind && detail && !strcmp(detail, "1")) &&
+        totals.tag.leg != 3) return;
+    for (unsigned i = 0; i < ring->count; ++i) {
+        const TraceFrame *f = &ring->frames[(ring->next + TRACE_FRAMES - ring->count + i) % TRACE_FRAMES];
         for (unsigned j = 0; j < f->used; ++j) {
-            TraceRow *row = &f->rows[j];
-            PcFrameTag *t = &row->tag;
+            const TraceRow *row = &f->rows[j];
+            const PcFrameTag *t = &row->tag;
             fprintf(stderr, "[REPLAY-TRACE] pb=batch generation=%u image=%u leg=%u present_id=%llu sequence=%u"
                     " update=%u shot=%u views=%u view=%u pass=%u actor=%u valid=%x flags=%x publication=%u wrap=%u"
                     " rect=%u,%u,%u,%u attempts=%u accepted=%u rejected=%u masked=%u reasons=%x vertices=%u"
@@ -856,6 +977,7 @@ void nv2a_pb_tag_reset(void)
     if (have_draws) {
         drawing = packet;
         drawing.flags = PC_TAG_MIXED;
+        disputed = UINT32_MAX;
     }
     if (!completed && staged.present_id) {
         uint64_t id = staged.present_id;
@@ -871,6 +993,20 @@ void nv2a_pb_tag_reset(void)
 #endif
 }
 
+static void join_publication(PcFrameTag *a, const PcFrameTag *b)
+{
+    a->publication = b->publication;
+    a->valid = (a->valid & ~PC_TAG_HAS_PUBLICATION) | (b->valid & PC_TAG_HAS_PUBLICATION);
+    if ((a->valid & b->valid & PC_TAG_HAS_RANGE) && a->wrap == b->wrap &&
+        a->packet_begin <= b->packet_begin) a->packet_end = b->packet_end;
+    else {
+        a->valid &= ~PC_TAG_HAS_RANGE;
+        a->wrap = a->packet_begin = a->packet_end = 0;
+    }
+}
+
+/* One packet or primitive. What a part of it does not say is unknown for all
+ * of it, so a field in only one of them is a disagreement too. */
 static void intersect_tag(PcFrameTag *a, const PcFrameTag *b)
 {
 #define INTERSECT(bit, field) \
@@ -891,14 +1027,71 @@ static void intersect_tag(PcFrameTag *a, const PcFrameTag *b)
     a->flags = ((a->flags | b->flags) & (PC_TAG_MIXED | PC_TAG_DISCONTINUITY)) |
                (a->flags & b->flags & (PC_TAG_WHOLE | PC_TAG_INTERMEDIATE | PC_TAG_VERIFIED_SCENE));
     if (a->flags & PC_TAG_MIXED) a->flags &= ~PC_TAG_VERIFIED_SCENE;
-    a->publication = b->publication;
-    a->valid = (a->valid & ~PC_TAG_HAS_PUBLICATION) | (b->valid & PC_TAG_HAS_PUBLICATION);
-    if ((a->valid & b->valid & PC_TAG_HAS_RANGE) && a->wrap == b->wrap &&
-        a->packet_begin <= b->packet_begin) a->packet_end = b->packet_end;
-    else {
-        a->valid &= ~PC_TAG_HAS_RANGE;
-        a->wrap = a->packet_begin = a->packet_end = 0;
+    join_publication(a, b);
+}
+
+/* One more draw of an image. The title also draws during its update, before
+ * the image can tell its phase or sequence: those draws name only the update.
+ * They do not deny the rest, so a field nobody has claimed yet is taken from
+ * whoever claims it. Two different values leave it unknown for this image. */
+static void join_image(PcFrameTag *a, const PcFrameTag *b)
+{
+    const uint32_t step = PC_TAG_WHOLE | PC_TAG_INTERMEDIATE;
+#define JOIN(bit, field) \
+    if ((b->valid & bit) && !(disputed & bit)) { \
+        if (!(a->valid & bit)) { \
+            a->field = b->field; a->valid |= bit; \
+        } else if (a->field != b->field) { \
+            a->field = 0; a->valid &= ~bit; a->flags |= PC_TAG_MIXED; disputed |= bit; \
+        } \
     }
+    JOIN(PC_TAG_HAS_PHASE, phase)
+    JOIN(PC_TAG_HAS_SEQUENCE, sequence)
+    JOIN(PC_TAG_HAS_UPDATE, update)
+    JOIN(PC_TAG_HAS_SHOT, shot)
+    JOIN(PC_TAG_HAS_VIEW_COUNT, view_count)
+#undef JOIN
+    a->flags |= b->flags & (PC_TAG_MIXED | PC_TAG_DISCONTINUITY);
+    if (!(disputed & JOIN_STEP)) a->flags |= b->flags & step;
+    if ((a->flags & step) == step) {
+        a->flags = (a->flags & ~step) | PC_TAG_MIXED;
+        disputed |= JOIN_STEP;
+    }
+    join_publication(a, b);
+}
+
+static void count_draw(const PcFrameTag *tag)
+{
+    ++joined.draws;
+    joined.split += (tag->flags & PC_TAG_MIXED) != 0;
+    if (tag->valid & PC_TAG_HAS_PHASE) return;
+    if (!(tag->valid & PC_TAG_HAS_UPDATE)) {
+        ++joined.unmarked;
+        lost_tag = 1;
+        return;
+    }
+    ++joined.neutral;
+    for (unsigned i = 0; i < JOIN_TARGETS; ++i) {
+        if (!joined.target[i].n) {
+            joined.target[i].w = s_gpu.clip_w;
+            joined.target[i].h = s_gpu.clip_h;
+        } else if (joined.target[i].w != s_gpu.clip_w || joined.target[i].h != s_gpu.clip_h) continue;
+        ++joined.target[i].n;
+        return;
+    }
+    ++joined.other;
+}
+
+static void count_image(void)
+{
+    static const uint32_t field[] = {PC_TAG_HAS_PHASE, PC_TAG_HAS_SEQUENCE, PC_TAG_HAS_UPDATE,
+                                     PC_TAG_HAS_SHOT, PC_TAG_HAS_VIEW_COUNT, JOIN_STEP};
+    ++joined.images;
+    joined.silent += !((drawing.valid | disputed) & PC_TAG_HAS_PHASE);
+    joined.partial += lost_tag;
+    lost_tag = 0;
+    for (unsigned i = 0; i < sizeof field/sizeof *field; ++i)
+        joined.disputed[i] += (disputed & field[i]) != 0;
 }
 
 void nv2a_pb_tag_packet(uint32_t at, uint32_t end, int continuation, int indirect)
@@ -945,8 +1138,12 @@ static void tag_draw(void)
         return;
     }
     PcFrameTag tag = frame_identity();
-    if (have_draws) intersect_tag(&drawing, &tag);
-    else drawing = tag;
+    count_draw(&tag);
+    if (have_draws) join_image(&drawing, &tag);
+    else {
+        drawing = tag;
+        disputed = 0;
+    }
     have_draws = 1;
 }
 
@@ -974,6 +1171,7 @@ static void frame_stage(uint32_t stage, uint32_t detail)
         if (have_draws || have_indirect_draws) {
             /* An indirect-only frame cannot borrow the flip packet's tag. */
             if (!have_draws) pc_frame_tag_init(&drawing);
+            else count_image();
             drawing.present_id = staged.present_id;
             drawing.interval = staged.interval;
             drawing.valid |= staged.valid & (PC_TAG_HAS_PRESENT | PC_TAG_HAS_INTERVAL);

@@ -12,7 +12,10 @@ void topspin_scene_render(void);
 
 /* Identity and observations of the guest update thread, scene_rate_adapter.c.
  * They read guest memory and never write it. Other threads are ignored. */
-void topspin_motion_connect(void);
+/* Once, before the guest starts. The line that ends each sequence is always
+ * written. detail adds one for each camera and body, the updates around the
+ * first anomaly and the check of the bones. */
+void topspin_motion_connect(int detail);
 /* 1 if the worker may still write a line. The rest are counted. */
 int topspin_motion_line(void);
 /* One guest word, if all of it can be read. */
@@ -53,7 +56,7 @@ void topspin_motion_body_end(int token);
 /* After 1B4CD0, the only routine that writes the triangles of a mesh. indices
  * counts them, and means nothing unless known. */
 void topspin_motion_geometry(int known, uint32_t indices);
-/* At the entry of 74520: its stack. */
+/* At the entry of 74520: its stack. Returns at once without the detail. */
 void topspin_motion_palette(uint32_t esp);
 
 /* Optional observer of three calls in hair_pass_trace.c, installed once before
