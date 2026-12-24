@@ -164,7 +164,8 @@ static _Thread_local UpdateTrace ring[RING];
 /* The last main view that reached the display, kept between sequences, and what
  * was held in one sequence and in the images after it. */
 static _Thread_local struct {
-    int known, run, mode;               /* mode: 0 not read, 1 on, -1 only counts */
+    int known, mode;                    /* mode: 0 not read, 1 on, -1 only counts */
+    int run, missing;                   /* images held since one was shown, and by the oldest rule */
     uint8_t tracks;
     uint16_t drawn, roots;
     float root[SLOTS][3];
@@ -185,6 +186,7 @@ static _Thread_local struct {
     uint32_t dropped, over, first;      /* held for the end of a sequence, by rule */
     uint32_t jumped;
     uint32_t needed;                    /* of the first three, those with a body moved away */
+    uint32_t missed;                    /* images at an end that were shown */
     uint32_t wrong, wrong_at;           /* shown against a rule, and the first live one */
     uint32_t jumps;                     /* shown in a scene with a body moved away */
     float wrong_max;                    /* squared */
@@ -707,7 +709,10 @@ static void identify(uint32_t app, uint32_t phase, uint32_t flags)
     }
     if (m.phase == PC_TAG_PHASE_PAUSED && phase != PC_TAG_PHASE_PAUSED) m.cut = 1;
     /* A pause can last, and what follows it is live play. */
-    if (phase == PC_TAG_PHASE_PAUSED && hold.tail) report_holds();
+    if (phase == PC_TAG_PHASE_PAUSED && hold.tail) {
+        hold.missed += hold.fresh != 0;
+        report_holds();
+    }
     m.phase = m.tag.phase = phase;
     m.tag.valid |= PC_TAG_HAS_PHASE;
     m.image = s.id;
@@ -1266,19 +1271,19 @@ static void report_holds(void)
                 " hidden=%u moved=%u both=%u cut=%u back=%u gone=%u capped=%u unclear=%u"
                 " left=%u left_sq=%.0f passed=%u passed_sq=%.0f"
                 " over=%u first=%u jumped=%u needed=%u wrong=%u wrong_at=%u wrong_sq=%.0f jumps=%u"
-                " dropped=%u\n",
+                " dropped=%u missed=%u\n",
                 hold.phase == PC_TAG_PHASE_REPLAY ? "replay" : "scene",hold.id,
                 hold.mode < 0 ? "count" : "on",hold.images,hold.held,hold.after,hold.held_after,
                 hold.hidden,hold.moved,hold.both,hold.cut,hold.back,hold.gone,hold.capped,
                 hold.unclear,hold.left,hold.left_max,hold.passed,hold.passed_min,hold.over,
                 hold.first,hold.jumped,hold.needed,hold.wrong,hold.wrong_at,hold.wrong_max,hold.jumps,
-                hold.dropped);
+                hold.dropped,hold.missed);
     hold.id = hold.phase = hold.images = hold.after = hold.tail = 0;
     hold.held = hold.held_after = hold.hidden = hold.moved = hold.both = 0;
     hold.cut = hold.back = hold.gone = hold.capped = hold.unclear = 0;
     hold.left = hold.passed = 0;
     hold.left_max = hold.passed_min = 0;
-    hold.dropped = hold.over = hold.first = hold.jumped = hold.needed = 0;
+    hold.dropped = hold.over = hold.first = hold.jumped = hold.needed = hold.missed = 0;
     hold.wrong = hold.wrong_at = hold.jumps = 0;
     hold.wrong_max = 0;
     hold.fresh = 0;
@@ -1334,7 +1339,8 @@ static int keep_last(const ViewTrace *v, unsigned lost, int after)
         if (way > hold.left_max) hold.left_max = way;
         return 0;
     }
-    if (hold.run >= HOLD_RUN) return -1;
+    /* What was held for the end of a sequence does not count here. */
+    if (hold.missing >= HOLD_RUN) return -1;
     if (!room(after)) {
         hold.capped += !after;
         return -1;
@@ -1342,6 +1348,7 @@ static int keep_last(const ViewTrace *v, unsigned lost, int after)
     hold.hidden += hidden;
     hold.moved += away;
     hold.both += both;
+    ++hold.missing;
     keep(after);
     return 1;
 }
@@ -1404,18 +1411,19 @@ static void judge(void)
         keep(after);
         return;
     }
+    hold.missed += ending != NULL;
     const int due = settling || ((ending || over) && away);
     if (!m.now.tracks || v->traversals != 1 || v->unread || v->known != all ||
         !(m.now.returned & 1) || !m.applied.known) {
         ++hold.unclear;
-        hold.known = hold.run = 0;
+        hold.known = hold.run = hold.missing = 0;
         if (due) let_pass(after,way);
         return;
     }
     /* The display may no longer show the image that was judged before a gap. */
     if (hold.known && !next) {
         ++hold.unclear;
-        hold.known = hold.run = 0;
+        hold.known = hold.run = hold.missing = 0;
     }
     int why = 0;
     const int same = hold.known && hold.tracks == m.now.tracks;
@@ -1434,7 +1442,7 @@ static void judge(void)
             hold.passed_min = step;
     }
     if (hold.run) ++*(cut ? &hold.cut : lost ? &hold.gone : &hold.back);
-    hold.run = 0;
+    hold.run = hold.missing = 0;
     hold.known = 1;
     hold.tracks = m.now.tracks;
     hold.drawn = v->drawn;
@@ -1446,12 +1454,15 @@ static void judge(void)
 static void judge_main(void)
 {
     if (!watching()) {
-        hold.known = hold.run = hold.drew = 0;
+        hold.known = hold.run = hold.missing = hold.drew = 0;
         hold.drew_views = 0;
         /* A sequence that ended while its last image was being drawn leaves it on
          * the display. After a wipe the players have long been in their place. */
         if (m.image) hold.update = m.serial;
-        else hold.fresh = 0;
+        else {
+            hold.missed += hold.fresh != 0;
+            hold.fresh = 0;
+        }
         return;
     }
     if (!hold.mode) {
