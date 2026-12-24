@@ -23,6 +23,7 @@ void topspin_motion_updated(void);
 /* Playback did not go on from the cursor it had left. */
 void topspin_motion_discontinuity(void);
 /* A sequence goes from its first image to its last one. */
+/* 0 if another thread already owns the match. */
 uint32_t topspin_motion_begin(uint32_t phase, uint32_t app);
 void topspin_motion_end(void);
 /* One original step of playback, and one call of the replay director. */

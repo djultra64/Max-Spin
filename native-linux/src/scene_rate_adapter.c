@@ -1,11 +1,13 @@
 /* Identity of each guest update and a bounded account of the bodies it draws.
- * Reads guest memory, never writes it. Everything belongs to the guest update
- * thread: a call from another thread finds an empty state. Own work: djultra64. */
+ * Reads guest memory, never writes it. Everything belongs to the first thread
+ * that updates the match. Another one finds an empty state, writes no line and
+ * is counted. Own work: djultra64. */
 #include "scene_rate_hooks.h"
 #include "pc_frame_queue.h"
 #include "kernel/pc_frame_tag.h"
 
 #include <fenv.h>
+#include <stdatomic.h>
 #include <stddef.h>
 #include <stdio.h>
 #include <string.h>
@@ -18,7 +20,8 @@ enum {
     PLAYERS = 2, SLOTS = 4,             /* one or two bodies for each player */
     VIEWS = 6,                          /* the main one, then the director's cameras */
     BEFORE = 16, AFTER = 16, RING = BEFORE + 1 + AFTER,
-    DUMPS = 8, LINES = 4000,            /* in one worker, one dump in a sequence */
+    DUMPS = 8,                          /* in one worker, and one in a sequence */
+    LINES = 4000, NOTICES = 16,         /* of any kind in one worker, notices included */
     MODELS = 8,
     BLINK = 6                           /* updates: a longer absence is a choice */
 };
@@ -117,7 +120,10 @@ static _Thread_local struct {
     uint32_t model[MODELS];             /* managers drawing, each inside the last */
     unsigned models, meshes, emitted;
     uint32_t lines, suppressed, dumped;
+    uint32_t notices, notify;
 } m;
+static _Atomic uintptr_t owner_thread;
+static _Atomic uint32_t strangers;      /* calls from any other thread */
 
 /* One sequence. */
 static _Thread_local struct {
@@ -182,19 +188,37 @@ void topspin_motion_connect(void)
     topspin_draw_observer = topspin_motion_draw;
 }
 
-/* One budget for every line of a worker. What it drops is counted. */
-int topspin_motion_line(void)
+/* The address of its own state names a thread. */
+static int mine(void)
 {
-    if (m.lines < LINES) {
-        ++m.lines;
-        return 1;
-    }
-    ++m.suppressed;
-    if (!(m.suppressed & (m.suppressed-1)))
-        fprintf(stderr,"[REPLAY-TRACE] budget of %d lines spent, suppressed=%u\n",
-                LINES,m.suppressed);
+    const uintptr_t self = (uintptr_t)&m;
+    uintptr_t owner = atomic_load_explicit(&owner_thread,memory_order_relaxed);
+    if (owner == self) return 1;
+    if (!owner && atomic_compare_exchange_strong(&owner_thread,&owner,self)) return 1;
+    atomic_fetch_add_explicit(&strangers,1,memory_order_relaxed);
     return 0;
 }
+
+/* One budget for every line of a worker. Lines that belong together are all
+ * written or none is, and what is dropped is counted. The notices are part of
+ * the budget too, so they get rarer: each one gives the count so far. */
+static int reserve(uint32_t lines)
+{
+    if (lines <= LINES-NOTICES-m.lines) {
+        m.lines += lines;
+        return 1;
+    }
+    m.suppressed += lines;
+    if (m.notices < NOTICES && m.suppressed >= m.notify) {
+        ++m.notices;
+        m.notify = m.suppressed < UINT32_MAX/4 ? m.suppressed*4 : UINT32_MAX;
+        fprintf(stderr,"[REPLAY-TRACE] budget of %d lines spent, suppressed=%u so far\n",
+                LINES,m.suppressed);
+    }
+    return 0;
+}
+
+int topspin_motion_line(void) { return mine() && reserve(1); }
 
 /* ---- Identity ----------------------------------------------------------- */
 
@@ -221,6 +245,7 @@ static void neutral(void)
 
 void topspin_motion_update(uint32_t app)
 {
+    if (!mine()) return;
     m.ready = 1;
     m.rendering = 0;
     m.app = app;
@@ -250,6 +275,7 @@ void topspin_motion_discontinuity(void)
  * first image on, and one that ends before it has none. */
 uint32_t topspin_motion_begin(uint32_t phase, uint32_t app)
 {
+    if (!mine()) return 0;
     memset(&s,0,sizeof s);
     if (!++m.sequences) m.sequences = 1;
     s.id = m.sequences;
@@ -295,8 +321,12 @@ static void dump(void)
 {
     const uint32_t n = s.history < RING ? s.history : RING;
     s.dumped = 1;
+    s.remaining = 0;
+    if (!reserve(n+1)) {
+        s.reason = 0;
+        return;
+    }
     ++m.dumped;
-    m.lines += n+1;
     fprintf(stderr,"[REPLAY-TRACE] first %s seq=%u reason=%s updates=%u"
             " (view=viewport:asked/visible/enabled/started/refused/drawn/extra/known"
             ":tiers:own:carried:silent, bodies are player*tracks+track, hexadecimal)\n",name(),s.id,reasons[s.reason],n);
@@ -1168,15 +1198,16 @@ static void examine(void)
 
 static void report(void)
 {
-    if (!topspin_motion_line()) return;
-    fprintf(stderr,"[REPLAY-TRACE] end %s seq=%u first=%u last=%u updates=%u images=%u shots=%u%s"
-            " doubtful=%u uncounted=%u traversals=%u skipped=%u other_draws=%u excess=%u moved=%u records=%u samples=%u"
-            " out_of_range=%u early_end=%u late_start=%u altered=%u jumps=%u jump_sq=%.3f"
-            " anomalies=%04X\n",
+    if (topspin_motion_line())
+        fprintf(stderr,"[REPLAY-TRACE] end %s seq=%u first=%u last=%u updates=%u images=%u"
+            " shots=%u%s doubtful=%u uncounted=%u traversals=%u skipped=%u other_draws=%u"
+            " excess=%u moved=%u records=%u samples=%u out_of_range=%u early_end=%u late_start=%u altered=%u jumps=%u jump_sq=%.3f"
+            " other_threads=%u anomalies=%04X\n",
             name(),s.id,s.first,s.last,s.updates,s.rendered,s.shots,
             s.shot_unsure ? "?" : "",s.doubtful,s.uncounted,s.traversals,s.skipped,s.other,
             s.excess,s.moved,s.records,s.samples,s.out_of_range,s.early_end,s.late_start,s.altered,
-            s.jumps,s.jump_max > 0 ? s.jump_max : 0.0f,s.reasons);
+            s.jumps,s.jump_max > 0 ? s.jump_max : 0.0f,
+            (unsigned)atomic_load_explicit(&strangers,memory_order_relaxed),s.reasons);
     /* A scene is quiet unless something in it was wrong. */
     if (s.phase != PC_TAG_PHASE_REPLAY && !s.reasons) return;
     for (unsigned v=0; v<VIEWS; ++v) {

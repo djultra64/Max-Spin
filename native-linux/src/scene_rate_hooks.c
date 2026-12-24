@@ -140,10 +140,12 @@ static const char *name(void) { return match.phase == PC_FRAME_REPLAY ? "replay"
 
 static void begin_phase(PcFramePhase phase, uint32_t app)
 {
+    const uint32_t sequence = topspin_motion_begin(phase == PC_FRAME_REPLAY ? PC_TAG_PHASE_REPLAY :
+                                                   PC_TAG_PHASE_REACTION,app);
+    if (!sequence) return;
     match.phase = phase;
     match.app = app;
-    match.sequence = topspin_motion_begin(phase == PC_FRAME_REPLAY ? PC_TAG_PHASE_REPLAY :
-                                          PC_TAG_PHASE_REACTION,app);
+    match.sequence = sequence;
     pc_frame_stats_set_phase(phase);
     if (!topspin_motion_line()) return;
     /* hold: 60 was asked for and each image stays on screen for two blanks. */
