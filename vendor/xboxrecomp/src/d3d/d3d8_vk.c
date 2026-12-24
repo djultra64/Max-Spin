@@ -323,7 +323,7 @@ typedef struct {
 /* For the second picture: the recording whose passes into this surface are
  * drawn once more, and the look through its commands that last saw it drawn
  * into, sampled, and sampled before anything was drawn. */
-typedef struct { uint64_t recording; uint32_t drawn, sampled, early; } RtAgain;
+typedef struct { uint64_t recording; uint32_t drawn, sampled, early, light; } RtAgain;
 typedef struct {
     uint32_t addr,w,h,pitch,zformat,raster_width,raster_height;
     VkImage img; VkDeviceMemory mem; VkImageView view;

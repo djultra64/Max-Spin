@@ -48,7 +48,7 @@ typedef struct {
     uint64_t key;
     float point[4];                     /* the first vertex, for a skinned one where its bone puts it */
     uint16_t bank, program, pair;
-    uint8_t kind, base, dots, actor;    /* actor: 1 for a draw of a player */
+    uint8_t kind, base, dots, actor;    /* actor: of a player, 0 for any other draw */
 } BetweenDraw;
 typedef struct {
     BetweenDraw draw[BT_DRAWS];
@@ -71,7 +71,7 @@ static struct {
     BetweenTimes cpu, second, present;
     uint32_t pause, next_pause, steady, empty;
     /* For the line of the current passage. */
-    uint32_t phase, sequence, steps, attempted, shown, limited, other, overran, redone, again, lone;
+    uint32_t phase, sequence, steps, attempted, shown, limited, other, overran, redone, again, lone, cast;
     uint32_t own, camera, failed, timed, most_us, present_us;
     uint64_t cpu_sum, title_sum, second_sum;
     const char *why, *limit_why;
@@ -172,7 +172,7 @@ static void between_draw(const float *vertices, uint32_t count, uint32_t used, u
     d->kind = p->kind;
     d->base = p->base;
     d->dots = p->dots;
-    d->actor = (t->valid & PC_TAG_HAS_ACTOR) != 0;
+    d->actor = t->valid & PC_TAG_HAS_ACTOR ? (uint8_t)(128u | t->actor) : 0;
     pgraph_d3d11_replay_id(s->n);
 }
 
@@ -393,7 +393,67 @@ static void between_settle(const BetweenStep *old, BetweenStep *now)
     }
 }
 
-static int between_bank(uint32_t id, const float **rows)
+/* The bones, all of them before the matrix. */
+static void between_bones(const BetweenDraw *d, const float old[NV2A_VSH_CONSTANTS][4])
+{
+    for (unsigned r = 0; r < d->base; ++r) {
+        if (r == 58 || r == 59) continue;       /* viewport */
+        for (unsigned c = 0; c < 4; ++c) mid.out[r][c] = 0.5f * (mid.out[r][c] + old[r][c]);
+    }
+}
+
+/* What a player carries, as the racket, has a second matrix behind the first:
+ * from the mesh to the world, where it meets the light. */
+static int between_world(const float bank[NV2A_VSH_CONSTANTS][4], unsigned first)
+{
+    for (unsigned r = first; r < first + 3; ++r) {
+        const float size = bank[r][0] * bank[r][0] + bank[r][1] * bank[r][1] + bank[r][2] * bank[r][2];
+        if (bank[r][3] != 0 || !(size > 0.04f && size < 25.0f)) return 0;
+    }
+    return bank[first + 3][3] == 1.0f;
+}
+
+/* The two light matrices of the player whose shadow this draw is part of. Its
+ * skinned draws have nothing else in theirs: their bones lead to the world. */
+static int between_light(const BetweenStep *old, const BetweenStep *now, const BetweenDraw *d,
+                         double was[4][4], double is[4][4])
+{
+    for (uint32_t i = 0; i < now->n; ++i) {
+        const BetweenDraw *l = &now->draw[i];
+        if (l->kind != IP_SKINNED || l->actor != d->actor || l->pair == BT_NONE) continue;
+        between_matrix(now, l, is);
+        if (between_deep(is)) continue;
+        between_matrix(old, &old->draw[l->pair], was);
+        return 1;
+    }
+    return 0;
+}
+
+/* A draw into a shadow map: the player halfway, under the light of the new
+ * step. The draws that sample the map keep that light too. */
+static int between_cast(const BetweenDraw *d, const BetweenDraw *a, const double b[4][4], const float **rows)
+{
+    const BetweenStep *old = mid.step[0], *now = mid.step[1];
+    if (!a || !d->actor || between_deep(b)) return 0;
+    memcpy(mid.out, now->bank[d->bank], sizeof mid.out);
+    mid.last_how = 0;
+    if (d->kind == IP_SKINNED) between_bones(d, old->bank[a->bank]);
+    else {
+        double x[4][4], was[4][4], is[4][4], back[4][4], turn[4][4], half[4][4];
+        if (!between_light(old, now, d, was, is) || !between_invert(was, back)) return 0;
+        between_matrix(old, a, x);
+        between_multiply(is, back, turn);
+        between_multiply(turn, x, half);
+        for (unsigned r = 0; r < 4; ++r)
+            for (unsigned c = 0; c < 4; ++c)
+                *(d->dots ? &mid.out[d->base + r][c] : &mid.out[d->base + c][r]) = (float)(0.5 * (half[r][c] + b[r][c]));
+    }
+    *rows = mid.out[0];
+    ++mid.cast;
+    return 1;
+}
+
+static int between_bank(uint32_t id, int light, const float **rows)
 {
     BetweenStep *old = mid.step[0], *now = mid.step[1];
     if (!id || id > now->n) return 0;
@@ -401,6 +461,7 @@ static int between_bank(uint32_t id, const float **rows)
     const BetweenDraw *a = d->pair == BT_NONE ? NULL : &old->draw[d->pair];
     double b[4][4], x[4][4], camera[4][4], out[4][4];
     between_matrix(now, d, b);
+    if (light) return between_cast(d, a, b, rows);
     const int deep = between_deep(b);
     /* Flat text: equal letters pair with their neighbour when a line changes. */
     if (!deep) return 0;
@@ -420,11 +481,11 @@ static int between_bank(uint32_t id, const float **rows)
     mid.last_dots = d->dots;
     mid.last_pair_bank = a ? a->bank : BT_NONE;
     memcpy(mid.out, now->bank[d->bank], sizeof mid.out);
-    if (how == 3)
-        for (unsigned r = 0; r < d->base; ++r) {
-            if (r == 58 || r == 59) continue;   /* viewport */
+    if (how == 3) between_bones(d, old->bank[a->bank]);
+    else if (how == 2 && d->actor && !d->dots && between_world(mid.out, d->base + 4u) &&
+             between_world(old->bank[a->bank], d->base + 4u))
+        for (unsigned r = d->base + 4u; r < d->base + 8u; ++r)
             for (unsigned c = 0; c < 4; ++c) mid.out[r][c] = 0.5f * (mid.out[r][c] + old->bank[a->bank][r][c]);
-        }
     const double (*m)[4] = a ? out : camera;
     for (unsigned r = 0; r < 4; ++r)
         for (unsigned c = 0; c < 4; ++c)
@@ -445,14 +506,14 @@ static void between_line(void)
 {
     if (mid.steps) {
         fprintf(stderr, "[BETWEEN] %s sequence=%u steps=%u attempted=%u shown=%u limit=%u (%s) other=%u (%s) "
-                "overran=%u own=%u camera=%u (again=%u lone=%u) redone=%u mean_us cpu=%u gpu=%u+%u max_us total=%u present=%u\n",
+                "overran=%u own=%u camera=%u (again=%u lone=%u) redone=%u shadow=%u mean_us cpu=%u gpu=%u+%u max_us total=%u present=%u\n",
                 between_passage(mid.phase, mid.sequence), mid.sequence, mid.steps, mid.attempted,
                 mid.shown, mid.limited, mid.limit_why ? mid.limit_why : "none", mid.other,
-                mid.why ? mid.why : "none", mid.overran, mid.own, mid.camera, mid.again, mid.lone, mid.redone,
+                mid.why ? mid.why : "none", mid.overran, mid.own, mid.camera, mid.again, mid.lone, mid.redone, mid.cast,
                 between_us(mid.cpu_sum, mid.timed), between_us(mid.title_sum, mid.timed),
                 between_us(mid.second_sum, mid.timed), mid.most_us, mid.present_us);
     }
-    mid.steps = mid.attempted = mid.shown = mid.limited = mid.other = mid.overran = mid.redone = mid.again = mid.lone = 0;
+    mid.steps = mid.attempted = mid.shown = mid.limited = mid.other = mid.overran = mid.redone = mid.again = mid.lone = mid.cast = 0;
     mid.own = mid.camera = mid.timed = mid.most_us = mid.present_us = mid.failed = mid.empty = 0;
     mid.cpu_sum = mid.title_sum = mid.second_sum = 0;
     mid.why = mid.limit_why = NULL;

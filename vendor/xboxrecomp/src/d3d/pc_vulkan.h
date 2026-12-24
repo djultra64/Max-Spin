@@ -105,8 +105,9 @@ void pc_vk_finish_draws(void);
  *
  * keep: whether the following pictures keep their draws. The bank function
  * gives the 192 float4 for a replay_id: 0 leaves the draw as it was, 1 is a
- * new bank and 2 is the same one as in the previous call. */
-typedef int (*PcVkBetweenBank)(uint32_t replay_id, const float **bank);
+ * new bank and 2 is the same one as in the previous call. light: the draw goes
+ * into a surface with depth alone, which later draws sample as a shadow map. */
+typedef int (*PcVkBetweenBank)(uint32_t replay_id, int light, const float **bank);
 typedef enum {
     PC_VK_BETWEEN_REFUSED,      /* these draws cannot be used again */
     PC_VK_BETWEEN_DRAWN,        /* the canvas now holds the second picture, finished */

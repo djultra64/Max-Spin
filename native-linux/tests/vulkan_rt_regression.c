@@ -702,10 +702,10 @@ static uint32_t canvas_pixel(const PcVkFrame *frame, unsigned x, unsigned y)
 
 static float g_half[192 * 4];
 static unsigned g_asked;
-static int half_bank(uint32_t id, const float **bank)
+static int half_bank(uint32_t id, int light, const float **bank)
 {
     ++g_asked;
-    if (id != 7) return 0;
+    if (id != (light ? 9 : 7)) return 0;
     *bank = g_half;
     return 1;
 }
@@ -865,6 +865,66 @@ static void second_picture_surfaces(void)
     pc_vk_keep_draws(0);
 }
 
+/* A shadow map that is drawn and then sampled only once. In the second picture
+ * the figure in it moves as the figure in the picture does; the title's map
+ * stays as it was. */
+static void second_picture_shadow(void)
+{
+    static const char vs[] =
+        VS_OUT_DECL
+        "cbuffer C : register(b1) { float4 c[192]; };\n"
+        "VS_OUT main(float4 pos : ATTR0) {\n"
+        "    VS_OUT o = (VS_OUT)0; o.pos = float4(pos.xy + c[97].xy, 0.25, 1); o.diffuse = c[98];\n"
+        "    return o;\n}";
+    static const float square[] = {-0.1f,-0.1f,0,1, 0.1f,-0.1f,0,1, 0.1f,0.1f,0,1, -0.1f,0.1f,0,1};
+    static const uint16_t indices[] = {0,1,2,0,2,3};
+    static float moving[192 * 4];
+    PcVkMesh mesh = {PC_VK_TRIANGLES, 0xA5510004, 1, vs, moving, 1, 1, {1,1}, square, 4, indices, 6, 9};
+    const uint32_t color = 0x80100000u, map = 0x80900000u;
+    uint32_t seen[2][2] = {{0}};        /* title or second; at the figure's place, in the middle */
+    D3D8VkTarget light;
+    PcVkFrame frame;
+    PcVkBetweenCost cost;
+    if (!device(1, 1)) { CHECK(0, "no Vulkan device"); return; }
+    memset(&light, 0, sizeof light);
+    light.zeta = map; light.width = light.height = 256; light.zeta_pitch = light.color_pitch = 512;
+    light.format = 0x0113; light.clip_width = light.clip_height = 256;
+    moving[97 * 4] = 0.5f; moving[98 * 4] = 1; moving[98 * 4 + 3] = 1;
+    memcpy(g_half, moving, sizeof g_half);
+    g_half[97 * 4] = 0;
+    pc_vk_keep_draws(1);
+    for (unsigned step = 0; step < 3; ++step) {
+        CHECK(d3d8_vk_rt_select(&light) == 1, "select the map");
+        g_dev->lpVtbl->Clear(g_dev, 0, NULL, D3DCLEAR_ZBUFFER, 0, 1.0f, 0);
+        g_dev->lpVtbl->SetRenderState(g_dev, D3DRS_ZENABLE, 1);
+        g_dev->lpVtbl->SetRenderState(g_dev, D3DRS_ZWRITEENABLE, 1);
+        g_dev->lpVtbl->SetRenderState(g_dev, D3DRS_ZFUNC, D3DCMP_LESSEQUAL);
+        mesh.constant_revision = step + 1;
+        CHECK(pc_vk_draw_mesh(&mesh) == PC_VK_MESH_DRAWN, "draw into the map");
+        CHECK(select_surface(surface(color, 0x80500000u, 640, 480, 0x128)) == 1, "select");
+        g_dev->lpVtbl->Clear(g_dev, 0, NULL, D3DCLEAR_TARGET | D3DCLEAR_ZBUFFER, 0xFF000030u, 1.0f, 0);
+        CHECK(d3d8_vk_rt_bind(0, map, 256, 256, D3DFMT_LIN_D16) == 1, "sample the map");
+        quad(0, 0, 256, 256, 0, 0xFFFFFFFFu, 0, 0, 1, 1);
+        g_dev->lpVtbl->SetTexture(g_dev, 0, NULL);
+        pc_vk_stage_display(color);
+        const PcVkBetweenResult result = pc_vk_draw_between(half_bank, 0, &cost);
+        if (!step) CHECK(result == PC_VK_BETWEEN_REFUSED, "new pipelines");
+        else CHECK(result == PC_VK_BETWEEN_DRAWN && pc_vk_between_redone() == 1, "step %u: %s, %u redone", step,
+                   pc_vk_between_refusal(), pc_vk_between_redone());
+        for (unsigned second = step == 2; second < 2; --second) {
+            CHECK(second || pc_vk_select_display(color) == 1, "select the title's picture");
+            CHECK(pc_vk_present(&frame) == PC_VK_OFFSCREEN, "present");
+            if (step != 2) break;
+            seen[second][0] = canvas_pixel(&frame, 192, 128);
+            seen[second][1] = canvas_pixel(&frame, 128, 128);
+        }
+    }
+    CHECK(seen[0][0] != seen[0][1], "the map shows the figure: %06x %06x", seen[0][0], seen[0][1]);
+    CHECK(seen[1][0] == seen[0][1] && seen[1][1] == seen[0][0], "moved in the second picture: %06x %06x",
+          seen[1][0], seen[1][1]);
+    pc_vk_keep_draws(0);
+}
+
 static const struct { const char *name; void (*run)(void); } g_cases[] = {
 #define CASE(x) { #x, x }
     CASE(basic_surface_and_alias),
@@ -890,6 +950,7 @@ static const struct { const char *name; void (*run)(void); } g_cases[] = {
     CASE(grown_depth_owner_changed),
     CASE(second_picture),
     CASE(second_picture_surfaces),
+    CASE(second_picture_shadow),
 };
 
 int main(int argc, char **argv)

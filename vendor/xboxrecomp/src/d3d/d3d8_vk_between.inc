@@ -12,7 +12,9 @@
  * the same order. Those that show the picture itself, as a blur of it does:
  * the title's one would show the title's picture. And those that are drawn
  * into again after a draw had sampled them, as one shadow map that serves
- * every player: only the last content is left in the title's one. */
+ * every player: only the last content is left in the title's one. And every
+ * shadow map, with the players where they stand in this picture: a body half a
+ * step beside its own shadow map is wrongly in its own shadow. */
 
 /* TWIN_COLOR and TWIN_DEPTH stand for the displayed target, the others for
  * whatever the picture asks. */
@@ -248,7 +250,10 @@ static const char *between_mark(RtColor *shown)
                     c->depth->again.recording == vk.frame) c->again.recording = vk.frame, ++between.redone;
             } else if (k->kind == HELD_PASS_END) c = NULL;
             else if (!c) continue;
-            else if (k->kind == HELD_SET && k->u.set.use) {
+            else if (k->kind == HELD_SET && !k->u.set.use) {
+                if (k->u.set.id && c->depth_only && c->depth) c->depth->again.light = look;
+            } else if (k->kind == HELD_SET) {
+                if (k->u.set.id && c->depth_only && c->depth) c->depth->again.light = look;
                 const KeptUse *use = &kept.uses[k->u.set.use - 1];
                 for (unsigned st = 0; st < STAGES; ++st) {
                     RtAgain *a = use->img[st] ? between_owner(use->img[st]) : NULL;
@@ -261,6 +266,7 @@ static const char *between_mark(RtColor *shown)
                     }
                     a->sampled = look;
                     if (a->drawn != look) a->early = look;
+                    else if (a->light == look && a->recording != vk.frame) a->recording = vk.frame, added = 1;
                 }
             } else if (k->kind == HELD_DRAW || k->kind == HELD_DRAW_INDEXED || k->kind == HELD_CLEAR) {
                 RtAgain *own[2] = { c->depth_only ? NULL : &c->again, c->depth ? &c->depth->again : NULL };
@@ -292,7 +298,7 @@ static const char *between_mark(RtColor *shown)
  * well. */
 static int between_usable(const RtColor *c, unsigned *sets, int *empty)
 {
-    int inside = 0, passes = 0, drawn = 0;
+    int inside = 0, light = 0, passes = 0, drawn = 0;
     VkImageAspectFlags cleared = 0;
     *sets = 0;
     *empty = 0;
@@ -301,7 +307,10 @@ static int between_usable(const RtColor *c, unsigned *sets, int *empty)
         if (k->kind == HELD_PASS) {
             inside = k->u.pass.fb == c->fb;
             passes += inside;
-        } else if (k->kind == HELD_PASS_END) inside = 0;
+            const RtColor *other = inside ? NULL : between_target(k->u.pass.fb);
+            light = other && other->depth_only;
+        } else if (k->kind == HELD_PASS_END) inside = light = 0;
+        else if (light) *sets += k->kind == HELD_SET && k->u.set.id;
         else if (!inside) continue;
         else if (k->kind == HELD_CLEAR) cleared |= between_cleared(c, k);
         else if (k->kind == HELD_SET) *sets += k->u.set.id != 0;
@@ -509,9 +518,11 @@ static int between_record(const RtColor *c, int empty, PcVkBetweenBank bank)
                 vkCmdEndRenderPass(vk.cmd);
                 return -1;
             }
-            /* Another surface has a view of its own: its draws stay as they are. */
+            /* Another surface has a view of its own: its draws stay as they
+             * are, but for those into a shadow map. */
             const float *rows = NULL;
-            const int how = inside && k.u.set.id ? bank(k.u.set.id, &rows) : 0;
+            const int light = target->depth_only;
+            const int how = (inside || light) && k.u.set.id ? bank(k.u.set.id, light, &rows) : 0;
             if (how == 1 && rows) {
                 const VkDeviceSize at = ring_take(&vk.work->ubo, 192 * 16, vk.ubo_align);
                 memcpy(vk.work->ubo.map + at, rows, 192 * 16);
