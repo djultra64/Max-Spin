@@ -9,7 +9,6 @@
 #include "d3d8_xbox.h"
 #include "graphics_settings.h"
 #include "graphics_settings_io.h"
-void guest_turn_set_code(const void*a,size_t b){(void)a;(void)b;}
 void xbox_HostInputFocus(int a){(void)a;}void xbox_HostInputKey(int a,int b){(void)a;(void)b;}
 IDirect3DDevice8*xbox_GetD3DDevice(void){return NULL;}
 #define CHECK(x) do{if(!(x)){fprintf(stderr,"FAIL line %d: %s\n",__LINE__,#x);failures++;}}while(0)
