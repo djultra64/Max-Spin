@@ -115,13 +115,16 @@ void pc_frame_stats_report(const char *image)
     print_summary(image);
     pthread_mutex_unlock(&report_lock);
 }
+#endif
 
+/* The old governor and standalone summaries share this classification.
+ * It never supplies the phase of an SDK presentation. */
 void pc_frame_stats_present(const char *image, uint64_t now, uint32_t interval,
                             uint64_t exec_ns, uint64_t fence_ns, uint32_t shaders,
                             uint32_t pipelines, int accepted)
 {
-    static uint64_t start, last, reported;
-    if (!start) start = reported = now;
+    static uint64_t start, last;
+    if (!start) start = now;
     if (!interval || interval > 7) interval = 1;
     /* The guest runs up to two frames ahead. Keep the old label until the
      * frames queued before a change are out. Render owner only. */
@@ -133,51 +136,45 @@ void pc_frame_stats_present(const char *image, uint64_t now, uint32_t interval,
     if (phase == PC_FRAME_LIVE || phase > PC_FRAME_INTRO)
         phase = now-start < UINT64_C(3000000000) ? PC_FRAME_STARTUP :
                 interval == 2 ? PC_FRAME_SCENE30 : PC_FRAME_LIVE;
+#ifdef TOPSPIN_PC_COMMANDS
+    (void)image; (void)fence_ns; (void)shaders; (void)pipelines;
+#else
+    static uint64_t reported;
+    if (!reported) reported = now;
+#endif
     pthread_mutex_lock(&summary_lock);
+#ifndef TOPSPIN_PC_COMMANDS
     FrameSummary *s = &summary[phase][interval];
     s->shaders += shaders;
     s->pipelines += pipelines;
+#endif
     if (accepted) {
         if (last && now > last) {
-            uint64_t dt = now-last;
-            observe_duration(&s->frame, dt);
-            observe_duration(&s->exec, exec_ns);
-            if (exec_ns && phase <= PC_FRAME_SCENE) {
+            if (exec_ns && exec_ns != UINT64_MAX && phase <= PC_FRAME_SCENE) {
                 PcExecHistory *h = &history[phase];
                 h->ns[h->total++ % PC_EXEC_HISTORY] = exec_ns;
                 if (h->count < PC_EXEC_HISTORY) ++h->count;
             }
+#ifndef TOPSPIN_PC_COMMANDS
+            uint64_t dt = now-last;
+            observe_duration(&s->frame, dt);
+            observe_duration(&s->exec, exec_ns);
             observe_duration(&s->fence, fence_ns);
             if (dt > s->maximum) s->maximum = dt;
             s->late += dt > interval * UINT64_C(1000000000)/60 + 1500000;
             s->over50 += dt > 50000000;
+#endif
         }
         last = now;
     }
     pthread_mutex_unlock(&summary_lock);
+#ifndef TOPSPIN_PC_COMMANDS
     if (now-reported >= UINT64_C(60000000000)) {
         reported = now;
         pc_frame_stats_report(image);
     }
-}
-
-#else
-/* Legacy hooks read only this history. Keep it independent of the tagged
- * timeline so an untagged present never acquires the guest's latest label. */
-void pc_frame_stats_present(const char *image, uint64_t now, uint32_t interval,
-                            uint64_t exec_ns, uint64_t fence_ns, uint32_t shaders,
-                            uint32_t pipelines, int accepted)
-{
-    (void)image; (void)now; (void)interval; (void)fence_ns; (void)shaders; (void)pipelines;
-    unsigned phase = atomic_load_explicit(&current_phase, memory_order_relaxed);
-    if (!accepted || !exec_ns || exec_ns == UINT64_MAX || phase > PC_FRAME_SCENE) return;
-    pthread_mutex_lock(&summary_lock);
-    PcExecHistory *h = &history[phase];
-    h->ns[h->total++ % PC_EXEC_HISTORY] = exec_ns;
-    if (h->count < PC_EXEC_HISTORY) ++h->count;
-    pthread_mutex_unlock(&summary_lock);
-}
 #endif
+}
 
 #ifdef TOPSPIN_PC_COMMANDS
 uint64_t pc_frame_clock_ns(void)
