@@ -10,8 +10,8 @@
     },
     {
       "path": "src/apu/apu_mmio_hook.c",
-      "baseline_sha256": "8f260d96cfef271eed5362a6d3e757efd6de66e887cca719423b26934fab00d2",
-      "result_sha256": "423abd93d167ef662d9290d19e5f9a35661f98b314dec242d51f0067bc556631"
+      "baseline_sha256": "f89dc950250d4693c753aa865bf24237b53c132e0350efc325660cf5a91606b8",
+      "result_sha256": "4dc35cfedbe8fce6bd7bb1f30ca464a2f2b5853b898666d46144185fe26e97ad"
     }
   ]
 }

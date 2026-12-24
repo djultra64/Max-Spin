@@ -71,7 +71,7 @@
     },
     {
       "path": "guest_turn_windows.c",
-      "sha256": "d97abbef8a31d7da90b92f5c9369b415c737e929e0ebc1044b2f2a358c789ad2"
+      "sha256": "8f6fe6aca6e70836eff0d73c3cc8fbd0f45289a119f96c6e4a6666dd71a7b7a3"
     },
     {
       "path": "guest_turn_windows.h",
