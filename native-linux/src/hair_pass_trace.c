@@ -3,6 +3,7 @@
 #define RECOMP_GENERATED_CODE
 #endif
 #include "hair_pass_trace.h"
+#include "scene_rate_hooks.h"
 #include "actor_binding_cpu_guard.h"
 #include <stdatomic.h>
 #include <stdarg.h>
@@ -227,7 +228,7 @@ static void material_before(const VabGuestCpu*cpu){
 #define HPT_ORIGINAL(original) vab_cpu_restore(&cpu);original();vab_cpu_save(&cpu)
 extern void __real_sub_00079AE0(void),__real_sub_00085450(void),__real_sub_0006BCA0(void),__real_sub_00086810(void),sub_00068AE0_hair_trace_original(void);
 void (*topspin_draw_tier_observer)(uint32_t,uint32_t,uint32_t);
-void (*topspin_draw_part_observer)(uint32_t);
+void (*topspin_draw_leaf_observer)(uint32_t,uint32_t);
 static uint32_t stacked(uint32_t offset){uint32_t n=0;if(g_esp>=0x10000u&&g_esp<=0x03ffffe0u)memcpy(&n,(const void*)((uintptr_t)g_xbox_mem_offset+g_esp+offset),4);return n;}
 /* The title pops nothing here, but its return address is gone afterwards. */
 static void select_tier(void){
@@ -236,9 +237,9 @@ static void select_tier(void){
 }
 #define HPT_OFF(original) if(atomic_load_explicit(&configured,memory_order_acquire)==2){original();return;}
 void __wrap_sub_00079AE0(void){HPT_OFF(__real_sub_00079AE0);HPT_START();if(!on){vab_cpu_restore(&cpu);__real_sub_00079AE0();return;}HptManager m={0};manager_before(&m,&cpu);HPT_ORIGINAL(__real_sub_00079AE0);manager_after(&m);vab_cpu_restore(&cpu);}
-void __wrap_sub_00085450(void){if(topspin_draw_part_observer)topspin_draw_part_observer(stacked(0));HPT_OFF(__real_sub_00085450);HPT_START();if(!on){vab_cpu_restore(&cpu);__real_sub_00085450();return;}HptModel m={0};model_before(&m,&cpu);HPT_ORIGINAL(__real_sub_00085450);model_after(&m);vab_cpu_restore(&cpu);}
+void __wrap_sub_00085450(void){HPT_OFF(__real_sub_00085450);HPT_START();if(!on){vab_cpu_restore(&cpu);__real_sub_00085450();return;}HptModel m={0};model_before(&m,&cpu);HPT_ORIGINAL(__real_sub_00085450);model_after(&m);vab_cpu_restore(&cpu);}
 void __wrap_sub_0006BCA0(void){HPT_OFF(__real_sub_0006BCA0);HPT_START();if(!on){vab_cpu_restore(&cpu);__real_sub_0006BCA0();return;}HptRigid r={0};rigid_before(&r,&cpu);HPT_ORIGINAL(__real_sub_0006BCA0);rigid_after(&r);vab_cpu_restore(&cpu);}
-void sub_00068AE0(void){HPT_OFF(sub_00068AE0_hair_trace_original);HPT_START();if(on)material_before(&cpu);HPT_ORIGINAL(sub_00068AE0_hair_trace_original);vab_cpu_restore(&cpu);}
+void sub_00068AE0(void){if(topspin_draw_leaf_observer)topspin_draw_leaf_observer(g_ecx,stacked(4));HPT_OFF(sub_00068AE0_hair_trace_original);HPT_START();if(on)material_before(&cpu);HPT_ORIGINAL(sub_00068AE0_hair_trace_original);vab_cpu_restore(&cpu);}
 void __wrap_sub_00086810(void){
  HPT_OFF(select_tier);HPT_START();HptManager*m=on?manager_scope:NULL;uint32_t caller=0;int matching=0;
  if(m&&m->admitted&&argument(&cpu,1)==m->manager+0x10&&argument(&cpu,2)==m->thresholds&&argument(&cpu,3)==m->threshold_count){matching=1;caller=argument(&cpu,0);}

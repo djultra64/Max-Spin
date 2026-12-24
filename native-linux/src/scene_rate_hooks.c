@@ -1,7 +1,6 @@
 /* The match keeps the pace of the title. Its update is observed here and never
  * split, skipped or repeated. Verified USA Game worker. Own work: djultra64. */
 #include "scene_rate_hooks.h"
-#include "hair_pass_trace.h"
 #include "pc_frame_queue.h"
 #include "kernel/pc_frame_tag.h"
 
@@ -21,6 +20,8 @@ extern void __real_sub_000ED720(void);
 extern void __real_sub_000EB620(void);
 extern void __real_sub_001006C0(void);
 extern void __real_sub_000F5C60(void);
+extern void __real_sub_00143DE0(void);
+extern void __real_sub_000853C0(void);
 extern void sub_000EFF40_gen(void);
 extern void __real_sub_0015AA70(void);
 extern void __real_sub_000ED020(void);
@@ -56,8 +57,7 @@ void topspin_scene_rate_init(int verified, TopspinCinematicFps preference)
 {
     ready = verified;
     if (!ready) return;
-    topspin_draw_tier_observer = topspin_motion_tier;
-    topspin_draw_part_observer = topspin_motion_part;
+    topspin_motion_connect();
     const char *rate = getenv("TOPSPIN_SCENE_RATE");
     const char *loading = getenv("TOPSPIN_SCENE_RATE_INTRO");
     requested = preference == TOPSPIN_CINEMATIC_60;
@@ -141,6 +141,7 @@ static void begin_phase(PcFramePhase phase, uint32_t app)
     match.sequence = topspin_motion_begin(phase == PC_FRAME_REPLAY ? PC_TAG_PHASE_REPLAY :
                                           PC_TAG_PHASE_REACTION,app);
     pc_frame_stats_set_phase(phase);
+    if (!topspin_motion_line()) return;
     /* hold: 60 was asked for and each image stays on screen for two blanks. */
     fprintf(stderr,"[SCENE-RATE] %s 30 reason=%s seq=%u interval=%u\n",
             name(),requested ? "hold" : "original",match.sequence,word(INTERVAL) & 7u);
@@ -153,13 +154,14 @@ static void end_phase(void)
     /* The time between the first and the last step belongs to steps-1 of them. */
     const double due = match.steps > 1 ? (match.steps-1)*step_ns() : 0;
     const double played = (double)(match.last-match.first-match.rest);
-    fprintf(stderr,"[MOTION] end %s seq=%u steps=%u due_ms=%.0f played_ms=%.0f rest_ms=%.0f"
-            " speed=%.3f late=%u lost_ms=%.1f held=%u paused=%u director=%u keys=%u seeks=%u"
-            " stops=%u step=%.1f cursor=%.3f..%.3f\n",
-            name(),match.sequence,match.steps,due/1e6,played/1e6,match.rest/1e6,
-            due > 0 && played > 0 ? due/played : 1.0,match.late,match.lost/1e6,match.held,
-            match.paused,match.director,match.keys,match.seeks,match.stops,match.step,
-            match.from,match.to);
+    if (topspin_motion_line())
+        fprintf(stderr,"[MOTION] end %s seq=%u steps=%u due_ms=%.0f played_ms=%.0f rest_ms=%.0f"
+                " speed=%.3f late=%u lost_ms=%.1f held=%u paused=%u director=%u keys=%u seeks=%u"
+                " stops=%u step=%.1f cursor=%.3f..%.3f\n",
+                name(),match.sequence,match.steps,due/1e6,played/1e6,match.rest/1e6,
+                due > 0 && played > 0 ? due/played : 1.0,match.late,match.lost/1e6,match.held,
+                match.paused,match.director,match.keys,match.seeks,match.stops,match.step,
+                match.from,match.to);
     memset(&match,0,sizeof match);
     pc_frame_stats_set_phase(PC_FRAME_LIVE);
 }
@@ -276,6 +278,14 @@ void __wrap_sub_000F5C60(void)
     __real_sub_000F5C60();
 }
 
+/* The tail of every scene traversal, with the return address of its caller. */
+void __wrap_sub_00143DE0(void)
+{
+    const uint32_t pc = ready && ram(g_esp,4) ? word(g_esp) : 0;
+    __real_sub_00143DE0();
+    if (pc) topspin_motion_leave(pc);
+}
+
 /* One original step of playback. Observed, never changed. */
 void __wrap_sub_001006C0(void)
 {
@@ -288,14 +298,17 @@ void __wrap_sub_001006C0(void)
     const float before = scalar(r+0xa94);
     const uint32_t index = word(r+0xa9c), sequence = match.sequence;
     if (!match.seen) match.from = before;
-    else if (before != match.to) ++match.seeks;
-
+    else if (before != match.to) {
+        ++match.seeks;
+        topspin_motion_discontinuity();
+    }
     __real_sub_001006C0();
     if (match.sequence != sequence || !replay_object(app,r)) return;
     match.seen = 1;
     match.to = scalar(r+0xa94);
     match.step = scalar(r+0xa98);
     match.stepped = match.to != before;
+    if (match.stepped) topspin_motion_step(before,match.to);
     match.keys += word(r+0xa9c) != index;
     match.stops += word(r+0xaa0) != 2;
 }
@@ -303,9 +316,22 @@ void __wrap_sub_001006C0(void)
 /* Shots, cuts and cues of a replay. Counted against its steps. */
 void sub_000EFF40(void)
 {
-    if (match.phase == PC_FRAME_REPLAY && caller(0xed64f,4) && director(match.app,g_ecx)) ++match.director;
-
+    if (match.phase == PC_FRAME_REPLAY && caller(0xed64f,4) && director(match.app,g_ecx)) {
+        ++match.director;
+        topspin_motion_director();
+    }
     sub_000EFF40_gen();
+}
+
+/* The visibility test of a body. The routine that asks is one frame above:
+ * its argument, two saved registers and its own return address. */
+void __wrap_sub_000853C0(void)
+{
+    const uint32_t sp = g_esp;
+    uint32_t pc = 0;
+    if (ready && ram(sp,0x14) && (word(sp) == 0x7911f || word(sp) == 0x79133)) pc = word(sp+0x10);
+    __real_sub_000853C0();
+    if (pc) topspin_motion_visible(pc,(g_eax & 0xff) == 1);
 }
 
 void __wrap_sub_0015AA70(void)

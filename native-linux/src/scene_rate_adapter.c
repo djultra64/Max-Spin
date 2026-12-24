@@ -5,6 +5,7 @@
 #include "pc_frame_queue.h"
 #include "kernel/pc_frame_tag.h"
 
+#include <fenv.h>
 #include <stddef.h>
 #include <stdio.h>
 #include <string.h>
@@ -14,63 +15,86 @@ extern size_t xbox_GetMappedSize(void);
 extern size_t g_xbox_total_ram;
 
 enum {
-    PLAYERS = 2, SLOTS = 10, VIEWS = 4,
+    PLAYERS = 2, SLOTS = 10,
+    VIEWS = 6,                          /* the main one, then the director's cameras */
     BEFORE = 16, AFTER = 16, RING = BEFORE + 1 + AFTER,
-    DUMPS = 4,                          /* complete rings in one worker */
+    DUMPS = 8, LINES = 4000,            /* in one worker, one dump in a sequence */
     BLINK = 6                           /* updates: a longer absence is a choice */
 };
 
-/* Bit and index of a body: player * tracks + track. */
+/* Bit and index of a body: player * tracks + track. Each mask is one gate of
+ * the title, in the order in which a body passes them. */
 typedef struct {
-    uint16_t rect[4];
-    uint16_t enabled, reached, drawn, reused;
-    uint8_t tier[SLOTS], parts[SLOTS];  /* tier + 1, 0 if none was chosen */
-    uint8_t used, passes;
+    uint16_t rect[4], inner[4];         /* cleared, and drawn inside its border */
+    uint16_t enabled, asked, visible, started, refused, rebuilt, drawn;
+    uint8_t tier[SLOTS];                /* tier + 1, 0 if none was chosen */
+    uint8_t leaves[SLOTS], attached[SLOTS], gated[SLOTS], broken[SLOTS];
+    uint8_t traversals;
 } ViewTrace;
 
 typedef struct {
     uint32_t update, flags;
-    float cursor;
+    float from, to, sampled_at;
     uint32_t index;
     uint16_t first, second, applied;    /* recorded endpoints and result */
-    uint8_t sampled, step2, spacing, shot, views;
+    uint16_t roots;
+    uint8_t stepped, sampled, spacing, shot, director;
+    uint8_t expected, returned;         /* views, by bit */
     float root[SLOTS][3];
     ViewTrace view[VIEWS];
 } UpdateTrace;
 
+/* A body goes missing at the first of these gates that stops it. */
+enum { CAUSE_RECORD, CAUSE_UNSEEN, CAUSE_CULL, CAUSE_REFUSED, CAUSE_EMPTY, CAUSES };
+
 typedef struct {
     int32_t run;                        /* updates drawn, negative while absent */
-    uint8_t known, tier, former_tier, tier_age, cause;
+    uint8_t known, after_absence, cause;
+    uint8_t tier, former_tier, tier_age;
+    uint8_t leaves, former_leaves, leaves_age;
 } Presence;
 
-enum { CAUSE_RECORD, CAUSE_CULL, CAUSE_LATE, CAUSES };
-
 typedef struct {
-    uint32_t drawn, gone[CAUSES], blink[CAUSES], flash, tier, tier_flap, reused;
+    uint32_t enabled, drawn, gone[CAUSES], blink[CAUSES], flash;
+    uint32_t tier, tier_flap, leaf_flap, rebuilt, gated, broken;
     uint32_t longest;                   /* updates of the longest blink */
     uint8_t tiers;                      /* bit = tier drawn */
+    uint8_t leaves_min, leaves_max, attached_min, attached_max;
 } BodyCounts;
 
+typedef struct {
+    uint32_t setup, cut, counter;       /* the title's identity of the shot */
+    uint32_t shots, expected, returned, missed, blinks, empty;
+    int32_t absent;                     /* updates since it was last expected */
+    uint8_t known;
+    uint16_t rect[4], inner[4];         /* last ones */
+} Camera;
+
+/* Kept between sequences. */
 static _Thread_local struct {
-    int ready;
-    uint32_t serial, sequences, app;
+    int ready, rendering;
+    uint32_t app, serial, drawn, sequences, phase;
     PcFrameTag tag;
-    /* sequence */
-    uint32_t sequence, phase, first_update, updates, shots, rendered;
-    uint32_t views_max, views_lost, traversals, unviewed, other;
+    UpdateTrace now;
+    uint16_t whole[4];                  /* the rectangle that ends the insets */
+    /* traversal of the bodies */
+    uint32_t owner, manager[SLOTS];
+    int view, gathered, subject, current, attachment;
+    uint32_t lines, suppressed, dumped;
+} m;
+
+/* One sequence. */
+static _Thread_local struct {
+    uint32_t id, phase, first, last, updates, rendered, shots;
+    uint32_t excess, unowned, traversals, moved;
     uint32_t records, samples, out_of_range, early_end, late_start, jumps;
     float jump_max;
-    uint32_t signature[VIEWS*3+1], counter[VIEWS];
-    Presence presence[2][SLOTS];
-    BodyCounts body[2][SLOTS];
-    uint32_t view_frames[VIEWS];
-    /* update */
-    UpdateTrace now;
-    uint32_t view, owner, manager[SLOTS];
-    int current, gathered;
-    /* anomalies */
-    uint32_t history, dumped, remaining, reason, reasons;
-} m;
+    Camera camera[VIEWS];
+    Presence presence[VIEWS][SLOTS];
+    BodyCounts body[VIEWS][SLOTS];
+    uint32_t history, remaining, reason, reasons;
+    int dumped;
+} s;
 static _Thread_local UpdateTrace ring[RING];
 
 static int ram(uint32_t p, uint32_t n)
@@ -98,6 +122,28 @@ static float scalar(uint32_t p)
     return v;
 }
 
+void topspin_motion_connect(void)
+{
+    topspin_draw_tier_observer = topspin_motion_tier;
+    topspin_draw_leaf_observer = topspin_motion_leaf;
+}
+
+/* One budget for every line of a worker. What it drops is counted. */
+int topspin_motion_line(void)
+{
+    if (m.lines < LINES) {
+        ++m.lines;
+        return 1;
+    }
+    ++m.suppressed;
+    if (!(m.suppressed & (m.suppressed-1)))
+        fprintf(stderr,"[REPLAY-TRACE] budget of %d lines spent, suppressed=%u\n",
+                LINES,m.suppressed);
+    return 0;
+}
+
+/* ---- Identity ----------------------------------------------------------- */
+
 /* The device keeps the next command word in its first field. */
 static void mark(void)
 {
@@ -114,114 +160,160 @@ static void identify(uint32_t phase, uint32_t flags)
 {
     pc_frame_tag_init(&m.tag);
     m.tag.phase = phase;
-    m.tag.update = ++m.serial;
+    m.tag.update = m.serial;
     m.tag.flags = flags;
     m.tag.valid |= PC_TAG_HAS_PHASE | PC_TAG_HAS_UPDATE;
-    if (m.sequence) {
-        m.tag.sequence = m.sequence;
+    if (s.id) {
+        m.tag.sequence = s.id;
         m.tag.valid |= PC_TAG_HAS_SEQUENCE;
-        ++m.updates;
     }
+    m.now.flags = flags;
 }
+
+/* The current update has not been drawn yet: its image still has to come. */
+static int pending(void) { return m.serial && m.serial != m.drawn; }
 
 void topspin_motion_update(uint32_t app, uint32_t phase, uint32_t flags)
 {
+    if (m.ready && m.phase == PC_TAG_PHASE_PAUSED && phase != PC_TAG_PHASE_PAUSED)
+        flags |= PC_TAG_DISCONTINUITY;
     m.ready = 1;
     m.app = app;
+    m.phase = phase;
     m.owner = 0;
-    m.current = -1;
+    m.view = m.subject = m.current = -1;
+    ++m.serial;
+    memset(&m.now,0,sizeof m.now);
+    m.now.update = m.serial;
+    if (s.id) {
+        if (!s.updates++) flags |= PC_TAG_DISCONTINUITY;
+    }
     identify(phase,flags);
-    m.now = (UpdateTrace){.update=m.serial, .flags=flags};
     mark();
 }
 
-void topspin_motion_omitted(void)
+/* Playback did not continue from its last step. */
+void topspin_motion_discontinuity(void)
 {
-    if (!m.ready) return;
-    identify(m.tag.phase,PC_TAG_INTERMEDIATE);
-    pc_frame_omitted(&m.tag,PC_FRAME_OMIT_DEADLINE);
+    if (!m.ready || !s.id) return;
+    memset(s.presence,0,sizeof s.presence);
+    m.now.flags |= PC_TAG_DISCONTINUITY;
+    m.tag.flags |= PC_TAG_DISCONTINUITY;
+    mark();
 }
 
+/* A start inside an update takes that update, whose image is the first of the
+ * sequence. One that arrives after its image waits for the next update. */
 uint32_t topspin_motion_begin(uint32_t phase, uint32_t app)
 {
-    if (!m.ready) return 0;
-    const uint32_t serial = m.serial, sequences = m.sequences+1, dumped = m.dumped;
-    const PcFrameTag tag = m.tag;
-    const UpdateTrace now = m.now;
-    memset(&m,0,sizeof m);
-    m.ready = 1;
+    const int now = pending();
+    memset(&s,0,sizeof s);
+    s.id = ++m.sequences;
+    s.phase = phase;
+    s.first = now ? m.serial : m.serial+1;
+    s.last = s.first-1;
     m.app = app;
-    m.tag = tag;
-    m.now = now;
-    m.serial = serial;
-    m.dumped = dumped;
-    m.sequence = m.sequences = sequences;
     m.phase = phase;
-    m.first_update = serial+1;
-    m.current = -1;
     PcFrameTag first;
     pc_frame_tag_init(&first);
     first.phase = phase;
-    first.sequence = sequences;
-    first.update = serial+1;
+    first.sequence = s.id;
+    first.update = s.first;
     first.valid |= PC_TAG_HAS_PHASE | PC_TAG_HAS_SEQUENCE | PC_TAG_HAS_UPDATE;
     pc_frame_sequence_begin(&first);
-    return sequences;
+    if (now) {
+        s.updates = 1;
+        identify(phase,PC_TAG_WHOLE | PC_TAG_DISCONTINUITY);
+        mark();
+    }
+    return s.id;
 }
 
 static const char *name(void)
 {
-    return m.phase == PC_TAG_PHASE_REPLAY ? "replay" : "scene";
+    return s.phase == PC_TAG_PHASE_REPLAY ? "replay" : "scene";
 }
 
 /* ---- First anomaly: updates before and after it ----------------------- */
 
-static const char *const reasons[] = {
-    "none", "blink-record", "blink-cull", "blink-late", "flash", "tier-flap", "view-lost", "jump"
+enum {
+    ANOMALY_BLINK = 1, ANOMALY_FLASH = ANOMALY_BLINK+CAUSES, ANOMALY_TIER, ANOMALY_LEAVES,
+    ANOMALY_PALETTE, ANOMALY_VIEW, ANOMALY_CAMERA, ANOMALY_JUMP
 };
-enum { ANOMALY_BLINK = 1, ANOMALY_FLASH = 4, ANOMALY_TIER, ANOMALY_VIEW, ANOMALY_JUMP };
+static const char *const reasons[] = {
+    "none", "blink-record", "blink-unseen", "blink-cull", "blink-refused", "blink-empty",
+    "flash", "tier-flap", "leaf-flap", "palette", "view-lost", "camera-blink", "jump"
+};
 
 static void anomaly(uint32_t reason)
 {
-    m.reasons |= 1u << reason;
-    if (m.reason || m.dumped >= DUMPS) return;
-    m.reason = reason;
-    m.remaining = AFTER;
+    s.reasons |= 1u << reason;
+    if (s.reason || s.dumped || m.dumped >= DUMPS) return;
+    s.reason = reason;
+    s.remaining = AFTER;
+}
+
+static uint64_t digits(const uint8_t *value)
+{
+    uint64_t out = 0;
+    for (unsigned i=0; i<SLOTS; ++i) out = out<<4 | (value[i] < 15 ? value[i] : 15u);
+    return out;
 }
 
 static void dump(void)
 {
-    const uint32_t n = m.history < RING ? m.history : RING;
+    const uint32_t n = s.history < RING ? s.history : RING;
+    s.dumped = 1;
+    ++m.dumped;
+    m.lines += n+1;
     fprintf(stderr,"[REPLAY-TRACE] first %s seq=%u reason=%s updates=%u"
-            " (bodies are player*tracks+track, masks hexadecimal)\n",
-            name(),m.sequence,reasons[m.reason],n);
-    for (uint32_t i=m.history-n; i<m.history; ++i) {
+            " (view=rect:enabled/visible/started/drawn:tiers:leaves:attached, bodies are"
+            " player*tracks+track, hexadecimal)\n",name(),s.id,reasons[s.reason],n);
+    for (uint32_t i=s.history-n; i<s.history; ++i) {
         const UpdateTrace *u = &ring[i%RING];
-        char views[VIEWS*64];
+        char views[VIEWS*96], sample[96] = " sample=none", cursor[48] = "held";
         size_t used = 0;
         views[0] = 0;
         for (unsigned v=0; v<VIEWS; ++v) {
             const ViewTrace *w = &u->view[v];
-            if (!w->used) continue;
-            uint64_t tiers = 0;
-            for (unsigned s=0; s<SLOTS; ++s) tiers = tiers<<4 | (w->tier[s] & 15u);
-            int wrote = snprintf(views+used,sizeof views-used," v%u=%u,%u,%u,%u:%X/%X/%X/%X:%010llX",
-                                 v,w->rect[0],w->rect[1],w->rect[2],w->rect[3],
-                                 w->enabled,w->reached,w->drawn,w->reused,
-                                 (unsigned long long)tiers);
+            const unsigned bit = 1u << v;
+            if (!((u->expected | u->returned) & bit)) continue;
+            int wrote = snprintf(views+used,sizeof views-used,
+                                 " v%u%s=%u,%u,%u,%u:%X/%X/%X/%X:%010llX:%010llX:%010llX",
+                                 v,u->returned & bit ? w->traversals ? "" : "-empty" : "-lost",
+                                 w->rect[0],w->rect[1],w->rect[2],w->rect[3],
+                                 w->enabled,w->visible,w->started,w->drawn,
+                                 (unsigned long long)digits(w->tier),
+                                 (unsigned long long)digits(w->leaves),
+                                 (unsigned long long)digits(w->attached));
             if (wrote < 0 || (size_t)wrote >= sizeof views-used) break;
             used += (size_t)wrote;
         }
-        fprintf(stderr,"[REPLAY-TRACE] at seq=%u update=%u %s cursor=%.3f step=%.1f spacing=%u"
-                " index=%u ends=%X/%X applied=%X shot=%u%s\n",m.sequence,u->update,
-                u->flags & PC_TAG_INTERMEDIATE ? "half" : u->flags & PC_TAG_WHOLE ? "whole" : "original",
-                u->cursor,u->step2*0.5,u->spacing,u->index,u->first,u->second,u->applied,u->shot,views);
+        if (u->sampled)
+            snprintf(sample,sizeof sample," sample=%.3f index=%u spacing=%u ends=%X/%X applied=%X",
+                     u->sampled_at,u->index,u->spacing,u->first,u->second,u->applied);
+        if (u->stepped) snprintf(cursor,sizeof cursor,"%.3f>%.3f",u->from,u->to);
+        fprintf(stderr,"[REPLAY-TRACE] at seq=%u update=%u%s cursor=%s director=%u%s"
+                " shot=%u%s\n",s.id,u->update,u->flags & PC_TAG_DISCONTINUITY ? " cut" : "",
+                cursor,u->director,sample,u->shot,views);
     }
-    ++m.dumped;
-    m.reason = m.remaining = 0;
+    s.reason = s.remaining = 0;
 }
 
 /* ---- Recorded samples -------------------------------------------------- */
+
+void topspin_motion_step(float from, float to)
+{
+    if (!s.id) return;
+    m.now.from = from;
+    m.now.to = to;
+    m.now.stepped = 1;
+}
+
+void topspin_motion_director(void)
+{
+    if (s.id && m.now.director < UINT8_MAX) ++m.now.director;
+}
 
 static unsigned tracks(void)
 {
@@ -258,28 +350,26 @@ static int record_mask(uint32_t r, uint32_t index, uint16_t *mask)
 
 void topspin_motion_sample(uint32_t r, uint32_t first, uint32_t second)
 {
-    if (!m.sequence || !ram(r,0xb10) || word(r) != 0x237c1c) return;
+    if (!s.id || !ram(r,0xb10) || word(r) != 0x237c1c) return;
     UpdateTrace *u = &m.now;
     uint16_t a = 0, b = 0;
-    if (first == second) ++m.records;
-    else ++m.samples;
+    if (first == second) ++s.records;
+    else ++s.samples;
     if (!record_mask(r,first,&a) || !record_mask(r,second,&b)) {
-        ++m.out_of_range;
+        ++s.out_of_range;
         return;
     }
-    u->cursor = scalar(r+0xa94);
+    u->sampled_at = scalar(r+0xa94);
     u->index = second;
     u->spacing = (uint8_t)(word(r+0xa88)+1);
-    const float step = scalar(r+0xa98);
-    u->step2 = step == 1.0f ? 2 : step == 0.5f ? 1 : 0;
     u->first = a & 0x7ff;
     u->second = b & 0x7ff;
     u->applied = enabled_mask(word(r+0x10));
     u->sampled = 1;
     /* Interpolation needs both ends, so a body leaves early or enters late. */
     if (first != second) {
-        if (a & ~b & 0x3ff) ++m.early_end;
-        if (b & ~a & 0x3ff) ++m.late_start;
+        if (a & ~b & 0x3ff) ++s.early_end;
+        if (b & ~a & 0x3ff) ++s.late_start;
     }
 }
 
@@ -291,213 +381,380 @@ static uint32_t director(uint32_t app)
     return ram(d,0xb0) && word(d) == 0x236774 && word(d+4) == app ? d : 0;
 }
 
-/* A shot changes with the set of cameras, or when a camera starts again. */
-static void observe_shot(uint32_t app)
+/* The bodies seen by a camera say nothing about those of its next shot. */
+static void new_shot(unsigned view)
 {
-    uint32_t signature[VIEWS*3+1] = {0}, active = 0;
-    const uint32_t d = m.phase == PC_TAG_PHASE_REPLAY ? director(app) : 0;
-    int cut = 0;
+    Camera *c = &s.camera[view];
+    ++c->shots;
+    ++s.shots;
+    memset(s.presence[view],0,sizeof s.presence[view]);
+    m.now.flags |= PC_TAG_DISCONTINUITY;
+    m.tag.flags |= PC_TAG_DISCONTINUITY;
+}
+
+/* Which cameras the title will draw, each followed by its place in the list.
+ * One that vanishes and returns to the same shot keeps its history: that is a
+ * fault to report and not a cut. */
+static void observe_cameras(uint32_t app)
+{
+    const uint32_t d = s.phase == PC_TAG_PHASE_REPLAY ? director(app) : 0;
+    uint32_t expected = 1, views = 1;
+    if (!s.camera[0].known) {
+        s.camera[0].known = 1;
+        new_shot(0);
+    }
     if (d && *address(d+0xac)) {
-        const uint32_t list = word(d+0x30);
-        uint32_t count = word(d+0x2c);
-        if (count > VIEWS) count = VIEWS;
-        if (count && ram(list,count*0xa0)) for (uint32_t i=0; i<count; ++i) {
-            const uint32_t entry = list+i*0xa0, frames = word(entry+0x98);
+        const uint32_t list = word(d+0x30), count = word(d+0x2c);
+        if (count && count <= 64 && ram(list,count*0xa0)) for (uint32_t i=0; i<count; ++i) {
+            const uint32_t entry = list+i*0xa0;
             if (!*address(entry) || !*address(entry+1)) continue;
-            ++active;
-            signature[i*3] = 1;
-            signature[i*3+1] = word(entry+0x88);
-            signature[i*3+2] = word(entry+0x8c);
-            if (frames < m.counter[i]) cut = 1;
-            m.counter[i] = frames;
+            ++views;
+            if (i+1 >= VIEWS) {
+                ++s.excess;
+                continue;
+            }
+            Camera *c = &s.camera[i+1];
+            const uint32_t setup = word(entry+0x88), cut = word(entry+0x8c);
+            const uint32_t counter = word(entry+0x98);
+            const int same = c->known && c->setup == setup && c->cut == cut && counter >= c->counter;
+            if (!same || c->absent > BLINK) new_shot(i+1);
+            else if (c->absent) {
+                ++c->blinks;
+                anomaly(ANOMALY_CAMERA);
+            }
+            c->known = 1;
+            c->setup = setup;
+            c->cut = cut;
+            c->counter = counter;
+            c->absent = 0;
+            expected |= 1u << (i+1);
         }
     }
-    signature[VIEWS*3] = active;
-    if (!m.shots || cut || memcmp(signature,m.signature,sizeof signature)) {
-        memcpy(m.signature,signature,sizeof signature);
-        ++m.shots;
-        memset(m.presence,0,sizeof m.presence);
-        m.tag.flags |= PC_TAG_DISCONTINUITY;
-        m.now.flags |= PC_TAG_DISCONTINUITY;
+    for (unsigned v=0; v<VIEWS; ++v) {
+        Camera *c = &s.camera[v];
+        if (expected & (1u << v)) ++c->expected;
+        else if (c->known && c->absent < 1000000) ++c->absent;
     }
-    m.now.shot = (uint8_t)m.shots;
-    m.now.views = (uint8_t)(active+1);
-    m.tag.shot = m.shots;
-    m.tag.view_count = active+1;
+    m.now.expected = (uint8_t)expected;
+    m.now.shot = (uint8_t)s.shots;
+    m.tag.shot = s.shots;
+    m.tag.view_count = views;
     m.tag.valid |= PC_TAG_HAS_SHOT | PC_TAG_HAS_VIEW_COUNT;
 }
 
-enum { PASS_SCENE = 1, PASS_OVERLAY };
+enum { PASS_NONE, PASS_SCENE, PASS_OVERLAY };
+#define UNKNOWN_VIEW UINT32_MAX
 
+/* view: 0 for the main one, else the place of the camera in the list plus 1. */
 static void enter(uint32_t view, uint32_t pass)
 {
     /* A wipe draws over the scene inside the same traversal. */
     const uint32_t wipe = word(m.app+0x6400);
-    const int plain = pass == PASS_SCENE && ram(wipe,0x244) && word(wipe) == 0x244f18 &&
+    const int known = pass && view != UNKNOWN_VIEW;
+    const int plain = known && pass == PASS_SCENE && ram(wipe,0x244) && word(wipe) == 0x244f18 &&
                       !*address(wipe+0x240);
-    m.view = view < VIEWS ? view : VIEWS-1;
-    m.tag.view = view;
+    m.view = view < VIEWS ? (int)view : -1;
+    m.current = m.subject = -1;
+    m.tag.view = known ? view : 0;
     m.tag.pass = pass;
     m.tag.actor = 0;
-    m.tag.valid = (m.tag.valid | PC_TAG_HAS_VIEW | PC_TAG_HAS_PASS) & ~PC_TAG_HAS_ACTOR;
+    m.tag.valid &= ~(PC_TAG_HAS_VIEW | PC_TAG_HAS_PASS | PC_TAG_HAS_ACTOR);
+    if (pass) m.tag.valid |= PC_TAG_HAS_PASS;
+    if (known) m.tag.valid |= PC_TAG_HAS_VIEW;
     m.tag.flags = (m.tag.flags & ~PC_TAG_VERIFIED_SCENE) | (plain ? PC_TAG_VERIFIED_SCENE : 0);
     mark();
 }
 
-static void examine(void);
+static void examine(void) __attribute__((noinline));
 
 void topspin_motion_render(uint32_t app, int begin)
 {
     if (!m.ready || app != m.app || !ram(app,0x647c) || word(app) != 0x2366fc) return;
     if (begin) {
-        if (m.sequence) observe_shot(app);
-        m.now.view[0].used = 1;
-        m.now.view[0].rect[2] = 640;
-        m.now.view[0].rect[3] = 480;
+        m.rendering = 1;
+        if (s.id) observe_cameras(app);
         enter(0,PASS_SCENE);
+        memcpy(m.now.view[0].rect,m.whole,sizeof m.whole);
         return;
     }
-    if (m.sequence) examine();
+    if (!m.rendering) return;
+    /* What follows belongs to no view until the next image. */
+    enter(0,PASS_NONE);
+    m.rendering = 0;
+    m.view = -1;
+    m.drawn = m.serial;
+    if (!s.id || m.serial < s.first) return;
+    s.last = m.serial;
+    /* The comparisons below must not leave floating point flags behind. */
+    fenv_t environment;
+    const int saved = !fegetenv(&environment);
+    examine();
+    if (saved) fesetenv(&environment);
+}
+
+static uint32_t current_view(void)
+{
+    return m.tag.valid & PC_TAG_HAS_VIEW ? m.tag.view : UNKNOWN_VIEW;
 }
 
 void topspin_motion_overlay(void)
 {
-    if (m.ready && m.tag.pass == PASS_SCENE) enter(m.tag.view,PASS_OVERLAY);
+    if (m.rendering && m.tag.pass == PASS_SCENE) enter(current_view(),PASS_OVERLAY);
 }
 
-void topspin_motion_view(uint32_t pc, const uint32_t rect[4])
+/* The traversal of a view has reached its end. */
+void topspin_motion_leave(uint32_t pc)
 {
-    if (!m.ready || !m.tag.pass) return;
+    if (!m.rendering || (pc != 0xeb664 && pc != 0xf071e)) return;
+    if (m.view >= 0 && (m.view == 0) == (pc == 0xeb664)) m.now.returned |= (uint8_t)(1u << m.view);
+    /* Borders come next, and after the main view only the end of the image. */
+    enter(current_view(),pc == 0xeb664 ? PASS_NONE : PASS_OVERLAY);
+}
+
+/* F0527 clears the place of a camera, F0716 sets the part it draws and F07A2
+ * goes back to the whole image. */
+void topspin_motion_view(uint32_t pc, const uint32_t rect[4], uint32_t entry)
+{
+    if (!m.rendering) return;
     if (pc == 0xf0527) {
-        const uint32_t view = m.tag.view+1;
-        enter(view,PASS_SCENE);
-        ViewTrace *v = &m.now.view[m.view];
-        v->used = 1;
-        for (unsigned i=0; i<4; ++i) v->rect[i] = (uint16_t)rect[i];
+        const uint32_t d = director(m.app), list = d ? word(d+0x30) : 0;
+        const uint32_t offset = entry-list;
+        enter(list && entry >= list && !(offset%0xa0) ? offset/0xa0+1 : UNKNOWN_VIEW,PASS_SCENE);
     } else if (pc == 0xf07a2) enter(0,PASS_OVERLAY);
+    else if (pc != 0xf0716) return;
+    if (m.view < 0) return;
+    ViewTrace *v = &m.now.view[m.view];
+    uint16_t *out = pc == 0xf0716 ? v->inner : v->rect;
+    for (unsigned i=0; i<4; ++i) out[i] = (uint16_t)rect[i];
+    if (pc == 0xf07a2) memcpy(m.whole,out,sizeof m.whole);
 }
 
 /* ---- Bodies -------------------------------------------------------------- */
 
+static ViewTrace *view(void) { return m.view >= 0 ? &m.now.view[m.view] : NULL; }
+
 /* The traversal updates its transforms first. Read them at its first request. */
-static void gather(void)
+static void gather(ViewTrace *v)
 {
     const unsigned n = tracks();
     if (m.gathered) return;
     m.gathered = 1;
-    m.now.view[m.view].enabled = enabled_mask(word(m.owner+0x10));
+    v->enabled = enabled_mask(word(m.owner+0x10));
     for (unsigned p=0; p<PLAYERS; ++p) for (unsigned t=0; t<n; ++t) {
         const uint32_t manager = word(m.owner+0x50+p*0xb0+t*0x58);
+        const unsigned slot = p*n+t;
         if (!ram(manager,0x11c)) continue;
-        m.manager[p*n+t] = manager;
-        for (unsigned i=0; i<3; ++i) m.now.root[p*n+t][i] = scalar(manager+0x10+4*i);
+        m.manager[slot] = manager;
+        /* Every view of an image must find a body in the same place. */
+        if (!(m.now.roots & (1u << slot))) {
+            memcpy(m.now.root[slot],address(manager+0x10),sizeof m.now.root[slot]);
+            m.now.roots |= (uint16_t)(1u << slot);
+        } else s.moved += memcmp(m.now.root[slot],address(manager+0x10),sizeof m.now.root[slot]) != 0;
     }
 }
 
 void topspin_motion_actors(uint32_t owner, int begin)
 {
-    if (!begin && m.owner) gather();
+    ViewTrace *v = view();
+    if (!begin && m.owner && v) gather(v);
     m.owner = 0;
-    m.current = -1;
-    if (!m.sequence || !m.tag.pass) return;
-    if (!begin) {
-        /* Later draws of this view belong to nobody in particular. */
-        m.tag.actor = 0;
-        m.tag.valid &= ~PC_TAG_HAS_ACTOR;
-        mark();
+    m.subject = m.current = -1;
+    if (!s.id || !m.rendering || !begin) return;
+    if (!v || !tracks() || !ram(owner,0x1bc) || word(owner) != 0x236940) {
+        ++s.unowned;
         return;
     }
-    if (!tracks() || !ram(owner,0x1bc) || word(owner) != 0x236940) return;
-    ViewTrace *v = &m.now.view[m.view];
-    ++m.traversals;
-    if (!v->used) ++m.unviewed;
-    ++v->passes;
+    ++s.traversals;
+    if (v->traversals < UINT8_MAX) ++v->traversals;
     memset(m.manager,0,sizeof m.manager);
     m.gathered = 0;
     m.owner = owner;
 }
 
-/* 790DB asks for a visibility tier, 79AFB and 79C5D for the one to draw. */
-void topspin_motion_tier(uint32_t pc, uint32_t position, uint32_t tier)
+/* The drawing of one body, with everything attached to it. */
+void topspin_motion_actor(uint32_t object, int begin)
 {
-    if (!m.owner || (pc != 0x790db && pc != 0x79afb && pc != 0x79c5d)) return;
-    gather();
-    int slot = -1;
-    for (unsigned s=0; s<SLOTS; ++s)
-        if (m.manager[s] && m.manager[s]+0x10 == position) slot = (int)s;
-    if (pc == 0x790db) {
-        if (slot < 0 || m.tag.actor == (uint32_t)slot+1) return;
-        m.tag.actor = (uint32_t)slot+1;
-        m.tag.valid |= PC_TAG_HAS_ACTOR;
+    ViewTrace *v = view();
+    if (!m.owner || !v) return;
+    if (!begin) {
+        if (m.current < 0) return;
+        /* Later draws of this view belong to nobody in particular. */
+        m.current = -1;
+        m.tag.actor = 0;
+        m.tag.valid &= ~PC_TAG_HAS_ACTOR;
         mark();
         return;
     }
-    m.current = slot;
-    if (slot < 0) {
-        ++m.other;
+    gather(v);
+    const uint32_t manager = ram(object,0x20) ? word(object+0x1c) : 0;
+    m.current = -1;
+    m.attachment = 1;
+    for (unsigned i=0; manager && i<SLOTS; ++i) if (m.manager[i] == manager) m.current = (int)i;
+    if (m.current < 0) return;
+    v->started |= (uint16_t)(1u << m.current);
+    m.tag.actor = (uint32_t)m.current+1;
+    m.tag.valid |= PC_TAG_HAS_ACTOR;
+    mark();
+}
+
+/* 790DB asks for a visibility tier, 79AFB and 79C5D for the one to draw. */
+void topspin_motion_tier(uint32_t pc, uint32_t position, uint32_t tier)
+{
+    ViewTrace *v = view();
+    if (!m.owner || !v || (pc != 0x790db && pc != 0x79afb && pc != 0x79c5d)) return;
+    gather(v);
+    m.subject = -1;
+    for (unsigned i=0; i<SLOTS; ++i)
+        if (m.manager[i] && m.manager[i]+0x10 == position) m.subject = (int)i;
+    if (pc == 0x790db) return;
+    /* Rackets and other attached models have managers of their own. */
+    m.attachment = m.current < 0 || m.subject != m.current;
+    if (!m.attachment) v->tier[m.current] = (uint8_t)(tier < 14 ? tier+1 : 15);
+}
+
+/* The answer of the title's own visibility test, after the tier it used.
+ * F1ADD decides whether a body is drawn at all. The others repeat the test
+ * inside its drawing: 79CF5 if its bones are current, 79D0A before new ones. */
+void topspin_motion_visible(uint32_t pc, int visible)
+{
+    ViewTrace *v = view();
+    if (!m.owner || !v || m.subject < 0) return;
+    const uint16_t bit = (uint16_t)(1u << m.subject);
+    if (pc == 0xf1add) {
+        v->asked |= bit;
+        if (visible) v->visible |= bit;
+    } else if (m.subject == m.current && (pc == 0x79cf5 || pc == 0x79d0a || pc == 0x79b92)) {
+        if (!visible) v->refused |= bit;
+        else if (pc == 0x79d0a) v->rebuilt |= bit;
+    }
+}
+
+static void add(uint8_t *count) { if (*count < UINT8_MAX) ++*count; }
+
+/* Every mesh of every route ends here, with the two gates that can still
+ * reject it: the mesh itself and the state of its context. */
+void topspin_motion_leaf(uint32_t drawable, uint32_t context)
+{
+    ViewTrace *v = view();
+    if (!m.owner || !v || m.current < 0) return;
+    const uint32_t mode = ram(context,0x70) ? word(context+0x6c) : 1;
+    const int emitted = ram(drawable,0x80) && *address(drawable+0x7d) == 1 && mode != 1 && mode != 3;
+    if (!emitted) {
+        add(&v->gated[m.current]);
         return;
     }
-    ViewTrace *v = &m.now.view[m.view];
-    v->reached |= (uint16_t)(1u << slot);
-    v->tier[slot] = (uint8_t)(tier < 14 ? tier+1 : 15);
-    if (ram(0x30dbc8,4) && word(m.manager[slot]+0x118) == word(0x30dbc8))
-        v->reused |= (uint16_t)(1u << slot);
-}
-
-void topspin_motion_part(uint32_t pc)
-{
-    if (!m.owner || m.current < 0 ||
-        (pc != 0x79b81 && pc != 0x79c0e && pc != 0x79c2f && pc != 0x85e97)) return;
-    ViewTrace *v = &m.now.view[m.view];
+    if (m.attachment) {
+        add(&v->attached[m.current]);
+        return;
+    }
+    add(&v->leaves[m.current]);
     v->drawn |= (uint16_t)(1u << m.current);
-    if (v->parts[m.current] < UINT8_MAX) ++v->parts[m.current];
 }
 
-/* The main view and the insets are judged apart: their tiers differ by design. */
-static void body(unsigned kind, unsigned s, const ViewTrace *v)
+/* The bones that a mesh of a body sends: a 40h matrix for each index, 30h of
+ * it uploaded. None of those numbers may be infinite or invalid. */
+void topspin_motion_palette(uint32_t palette, uint32_t indices, uint32_t count)
 {
-    Presence *p = &m.presence[kind][s];
-    BodyCounts *c = &m.body[kind][s];
-    const unsigned bit = 1u << s;
-    if (v->drawn & bit) {
-        const uint8_t tier = v->tier[s];
-        ++c->drawn;
-        if (tier && tier <= 8) c->tiers |= (uint8_t)(1u << (tier-1));
-        if (v->reused & bit) ++c->reused;
-        if (p->run < 0 && p->known && -p->run <= BLINK) {
+    ViewTrace *v = view();
+    if (!m.owner || !v || m.current < 0 || !count || count > 64 ||
+        !ram(indices & ~3u,count*2+4)) return;
+    for (uint32_t i=0; i<count; ++i) {
+        uint16_t bone;
+        memcpy(&bone,address(indices+i*2),sizeof bone);
+        const uint32_t at = palette+bone*0x40u;
+        int bad = !ram(at,0x30);
+        for (unsigned k=0; !bad && k<12; ++k) bad = (word(at+k*4) & 0x7f800000u) == 0x7f800000u;
+        if (!bad) continue;
+        add(&v->broken[m.current]);
+        return;
+    }
+}
+
+/* ---- Judgement of one image --------------------------------------------- */
+
+static uint8_t least(uint8_t a, uint8_t b) { return a < b ? a : b; }
+static uint8_t most(uint8_t a, uint8_t b) { return a > b ? a : b; }
+
+static uint8_t stopped_at(const ViewTrace *v, unsigned bit)
+{
+    return !(v->enabled & bit) ? CAUSE_RECORD : !(v->asked & bit) ? CAUSE_UNSEEN :
+           !(v->visible & bit) ? CAUSE_CULL : v->refused & bit ? CAUSE_REFUSED : CAUSE_EMPTY;
+}
+
+/* A value that leaves and comes back within a moment. */
+static int returned(uint8_t value, uint8_t *now, uint8_t *former, uint8_t *age)
+{
+    int flap = 0;
+    if (*now && value != *now) {
+        flap = value == *former && *age <= BLINK;
+        *former = *now;
+        *age = 0;
+    }
+    if (*age < UINT8_MAX) ++*age;
+    *now = value;
+    return flap;
+}
+
+static void body(unsigned camera, unsigned slot, const ViewTrace *v)
+{
+    Presence *p = &s.presence[camera][slot];
+    BodyCounts *c = &s.body[camera][slot];
+    const unsigned bit = 1u << slot;
+    if (v->enabled & bit) ++c->enabled;
+    c->gated += v->gated[slot];
+    if (v->broken[slot]) {
+        ++c->broken;
+        anomaly(ANOMALY_PALETTE);
+    }
+    if (!(v->drawn & bit)) {
+        const uint8_t cause = stopped_at(v,bit);
+        ++c->gone[cause];
+        /* Absent, drawn for a moment, absent again. */
+        if (p->run > 0) {
+            if (p->run <= BLINK && p->after_absence) {
+                ++c->flash;
+                anomaly(ANOMALY_FLASH);
+            }
+            p->run = 0;
+        }
+        if (p->run > -1000000) --p->run;
+        p->cause = cause;
+        return;
+    }
+    const uint8_t tier = v->tier[slot], leaves = v->leaves[slot], attached = v->attached[slot];
+    if (p->run <= 0) {
+        if (p->known && -p->run <= BLINK) {
             ++c->blink[p->cause];
             if ((uint32_t)-p->run > c->longest) c->longest = (uint32_t)-p->run;
             anomaly(ANOMALY_BLINK+p->cause);
         }
-        if (p->tier && tier != p->tier) {
-            ++c->tier;
-            if (tier == p->former_tier && p->tier_age <= BLINK) {
-                ++c->tier_flap;
-                anomaly(ANOMALY_TIER);
-            }
-            p->former_tier = p->tier;
-            p->tier_age = 0;
-        }
-        if (p->tier_age < UINT8_MAX) ++p->tier_age;
-        p->tier = tier;
-        p->run = p->run > 0 ? p->run+1 : 1;
-        p->known = 1;
-        return;
-    }
-    const uint8_t cause = !(v->enabled & bit) ? CAUSE_RECORD :
-                          !(v->reached & bit) ? CAUSE_CULL : CAUSE_LATE;
-    if (p->known) ++c->gone[cause];
-    if (p->run > 0) {
-        /* Absent, drawn for a moment, absent again. */
-        if (p->run <= BLINK && p->known == 2) {
-            ++c->flash;
-            anomaly(ANOMALY_FLASH);
-        }
+        p->after_absence = p->run < 0;
         p->run = 0;
     }
-    if (p->run > -1000000) --p->run;
-    if (p->known) p->known = 2;
-    p->cause = cause;
+    ++p->run;
+    p->known = 1;
+    c->leaves_min = c->drawn ? least(c->leaves_min,leaves) : leaves;
+    c->leaves_max = most(c->leaves_max,leaves);
+    c->attached_min = c->drawn ? least(c->attached_min,attached) : attached;
+    c->attached_max = most(c->attached_max,attached);
+    ++c->drawn;
+    if (v->rebuilt & bit) ++c->rebuilt;
+    if (tier && tier <= 8) c->tiers |= (uint8_t)(1u << (tier-1));
+    const uint8_t meshes = (uint8_t)(leaves+attached < UINT8_MAX ? leaves+attached : UINT8_MAX);
+    if (p->tier != tier) {
+        /* Another tier is another model, with its own number of meshes. */
+        if (p->tier) ++c->tier;
+        p->leaves = meshes;
+        p->former_leaves = 0;
+    } else if (returned(meshes,&p->leaves,&p->former_leaves,&p->leaves_age)) {
+        /* A part of the body went missing and came back. */
+        ++c->leaf_flap;
+        anomaly(ANOMALY_LEAVES);
+    }
+    if (returned(tier,&p->tier,&p->former_tier,&p->tier_age)) {
+        ++c->tier_flap;
+        anomaly(ANOMALY_TIER);
+    }
 }
 
 static float distance(const float *a, const float *b)
@@ -509,88 +766,106 @@ static float distance(const float *a, const float *b)
 
 static void examine(void)
 {
-    const uint32_t h = m.history;
+    const uint32_t h = s.history;
     UpdateTrace *u = &m.now;
-    ++m.rendered;
-    if (m.view_frames[0] < UINT32_MAX) for (unsigned v=0; v<VIEWS; ++v) m.view_frames[v] += u->view[v].used;
-    if (u->views > m.views_max) m.views_max = u->views;
     const unsigned n = tracks()*PLAYERS;
-    for (unsigned s=0; s<n; ++s) {
-        if (u->view[0].passes) body(0,s,&u->view[0]);
-        /* All insets of a shot together: one body can be in any of them. */
-        ViewTrace inset = {0};
-        for (unsigned v=1; v<VIEWS; ++v) {
-            const ViewTrace *w = &u->view[v];
-            if (!w->passes) continue;
-            inset.passes = 1;
-            inset.enabled |= w->enabled;
-            inset.reached |= w->reached;
-            inset.drawn |= w->drawn;
-            inset.reused |= w->reused;
-            if (!inset.tier[s]) inset.tier[s] = w->tier[s];
+    ++s.rendered;
+    for (unsigned v=0; v<VIEWS; ++v) {
+        const ViewTrace *w = &u->view[v];
+        Camera *c = &s.camera[v];
+        const unsigned bit = 1u << v;
+        if (u->returned & bit) {
+            ++c->returned;
+            memcpy(c->rect,w->rect,sizeof c->rect);
+            memcpy(c->inner,w->inner,sizeof c->inner);
+            if (!w->traversals) {
+                ++c->empty;
+                anomaly(ANOMALY_VIEW);
+            }
+        } else if (u->expected & bit) {
+            ++c->missed;
+            anomaly(ANOMALY_VIEW);
         }
-        if (inset.passes) body(1,s,&inset);
+        /* Each camera has its own history of each body. */
+        if (w->traversals) for (unsigned k=0; k<n; ++k) body(v,k,w);
     }
     const UpdateTrace *last = h ? &ring[(h-1)%RING] : NULL;
     const UpdateTrace *before = h > 1 ? &ring[(h-2)%RING] : NULL;
-    if (last && before && u->shot == before->shot) {
-        for (unsigned v=1; v<VIEWS; ++v)
-            if (before->view[v].used && !last->view[v].used && u->view[v].used) {
-                ++m.views_lost;
-                anomaly(ANOMALY_VIEW);
-            }
+    if (last && before && !((u->flags | last->flags) & PC_TAG_DISCONTINUITY)) {
         /* One update far away from both neighbours, which are close together. */
-        for (unsigned s=0; s<n; ++s) {
-            if (!(u->view[0].enabled & last->view[0].enabled & before->view[0].enabled & (1u<<s)))
-                continue;
-            const float out = distance(last->root[s],before->root[s]);
-            const float back = distance(last->root[s],u->root[s]);
-            const float across = distance(before->root[s],u->root[s]);
+        const unsigned shared = u->roots & last->roots & before->roots &
+                                u->view[0].enabled & last->view[0].enabled & before->view[0].enabled;
+        for (unsigned k=0; k<n; ++k) {
+            if (!(shared & (1u << k))) continue;
+            const float out = distance(last->root[k],before->root[k]);
+            const float back = distance(last->root[k],u->root[k]);
+            const float across = distance(before->root[k],u->root[k]);
             if (out > 0.01f && back > 0.01f && across*16 < out && across*16 < back) {
-                ++m.jumps;
-                if (out > m.jump_max) m.jump_max = out;
+                ++s.jumps;
+                if (out > s.jump_max) s.jump_max = out;
                 anomaly(ANOMALY_JUMP);
             }
         }
     }
     ring[h%RING] = *u;
-    ++m.history;
-    if (m.reason) {
-        if (m.remaining) --m.remaining;
+    ++s.history;
+    if (s.reason) {
+        if (s.remaining) --s.remaining;
         else dump();
     }
 }
 
 static void report(void)
 {
-    static const char *const kinds[2] = {"main", "inset"};
-    fprintf(stderr,"[REPLAY-TRACE] end %s seq=%u updates=%u rendered=%u shots=%u views=%u"
-            " view_updates=%u/%u/%u/%u traversals=%u unviewed=%u attachments=%u views_lost=%u"
-            " records=%u samples=%u out_of_range=%u early_end=%u late_start=%u"
-            " jumps=%u jump_max=%.3f anomalies=%02X\n",
-            name(),m.sequence,m.updates,m.rendered,m.shots,m.views_max,
-            m.view_frames[0],m.view_frames[1],m.view_frames[2],m.view_frames[3],
-            m.traversals,m.unviewed,m.other,m.views_lost,m.records,m.samples,m.out_of_range,
-            m.early_end,m.late_start,m.jumps,m.jump_max > 0 ? m.jump_max : 0.0f,m.reasons);
-    for (unsigned kind=0; kind<2; ++kind) for (unsigned s=0; s<SLOTS; ++s) {
-        const BodyCounts *c = &m.body[kind][s];
-        if (!c->drawn) continue;
-        fprintf(stderr,"[REPLAY-TRACE] body seq=%u view=%s actor=%u drawn=%u"
-                " absent=%u/%u/%u blink=%u/%u/%u longest=%u flash=%u"
-                " tiers=%02X tier_changes=%u tier_flap=%u reused=%u\n",
-                m.sequence,kinds[kind],s+1,c->drawn,
-                c->gone[CAUSE_RECORD],c->gone[CAUSE_CULL],c->gone[CAUSE_LATE],
-                c->blink[CAUSE_RECORD],c->blink[CAUSE_CULL],c->blink[CAUSE_LATE],c->longest,
-                c->flash,c->tiers,c->tier,c->tier_flap,c->reused);
+    if (!topspin_motion_line()) return;
+    fprintf(stderr,"[REPLAY-TRACE] end %s seq=%u first=%u last=%u updates=%u rendered=%u shots=%u"
+            " traversals=%u unowned=%u excess=%u moved=%u records=%u samples=%u out_of_range=%u"
+            " early_end=%u late_start=%u jumps=%u jump_max=%.3f anomalies=%04X\n",
+            name(),s.id,s.first,s.last,s.updates,s.rendered,s.shots,s.traversals,s.unowned,s.excess,
+            s.moved,s.records,s.samples,s.out_of_range,s.early_end,s.late_start,s.jumps,
+            s.jump_max > 0 ? s.jump_max : 0.0f,s.reasons);
+    /* A scene is quiet unless something in it was wrong. */
+    if (s.phase != PC_TAG_PHASE_REPLAY && !s.reasons) return;
+    for (unsigned v=0; v<VIEWS; ++v) {
+        const Camera *c = &s.camera[v];
+        if (!c->expected && !c->returned) continue;
+        if (topspin_motion_line())
+            fprintf(stderr,"[REPLAY-TRACE] camera seq=%u view=%u expected=%u returned=%u lost=%u"
+                    " no_bodies=%u blinks=%u shots=%u rect=%u,%u,%u,%u inner=%u,%u,%u,%u\n",
+                    s.id,v,c->expected,c->returned,c->missed,c->empty,c->blinks,c->shots,
+                    c->rect[0],c->rect[1],c->rect[2],c->rect[3],
+                    c->inner[0],c->inner[1],c->inner[2],c->inner[3]);
+        for (unsigned k=0; k<SLOTS; ++k) {
+            const BodyCounts *b = &s.body[v][k];
+            /* A body that was asked for and never drawn has its row too. */
+            if ((!b->enabled && !b->drawn) || !topspin_motion_line()) continue;
+            fprintf(stderr,"[REPLAY-TRACE] body seq=%u view=%u actor=%u enabled=%u drawn=%u"
+                    " absent=%u/%u/%u/%u/%u blink=%u/%u/%u/%u/%u longest=%u flash=%u"
+                    " tiers=%02X tier_changes=%u tier_flap=%u meshes=%u-%u attached=%u-%u"
+                    " mesh_flap=%u gated=%u rebuilt=%u palette=%u\n",
+                    s.id,v,k+1,b->enabled,b->drawn,
+                    b->gone[CAUSE_RECORD],b->gone[CAUSE_UNSEEN],b->gone[CAUSE_CULL],
+                    b->gone[CAUSE_REFUSED],b->gone[CAUSE_EMPTY],
+                    b->blink[CAUSE_RECORD],b->blink[CAUSE_UNSEEN],b->blink[CAUSE_CULL],
+                    b->blink[CAUSE_REFUSED],b->blink[CAUSE_EMPTY],b->longest,b->flash,
+                    b->tiers,b->tier,b->tier_flap,b->leaves_min,b->leaves_max,
+                    b->attached_min,b->attached_max,b->leaf_flap,b->gated,b->rebuilt,b->broken);
+        }
     }
 }
 
+/* The last image of the sequence is the last one drawn. An update that is
+ * still waiting for its image already shows what comes next. */
 void topspin_motion_end(void)
 {
-    if (!m.sequence) return;
-    pc_frame_sequence_end(m.sequence,m.serial);
-    if (m.reason) dump();
+    if (!s.id) return;
+    pc_frame_sequence_end(s.id,s.last);
+    if (s.reason) dump();
     report();
-    m.sequence = 0;
+    s.id = 0;
     m.owner = 0;
+    if (!pending()) return;
+    m.phase = PC_TAG_PHASE_LIVE;
+    identify(PC_TAG_PHASE_LIVE,PC_TAG_DISCONTINUITY);
+    mark();
 }

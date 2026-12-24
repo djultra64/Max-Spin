@@ -12,19 +12,39 @@ void topspin_scene_render(void);
 
 /* Identity and observations of the guest update thread, scene_rate_adapter.c.
  * They read guest memory and never write it. Other threads are ignored. */
+void topspin_motion_connect(void);
+/* 1 if the worker may still write a line. The rest are counted. */
+int topspin_motion_line(void);
 void topspin_motion_update(uint32_t app, uint32_t phase, uint32_t flags);
-/* An intermediate that will never be drawn still consumes its serial. */
-void topspin_motion_omitted(void);
-/* The sequence starts with the next update and ends with the current one. */
+/* Playback did not go on from the cursor it had left. */
+void topspin_motion_discontinuity(void);
+/* The sequence owns the update that starts it if its image is still to come,
+ * and ends with the last image drawn. */
 uint32_t topspin_motion_begin(uint32_t phase, uint32_t app);
 void topspin_motion_end(void);
-void topspin_motion_render(uint32_t app, int begin);
-void topspin_motion_overlay(void);
-void topspin_motion_view(uint32_t return_pc, const uint32_t rect[4]);
-void topspin_motion_actors(uint32_t owner, int begin);
-void topspin_motion_tier(uint32_t return_pc, uint32_t position, uint32_t tier);
-void topspin_motion_part(uint32_t return_pc);
+/* One original step of playback, and one call of the replay director. */
+void topspin_motion_step(float from, float to);
+void topspin_motion_director(void);
 /* Both recorded endpoints of a sample, equal when a record is applied as is. */
 void topspin_motion_sample(uint32_t replay, uint32_t first, uint32_t second);
+void topspin_motion_render(uint32_t app, int begin);
+void topspin_motion_overlay(void);
+void topspin_motion_leave(uint32_t return_pc);
+void topspin_motion_view(uint32_t return_pc, const uint32_t rect[4], uint32_t entry);
+/* The gates of a body, in the order of the title. */
+void topspin_motion_actors(uint32_t owner, int begin);
+void topspin_motion_tier(uint32_t return_pc, uint32_t position, uint32_t tier);
+void topspin_motion_visible(uint32_t return_pc, int visible);
+void topspin_motion_actor(uint32_t object, int begin);
+void topspin_motion_palette(uint32_t palette, uint32_t indices, uint32_t count);
+void topspin_motion_leaf(uint32_t drawable, uint32_t context);
+
+/* Optional observers of two calls in hair_pass_trace.c, installed once before
+ * the guest starts. They run on whichever thread draws and only count.
+ * tier: return address, position argument and the tier the title chose.
+ * leaf: one mesh and the context it is drawn with, on every route.
+ * NULL costs one comparison. */
+extern void (*topspin_draw_tier_observer)(uint32_t,uint32_t,uint32_t);
+extern void (*topspin_draw_leaf_observer)(uint32_t,uint32_t);
 
 #endif
