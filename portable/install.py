@@ -336,6 +336,19 @@ def install(iso, destination, payload, progress=None, cancelled=None):
             raise
 
 
+def _cinematic_default():
+    # Read the same release profile used to configure both native builds.
+    base = Path(sys.executable if getattr(sys, 'frozen', False) else __file__).resolve().parents[1]
+    try:
+        settings = json.loads((base/'recomplauncher.json').read_bytes())['settings']
+        value = next(s['defaults']['cinematic_fps'] for s in settings if s['id'] == 'cinematic_fps')
+        if value in ('60', 'original'):
+            return value
+    except (OSError, ValueError, KeyError, TypeError, StopIteration):
+        pass
+    return 'original'
+
+
 def write_initial_graphics(root, *, fullscreen=False):
     """Return True only when creating a new INI matching the native menu."""
     graphics = root/'Settings/graphics.ini'
@@ -352,6 +365,7 @@ def write_initial_graphics(root, *, fullscreen=False):
             '# Game speed is calibrated for 60 FPS.\nframe_cap=60\n'
             f'# Use windowed or fullscreen (desktop resolution).\nwindow_mode={mode}\n'
             '# Game language. Choose english, french or german.\nlanguage=english\n'
+            f'# Replays and cutscenes. Choose 60 or original.\ncinematic_fps={_cinematic_default()}\n'
         )
     return True
 

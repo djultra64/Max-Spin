@@ -13,6 +13,7 @@ NATIVE = ROOT / 'native-linux/src'
 WINDOWS = ROOT / 'windows/native/src'
 PROFILE = json.loads((ROOT / 'recomplauncher.json').read_bytes())
 DEFAULTS = PROFILE['config'][0]['ensure']
+CINEMATIC = next(s for s in PROFILE['settings'] if s['id'] == 'cinematic_fps')
 
 
 class VideoSettings(unittest.TestCase):
@@ -28,6 +29,8 @@ class VideoSettings(unittest.TestCase):
             adapter = ['-include', WINDOWS / 'host_windows.h', WINDOWS / 'graphics_settings_windows.c']
         else:
             adapter = [NATIVE / 'graphics_settings_posix.c']
+        if CINEMATIC['defaults']['cinematic_fps'] == 'original':
+            adapter.append('-DTOPSPIN_ORIGINAL_CINEMATICS=1')
         subprocess.run([compiler, '-std=gnu11', '-Wall', '-Wextra',
                         '-I', NATIVE, '-I', ROOT / 'vendor/xboxrecomp/src', *adapter,
                         ROOT / 'tests/pc_video_settings.c', NATIVE / 'render_config.c',
@@ -131,9 +134,10 @@ class VideoSettings(unittest.TestCase):
                 self.assertTrue(i and lines[i - 1].startswith('# '), line)
                 key, value = line.split('=')
                 options[key] = value
-        # Only new INIs get a language key automatically. Older builds reject it.
+        # Keep both optional keys out of ensure for older workers.
         self.assertNotIn('language', DEFAULTS)
-        self.assertEqual(options, DEFAULTS | {'language': 'english'})
+        self.assertNotIn('cinematic_fps', DEFAULTS)
+        self.assertEqual(options, DEFAULTS | {'language': 'english'} | CINEMATIC['defaults'])
         from portable.install import write_initial_graphics
         installed = self.base / 'installation'
         (installed / 'Settings').mkdir(parents=True)

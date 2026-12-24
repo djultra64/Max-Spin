@@ -102,6 +102,17 @@
       ]
     },
     {
+      "id": "cinematic_fps",
+      "label": "Replays and cutscenes",
+      "group": "Video",
+      "help": "The original game shows these scenes at 30 FPS. Max Spin returns to 30 FPS if your PC cannot keep up.",
+      "defaults": { "cinematic_fps": "60" },
+      "choices": [
+        { "label": "60 FPS", "set": { "cinematic_fps": "60" } },
+        { "label": "30 FPS (original)", "set": { "cinematic_fps": "original" } }
+      ]
+    },
+    {
       "id": "resolution",
       "label": "Resolution and antialiasing",
       "group": "Video",
