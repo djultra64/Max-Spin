@@ -114,6 +114,7 @@ static _Thread_local struct {
     UpdateTrace now;
     /* traversal of the bodies */
     uint32_t owner, manager[SLOTS];
+    uint32_t drawing;                   /* the owner too, but in every image */
     unsigned tracks;                    /* of the traversal in progress */
     int view, gathered, subject, current;
     int route, token;                   /* of the body being drawn */
@@ -251,7 +252,7 @@ void topspin_motion_update(uint32_t app)
     m.ready = 1;
     m.rendering = 0;
     m.app = app;
-    m.owner = 0;
+    m.owner = m.drawing = 0;
     m.view = m.subject = m.current = -1;
     if (!++m.serial) m.serial = 1;
     memset(&m.now,0,sizeof m.now);
@@ -672,7 +673,7 @@ void topspin_motion_render_end(void)
         if (saved) fesetenv(&environment);
     }
     m.rendering = 0;
-    m.owner = 0;
+    m.owner = m.drawing = 0;
 }
 
 /* The title draws a view and nothing tells which one. Until this image ends no
@@ -806,15 +807,17 @@ void topspin_motion_actors(uint32_t owner, uint32_t esp, int begin)
     if (begin && m.rendering) confirm_view(esp);
     ViewTrace *v = view();
     if (!begin && m.owner && v) gather(v);
-    m.owner = 0;
+    m.owner = m.drawing = 0;
     m.subject = m.current = -1;
     m.route = ROUTE_NONE;
     m.models = m.meshes = 0;
     m.choosing = 0;
-    if (!begin || !observing()) return;
+    if (!begin || !m.rendering) return;
+    const int known = ram(owner,OWNER) && word(owner) == 0x236940;
+    if (known) m.drawing = owner;
+    if (!observing()) return;
     const unsigned n = tracks();
-    if (!v || !n || (m.now.tracks && m.now.tracks != n) || !ram(owner,OWNER) ||
-        word(owner) != 0x236940) {
+    if (!v || !n || (m.now.tracks && m.now.tracks != n) || !known) {
         skip(v);
         return;
     }
@@ -835,23 +838,34 @@ static int slot_of(uint32_t manager)
     return -1;
 }
 
+/* The same place, read from the owner itself. */
+static int slot_drawing(uint32_t manager)
+{
+    const unsigned n = tracks();
+    for (unsigned p=0; manager && p<PLAYERS; ++p) for (unsigned t=0; t<n; ++t)
+        if (word(m.drawing+MANAGERS+p*GROUP+t*TRACK) == manager) return (int)(p*n+t);
+    return -1;
+}
+
 /* The drawing of one body, with everything it carries, until its token ends.
- * A call that starts inside another one belongs to the first. */
+ * A call that starts inside another one belongs to the first. The renderer
+ * treats bodies apart, so their draws are named in every image. Only a
+ * sequence also keeps an account of them. */
 static int start_body(uint32_t manager, int route)
 {
     ViewTrace *v = view();
-    if (!v || !m.owner || m.current >= 0) return 0;
-    gather(v);
-    if (!m.owner) return 0;
-    const int slot = slot_of(manager);
+    if (m.current >= 0) return 0;
+    if (v && m.owner) gather(v);
+    const int traced = v && m.owner;
+    const int slot = traced ? slot_of(manager) : slot_drawing(manager);
     if (slot < 0) return 0;
     m.current = slot;
     m.route = route;
     m.models = m.meshes = 0;
-    if (route == ROUTE_MAIN) v->started |= (uint16_t)(1u << slot);
+    if (traced && route == ROUTE_MAIN) v->started |= (uint16_t)(1u << slot);
     m.tag.actor = (uint32_t)slot+1;
     m.tag.valid |= PC_TAG_HAS_ACTOR;
-    if (route == ROUTE_MAIN && plain_scene()) m.tag.flags |= PC_TAG_VERIFIED_SCENE;
+    if (traced && route == ROUTE_MAIN && plain_scene()) m.tag.flags |= PC_TAG_VERIFIED_SCENE;
     mark();
     if (++m.token <= 0) m.token = 1;
     return m.token;
@@ -861,7 +875,7 @@ static int start_body(uint32_t manager, int route)
  * before it that only some scenes have. */
 int topspin_motion_body(uint32_t object, uint32_t esp)
 {
-    if (!m.owner || !ram(esp,4)) return 0;
+    if (!m.drawing || !ram(esp,4)) return 0;
     const uint32_t pc = word(esp);
     if ((pc != 0xf1d8b && pc != 0xf1bd8) || !ram(object,0x20)) return 0;
     return start_body(word(object+0x1c),pc == 0xf1d8b ? ROUTE_MAIN : ROUTE_EXTRA);
@@ -870,7 +884,7 @@ int topspin_motion_body(uint32_t object, uint32_t esp)
 /* The second half of that pass, which goes straight to the manager. */
 int topspin_motion_direct(uint32_t manager, uint32_t esp)
 {
-    if (!m.owner || !ram(esp,4) || word(esp) != 0xf1c3b) return 0;
+    if (!m.drawing || !ram(esp,4) || word(esp) != 0xf1c3b) return 0;
     return start_body(manager,ROUTE_EXTRA);
 }
 
