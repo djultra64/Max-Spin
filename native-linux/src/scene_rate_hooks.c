@@ -51,6 +51,15 @@ typedef struct {
 static _Thread_local MatchPhase match;
 static _Thread_local Governor governors[PC_FRAME_SCENE+1];
 static _Thread_local uint32_t animating;
+
+enum { MAX_ACTORS = 64, MAX_CHILDREN = 32, MAX_DEPTH = 8 };
+typedef struct {
+    unsigned count;
+    uint32_t actor[MAX_ACTORS];
+    float rate[MAX_ACTORS];
+} ActorRates;
+static _Thread_local ActorRates scaled;
+static void restore_rates(void);
 static _Thread_local struct {
     uint32_t app;
     int fast, half, started;
@@ -196,8 +205,13 @@ static void begin_phase(PcFramePhase phase, uint32_t app, int supported)
 {
     if (phase == match.phase && app == match.app) {
         /* A repeated start can reassert the original interval. Keep the latch. */
-        if (!supported) match.fast = 0;
-        if (match.fast) set_match_rate(1);
+        if (match.fast && !supported) {
+            /* The title already restored two vblanks. Leave it there. */
+            match.fast = 0;
+            PcExecHistory h;
+            pc_frame_stats_history(phase,30,&h);
+            decision("guard",p95(&h));
+        } else if (match.fast) set_match_rate(1);
         return;
     }
     end_phase();
@@ -247,6 +261,8 @@ static int director(uint32_t app, uint32_t d)
     return word(app+0x499c) == d && object(d,0xb0,0x236774) && word(d+4) == app;
 }
 
+static int replay_actors(uint32_t r);
+
 static int phase_objects(uint32_t app, PcFramePhase phase)
 {
     if (word(app+0x6348) != 0x2467c4 ||
@@ -254,7 +270,8 @@ static int phase_objects(uint32_t app, PcFramePhase phase)
     if (phase == PC_FRAME_REPLAY) {
         uint32_t r = word(app+0x6418);
         return replay_object(app,r) && director(app,word(app+0x499c)) &&
-               word(r+0xaa0) <= 2 && (word(r+0xaa0) != 2 || valid_cursor(r));
+               word(r+0xaa0) <= 2 && (word(r+0xaa0) != 2 || valid_cursor(r)) &&
+               replay_actors(r);
     }
     uint32_t rules = word(app+0x6414);
     return object(rules,0x10b4,0x236c48) && word(rules+0x10) == 0x2476c8;
@@ -270,12 +287,16 @@ void topspin_scene_event(void)
         return;
     }
     uint32_t app = ctx-0x110, event = word(sp+4);
+    /* A nested transition must not carry a borrowed rate into the next phase. */
+    if (scaled.count && match.app == app && (event == 0xb0000 || event == 0xb0007 ||
+        event == 0xb0001 || event == 0xb0008 || event == 0x80001)) restore_rates();
     __real_sub_000EC950();
     if (g_esp != sp+16 || !application(app)) return;
     if (event == 0xb0000 || event == 0xb0007) {
         if (word(INTERVAL) != 2 || *address(app+0x11c) != 1) return;
         PcFramePhase phase = event == 0xb0000 ? PC_FRAME_REPLAY : PC_FRAME_SCENE;
-        begin_phase(phase,app,*address(DIRTY) == 1 && phase_objects(app,phase));
+        begin_phase(phase,app,policy == ORIGINAL ||
+                    (*address(DIRTY) == 1 && phase_objects(app,phase)));
     } else if ((event == 0xb0001 || event == 0xb0008 || event == 0x80001) &&
                match.app == app && word(INTERVAL) == EVERY_VBLANK && !*address(app+0x11c)) {
         end_phase();
@@ -348,13 +369,6 @@ void __wrap_sub_001006C0(void)
 
 /* Validate the entire attachment tree before changing any rate. Remember
  * original values rather than walking a potentially changed list on exit. */
-enum { MAX_ACTORS = 64, MAX_CHILDREN = 32, MAX_DEPTH = 8 };
-typedef struct {
-    unsigned count;
-    uint32_t actor[MAX_ACTORS];
-    float rate[MAX_ACTORS];
-} ActorRates;
-
 static int collect_rates(ActorRates *rates, uint32_t actor, unsigned depth, int children)
 {
     if (depth > MAX_DEPTH || rates->count == MAX_ACTORS ||
@@ -376,29 +390,49 @@ static int collect_rates(ActorRates *rates, uint32_t actor, unsigned depth, int 
     return 1;
 }
 
+static int replay_actors(uint32_t r)
+{
+    /* Reject an unknown attachment layout before changing the interval.
+     * The replay object contains exactly four embedded actor slots. */
+    uint32_t count = word(r+0xa80);
+    if (count > 4) return 0;
+    for (unsigned i=0; i<count; ++i) {
+        ActorRates rates = {0};
+        if (!collect_rates(&rates,r+0x110+i*0x260,0,1)) return 0;
+    }
+    return 1;
+}
+
+static void restore_rates(void)
+{
+    unsigned count = scaled.count;
+    scaled.count = 0;
+    if (!count || !active() || !replay_object(match.app,animating)) return;
+    for (unsigned i=0; i<count; ++i) {
+        uint32_t a = scaled.actor[i];
+        if (object(a,0x230,0x2278e0) && scalar(a+0x1d8) == scaled.rate[i]*0.5f)
+            put_float(a+0x1d8,scaled.rate[i]);
+    }
+}
+
 static void animate(void (*original)(void), int children)
 {
     uint32_t root = g_ecx;
-    if (!animating || !playback(animating) || !ram(g_esp,children ? 4 : 8)) {
+    if (!animating || scaled.count || !playback(animating) || !ram(g_esp,children ? 4 : 8)) {
         original();
         return;
     }
     uint32_t offset = root-(animating+0x110);
-    ActorRates rates = {0};
     if (root < animating+0x110 || offset%0x260 || offset/0x260 >= word(animating+0xa80) ||
-        !collect_rates(&rates,root,0,children)) {
+        !collect_rates(&scaled,root,0,children)) {
+        scaled.count = 0;
         original();
         return;
     }
-    for (unsigned i=0; i<rates.count; ++i)
-        put_float(rates.actor[i]+0x1d8,rates.rate[i]*0.5f);
+    for (unsigned i=0; i<scaled.count; ++i)
+        put_float(scaled.actor[i]+0x1d8,scaled.rate[i]*0.5f);
     original();
-    if (!active()) return;
-    for (unsigned i=0; i<rates.count; ++i) {
-        uint32_t a = rates.actor[i];
-        if (object(a,0x230,0x2278e0) && scalar(a+0x1d8) == rates.rate[i]*0.5f)
-            put_float(a+0x1d8,rates.rate[i]);
-    }
+    restore_rates();
 }
 
 void __wrap_sub_000632F0(void) { animate(__real_sub_000632F0,1); }
