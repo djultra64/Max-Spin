@@ -1,0 +1,541 @@
+/* Match timing for the verified USA Game worker. Own work: djultra64. */
+#include "scene_rate_hooks.h"
+#include "pc_frame_queue.h"
+
+#include <stddef.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+extern _Thread_local uint32_t g_eax, g_ecx, g_esp;
+extern ptrdiff_t g_xbox_mem_offset;
+extern size_t xbox_GetMappedSize(void);
+extern size_t g_xbox_total_ram;
+extern void __real_sub_000EC950(void);
+extern void __real_sub_000ED720(void);
+extern void __real_sub_001006C0(void);
+extern void __real_sub_000632F0(void);
+extern void __real_sub_0005DE40(void);
+extern void sub_000EFF40_gen(void);
+extern void __real_sub_00145FA0(void);
+extern void __real_sub_0015AA70(void);
+extern void __real_sub_000F6E60(void);
+extern void __real_sub_00162830(void);
+extern void __real_sub_000ED020(void);
+extern void __real_sub_00016437(void);
+extern void __real_sub_0001563A(void);
+extern void __real_sub_00143EB0(void);
+extern void __real_sub_0014C6D0(void);
+extern void __real_sub_0013E4F0(void);
+
+#define INTERVAL 0x1b939cu
+#define DIRTY    0x1bbd36u
+#define EVERY_VBLANK 0x80000001u
+enum { ORIGINAL, ADAPTIVE, FORCED };
+static int ready, policy, allow_intro;
+
+typedef struct {
+    int previous_fast, clean_needed;
+} Governor;
+
+typedef struct {
+    PcFramePhase phase;
+    uint32_t app;
+    uint64_t begin;
+    int fast, half, emergency, downshifted;
+} MatchPhase;
+
+/* Only the guest update thread owns these objects. The loader thread must
+ * never inherit its caller's animation or intro scope. */
+static _Thread_local MatchPhase match;
+static _Thread_local Governor governors[PC_FRAME_SCENE+1];
+static _Thread_local uint32_t animating;
+static _Thread_local struct {
+    uint32_t app;
+    int fast, half, started;
+} intro;
+
+void topspin_scene_rate_init(int verified, TopspinCinematicFps preference)
+{
+    ready = verified;
+    if (!ready) return;
+    const char *rate = getenv("TOPSPIN_SCENE_RATE");
+    const char *loading = getenv("TOPSPIN_SCENE_RATE_INTRO");
+    policy = preference == TOPSPIN_CINEMATIC_60 ? ADAPTIVE : ORIGINAL;
+    if (rate && *rate)
+        policy = !strcmp(rate,"60") ? ADAPTIVE : !strcmp(rate,"force60") ? FORCED : ORIGINAL;
+    allow_intro = policy != ORIGINAL && loading && !strcmp(loading,"1");
+}
+
+static int ram(uint32_t p, uint32_t n)
+{
+    uint64_t end = (uint64_t)p + n;
+    return p >= 0x10000 && !(p & 3) && end <= g_xbox_total_ram && end <= xbox_GetMappedSize();
+}
+
+static uint8_t *address(uint32_t p)
+{
+    return (uint8_t *)((uintptr_t)g_xbox_mem_offset + p);
+}
+
+static uint32_t word(uint32_t p)
+{
+    uint32_t v;
+    memcpy(&v, address(p), sizeof v);
+    return v;
+}
+
+static void put(uint32_t p, uint32_t v)
+{
+    memcpy(address(p), &v, sizeof v);
+}
+
+static float scalar(uint32_t p)
+{
+    float v;
+    memcpy(&v, address(p), sizeof v);
+    return v;
+}
+
+static void put_float(uint32_t p, float v)
+{
+    memcpy(address(p), &v, sizeof v);
+}
+
+static int object(uint32_t p, uint32_t n, uint32_t table)
+{
+    return ram(p,n) && word(p) == table;
+}
+
+static int caller(uint32_t pc, unsigned bytes)
+{
+    return ram(g_esp,bytes) && word(g_esp) == pc;
+}
+
+static int application(uint32_t app)
+{
+    return ready && object(app,0x647c,0x2366fc) && word(app+0x110) == 0x2366f8 &&
+           ram(0x413530,4) && word(0x413530) == app;
+}
+
+static int active(void)
+{
+    return match.fast && application(match.app) && word(INTERVAL) == EVERY_VBLANK &&
+           !*address(match.app+0x11c);
+}
+
+static int intro_active(void)
+{
+    return intro.fast && application(intro.app) && word(INTERVAL) == EVERY_VBLANK;
+}
+
+static void set_interval(uint32_t value)
+{
+    put(INTERVAL,value);
+    *address(DIRTY) = 1;
+}
+
+static void set_match_rate(int fast)
+{
+    set_interval(fast ? EVERY_VBLANK : 2);
+    *address(match.app+0x11c) = !fast;
+    match.fast = fast;
+}
+
+static int compare_ns(const void *a, const void *b)
+{
+    uint64_t x = *(const uint64_t *)a, y = *(const uint64_t *)b;
+    return (x > y) - (x < y);
+}
+
+static uint64_t p95(PcExecHistory *h)
+{
+    if (!h->count) return 0;
+    qsort(h->ns,h->count,sizeof h->ns[0],compare_ns);
+    return h->ns[(h->count*95-1)/100];
+}
+
+static unsigned over(const PcExecHistory *h, uint64_t budget)
+{
+    unsigned n = 0;
+    for (unsigned i=0; i<h->count; ++i) n += h->ns[i] > budget;
+    return n;
+}
+
+static int within_budget(const PcExecHistory *h, uint64_t cost, uint64_t limit)
+{
+    return cost <= limit && 100*over(h,16000000) <= h->count;
+}
+
+static void decision(const char *reason, uint64_t cost)
+{
+    fprintf(stderr,"[SCENE-RATE] %s %d reason=%s exec_p95=%.2f\n",
+            match.phase == PC_FRAME_REPLAY ? "replay" : "scene",
+            match.fast ? 60 : 30, reason, cost/1e6);
+}
+
+static void end_phase(void)
+{
+    if (!match.phase) return;
+    Governor *g = &governors[match.phase];
+    g->previous_fast = match.fast;
+    if (g->clean_needed && !match.downshifted) {
+        PcExecHistory h;
+        pc_frame_stats_history(match.phase,PC_EXEC_HISTORY,&h);
+        uint64_t elapsed = h.total - match.begin;
+        if (elapsed < h.count) h.count = (unsigned)elapsed;
+        if (h.count && within_budget(&h,p95(&h),13000000)) --g->clean_needed;
+        else g->clean_needed = 2;
+    }
+    match = (MatchPhase){0};
+    pc_frame_stats_set_phase(PC_FRAME_LIVE);
+}
+
+static void begin_phase(PcFramePhase phase, uint32_t app, int supported)
+{
+    if (phase == match.phase && app == match.app) {
+        /* A repeated start can reassert the original interval. Keep the latch. */
+        if (!supported) match.fast = 0;
+        if (match.fast) set_match_rate(1);
+        return;
+    }
+    end_phase();
+    PcExecHistory h;
+    pc_frame_stats_history(phase,PC_EXEC_HISTORY,&h);
+    match = (MatchPhase){.phase=phase, .app=app, .begin=h.total};
+    pc_frame_stats_set_phase(phase);
+    const Governor *g = &governors[phase];
+    uint64_t cost = p95(&h);
+    const char *reason;
+    int fast = 0;
+    if (!supported) reason = "guard";
+    else if (policy == ORIGINAL) reason = "original";
+    else if (policy == FORCED) {
+        fast = 1;
+        reason = "force60";
+    } else if (g->clean_needed) reason = "cooldown";
+    else if (h.count >= 120) {
+        fast = within_budget(&h,cost,g->previous_fast ? 14500000 : 13000000);
+        reason = fast ? "headroom" : "budget";
+    } else if (phase == PC_FRAME_SCENE) {
+        pc_frame_stats_history(PC_FRAME_LIVE,PC_EXEC_HISTORY,&h);
+        cost = p95(&h);
+        fast = h.count >= 120 && within_budget(&h,cost,11000000);
+        reason = h.count < 120 ? "history" : fast ? "live" : "live-budget";
+    } else reason = "history";
+    if (fast) set_match_rate(1);
+    decision(reason,cost);
+}
+
+/* Power-of-two steps must continue to land on every whole sample. */
+static int valid_cursor(uint32_t r)
+{
+    float c = scalar(r+0xa94), step = scalar(r+0xa98);
+    if (!(c >= 0 && c < 0x200000) || (step != 1.0f && step != 0.5f)) return 0;
+    float ticks = c * (step == 1.0f ? 2 : 4);
+    return ticks == (float)(uint32_t)ticks;
+}
+
+static int replay_object(uint32_t app, uint32_t r)
+{
+    return word(app+0x6418) == r && object(r,0xb10,0x237c1c) && word(r+0xa80) <= 4;
+}
+
+static int director(uint32_t app, uint32_t d)
+{
+    return word(app+0x499c) == d && object(d,0xb0,0x236774) && word(d+4) == app;
+}
+
+static int phase_objects(uint32_t app, PcFramePhase phase)
+{
+    if (word(app+0x6348) != 0x2467c4 ||
+        !object(word(app+0x6400),0x244,0x244f18)) return 0;
+    if (phase == PC_FRAME_REPLAY) {
+        uint32_t r = word(app+0x6418);
+        return replay_object(app,r) && director(app,word(app+0x499c)) &&
+               word(r+0xaa0) <= 2 && (word(r+0xaa0) != 2 || valid_cursor(r));
+    }
+    uint32_t rules = word(app+0x6414);
+    return object(rules,0x10b4,0x236c48) && word(rules+0x10) == 0x2476c8;
+}
+
+/* Both tracing paths enter here. The title must first commit the expected
+ * event, interval and update flag on the principal application's interface. */
+void topspin_scene_event(void)
+{
+    uint32_t ctx = g_ecx, sp = g_esp;
+    if (!ready || ctx < 0x110 || !ram(sp,16) || !application(ctx-0x110)) {
+        __real_sub_000EC950();
+        return;
+    }
+    uint32_t app = ctx-0x110, event = word(sp+4);
+    __real_sub_000EC950();
+    if (g_esp != sp+16 || !application(app)) return;
+    if (event == 0xb0000 || event == 0xb0007) {
+        if (word(INTERVAL) != 2 || *address(app+0x11c) != 1) return;
+        PcFramePhase phase = event == 0xb0000 ? PC_FRAME_REPLAY : PC_FRAME_SCENE;
+        begin_phase(phase,app,*address(DIRTY) == 1 && phase_objects(app,phase));
+    } else if ((event == 0xb0001 || event == 0xb0008 || event == 0x80001) &&
+               match.app == app && word(INTERVAL) == EVERY_VBLANK && !*address(app+0x11c)) {
+        end_phase();
+    }
+}
+
+static int playback(uint32_t r)
+{
+    return match.phase == PC_FRAME_REPLAY && active() && replay_object(match.app,r) &&
+           word(r+0xaa0) == 2 && valid_cursor(r);
+}
+
+static int whole_cursor(uint32_t r)
+{
+    float c = scalar(r+0xa94);
+    return c >= 0 && c < 0x200000 && (float)(uint32_t)c == c;
+}
+
+static void check_budget(void)
+{
+    if (policy != ADAPTIVE) return;
+    PcExecHistory h;
+    pc_frame_stats_history(match.phase,30,&h);
+    if (h.total - match.begin >= 30 && over(&h,16700000) >= 8) match.emergency = 1;
+    if (!match.emergency || match.half) return;
+    if (match.phase == PC_FRAME_REPLAY) {
+        uint32_t r = word(match.app+0x6418);
+        if (!playback(r) || !whole_cursor(r)) return;
+    }
+    set_match_rate(0);
+    match.downshifted = 1;
+    governors[match.phase].clean_needed = 2;
+    decision("overload",p95(&h));
+}
+
+void topspin_scene_frame(void)
+{
+    uint32_t app = g_ecx, sp = g_esp;
+    if (!ready || policy == ORIGINAL) {
+        __real_sub_000ED720();
+        return;
+    }
+    if (match.fast && app == match.app && ram(sp,4) && active()) check_budget();
+    __real_sub_000ED720();
+    /* A start may have been dispatched inside this very update. */
+    if (match.fast && app == match.app && g_esp == sp+4 && ram(sp,4) && active())
+        match.half ^= 1;
+}
+
+void __wrap_sub_001006C0(void)
+{
+    uint32_t r = g_ecx, sp = g_esp;
+    if (animating || !playback(r) || !caller(0xed578,4)) {
+        __real_sub_001006C0();
+        return;
+    }
+    float c = scalar(r+0xa94), step = scalar(r+0xa98);
+    animating = r;
+    __real_sub_001006C0();
+    animating = 0;
+    /* A paused, terminated or repositioned cursor belongs to the game. */
+    if (g_esp == sp+4 && playback(r) && scalar(r+0xa98) == step &&
+        scalar(r+0xa94) == c+step) {
+        /* A pause or a mid-frame start can put the frame toggle out of
+         * phase with playback. Realign before the remaining update calls. */
+        match.half = (uint32_t)(c * (step == 1.0f ? 2 : 4)) & 1;
+        put_float(r+0xa94,c+step*0.5f);
+    }
+}
+
+/* Validate the entire attachment tree before changing any rate. Remember
+ * original values rather than walking a potentially changed list on exit. */
+enum { MAX_ACTORS = 64, MAX_CHILDREN = 32, MAX_DEPTH = 8 };
+typedef struct {
+    unsigned count;
+    uint32_t actor[MAX_ACTORS];
+    float rate[MAX_ACTORS];
+} ActorRates;
+
+static int collect_rates(ActorRates *rates, uint32_t actor, unsigned depth, int children)
+{
+    if (depth > MAX_DEPTH || rates->count == MAX_ACTORS ||
+        !object(actor,0x230,0x2278e0)) return 0;
+    for (unsigned i=0; i<rates->count; ++i)
+        if (rates->actor[i] == actor) return 0;
+    float rate = scalar(actor+0x1d8);
+    if (!(rate >= -32 && rate <= 32)) return 0;
+    rates->actor[rates->count] = actor;
+    rates->rate[rates->count++] = rate;
+    if (!children) return 1;
+    uint32_t list = word(actor+0x228), count = word(actor+0x22c);
+    if (count > MAX_CHILDREN || (count && !ram(list,count*0x1c))) return 0;
+    for (unsigned i=0; i<count; ++i) {
+        uint32_t entry = list+i*0x1c;
+        if (word(entry+0x14) == UINT32_MAX) continue;
+        if (!collect_rates(rates,word(entry),depth+1,1)) return 0;
+    }
+    return 1;
+}
+
+static void animate(void (*original)(void), int children)
+{
+    uint32_t root = g_ecx;
+    if (!animating || !playback(animating) || !ram(g_esp,children ? 4 : 8)) {
+        original();
+        return;
+    }
+    uint32_t offset = root-(animating+0x110);
+    ActorRates rates = {0};
+    if (root < animating+0x110 || offset%0x260 || offset/0x260 >= word(animating+0xa80) ||
+        !collect_rates(&rates,root,0,children)) {
+        original();
+        return;
+    }
+    for (unsigned i=0; i<rates.count; ++i)
+        put_float(rates.actor[i]+0x1d8,rates.rate[i]*0.5f);
+    original();
+    if (!active()) return;
+    for (unsigned i=0; i<rates.count; ++i) {
+        uint32_t a = rates.actor[i];
+        if (object(a,0x230,0x2278e0) && scalar(a+0x1d8) == rates.rate[i]*0.5f)
+            put_float(a+0x1d8,rates.rate[i]);
+    }
+}
+
+void __wrap_sub_000632F0(void) { animate(__real_sub_000632F0,1); }
+void __wrap_sub_0005DE40(void) { animate(__real_sub_0005DE40,0); }
+
+void sub_000EFF40(void)
+{
+    if (match.phase == PC_FRAME_REPLAY && active() && caller(0xed64f,4) &&
+        director(match.app,g_ecx)) {
+        uint32_t r = word(match.app+0x6418);
+        if (playback(r) && !whole_cursor(r)) {
+            g_esp += 4;
+            return;
+        }
+    }
+    sub_000EFF40_gen();
+}
+
+void __wrap_sub_00145FA0(void)
+{
+    if (match.half && active() && caller(0xed5e9,4) &&
+        g_ecx == word(match.app+0x6400) && object(g_ecx,0x244,0x244f18) &&
+        *address(g_ecx+0x240) == 1 && *address(g_ecx+0x242) == 1) {
+        g_esp += 4;
+        return;
+    }
+    __real_sub_00145FA0();
+}
+
+void __wrap_sub_0015AA70(void)
+{
+    uint32_t app = 0;
+    if (match.half && active() && caller(0xed5fa,8)) app = match.app;
+    else if (intro.half && intro_active() && (caller(0xed21c,8) || caller(0xed341,8)))
+        app = intro.app;
+    if (app && g_ecx == app+0x6348 && word(g_ecx) == 0x2467c4 &&
+        *address(g_ecx+0x35) && word(g_esp+4) == 1) {
+        g_eax = 0;
+        g_esp += 8;
+        return;
+    }
+    __real_sub_0015AA70();
+}
+
+void __wrap_sub_000F6E60(void)
+{
+    if (match.half && active() && g_ecx == match.app && caller(0xed601,4)) {
+        uint32_t n = word(g_ecx+0x6478);
+        if (n && n <= 30) put(g_ecx+0x6478,n+1);
+    }
+    __real_sub_000F6E60();
+}
+
+void __wrap_sub_00162830(void)
+{
+    if (match.phase == PC_FRAME_SCENE && match.half && active() &&
+        (caller(0xf58cc,8) || caller(0xf5a96,8))) {
+        uint32_t rules = word(match.app+0x6414);
+        /* Keep timeline, camera cuts and the actors' event dispatch together.
+         * A second actor pass can fire callbacks even without a timeline step. */
+        if (object(rules,0x10b4,0x236c48) && g_ecx == rules+0x10 &&
+            word(g_ecx) == 0x2476c8 && word(g_esp+4) == word(rules+0x10b0)) {
+            g_esp += 8;
+            return;
+        }
+    }
+    __real_sub_00162830();
+}
+
+/* The optional loading loop has its own lifetime. It has a second pass
+ * site while waiting for input, after the loader has already finished. */
+void __wrap_sub_000ED020(void)
+{
+    if (!allow_intro || intro.app || match.phase || !application(g_ecx) || !ram(g_esp,4)) {
+        __real_sub_000ED020();
+        return;
+    }
+    intro.app = g_ecx;
+    __real_sub_000ED020();
+    if (intro.fast) pc_frame_stats_set_phase(match.phase);
+    memset(&intro,0,sizeof intro);
+}
+
+void __wrap_sub_00016437(void)
+{
+    if (intro.app && !intro.fast && application(intro.app) && caller(0xed1c9,28) &&
+        !word(g_esp+4) && !word(g_esp+8) && word(g_esp+12) == 0xecde0 &&
+        word(g_esp+16) == intro.app && !word(g_esp+20) && word(g_esp+24) == intro.app+0x644c &&
+        word(intro.app+0x4988) == 0x245400 && word(intro.app+0x6348) == 0x2467c4 &&
+        word(INTERVAL) == 0x80000002u && *address(DIRTY) == 1) {
+        intro.fast = 1;
+        set_interval(EVERY_VBLANK);
+        pc_frame_stats_set_phase(PC_FRAME_INTRO);
+    }
+    __real_sub_00016437();
+}
+
+void __wrap_sub_00143EB0(void)
+{
+    if (intro_active() && g_ecx == intro.app && (caller(0xed1ea,4) || caller(0xed30f,4))) {
+        if (intro.started) intro.half ^= 1;
+        intro.started = 1;
+    }
+    __real_sub_00143EB0();
+}
+
+void __wrap_sub_0001563A(void)
+{
+    if (intro.started && intro_active() && caller(0xed269,8) && word(g_esp+4) == 16) {
+        g_esp += 8;
+        return;
+    }
+    __real_sub_0001563A();
+}
+
+void __wrap_sub_0014C6D0(void)
+{
+    if (intro.half && intro_active() && (caller(0xed208,4) || caller(0xed32d,4)) &&
+        g_ecx == intro.app+0x4988 && word(g_ecx) == 0x245400) {
+        g_esp += 4;
+        return;
+    }
+    __real_sub_0014C6D0();
+}
+
+void __wrap_sub_0013E4F0(void)
+{
+    /* Keep all reads of the same path in one pass together. This preserves
+     * the original key count even when the camera is queried twice. */
+    if (intro.half && intro_active() && caller(0x147b1c,4) && g_ecx >= 4 &&
+        object(g_ecx-4,0x68,0x245100)) {
+        uint32_t owner = word(intro.app+0x6410);
+        if ((object(owner,0xe4,0x236964) && g_ecx == owner+0x80) ||
+            word(intro.app+0x10) == g_ecx-4) {
+            g_esp += 4;
+            return;
+        }
+    }
+    __real_sub_0013E4F0();
+}
