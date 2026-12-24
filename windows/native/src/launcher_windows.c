@@ -121,7 +121,10 @@ static int error(const wchar_t*s){
  if(managed){
   char text[8192];int n=WideCharToMultiByte(CP_UTF8,0,s,-1,text,sizeof text,NULL,NULL);DWORD written;
   if(n>0){text[n-1]='\n';WriteFile(session_log.write?session_log.write:GetStdHandle(STD_ERROR_HANDLE),text,n,&written,NULL);}
- }else{fwprintf(stderr,L"[Max Spin] %ls\n",s);fflush(stderr);MessageBoxW(window,s,L"Max Spin",MB_OK|MB_ICONERROR);}
+ }else{fwprintf(stderr,L"[Max Spin] %ls\n",s);fflush(stderr);
+  /* Black behind the message, not the image of a mode that has ended. */
+  if(window)SendMessageW(window,MAXSPIN_PICTURE_HOLD,0,0);
+  MessageBoxW(window,s,L"Max Spin",MB_OK|MB_ICONERROR);}
  OutputDebugStringW(s);return 1;
 }
 static int path(wchar_t*out,size_t cap,const wchar_t*a,const wchar_t*b){int n=swprintf(out,cap,L"%ls/%ls",a,b);return n>0&&(size_t)n<cap;}
