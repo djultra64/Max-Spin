@@ -283,7 +283,7 @@ driver can tell when each image reached the display, two more places in the log
 say so. The first is a line every two seconds:
 
 ```text
-[FRAME-PACING] queued=<n> ... screen=<x>/s results=<n> certain=<n> doubtful=<n> replaced=<n> no_time=<n> lost=<n> unasked=<n> pending=<n> screen_interval_ms p50=<ms> p95=<ms> max=<ms> delay_ms mean=<ms> max=<ms> waited_extra=<n> clock=<state> moved_ms=<ms> corrections=<n> returns=<n>
+[FRAME-PACING] queued=<n> ... screen=<x>/s results=<n> certain=<n> doubtful=<n> replaced=<n> no_time=<n> lost=<n> unasked=<n> pending=<n> screen_interval_ms p50=<ms> p95=<ms> max=<ms> delay_ms mean=<ms> max=<ms> waited_extra=<n> clock=<state> moved_ms=<ms> corrections=<n> returns=<n> misses=<n>
 ```
 
 | Field | Meaning |
@@ -300,14 +300,23 @@ say so. The first is a line every two seconds:
 | `delay_ms` | From handing over an image to the refresh that shows it. Late images make the game feel slow to react even at 60 FPS. |
 | `waited_extra` | Images that were finished 1 ms or more before a refresh and were shown at a later one. |
 | `clock` | What the 60 Hz clock of the game does about that, see below. |
-| `moved_ms` | How far the clock is behind its own schedule now. Never more than 100 ms. |
+| `moved_ms` | How far the clock is behind its own schedule now. Never more than 100 ms. It falls by itself, see below. |
 | `corrections`, `returns` | How often it was moved, and how often a part of that was given back. |
+| `misses` | How often the display let a refresh pass although the image was there and nothing had come late. |
 
-The clock runs on its own and does not follow the display. If an image too many
-stays in the driver, the clock falls back once by the length of a refresh, spread
-over half a second, and the driver catches up. All of this together never delays the
-game by more than 100 ms, however long it runs. Each change of the state is a line
-that begins with `[SCANOUT-CLOCK]` and gives the reason:
+The clock runs on its own and keeps its beat. After a late tick the next ones make
+up for it, and after a longer stall the beats it missed are left out as a whole. If
+an image too many stays in the driver, the clock falls back once, spread over half a
+second, and the driver catches up. That leaves each image ready about 9 ms before
+the refresh that shows it. A program that begins with a wait of nearly a whole
+refresh is brought there as well.
+
+The schedule of the clock then takes this delay over, 17 ms in 20 seconds, without a
+change of the clock. So the game is never delayed by more than 100 ms at once, and by
+less than 0.1 % over any longer time. A correction that did not shorten the wait is
+not repeated for ten seconds, and after three of them for as long as the window stays.
+Each change of the state is a line that begins with `[SCANOUT-CLOCK]` and gives the
+reason:
 
 | State | Meaning |
 | --- | --- |
@@ -330,7 +339,8 @@ images on the display, `delay_*` the time from handing over to the display and
 
 At the end of each part of the game, `[DISPLAY-CLOCK]` compares its clock with the
 one of the computer: `elapsed_ms` is `ticks` at 60 per second, plus `stalled_ms` for
-time lost when the computer stopped the game, plus `moved_ms`.
+time lost when the computer stopped the game, plus `settled_ms` and `moved_ms` for the
+corrections: what the schedule took over of them, and the rest.
 
 `RECOMP_SCANOUT=0` turns all of this off and `RECOMP_SCANOUT_CLOCK=0` only the
 changes of the clock. On Linux the clock stays alone unless `RECOMP_SCANOUT_CLOCK=1`
