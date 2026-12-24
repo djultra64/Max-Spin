@@ -283,32 +283,58 @@ driver can tell when each image reached the display, two more places in the log
 say so. The first is a line every two seconds:
 
 ```text
-[FRAME-PACING] queued=<n> ... screen=<x>/s shown=<n> unseen=<n> screen_interval_ms p50=<ms> p95=<ms> max=<ms> delay_ms mean=<ms> max=<ms> held=<n> unasked=<n> corrected=<n> clock=<state> shift_ms=<ms> corrections=<n>
+[FRAME-PACING] queued=<n> ... screen=<x>/s results=<n> certain=<n> doubtful=<n> replaced=<n> no_time=<n> lost=<n> unasked=<n> pending=<n> screen_interval_ms p50=<ms> p95=<ms> max=<ms> delay_ms mean=<ms> max=<ms> waited_extra=<n> clock=<state> moved_ms=<ms> corrections=<n> returns=<n>
 ```
 
 | Field | Meaning |
 | --- | --- |
-| `screen` | Different images per second that reached the display. `unknown` means the driver cannot tell. |
-| `shown`, `unseen` | Images that reached the display, and images that a later one replaced before that. |
+| `screen` | Different images per second on the display, measured between display times. Stretches with images of an unknown fate are left out. `unknown` means that the driver told nothing. |
+| `results` | Images whose fate became known since the last line. It is the sum of the next four fields. |
+| `certain` | Images with a display time that can be true. Only these count for the times in this line and for the clock. |
+| `doubtful` | Images with a display time that cannot be true, for example before the image was finished or between two refreshes. They were shown, but not at that time. |
+| `replaced` | Images that a later one replaced: the images before and after them were shown at two refreshes in a row. |
+| `no_time` | Images without a time from the driver. Why is not known. A window behind another one can cause this. |
+| `lost` | Those of them for which the driver did not answer within a second. |
+| `unasked`, `pending` | Images without a request, because too many answers are missing, and images still waiting for one. |
 | `screen_interval_ms` | Time between two images on the display. |
 | `delay_ms` | From handing over an image to the refresh that shows it. Late images make the game feel slow to react even at 60 FPS. |
-| `held` | Images that were ready in time for one refresh and were shown at a later one. |
-| `corrected` | Images whose time from the driver was not at a refresh, some of them before the image was finished. The refresh that fits is taken instead. |
-| `unasked` | Images without a request for their time, because too many results were pending. |
-| `clock` | `steering` means that Max Spin keeps its 60 Hz clock in step with the display, so that no image waits longer than it has to. `rate` means the display does not run at a multiple of 60 Hz, `variable` that it has no fixed refresh at the moment, and `no_effect` that moving the clock did not help. In these cases the clock runs on its own. `waiting` and `paused` are short, and `off` means that it was not asked for. |
-| `shift_ms`, `corrections` | How far the clock was moved since the start, and how often it took back a whole refresh. |
+| `waited_extra` | Images that were finished and still waited for longer than a whole refresh. |
+| `clock` | What the 60 Hz clock of the game does about that, see below. |
+| `moved_ms` | How far the clock is behind its own schedule now. Never more than 100 ms. |
+| `corrections`, `returns` | How often it was moved, and how often a part of that was given back. |
 
-The second is at the end of each long `[FRAME-PACING] mode=...` line: `displayed`
-and `unseen` count images as above, `between` those with extra pictures drawn
-between two of the game, `display_*` is the time between images on the display,
-`delay_*` the time from handing over to the display and `waited_*` the part of it
-after the graphics card had finished the image. `scanout=unknown` means that
-nothing could be measured.
+The clock runs on its own and does not follow the display. If an image too many
+stays in the driver, the clock falls back once by the length of a refresh, spread
+over half a second, and the driver catches up. All of this together never delays the
+game by more than 100 ms, however long it runs. Each change of the state is a line
+that begins with `[SCANOUT-CLOCK]` and gives the reason:
 
-`RECOMP_SCANOUT=0` turns the measurement off and `RECOMP_SCANOUT_CLOCK=0` only the
-steering. On Linux the steering is off unless `RECOMP_SCANOUT_CLOCK=1` is set.
-`RECOMP_SCANOUT_TRACE=<file>` writes one row for each image.
+| State | Meaning |
+| --- | --- |
+| `watching` | Nothing to do. |
+| `waiting` | Too few display times yet, or none lately. |
+| `draining`, `returning` | The clock falls back, or gives back a refresh during a scene at 30 images per second. |
+| `limit` | An image too many is in the driver, but the clock is as far back as it may be. |
+| `rate` | The display does not run close to 60 Hz. A faster one needs none of this. |
+| `variable`, `unknown` | The display has no fixed refresh, or the driver does not say. |
+| `no_effect` | Moving the clock did not help. |
+| `off` | It was not asked for. |
 
+The second place is at the end of each long `[FRAME-PACING] mode=...` line.
+`displayed` counts images with a certain display time, `doubtful`, `unseen` and
+`untimed` are `doubtful`, `replaced` and `no_time` as above, and `between` counts
+the extra pictures drawn between two of the game. `display_*` is the time between
+images on the display, `delay_*` the time from handing over to the display and
+`waited_*` the part of it after the graphics card had finished the image.
+`scanout=unknown` means that nothing could be measured.
+
+At the end of each part of the game, `[DISPLAY-CLOCK]` compares its clock with the
+one of the computer: `elapsed_ms` is `ticks` at 60 per second, plus `stalled_ms` for
+time lost when the computer stopped the game, plus `moved_ms`.
+
+`RECOMP_SCANOUT=0` turns all of this off and `RECOMP_SCANOUT_CLOCK=0` only the
+changes of the clock. On Linux the clock stays alone unless `RECOMP_SCANOUT_CLOCK=1`
+is set. `RECOMP_SCANOUT_TRACE=<file>` writes one row for each image.
 ### Replays and scenes
 
 A match writes one line at the start of each replay or scene between points, and
