@@ -65,6 +65,7 @@ _Static_assert(RJP_WRITES>=VKR_ENTRIES,"producer ledger must cover every live ba
 static int scene_source_active(void);
 static void scene_source_receipt(void);
 #include "pc_vulkan.h"
+#include "../kernel/pc_frame_tag.h" /* types only, no symbols */
 #include "pc_gpu.h"
 #include "pc_texture_bytes.h"
 static int scene_wsi_defer(void);
@@ -115,6 +116,24 @@ static void sn_destroy_image(VkDevice device,VkImage image,const VkAllocationCal
 #define vkCmdClearColorImage(...) (vsj_backend_raw(VSJ_RAW_CLEAR_IMAGE,__func__,__LINE__),vkCmdClearColorImage(__VA_ARGS__))
 #define vkCmdCopyBufferToImage(...) (vsj_backend_raw(VSJ_RAW_UPLOAD,__func__,__LINE__),vkCmdCopyBufferToImage(__VA_ARGS__))
 #define vkCmdBlitImage(...) (vsj_backend_raw(VSJ_RAW_BLIT,__func__,__LINE__),vkCmdBlitImage(__VA_ARGS__))
+
+/* Work recorded for the presentation in progress. Render owner only: it goes
+ * into that presentation's record when pc_vk_present returns. djultra64. */
+enum { COPY_STAGE, COPY_FEEDBACK, COPY_MIGRATE, COPY_PACK, COPY_READ, COPY_REASONS };
+enum { FLUSH_OTHER, FLUSH_RING, FLUSH_RESERVE, FLUSH_EVICT, FLUSH_READ, FLUSH_REASONS };
+enum { DRAIN_ONE_SLOT, DRAIN_CAPTURE, DRAIN_SNAPSHOT, DRAIN_OVERLAY, DRAIN_WINDOW,
+       DRAIN_NO_SIGNAL, DRAIN_RESIZE, DRAIN_REASONS };
+typedef struct {
+    /* Every counter up to upload_bytes is a sum (gpu_work_add). */
+    uint32_t submissions, draws, verified, passes, barriers, clears;
+    uint32_t pipeline_binds, set_binds, set_writes, set_hits, state_skips, constant_hits;
+    uint32_t copies[COPY_REASONS], flushes[FLUSH_REASONS], drains[DRAIN_REASONS];
+    uint32_t evictions, reduce_failures;
+    uint64_t upload_bytes, peak_targets;
+} GpuWork;
+static GpuWork gpu_work;
+#define vkCmdPipelineBarrier(...) (gpu_work.barriers++,vkCmdPipelineBarrier(__VA_ARGS__))
+#define vkCmdBeginRenderPass(...) (gpu_work.passes++,vkCmdBeginRenderPass(__VA_ARGS__))
 
 #define MAX_RS      512
 #define STAGES      4
@@ -251,6 +270,10 @@ typedef struct VkTex {
     SxVkAuth sprite_auth;
     uint64_t sprite_storage,sprite_version;
     uint64_t   used_frame;      /* last frame a draw sampled img */
+    /* Rotated cutouts: another draw relies on its exact cutout, and the
+     * presentation (plus one) of its first use as one. */
+    int        edge_shared;
+    uint64_t   edge_since;
 } VkTex;
 
 static VkImageView sx_view(const VkTex*,unsigned);
@@ -274,6 +297,10 @@ typedef struct {
 #define RT_DEPTH_LIMIT 1024u
 #define RT_BUDGET_MIN (UINT64_C(256)*1024u*1024u)
 #define RT_BUDGET_MAX (UINT64_C(1536)*1024u*1024u)
+/* A raster above 2160 lines (the 2x2 supersampled ones) may take a quarter of
+ * the heap up to 2 GiB. The title policy decides whether that is enough. */
+#define RT_BUDGET_EXTENDED_MAX (UINT64_C(2048)*1024u*1024u)
+#define RT_ORDINARY_LINES 2160u
 #define RT_COMMON_USAGE (VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT)
 #define RT_COLOR_USAGE (RT_COMMON_USAGE | VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT)
 #define RT_DEPTH_USAGE (RT_COMMON_USAGE | VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT)
@@ -304,6 +331,7 @@ typedef struct {
     D3D8VkTarget desc;
     uint32_t raster_width,raster_height;
     int depth_only,current;
+    int displayed;                  /* its present contents' owner reached the display */
     VkFormat color_format;
     unsigned color_bytes;
     VkTex tex;
@@ -321,13 +349,15 @@ typedef struct {
 } RtColor;
 /* The index may grow, but objects and embedded borrowed interfaces never move.
  * The budget covers RT allocations only (actual VkMemoryRequirements.size):
- * a quarter of the device-local heap within 256..1536MiB, or
+ * a quarter of the device-local heap within 256..1536MiB (2048MiB above 2160
+ * lines), or
  * RECOMP_RT_BUDGET_MB. It is not reported physical VRAM; guest memory,
  * ordinary textures and the host swapchain are separate accounting domains. */
 static RtDepth **rt_depths;
 static RtColor **rt_colors;
 static unsigned rt_color_n,rt_depth_n,rt_color_cap,rt_depth_cap;
 static uint64_t rt_gpu_bytes,rt_budget,rt_serial,rt_presents;
+static uint64_t rt_budget_extended;
 static void **rt_index_prepare(void **old,unsigned cap,unsigned n,unsigned limit,unsigned *next_cap)
 {
     *next_cap=cap;
@@ -365,6 +395,12 @@ typedef struct { uint64_t key, check; uint32_t id; } ShaderSeen;
 /* Upload and draw command buffers form one submission. Present signals
  * belong to swap images and synchronous readback storage stays shared. */
 enum { FRAME_SLOTS = 2 };
+/* Timestamps of one submission: before its uploads, after them, after its
+ * draws, then a pair around each separately timed span. */
+enum { STAMP_BEGIN, STAMP_UPLOADED, STAMP_END, GPU_STAMPS, GPU_SPANS = 16,
+       GPU_QUERIES = GPU_STAMPS + 2 * GPU_SPANS,
+       /* One recording in GPU_PASS_EVERY also times its first render passes. */
+       GPU_PASSES = 128, GPU_PASS_EVERY = 64 };
 typedef struct {
     VkCommandPool pool;
     VkCommandBuffer cmd, cmd_up;
@@ -377,6 +413,17 @@ typedef struct {
     int retired_n, retired_cap;
     int capture;
     uint64_t serial; /* zero until accepted, cleared only on proven completion */
+    VkQueryPool queries;            /* none if the queue has no usable timestamps */
+    int      outstanding;           /* submitted and its retirement not recorded; gpu_lock */
+    uint64_t submitted_serial;      /* of that submission; gpu_lock */
+    uint64_t presentation;          /* gpu_frame that owns the submission */
+    uint64_t submitted_ns;          /* clock just before its queue submission */
+    int stamped, span_open;         /* this recording has queries, open pair or -1 */
+    unsigned spans, spans_lost;
+    uint8_t span_stage[GPU_SPANS];
+    int passes_timed, pass_open;    /* open pair, or -1 */
+    unsigned passes, passes_lost;
+    uint16_t pass_size[GPU_PASSES][2];
 } FrameSlot;
 
 static struct {
@@ -390,6 +437,8 @@ static struct {
     VkQueue          queue;
     VkPhysicalDeviceMemoryProperties memprops;
     VkDeviceSize     ubo_align;
+    uint64_t         stamp_mask;    /* valid timestamp bits, 0 if not measured */
+    double           stamp_ns;
 
     VkSurfaceKHR     surface;
     int              window_requested, surface_lost, prefer_fifo;
@@ -665,6 +714,15 @@ static int ring_make(Ring *r, VkDeviceSize size, VkBufferUsageFlags usage)
     return ring_make_ex(r, size, usage, 0);
 }
 
+/* Nothing recorded or submitted may still name the buffer. */
+static void ring_destroy(Ring *r)
+{
+    if (r->map) vkUnmapMemory(vk.dev, r->mem);
+    if (r->buf) vkDestroyBuffer(vk.dev, r->buf, NULL);
+    if (r->mem) vkFreeMemory(vk.dev, r->mem, NULL);
+    *r = (Ring){0};
+}
+
 /* Make a finished GPU write visible to the CPU (a no-op on coherent memory). */
 static VkResult ring_invalidate(const Ring *r)
 {
@@ -796,7 +854,7 @@ static void retire(VkImage img, VkDeviceMemory mem, VkImageView view)
 #define MAXSPIN_FENCE_TIMEOUT_NS UINT64_C(30000000000)
 static void cache_shutdown(void);
 static atomic_int cache_device_failed;
-static void stop_submissions(int wait);
+static int stop_submissions(int wait);
 static int device_ok(VkResult result, const char *operation)
 {
     if (result == VK_SUCCESS)
@@ -820,6 +878,462 @@ static int device_ok(VkResult result, const char *operation)
 
 static void frame_finish(FrameSlot *slot);
 static void frame_drain(void);
+
+/* ── Measured presentations ────────────────────────────────────────────── */
+
+/* One record per pc_vk_present, over every submission since the previous one.
+ * Results are read after the normal fence wait and never cause a wait. The
+ * event ring is the only part a consumer may touch, and only after the render
+ * owner stopped. pc_vk_shutdown can retire the last submissions from another
+ * thread, so the records are under gpu_lock. Own work: djultra64. */
+enum { GPU_FRAMES = 8, GPU_EVENTS = 256, GPU_TIMES = 512 };
+typedef struct {
+    uint32_t passes, lost, width, height;   /* timed ones, and the size of the longest */
+    uint64_t ns, worst_ns;
+} GpuPasses;
+typedef struct {
+    PcVkFrameEvent event;
+    uint64_t retired_ns;            /* when its last retirement was observed */
+    uint32_t retired;               /* submissions that finished */
+    int closed;                     /* its pc_vk_present returned */
+    GpuWork work;                   /* complete once closed */
+    GpuPasses passes;
+} GpuFrame;
+/* Presentations whose outcome is complete, since the last two-second lines.
+ * One enters whole, with its own work, times and identity, or not yet. */
+static struct {
+    uint32_t presents, unsubmitted, unmeasured, measured, samples, queries_lost;
+    uint64_t compile_ns, first_id, last_id, worst_id, worst_ns;
+    uint64_t stage_ns[PC_VK_GPU_STAGES];
+    GpuWork work;
+    GpuPasses passes;
+    uint32_t us[GPU_TIMES];         /* the first measured ones */
+} gpu_sum;
+static struct { uint64_t presents, queries_lost, flushes, evictions; } gpu_total;
+/* Records, sums and the producing end of the event ring. Held briefly, never
+ * across a wait or a print. Taken after submit_lock, never before it. */
+static pthread_mutex_t gpu_lock = PTHREAD_MUTEX_INITIALIZER;
+static GpuFrame gpu_frames[GPU_FRAMES];
+static uint64_t gpu_frame;          /* being recorded, modulo GPU_FRAMES */
+static uint64_t gpu_present_id;     /* pc_vk_identify_present, used once */
+static uint64_t gpu_build_us;       /* shader and pipeline creation since the previous present */
+static PcVkFrameEvent gpu_events[GPU_EVENTS];
+static atomic_uint gpu_event_head, gpu_event_tail;
+static _Atomic uint64_t gpu_event_lost;
+/* What the following draws belong to. Version 0 means unknown. */
+static PcFrameTag draw_tag;
+
+static uint64_t ticks_ns(int64_t ticks)
+{
+    static LARGE_INTEGER frequency;
+    if (!frequency.QuadPart) QueryPerformanceFrequency(&frequency);
+    if (frequency.QuadPart <= 0 || ticks < 0) return PC_VK_NS_UNKNOWN;
+    const uint64_t hz = (uint64_t)frequency.QuadPart, n = (uint64_t)ticks;
+    return n / hz * UINT64_C(1000000000) + n % hz * UINT64_C(1000000000) / hz;
+}
+
+static uint64_t clock_ns(void)
+{
+    LARGE_INTEGER now;
+    return QueryPerformanceCounter(&now) ? ticks_ns(now.QuadPart) : PC_VK_NS_UNKNOWN;
+}
+
+/* An unknown part, or a sum that does not fit, makes the sum unknown. */
+static void ns_add(uint64_t *sum, uint64_t ns)
+{
+    *sum = *sum >= PC_VK_NS_UNKNOWN - ns ? PC_VK_NS_UNKNOWN : *sum + ns;
+}
+
+static void gpu_event(const PcVkFrameEvent *event)
+{
+    const unsigned head = atomic_load_explicit(&gpu_event_head, memory_order_relaxed);
+    if (head - atomic_load_explicit(&gpu_event_tail, memory_order_acquire) == GPU_EVENTS) {
+        atomic_fetch_add_explicit(&gpu_event_lost, 1, memory_order_relaxed);
+        return;
+    }
+    gpu_events[head % GPU_EVENTS] = *event;
+    atomic_store_explicit(&gpu_event_head, head + 1, memory_order_release);
+}
+
+unsigned pc_vk_frame_events(PcVkFrameEvent *out, unsigned capacity, uint64_t *lost)
+{
+    unsigned n = 0, tail = atomic_load_explicit(&gpu_event_tail, memory_order_relaxed);
+    const unsigned head = atomic_load_explicit(&gpu_event_head, memory_order_acquire);
+    while (out && n < capacity && tail != head)
+        out[n++] = gpu_events[tail++ % GPU_EVENTS];
+    atomic_store_explicit(&gpu_event_tail, tail, memory_order_release);
+    if (lost) *lost = atomic_load_explicit(&gpu_event_lost, memory_order_relaxed);
+    return n;
+}
+
+void pc_vk_tag_draws(const struct PcFrameTag *tag)
+{
+    if (tag && tag->version == PC_FRAME_TAG_VERSION) draw_tag = *tag;
+    else memset(&draw_tag, 0, sizeof draw_tag);
+}
+
+void pc_vk_identify_present(uint64_t present_id) { gpu_present_id = present_id; }
+
+static int draws_verified(void)
+{
+    return draw_tag.version == PC_FRAME_TAG_VERSION
+        && (draw_tag.flags & (PC_TAG_VERIFIED_SCENE | PC_TAG_MIXED)) == PC_TAG_VERIFIED_SCENE;
+}
+
+/* The reset comes first in the submission. Every stamp waits for the commands
+ * before it, so with two slots the first one excludes the previous frame. */
+static void gpu_recording_begin(void)
+{
+    FrameSlot *slot = vk.work;
+    slot->stamped = slot->queries != VK_NULL_HANDLE;
+    slot->spans = slot->spans_lost = 0;
+    slot->span_open = -1;
+    slot->passes = slot->passes_lost = 0;
+    slot->pass_open = -1;
+    slot->passes_timed = slot->stamped && vk.frame % GPU_PASS_EVERY == 0;
+    if (!slot->stamped) return;
+    vkCmdResetQueryPool(vk.cmd_up, slot->queries, 0,
+                        slot->passes_timed ? GPU_QUERIES + 2 * GPU_PASSES : GPU_QUERIES);
+    vkCmdWriteTimestamp(vk.cmd_up, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, slot->queries, STAMP_BEGIN);
+}
+
+static void gpu_span_end(void)
+{
+    FrameSlot *slot = vk.work;
+    if (!vk.frame_open || slot->span_open < 0) return;
+    vkCmdWriteTimestamp(vk.cmd, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, slot->queries,
+                        GPU_STAMPS + 2u * (unsigned)slot->span_open + 1u);
+    slot->span_open = -1;
+}
+
+/* Spans never nest. The next one ends the previous one. */
+static void gpu_span_begin(PcVkGpuStage stage)
+{
+    FrameSlot *slot = vk.work;
+    if (!vk.frame_open || !slot->stamped) return;
+    gpu_span_end();
+    if (slot->spans == GPU_SPANS) {
+        slot->spans_lost++;         /* counted with the draws */
+        return;
+    }
+    slot->span_open = (int)slot->spans++;
+    slot->span_stage[slot->span_open] = (uint8_t)stage;
+    vkCmdWriteTimestamp(vk.cmd, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, slot->queries,
+                        GPU_STAMPS + 2u * (unsigned)slot->span_open);
+}
+
+/* Around the render passes that draw the title's picture. */
+static void gpu_pass_begin(uint32_t width, uint32_t height)
+{
+    FrameSlot *slot = vk.work;
+    if (!slot->passes_timed) return;
+    if (slot->passes == GPU_PASSES) {
+        slot->passes_lost++;
+        return;
+    }
+    slot->pass_open = (int)slot->passes++;
+    slot->pass_size[slot->pass_open][0] = (uint16_t)width;
+    slot->pass_size[slot->pass_open][1] = (uint16_t)height;
+    vkCmdWriteTimestamp(vk.cmd, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, slot->queries,
+                        GPU_QUERIES + 2u * (unsigned)slot->pass_open);
+}
+
+static void gpu_pass_end(void)
+{
+    FrameSlot *slot = vk.work;
+    if (slot->pass_open < 0) return;
+    vkCmdWriteTimestamp(vk.cmd, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, slot->queries,
+                        GPU_QUERIES + 2u * (unsigned)slot->pass_open + 1u);
+    slot->pass_open = -1;
+}
+
+static void gpu_recording_end(void)
+{
+    gpu_span_end();
+    if (!vk.work->stamped) return;
+    vkCmdWriteTimestamp(vk.cmd_up, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, vk.work->queries, STAMP_UPLOADED);
+    vkCmdWriteTimestamp(vk.cmd, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, vk.work->queries, STAMP_END);
+}
+
+static void gpu_submitted(uint64_t before_ns)
+{
+    FrameSlot *slot = vk.work;
+    PcVkFrameEvent *event = &gpu_frames[gpu_frame % GPU_FRAMES].event;
+    pthread_mutex_lock(&gpu_lock);
+    slot->presentation = gpu_frame;
+    slot->submitted_ns = before_ns;
+    slot->outstanding = 1;
+    slot->submitted_serial = slot->serial;
+    event->submissions++;
+    event->recording = vk.frame;
+    event->submission = slot->serial;
+    event->slot = (uint32_t)(slot - vk.slots);
+    pthread_mutex_unlock(&gpu_lock);
+    gpu_work.submissions++;
+    gpu_work.upload_bytes += slot->stage.at;
+}
+
+static int stamp_ns(uint64_t ticks, uint64_t *ns)
+{
+    const double value = (double)ticks * vk.stamp_ns;
+    if (!(value >= 0.0 && value < 9e18)) return 0;
+    *ns = (uint64_t)value;
+    return 1;
+}
+
+/* The times of one finished submission, 0 if they cannot be trusted. The
+ * counter can pass zero once, never a whole cycle: everything it timed lies
+ * between the moment before the submission and the observed retirement, so a
+ * longer interval than one cycle is ambiguous. Every stamp waits for the work
+ * before it, so ticks out of order are not a measurement either. */
+static int gpu_slot_times(const FrameSlot *slot, const uint64_t *at, uint64_t observed_ns,
+                          uint64_t *total, uint64_t stage[PC_VK_GPU_STAGES])
+{
+    uint64_t ticks[PC_VK_GPU_STAGES] = {0}, spans = 0;
+#define STAMP_TICKS(i) ((at[i] - at[STAMP_BEGIN]) & vk.stamp_mask)
+    const uint64_t uploaded = STAMP_TICKS(STAMP_UPLOADED), end = STAMP_TICKS(STAMP_END);
+    if (vk.stamp_mask != UINT64_MAX) {
+        if (slot->submitted_ns == PC_VK_NS_UNKNOWN || observed_ns == PC_VK_NS_UNKNOWN
+            || observed_ns < slot->submitted_ns
+            || (double)(observed_ns - slot->submitted_ns) >= (double)vk.stamp_mask * vk.stamp_ns) return 0;
+    }
+    if (uploaded > end) return 0;
+    uint64_t last = uploaded;
+    for (unsigned i = 0; i < slot->spans; ++i) {
+        const uint64_t from = STAMP_TICKS(GPU_STAMPS + 2u * i), to = STAMP_TICKS(GPU_STAMPS + 2u * i + 1u);
+        if (from < last || to < from || to > end) return 0;
+        ticks[slot->span_stage[i]] += to - from;
+        spans += to - from;
+        last = to;
+    }
+#undef STAMP_TICKS
+    ticks[PC_VK_GPU_UPLOAD] = uploaded;
+    ticks[PC_VK_GPU_DRAW] = end - uploaded - spans;     /* the spans do not overlap */
+    for (unsigned i = 0; i < PC_VK_GPU_STAGES; ++i)
+        if (!stamp_ns(ticks[i], &stage[i])) return 0;
+    return stamp_ns(end, total);
+}
+
+static void gpu_work_add(GpuWork *sum, const GpuWork *part)
+{
+    _Static_assert(offsetof(GpuWork, upload_bytes) % sizeof(uint32_t) == 0, "counters only");
+    uint32_t *to = (uint32_t *)sum;
+    const uint32_t *from = (const uint32_t *)part;
+    for (size_t i = 0; i < offsetof(GpuWork, upload_bytes) / sizeof *to; ++i) to[i] += from[i];
+    sum->upload_bytes += part->upload_bytes;
+    if (part->peak_targets > sum->peak_targets) sum->peak_targets = part->peak_targets;
+}
+
+/* Add a finished presentation to the sums, once: closed, and with every
+ * submission it made retired. */
+static void gpu_settle(const GpuFrame *frame)
+{
+    const PcVkFrameEvent *event = &frame->event;
+    if (!gpu_sum.presents++) gpu_sum.first_id = event->present_id;
+    gpu_sum.last_id = event->present_id;
+    gpu_sum.compile_ns += event->compile_ns;
+    gpu_work_add(&gpu_sum.work, &frame->work);
+    gpu_total.presents++;
+    for (unsigned i = 0; i < FLUSH_REASONS; ++i) gpu_total.flushes += frame->work.flushes[i];
+    gpu_total.evictions += frame->work.evictions;
+    if (!event->submissions) {
+        gpu_sum.unsubmitted++;
+        return;
+    }
+    gpu_sum.queries_lost += event->queries_lost;
+    gpu_total.queries_lost += event->queries_lost;
+    gpu_sum.passes.passes += frame->passes.passes;
+    gpu_sum.passes.lost += frame->passes.lost;
+    gpu_sum.passes.ns += frame->passes.ns;
+    if (frame->passes.worst_ns > gpu_sum.passes.worst_ns) {
+        gpu_sum.passes.worst_ns = frame->passes.worst_ns;
+        gpu_sum.passes.width = frame->passes.width;
+        gpu_sum.passes.height = frame->passes.height;
+    }
+    if (event->gpu_ns == PC_VK_NS_UNKNOWN) {
+        gpu_sum.unmeasured++;
+        return;
+    }
+    gpu_sum.measured++;
+    for (unsigned i = 0; i < PC_VK_GPU_STAGES; ++i)
+        gpu_sum.stage_ns[i] += event->gpu_stage_ns[i];
+    if (event->gpu_ns >= gpu_sum.worst_ns) {
+        gpu_sum.worst_ns = event->gpu_ns;
+        gpu_sum.worst_id = event->present_id;
+    }
+    if (gpu_sum.samples == GPU_TIMES) return;
+    const uint64_t us = event->gpu_ns / 1000u;
+    gpu_sum.us[gpu_sum.samples++] = us > UINT32_MAX ? UINT32_MAX : (uint32_t)us;
+}
+
+static void gpu_event_retired(const GpuFrame *frame)
+{
+    PcVkFrameEvent event = frame->event;
+    event.kind = PC_VK_EVENT_RETIRED;
+    event.time_ns = frame->retired_ns;
+    gpu_event(&event);
+    gpu_settle(frame);
+}
+
+/* The passes of a recording whose own times are valid. `limit` is its length. */
+static VkResult gpu_passes_read(const FrameSlot *slot, GpuPasses *out, uint64_t limit_ns)
+{
+    uint64_t at[2 * GPU_PASSES], ns;
+    out->lost += slot->passes_lost;
+    if (!slot->passes) return VK_SUCCESS;
+    const VkResult read = vkGetQueryPoolResults(vk.dev, slot->queries, GPU_QUERIES, 2u * slot->passes,
+                                                sizeof at, at, sizeof at[0], VK_QUERY_RESULT_64_BIT);
+    for (unsigned i = 0; i < slot->passes; ++i) {
+        if (read != VK_SUCCESS || !stamp_ns((at[2 * i + 1] - at[2 * i]) & vk.stamp_mask, &ns) || ns > limit_ns) {
+            out->lost++;
+            continue;
+        }
+        out->passes++;
+        out->ns += ns;
+        if (ns < out->worst_ns) continue;
+        out->worst_ns = ns;
+        out->width = slot->pass_size[i][0];
+        out->height = slot->pass_size[i][1];
+    }
+    return read;
+}
+
+/* After the slot's fence. The results are already there or not at all. The
+ * caller holds gpu_lock. */
+static VkResult gpu_retire(FrameSlot *slot, uint64_t wait_ns)
+{
+    GpuFrame *frame = &gpu_frames[slot->presentation % GPU_FRAMES];
+    PcVkFrameEvent *event = &frame->event;
+    const unsigned count = GPU_STAMPS + 2u * slot->spans;
+    const uint64_t observed_ns = clock_ns();
+    uint64_t at[GPU_QUERIES], total, stage[PC_VK_GPU_STAGES];
+    VkResult read = VK_NOT_READY;
+
+    ns_add(&event->fence_ns, wait_ns);
+    event->queries_lost += 2u * slot->spans_lost;
+    if (slot->stamped)
+        read = vkGetQueryPoolResults(vk.dev, slot->queries, 0, count, sizeof at, at,
+                                     sizeof at[0], VK_QUERY_RESULT_64_BIT);
+    if (read == VK_SUCCESS && gpu_slot_times(slot, at, observed_ns, &total, stage)) {
+        ns_add(&event->gpu_ns, total);
+        for (unsigned i = 0; i < PC_VK_GPU_STAGES; ++i) ns_add(&event->gpu_stage_ns[i], stage[i]);
+        if (slot->passes_timed) read = gpu_passes_read(slot, &frame->passes, total);
+    } else {
+        frame->passes.lost += slot->passes + slot->passes_lost;
+        event->queries_lost += count;       /* also when they were not requested */
+        event->gpu_ns = PC_VK_NS_UNKNOWN;
+        for (unsigned i = 0; i < PC_VK_GPU_STAGES; ++i)
+            event->gpu_stage_ns[i] = PC_VK_NS_UNKNOWN;
+    }
+    frame->retired_ns = observed_ns;
+    if (++frame->retired == event->submissions && frame->closed)
+        gpu_event_retired(frame);
+    return read;
+}
+
+static void gpu_retired(FrameSlot *slot, uint64_t wait_ns)
+{
+    pthread_mutex_lock(&gpu_lock);
+    const int mine = slot->outstanding;
+    slot->outstanding = 0;
+    const VkResult read = mine ? gpu_retire(slot, wait_ns) : VK_SUCCESS;
+    pthread_mutex_unlock(&gpu_lock);
+    if (read == VK_ERROR_DEVICE_LOST) device_ok(read, "read GPU times");
+}
+
+/* pc_vk_present returns. With one slot its work has usually retired already,
+ * but the queue always comes first in the ring. */
+static PcVkResult gpu_present_close(PcVkResult result)
+{
+    GpuFrame *frame = &gpu_frames[gpu_frame % GPU_FRAMES];
+    PcVkFrameEvent queued;
+
+    if (rt_gpu_bytes > gpu_work.peak_targets) gpu_work.peak_targets = rt_gpu_bytes;
+    pthread_mutex_lock(&gpu_lock);
+    frame->event.present_id = gpu_present_id;
+    frame->event.version = PC_VK_FRAME_EVENT_VERSION;
+    frame->event.result = (int32_t)result;
+    frame->event.compile_ns = gpu_build_us * 1000u;
+    gpu_present_id = gpu_build_us = 0;
+    queued = frame->event;
+    queued.kind = PC_VK_EVENT_QUEUED;
+    if (!queued.time_ns) queued.time_ns = clock_ns();
+    queued.fence_ns = queued.gpu_ns = PC_VK_NS_UNKNOWN;
+    for (unsigned i = 0; i < PC_VK_GPU_STAGES; ++i)
+        queued.gpu_stage_ns[i] = PC_VK_NS_UNKNOWN;
+    gpu_event(&queued);
+
+    frame->work = gpu_work;
+    frame->closed = 1;
+    if (!queued.submissions) gpu_settle(frame);
+    else if (frame->retired == queued.submissions) gpu_event_retired(frame);
+    memset(&gpu_frames[++gpu_frame % GPU_FRAMES], 0, sizeof *frame);
+    pthread_mutex_unlock(&gpu_lock);
+    memset(&gpu_work, 0, sizeof gpu_work);
+    return result;
+}
+
+static int order_us(const void *a, const void *b)
+{
+    const uint32_t x = *(const uint32_t *)a, y = *(const uint32_t *)b;
+    return (x > y) - (x < y);
+}
+
+/* The two-second lines, over the presentations settled since the last ones.
+ * Averages are per presentation, except the times of each GPU stage, which are
+ * per measured presentation. Percentiles are nearest-rank, as in
+ * pc_present_stats.h. */
+static void gpu_work_lines(void)
+{
+    struct { uint64_t presents, queries_lost, flushes, evictions; } total;
+    __typeof__(gpu_sum) sum;
+
+    pthread_mutex_lock(&gpu_lock);
+    sum = gpu_sum;
+    memset(&gpu_sum, 0, sizeof gpu_sum);
+    memcpy(&total, &gpu_total, sizeof total);
+    pthread_mutex_unlock(&gpu_lock);
+    if (!sum.presents) return;
+    const GpuWork *w = &sum.work;
+    const double n = sum.presents, m = sum.measured ? sum.measured * 1e6 : 1;
+
+    qsort(sum.us, sum.samples, sizeof sum.us[0], order_us);
+#define GPU_RANK(p) (sum.samples ? sum.us[(sum.samples * (p) - 1u) / 100u] / 1000.0 : 0.0)
+    fprintf(stderr, "  [GPU-FRAME] time: presents=%u ids=%llu..%llu slots=%u samples=%u gpu_ms p50=%.2f p95=%.2f "
+            "max=%.2f worst_id=%llu upload=%.2f draw=%.2f copy=%.2f compose=%.2f output=%.2f compile_ms=%.1f "
+            "queries_lost=%u events_lost=%llu total_presents=%llu total_queries_lost=%llu "
+            "measured=%u unmeasured=%u unsubmitted=%u passes_timed=%u passes_lost=%u pass_ms=%.3f "
+            "pass_max=%.3f pass_max_size=%ux%u\n",
+            sum.presents, (unsigned long long)sum.first_id, (unsigned long long)sum.last_id, vk.slot_count,
+            sum.samples, GPU_RANK(50u), GPU_RANK(95u), (double)sum.worst_ns / 1e6, (unsigned long long)sum.worst_id,
+            sum.stage_ns[PC_VK_GPU_UPLOAD] / m, sum.stage_ns[PC_VK_GPU_DRAW] / m,
+            sum.stage_ns[PC_VK_GPU_STAGED_COPY] / m, sum.stage_ns[PC_VK_GPU_COMPOSE] / m,
+            sum.stage_ns[PC_VK_GPU_OUTPUT] / m, sum.compile_ns / 1e6, sum.queries_lost,
+            (unsigned long long)atomic_load_explicit(&gpu_event_lost, memory_order_relaxed),
+            (unsigned long long)total.presents, (unsigned long long)total.queries_lost,
+            sum.measured, sum.unmeasured, sum.unsubmitted, sum.passes.passes, sum.passes.lost,
+            sum.passes.passes ? (double)sum.passes.ns / 1e6 / sum.passes.passes : 0.0,
+            (double)sum.passes.worst_ns / 1e6, sum.passes.width, sum.passes.height);
+#undef GPU_RANK
+    fprintf(stderr, "  [GPU-FRAME] work: submits=%.2f draws=%.1f verified=%.1f passes=%.1f barriers=%.1f clears=%.1f "
+            "pipelines=%.1f binds=%.1f sets=%.1f set_hits=%.1f state_skips=%.1f constant_hits=%.1f upload_kib=%.1f "
+            "copies stage=%u feedback=%u migrate=%u pack=%u read=%u "
+            "flushes other=%u ring=%u reserve=%u evict=%u read=%u "
+            "drains slot=%u capture=%u snapshot=%u overlay=%u window=%u nosignal=%u resize=%u "
+            "evictions=%u reduce_failed=%u peak_mib=%llu/%llu total_flushes=%llu total_evictions=%llu\n",
+            w->submissions / n, w->draws / n, w->verified / n, w->passes / n, w->barriers / n, w->clears / n,
+            w->pipeline_binds / n, w->set_binds / n, w->set_writes / n, w->set_hits / n,
+            w->state_skips / n, w->constant_hits / n, (double)w->upload_bytes / 1024.0 / n,
+            w->copies[COPY_STAGE], w->copies[COPY_FEEDBACK], w->copies[COPY_MIGRATE],
+            w->copies[COPY_PACK], w->copies[COPY_READ],
+            w->flushes[FLUSH_OTHER], w->flushes[FLUSH_RING], w->flushes[FLUSH_RESERVE],
+            w->flushes[FLUSH_EVICT], w->flushes[FLUSH_READ],
+            w->drains[DRAIN_ONE_SLOT], w->drains[DRAIN_CAPTURE], w->drains[DRAIN_SNAPSHOT],
+            w->drains[DRAIN_OVERLAY], w->drains[DRAIN_WINDOW], w->drains[DRAIN_NO_SIGNAL],
+            w->drains[DRAIN_RESIZE], w->evictions, w->reduce_failures,
+            (unsigned long long)(w->peak_targets >> 20), (unsigned long long)(rt_budget >> 20),
+            (unsigned long long)total.flushes, (unsigned long long)total.evictions);
+}
 
 static void frame_begin(void)
 {
@@ -854,6 +1368,7 @@ static void frame_begin(void)
         vkCmdPipelineBarrier(vk.cmd_up, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
             VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, 0, 1, &barrier, 0, NULL, 0, NULL);
     }
+    gpu_recording_begin();
     vk.work->capture = 0;
     vk.work->vtx.at = vk.work->idx.at = vk.work->ubo.at = vk.work->stage.at = 0;
     vk.sets_used = 0;
@@ -864,6 +1379,14 @@ static void frame_begin(void)
     vk.consts_frame_valid = 0;
     vk.frame++;
 }
+
+/* Dynamic state recorded in the current pass by bind_draw, the only place
+ * that sets it there. Every pass starts with nothing known. */
+static struct {
+    int bias_known, blend_known, stencil_known;
+    float bias[2], blend[4];
+    uint32_t stencil[3];
+} pass_state;
 
 static void pass_begin(void)
 {
@@ -877,6 +1400,7 @@ static void pass_begin(void)
     rp.framebuffer = rt_active ? rt_active->fb : vk.fb;
     rp.renderArea.extent.width = rt_active ? rt_active->raster_width : vk.tw;
     rp.renderArea.extent.height = rt_active ? rt_active->raster_height : vk.th;
+    gpu_pass_begin(rp.renderArea.extent.width, rp.renderArea.extent.height);
     vkCmdBeginRenderPass(vk.cmd, &rp, VK_SUBPASS_CONTENTS_INLINE);
     /* The shaders produce Direct3D clip space, y up. A viewport with a
      * negative height turns that the right way for Vulkan. */
@@ -885,6 +1409,7 @@ static void pass_begin(void)
     vp.minDepth = 0.0f; vp.maxDepth = 1.0f;
     vkCmdSetViewport(vk.cmd, 0, 1, &vp);
     vk.in_pass = 1;
+    memset(&pass_state, 0, sizeof pass_state);
     vk.bound_pipe = VK_NULL_HANDLE;
     vk.bound_set = VK_NULL_HANDLE;
     vk.scissor_dirty = 1;
@@ -928,6 +1453,7 @@ static void pass_end(void)
 {
     if (vk.in_pass) {
         vkCmdEndRenderPass(vk.cmd);
+        gpu_pass_end();
         vk.in_pass = 0;
     }
 }
@@ -972,17 +1498,6 @@ uint64_t pc_vk_frame_timing(uint32_t *shaders, uint32_t *pipelines)
 static uint64_t g_submits_issued, g_submits_done;
 uint64_t pc_vk_completed_submissions(void) { return g_submits_done; }
 
-/* Frame identity is accepted but not recorded yet, so there are no events. */
-void pc_vk_tag_draws(const struct PcFrameTag *tag) { (void)tag; }
-void pc_vk_identify_present(uint64_t present_id) { (void)present_id; }
-unsigned pc_vk_frame_events(PcVkFrameEvent *out, unsigned capacity, uint64_t *lost)
-{
-    (void)out;
-    (void)capacity;
-    if (lost) *lost = 0;
-    return 0;
-}
-
 static void pipeline_drop(VkPipeline pipe)
 {
     vkDestroyPipeline(vk.dev,pipe,NULL);
@@ -1012,13 +1527,15 @@ static int shutdown_lock_until(pthread_mutex_t *lock, ULONGLONG deadline)
     return 1;
 }
 
-static void stop_submissions(int wait)
+/* Returns 1 if every accepted submission is known to have finished. */
+static int stop_submissions(int wait)
 {
+    static int finished;            /* submit_lock */
     const ULONGLONG deadline = GetTickCount64() + 1500;
     if (!shutdown_lock_until(&submit_lock, deadline)) {
         atomic_store(&cache_device_failed, 1);
         LOG("timed out waiting for submission lock at shutdown");
-        return;
+        return 0;
     }
     if (!submit_closed) {
         submit_closed = 1;
@@ -1026,6 +1543,7 @@ static void stop_submissions(int wait)
         unsigned count = 0;
         for (unsigned i = 0; i < FRAME_SLOTS; ++i)
             if (submit_fences[i]) fences[count++] = submit_fences[i];
+        finished = !count;
         if (wait && count) {
             const ULONGLONG now = GetTickCount64();
             const uint64_t ns = now < deadline ? (deadline - now) * UINT64_C(1000000) : 0;
@@ -1034,15 +1552,44 @@ static void stop_submissions(int wait)
                 atomic_store(&cache_device_failed, 1);
                 LOG("shutdown fence wait failed (%d)", (int)r);
             }
+            finished = r == VK_SUCCESS;
         }
     }
+    const int result = finished;
     pthread_mutex_unlock(&submit_lock);
+    return result;
+}
+
+/* The executor stops between a submission and its next fence wait, so the last
+ * presentations have no retirement yet. Record it here when their fences are
+ * proven; otherwise say how many stay open and report nothing for them. */
+static void gpu_shutdown(int finished)
+{
+    unsigned open = 0;
+    if (!shutdown_lock_until(&gpu_lock, GetTickCount64() + 200)) {
+        LOG("[GPU-FRAME] the last presentations could not be examined at shutdown");
+        return;
+    }
+    /* Oldest first, as the ring expects. */
+    for (;;) {
+        FrameSlot *next = NULL;
+        for (unsigned i = 0; i < FRAME_SLOTS; ++i)
+            if (vk.slots[i].outstanding && (!next || vk.slots[i].submitted_serial < next->submitted_serial))
+                next = &vk.slots[i];
+        if (!next) break;
+        next->outstanding = 0;
+        if (finished) gpu_retire(next, PC_VK_NS_UNKNOWN);
+        else open++;
+    }
+    pthread_mutex_unlock(&gpu_lock);
+    if (open) LOG("[GPU-FRAME] %u submissions without a proven end at shutdown", open);
+    gpu_work_lines();
 }
 
 void pc_vk_shutdown(void)
 {
     atomic_store(&host_stopping, 1);
-    stop_submissions(1);
+    gpu_shutdown(stop_submissions(1));
     cache_shutdown();
 }
 
@@ -1055,6 +1602,7 @@ static void frame_enqueue(VkSemaphore wait,VkSemaphore signal)
     if (!vk.frame_open)
         return;
     pass_end();
+    gpu_recording_end();
     if (!DPT_VKC(DPT_COMMAND, vkEndCommandBuffer(vk.cmd_up)) ||
         !DPT_VKC(DPT_COMMAND, vkEndCommandBuffer(vk.cmd)))
         return;
@@ -1082,6 +1630,7 @@ static void frame_enqueue(VkSemaphore wait,VkSemaphore signal)
     dpt_result(DPT_COMMAND, (int32_t)result);
     const int reset = result == VK_SUCCESS;
     if (reset) {
+        const uint64_t before_ns = clock_ns();
         result = vkQueueSubmit(vk.queue, 1, &si, vk.work->fence);
         dpt_result(DPT_SUBMIT, (int32_t)result);
         if (result == VK_SUCCESS) {
@@ -1089,6 +1638,7 @@ static void frame_enqueue(VkSemaphore wait,VkSemaphore signal)
             submit_fences[vk.work - vk.slots] = vk.work->fence;
             vk.work->serial = ++g_submits_issued;
             pc_pipeline_submitted(&vk.pipelines);
+            gpu_submitted(before_ns);
             vk.frame_open = 0;
         }
     }
@@ -1098,6 +1648,7 @@ static void frame_enqueue(VkSemaphore wait,VkSemaphore signal)
 
 static void frame_finish(FrameSlot *slot)
 {
+    uint64_t wait_ns = PC_VK_NS_UNKNOWN;
     if (!slot->serial || vk.device_failed) return;
     {
         LARGE_INTEGER a, b;
@@ -1109,6 +1660,7 @@ static void frame_finish(FrameSlot *slot)
         if (dpt_a_ok && dpt_b_ok) {
             g_fence_wait_ticks += (uint64_t)(b.QuadPart - a.QuadPart);
             frame_fence_ticks += (uint64_t)(b.QuadPart - a.QuadPart);
+            wait_ns = ticks_ns(b.QuadPart - a.QuadPart);
         }
     }
     pthread_mutex_lock(&submit_lock);
@@ -1116,6 +1668,7 @@ static void frame_finish(FrameSlot *slot)
     pthread_mutex_unlock(&submit_lock);
     g_submits_done = slot->serial;
     slot->serial = 0;
+    gpu_retired(slot, wait_ns);
     pc_pipeline_retire(&vk.pipelines,PC_PIPE_RESIDENT,pipeline_drop);
     for (int i = 0; i < slot->retired_n; ++i) {
         vkDestroyImageView(vk.dev, slot->retired[i].view, NULL);
@@ -1134,6 +1687,17 @@ static void frame_drain(void)
     if (vk.work) frame_finish(vk.work);
 }
 
+/* The same, with its reason when there is something to wait for. */
+static void frame_drain_for(unsigned reason)
+{
+    for (unsigned i = 0; i < vk.slot_count; ++i)
+        if (vk.slots[i].serial) {
+            gpu_work.drains[reason]++;
+            break;
+        }
+    frame_drain();
+}
+
 static void frame_submit_wait(VkSemaphore wait)
 {
     frame_enqueue(wait,VK_NULL_HANDLE);
@@ -1142,12 +1706,15 @@ static void frame_submit_wait(VkSemaphore wait)
 
 /* A timeout closes recording but does not retire the submitted work. Only
  * this positive result lets a caller release or reuse its resources. */
-static int frame_submit(void)
+static int frame_flush(unsigned reason)
 {
     if (vk.device_failed) return 0;
+    if (vk.frame_open) gpu_work.flushes[reason]++;
     frame_submit_wait(VK_NULL_HANDLE);
     return !vk.device_failed && g_submits_done == g_submits_issued;
 }
+
+static int frame_submit(void) { return frame_flush(FLUSH_OTHER); }
 
 int pc_vk_guest_complete(void)
 {
@@ -1312,6 +1879,12 @@ static int rt_claim(RtLife *life,uint32_t addr)
     return replaced;
 }
 
+/* After every charge: an eviction can lower the total before the next pass. */
+static void rt_note_peak(void)
+{
+    if (rt_gpu_bytes > gpu_work.peak_targets) gpu_work.peak_targets = rt_gpu_bytes;
+}
+
 static uint64_t rt_available(void)
 {
     if(!rt_budget) {
@@ -1323,8 +1896,10 @@ static uint64_t rt_available(void)
                && vk.memprops.memoryHeaps[i].size>heap) heap=vk.memprops.memoryHeaps[i].size;
         rt_budget=heap/4u;
         if(rt_budget<RT_BUDGET_MIN) rt_budget=RT_BUDGET_MIN;
+        rt_budget_extended=rt_budget;
         if(rt_budget>RT_BUDGET_MAX) rt_budget=RT_BUDGET_MAX;
-        if(mb>=16 && mb<=65536) rt_budget=(uint64_t)mb<<20;
+        if(rt_budget_extended>RT_BUDGET_EXTENDED_MAX) rt_budget_extended=RT_BUDGET_EXTENDED_MAX;
+        if(mb>=16 && mb<=65536) rt_budget=rt_budget_extended=(uint64_t)mb<<20;
         LOG("render-target budget %llu MiB (device-local heap %llu MiB)",
             (unsigned long long)(rt_budget>>20),(unsigned long long)(heap>>20));
     }
@@ -1428,7 +2003,8 @@ static int rt_evict(const RtColor *keep,const RtDepth *keep_depth)
     }
     if(best_tier==3) return 0;
     vsj_backend_untracked(); /* a scene capture cannot follow a lost target */
-    if (!frame_submit()) return 0; /* The GPU may still be using this target. */
+    if (!frame_flush(FLUSH_EVICT)) return 0; /* The GPU may still be using this target. */
+    gpu_work.evictions++;
     {
         static unsigned reclaimed;
         if(reclaimed++<8 || !(reclaimed&(reclaimed-1)))
@@ -1464,6 +2040,7 @@ static int rt_select_failure(const D3D8VkTarget *d,const char *reason,int result
 static void rt_clear_new(RtColor *c,RtDepth *z)
 {
     if (!rt_transfer_begin()) return;
+    gpu_work.clears+=(unsigned)(c && !c->depth_only)+(z!=NULL);
     if(c && !c->depth_only) {
         VkClearColorValue zero;
         VkImageSubresourceRange r={VK_IMAGE_ASPECT_COLOR_BIT,0,1,0,1};
@@ -1492,6 +2069,7 @@ static int rt_adopt(RtColor *c)
     int depth=z && rt_claim(&z->life,z->addr);
     if(!color && !depth) return 0;
     vsj_backend_untracked();
+    if(color) c->displayed=0;
     if(color && c->feedback.img) c->feedback_written=UINT64_MAX;
     if(depth && z->packed) {
         for(unsigned i=0;i<STAGES;i++)
@@ -1536,12 +2114,14 @@ static void rt_migrate(RtColor *from,RtColor *to)
         rt_layout(from,VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
         rt_layout(to,VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
         rt_copy(from->tex.img,to->tex.img,VK_IMAGE_ASPECT_COLOR_BIT,w,h);
+        gpu_work.copies[COPY_MIGRATE]++;
         to->life.written=from->life.written;
     }
     if(a && b && a!=b && a->life.written>b->life.written && !rt_reused(a->addr,&a->life)) {
         rt_depth_layout(a,VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
         rt_depth_layout(b,VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
         rt_copy(a->img,b->img,VK_IMAGE_ASPECT_DEPTH_BIT|VK_IMAGE_ASPECT_STENCIL_BIT,w,h);
+        gpu_work.copies[COPY_MIGRATE]++;
         b->life.written=a->life.written;
     }
     /* A stage still naming the smaller images would sample them in a transfer
@@ -1566,7 +2146,7 @@ static int rt_snapshot(RtColor *c)
     c->feedback.width=c->tex.width;c->feedback.height=c->tex.height;c->feedback.format=c->tex.format;
     c->feedback_normalized=c->feedback;
     c->feedback_normalized.format=c->normalized.format?c->normalized.format:c->tex.format;
-    c->feedback_charge=charge;rt_gpu_bytes+=charge;
+    c->feedback_charge=charge;rt_gpu_bytes+=charge;rt_note_peak();
     c->feedback_written=UINT64_MAX; /* never copied */
     if (!rt_transfer_begin()) return 0;
     image_layout(vk.cmd,c->feedback.img,VK_IMAGE_ASPECT_COLOR_BIT,
@@ -1594,6 +2174,7 @@ static void rt_feedback_resolve(void)
     image_layout(vk.cmd,c->feedback.img,VK_IMAGE_ASPECT_COLOR_BIT,
                  VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
     rt_copy(c->tex.img,c->feedback.img,VK_IMAGE_ASPECT_COLOR_BIT,c->raster_width,c->raster_height);
+    gpu_work.copies[COPY_FEEDBACK]++;
     image_layout(vk.cmd,c->feedback.img,VK_IMAGE_ASPECT_COLOR_BIT,
                  VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
     rt_layout(c,VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
@@ -1794,7 +2375,7 @@ retry_new:
             if(next_depths!=rt_depths){free(rt_depths);rt_depths=next_depths;rt_depth_cap=depth_cap;}
             rt_depths[rt_depth_n++]=fresh_z;
         }
-        rt_colors[rt_color_n++]=c;rt_gpu_bytes+=color_charge+depth_charge;
+        rt_colors[rt_color_n++]=c;rt_gpu_bytes+=color_charge+depth_charge;rt_note_peak();
         c->life.charge=color_charge;
         if(fresh_z) fresh_z->life.charge=depth_charge;
         rt_clear_new(c,fresh_z);
@@ -1862,6 +2443,7 @@ int d3d8_vk_rt_present_vsj_body(uint32_t addr)
     RtColor *c=rt_find(addr);
     if(!c || c->depth_only || c->color_bytes!=4) return 0;
     rt_presented=c;
+    c->displayed=1;
     rt_note_use(&c->life);
     return 1;
 }
@@ -1884,9 +2466,12 @@ int d3d8_vk_rt_bind_pitched(unsigned stage,uint32_t addr,uint32_t w,uint32_t h,u
     RtDepth *active_depth=rt_active?rt_active->depth:NULL;
     if(fmt==D3DFMT_LIN_A8B8G8R8 && active_depth && active_depth->addr==addr
        && !rt_reused(addr,&active_depth->life)) {
+        const uint64_t packed=active_depth->packed?active_depth->packed->written:UINT64_MAX;
         if(active_depth->zformat!=2 || (rt_active->desc.format&0xf000u)
            || active_depth->w!=w || active_depth->h!=h || active_depth->pitch!=pitch
            || pitch!=w*4u || !rt_snapshot_packed_depth(active_depth)) return -1;
+        rt_note_peak();
+        gpu_work.copies[COPY_PACK]+=active_depth->packed->written!=packed;
         vsj_backend_untracked();
         vk.tex[stage]=&active_depth->packed->tex;
         vk.bound_set=VK_NULL_HANDLE;
@@ -1979,7 +2564,8 @@ int d3d8_vk_rt_readback(uint32_t addr,void *rgba,uint32_t pitch)
     cp.imageExtent.width=c->raster_width;cp.imageExtent.height=c->raster_height;cp.imageExtent.depth=1;
     vkCmdCopyImageToBuffer(vk.cmd,c->tex.img,VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,tmp.buf,1,&cp);
     rt_layout(c,old);
-    frame_submit();
+    gpu_work.copies[COPY_READ]++;
+    frame_flush(FLUSH_READ);
     /* A timed-out transfer can still be writing this memory. The worker
      * exits on device failure. Never publish its pixels or retire a buffer
      * while the device might still reference it. */
@@ -2012,7 +2598,7 @@ static VkDeviceSize ring_take(Ring *r, VkDeviceSize bytes, VkDeviceSize align)
 {
     VkDeviceSize at = (r->at + align - 1) / align * align;
     if (at + bytes > r->size) {
-        frame_submit();
+        frame_flush(FLUSH_RING);
         frame_begin();
         at = 0;
     }
@@ -2031,7 +2617,7 @@ static int draw_reserve(VkDeviceSize vtx, VkDeviceSize idx, VkDeviceSize ubo)
     frame_begin();
     if (vk.work->vtx.at + vtx > vk.work->vtx.size || vk.work->idx.at + idx > vk.work->idx.size
             || vk.work->ubo.at + ubo > vk.work->ubo.size || vk.sets_used >= DPOOL_SETS) {
-        frame_submit();
+        frame_flush(FLUSH_RESERVE);
         frame_begin();
     }
     return vk.frame_open && !vk.device_failed;
@@ -2133,6 +2719,7 @@ static uint32_t shader_module(const char *hlsl,size_t len,int vertex,const char 
                 vk.spv_hits++;
                 vk.spv_load_us += usec_now() - t0;
             }
+            gpu_build_us += usec_now() - t0;
             if (seen)
                 seen->id = id;
             return id;
@@ -2171,6 +2758,7 @@ static uint32_t shader_module(const char *hlsl,size_t len,int vertex,const char 
     shaderc_result_release(res);
     vk.spv_misses++;
     vk.spv_compile_us += usec_now() - t0;
+    gpu_build_us += usec_now() - t0;
     return id;
 }
 
@@ -2295,6 +2883,294 @@ static uint32_t combiner_shader(void)
     return combiner_shader();
 }
 
+/* ── Rotated cutouts ───────────────────────────────────────────────────── */
+
+/* Alpha-tested edges (net, hair, crowd) are not geometry: extra canvas pixels
+ * alone leave them on an ordered grid. When exactly 2x2 canvas pixels make one
+ * output pixel, a proven single-texture cutout of the displayed scene can use
+ * the same material with a rotated decision (PC_EDGE_COORDINATE).
+ * Diagnostic only: RECOMP_EDGE_AA=1 enables it, anything else is off. The
+ * draws are classified and counted either way, off looks up no variant, and
+ * the ordinary shader is always chosen first and replaces a variant that
+ * cannot be used. Not proven by these checks: that the title's coordinates
+ * have no seam within the quarter-pixel move, and that no other surface
+ * repeats this geometry with another texture. Own work: djultra64. */
+enum { EDGE_APPLIED, EDGE_OFF, EDGE_PLAIN, EDGE_UNVERIFIED, EDGE_TOPOLOGY, EDGE_TARGET, EDGE_TEXTURE,
+       EDGE_TEST, EDGE_DEPTH, EDGE_BLEND, EDGE_EXPRESSION, EDGE_SHARED, EDGE_SETTLING, EDGE_RATIO,
+       EDGE_LATE, EDGE_SHADER, EDGE_FALLBACK, EDGE_RESULTS };
+static const char *const edge_names[EDGE_RESULTS] = {
+    "applied", "off", "plain", "unverified", "topology", "target", "texture", "test", "depth", "blend",
+    "expression", "shared", "settling", "ratio", "late", "shader", "fallback" };
+static struct {
+    unsigned results[EDGE_RESULTS];     /* draws since the last line */
+    unsigned alpha, key, blend;         /* kinds among the eligible ones */
+    unsigned variants;                  /* ready on this device */
+} edge_count;
+
+typedef struct {
+    uint32_t size, shader;
+    int late;                           /* not compiled yet, wait for a quiet phase */
+    uint8_t key[sizeof(NV2ACombinerState)];
+} EdgeEntry;
+enum { EDGE_SLOTS = 64, EDGE_SHADER_RESERVE = 256, EDGE_SETTLE = 8, EDGE_CLASSES = 48 };
+static EdgeEntry edge_entries[EDGE_SLOTS];
+static uint32_t edge_material[PC_MAT_COUNT];
+static uint8_t edge_material_failed[PC_MAT_COUNT];
+static uint8_t edge_refused[MAX_SHADERS + 1];   /* variants without a pipeline */
+static int edge_optional;               /* the pipeline being made has an ordinary substitute */
+static int edge_half(void);
+
+static int edge_enabled(void)
+{
+    static int on = -1;
+    if (on < 0) {
+        const char *e = getenv("RECOMP_EDGE_AA");
+        on = e && !strcmp(e, "1");
+    }
+    return on;
+}
+
+/* One line for each different kind of cutout, up to EDGE_CLASSES of them. */
+static void edge_trace(unsigned result, PcMaterialProgram program, DWORD test, int key)
+{
+    static uint32_t seen[EDGE_CLASSES][14];
+    static unsigned count;
+    if (count == EDGE_CLASSES) return;
+    const int target = rt_active && !rt_active->depth_only;
+    const uint32_t now[14] = {
+        result, (uint32_t)program, (uint32_t)test, vk.rs[D3DRS_ALPHAREF] & 0xFF, (uint32_t)key,
+        vk.rs[D3DRS_ALPHABLENDENABLE] != 0, draw_tag.view, draw_tag.pass,
+        target ? rt_active->desc.color : 0, target && rt_active->depth ? rt_active->depth->addr : 0,
+        target ? rt_active->raster_width : 0, target ? rt_active->raster_height : 0,
+        vk.rs[D3DRS_ZFUNC], (vk.rs[D3DRS_ZENABLE] != 0) | (vk.rs[D3DRS_ZWRITEENABLE] != 0) << 1 };
+    for (unsigned i = 0; i < count; ++i)
+        if (!memcmp(seen[i], now, sizeof now)) return;
+    memcpy(seen[count++], now, sizeof now);
+    fprintf(stderr, "  [DRAW-CLASS] %u: result=%s material=%u test=%u ref=%u key=%u blend=%u view=%u pass=%u "
+            "color=%08x depth=%08x size=%ux%u zfunc=%u z=%u\n",
+            count, edge_names[result], now[1], now[2], now[3], now[4], now[5], now[6], now[7],
+            now[8], now[9], now[10], now[11], now[12], now[13]);
+}
+
+/* What this draw is, from its state alone. The texture information of the four
+ * stages is already declared, and `ordinary` means its own pixel program over
+ * its own vertices, not instanced. EDGE_OFF: a proven cutout, not applied. */
+static unsigned edge_check(VkPrimitiveTopology topo, int ordinary)
+{
+    PcMaterialProgram program;
+    const NV2ACombinerState *st = d3d8_combiners_binding(&program);
+    VkTex *t = vk.tex[0];
+    const uint32_t needed = PC_TAG_HAS_VIEW | PC_TAG_HAS_PASS;
+    if (!draws_verified() || (draw_tag.valid & needed) != needed || (draw_tag.flags & PC_TAG_MIXED))
+        return EDGE_UNVERIFIED;
+    if (!st) return EDGE_PLAIN;
+
+    const DWORD func = vk.rs[D3DRS_ALPHATESTENABLE] ? vk.rs[D3DRS_ALPHAFUNC] : D3DCMP_ALWAYS;
+    const DWORD test = func ? func : D3DCMP_ALWAYS;
+    const DWORD ref = vk.rs[D3DRS_ALPHAREF] & 0xFF;
+    const unsigned control = st->texture_control[0] & 3u;
+    const int key = control == 3u && st->texture_key_known[0];
+    const int cut = test != D3DCMP_ALWAYS || control;
+    const int solid = vk.rs[D3DRS_ZENABLE] && vk.rs[D3DRS_ZWRITEENABLE]
+        && (vk.rs[D3DRS_ZFUNC] == D3DCMP_LESS || vk.rs[D3DRS_ZFUNC] == D3DCMP_LESSEQUAL)
+        && (vk.rs[D3DRS_COLORWRITEENABLE] & 7u) == 7u && !vk.rs[D3DRS_STENCILENABLE] && !vk.polygon_offset;
+    const int blend = vk.rs[D3DRS_ALPHABLENDENABLE] != 0;
+    unsigned result = EDGE_OFF;
+
+    if (!cut)
+        result = EDGE_PLAIN;
+    else if (!ordinary
+             || (topo != VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST && topo != VK_PRIMITIVE_TOPOLOGY_TRIANGLE_STRIP
+                 && topo != VK_PRIMITIVE_TOPOLOGY_TRIANGLE_FAN))
+        result = EDGE_TOPOLOGY;
+    /* A displayed picture with one guest sample per pixel, at canvas size. */
+    else if (!rt_active || rt_active->depth_only || !rt_active->depth || !rt_active->displayed
+             || (rt_active->desc.format & 0xF0FFu) != 0x28u
+             || rt_active->desc.width != vk.lw || rt_active->desc.height != vk.lh
+             || rt_active->raster_width != vk.tw || rt_active->raster_height != vk.th)
+        result = EDGE_TARGET;
+    /* Only stage 0, as an ordinary projected 2D texture of the title. */
+    else if ((st->texture_program & 0xFFFFFu) != 1u || !st->texture_info[0].valid || !t || !t->img
+             || t->cube || t->borrowed || t->sprite_view
+             || t->format == D3DFMT_D16 || t->format == D3DFMT_LIN_D16
+             || t->format == D3DFMT_YUY2 || t->format == D3DFMT_UYVY
+             || vk.tss[0][13] > D3DTADDRESS_CLAMP || vk.tss[0][14] > D3DTADDRESS_CLAMP
+             || vk.tss[0][16] > D3DTEXF_LINEAR || vk.tss[0][17] > D3DTEXF_LINEAR)
+        result = EDGE_TEXTURE;
+    /* A test that opens holes where the texture is transparent, or the exact
+     * key alone. */
+    else if (control ? !key || test != D3DCMP_ALWAYS
+                     : !(test == D3DCMP_GREATER || (test == D3DCMP_GREATEREQUAL && ref)
+                         || (test == D3DCMP_NOTEQUAL && !ref)))
+        result = EDGE_TEST;
+    else if (!solid)
+        result = EDGE_DEPTH;
+    else if (blend && (vk.rs[D3DRS_SRCBLEND] != D3DBLEND_SRCALPHA
+                       || vk.rs[D3DRS_DESTBLEND] != D3DBLEND_INVSRCALPHA || vk.rs[D3DRS_BLENDOP] != 1))
+        result = EDGE_BLEND;
+    /* These materials test the alpha of the texture times a factor. Nothing
+     * proves that for a generated program. */
+    else if (!control && (!pc_surface_shader(st, program) || vk.surface_rejected[program]
+                          || (program != PC_MAT_TEXTURE_LIGHT && program != PC_MAT_TEXTURE_DIFFUSE
+                              && program != PC_MAT_TEXTURE_TINT && program != PC_MAT_CHANNEL_MIX)))
+        result = EDGE_EXPRESSION;
+
+    /* Draws that repeat a surface must agree about its holes: a texture seen
+     * in any other role than this cutout or an opaque one stays exact. */
+    if (rt_active && !rt_active->depth_only && rt_active->raster_width == vk.tw && rt_active->raster_height == vk.th)
+        for (unsigned i = 0; i < STAGES; ++i)
+            if (vk.tex[i] && (st->texture_program >> (5u * i) & 31u)
+                && (i || (result != EDGE_OFF && (result != EDGE_PLAIN || !solid || blend))))
+                vk.tex[i]->edge_shared = 1;
+    if (result == EDGE_OFF) {
+        if (!t->edge_since) t->edge_since = rt_presents + 1;
+        if (t->edge_shared) result = EDGE_SHARED;
+        else if (rt_presents + 1 - t->edge_since < EDGE_SETTLE) result = EDGE_SETTLING;
+    }
+    if (cut) edge_trace(result, program, test, key);
+    return result;
+}
+
+/* Compiling takes longer than a frame. Do it only while nothing moves: later
+ * sessions find the result in the shader cache in any phase. */
+static int edge_may_compile(void)
+{
+    static uint64_t recording;
+    if (!(draw_tag.valid & PC_TAG_HAS_PHASE) || recording == vk.frame) return 0;
+    switch (draw_tag.phase) {
+    case PC_TAG_PHASE_STARTUP: case PC_TAG_PHASE_LOAD:
+    case PC_TAG_PHASE_INPUT_WAIT: case PC_TAG_PHASE_PAUSED:
+        recording = vk.frame;           /* at most one in a recording */
+        return 1;
+    default:
+        return 0;
+    }
+}
+
+/* The generated program with its only read of stage 0 moved. NULL unless the
+ * text is exactly the expected one: the coordinate is declared before the
+ * read, and the texture appears nowhere else. */
+static const char *edge_source(const NV2ACombinerState *st)
+{
+    static const char declared[] = "    float2 uv0 = ";
+    static const char read[] = "    float4 r_t0 = tex0.Sample(samp0, uv0);\n";
+    static const char turned[] = PC_EDGE_COORDINATE("uv0")
+        "    float4 r_t0 = tex0.SampleGrad(samp0, turned, across, down);\n";
+    static char text[32768], out[sizeof text + sizeof turned];
+    if (d3d8_combiners_generate_hlsl(st, text, (int)sizeof text) < 0) return NULL;
+    char *at = strstr(text, read);
+    if (!at) return NULL;
+    char *uv = strstr(text, declared), *use = strstr(text, "tex0.");
+    if (!uv || uv > at || strstr(uv + 1, declared) || !use || use < at
+        || strstr(at + sizeof read - 1, "tex0.") || !strstr(text, "float4 pos     : SV_POSITION;")) return NULL;
+    const size_t before = (size_t)(at - text);
+    memcpy(out, text, before);
+    memcpy(out + before, turned, sizeof turned - 1);
+    strcpy(out + before + sizeof turned - 1, at + sizeof read - 1);
+    return out;
+}
+
+/* The rotated variant of an eligible program, or 0 with the reason. */
+static uint32_t edge_shader(unsigned *result)
+{
+    PcMaterialProgram program;
+    const NV2ACombinerState *st = d3d8_combiners_binding(&program);
+    const char *material = NULL;
+    int missing = 0;
+    /* The title's own programs come first. */
+    const int room = vk.shader_n + EDGE_SHADER_RESERVE < MAX_SHADERS;
+
+    *result = EDGE_SHADER;
+    if (!(st->texture_control[0] & 3u)) {
+        switch (program) {
+        case PC_MAT_TEXTURE_LIGHT:   material = s_ps_texture_light_edge; break;
+        case PC_MAT_TEXTURE_DIFFUSE: material = s_ps_texture_diffuse_edge; break;
+        case PC_MAT_TEXTURE_TINT:    material = s_ps_texture_tint_edge; break;
+        case PC_MAT_CHANNEL_MIX:     material = s_ps_channel_mix_edge; break;
+        default:                     return 0;
+        }
+        if (edge_material[program]) return edge_material[program];
+        if (edge_material_failed[program] == 1 || !room) return 0;
+        const int compile = !edge_material_failed[program] || edge_may_compile();
+        if (!compile) { *result = EDGE_LATE; return 0; }
+        /* The first attempt only looks for a built-in or cached program. */
+        const int first = !edge_material_failed[program];
+        edge_material[program] = shader_module(material, strlen(material), 0, "ps_edge", NULL,
+                                               first ? &missing : NULL);
+        if (edge_material[program]) edge_count.variants++;
+        else edge_material_failed[program] = missing ? 2 : 1;
+        if (missing) *result = EDGE_LATE;
+        return edge_material[program];
+    }
+
+    uint8_t key[sizeof *st];
+    st = d3d8_combiners_nv2a_state();
+    const unsigned size = fragment_key(key, st);
+    if (!size) return 0;
+    const uint64_t hash = vkc_hash64(key, size, VKC_HASH_SEED);
+    EdgeEntry *entry = NULL;
+    for (unsigned i = 0; i < EDGE_SLOTS; ++i) {
+        EdgeEntry *e = &edge_entries[(hash + i) % EDGE_SLOTS];
+        if (!e->size || (e->size == size && !memcmp(e->key, key, size))) { entry = e; break; }
+    }
+    if (!entry) return 0;
+    const int first = !entry->size;
+    if (!first && (entry->shader || !entry->late)) return entry->shader;
+    if (!room) return 0;
+    if (!first && !edge_may_compile()) { *result = EDGE_LATE; return 0; }
+    entry->size = size;
+    entry->late = 0;
+    memcpy(entry->key, key, size);
+    const char *source = edge_source(st);
+    if (!source) return 0;
+    entry->shader = shader_module(source, strlen(source), 0, "ps_edge", NULL, first ? &missing : NULL);
+    if (entry->shader) edge_count.variants++;
+    entry->late = missing;
+    if (missing) *result = EDGE_LATE;
+    return entry->shader;
+}
+
+/* Classify the draw. With the switch on, also the variant for a proven cutout,
+ * or 0. bind_draw decides whether it is used and counts the result. */
+static uint32_t edge_choose(VkPrimitiveTopology topo, int ordinary, unsigned *result)
+{
+    *result = edge_check(topo, ordinary);
+    if (*result != EDGE_OFF) return 0;
+    edge_count.alpha += vk.rs[D3DRS_ALPHATESTENABLE] != 0;
+    edge_count.key += (d3d8_combiners_binding(NULL)->texture_control[0] & 3u) != 0;
+    edge_count.blend += vk.rs[D3DRS_ALPHABLENDENABLE] != 0;
+    if (!edge_enabled()) return 0;
+    if (!edge_half()) {
+        *result = EDGE_RATIO;
+        return 0;
+    }
+    const uint32_t shader = edge_shader(result);
+    if (shader && edge_refused[shader]) {
+        *result = EDGE_FALLBACK;
+        return 0;
+    }
+    return shader;
+}
+
+/* Every two seconds while there are draws. `eligible` are the proven cutouts,
+ * whatever happened to them afterwards. */
+static void edge_line(void)
+{
+    const unsigned *n = edge_count.results;
+    unsigned total = 0;
+    for (unsigned i = 0; i < EDGE_RESULTS; ++i) total += n[i];
+    if (total) {
+        fprintf(stderr, "  [EDGE-AA] enabled=%d draws=%u eligible=%u alpha=%u key=%u blend=%u variants=%u",
+                edge_enabled(), total, n[EDGE_APPLIED] + n[EDGE_OFF] + n[EDGE_RATIO] + n[EDGE_LATE]
+                + n[EDGE_SHADER] + n[EDGE_FALLBACK], edge_count.alpha, edge_count.key, edge_count.blend,
+                edge_count.variants);
+        for (unsigned i = 0; i < EDGE_RESULTS; ++i) fprintf(stderr, " %s=%u", edge_names[i], n[i]);
+        fputc('\n', stderr);
+    }
+    memset(edge_count.results, 0, sizeof edge_count.results);
+    edge_count.alpha = edge_count.key = edge_count.blend = 0;
+}
+
 /* ── Pipelines ─────────────────────────────────────────────────────────── */
 
 static VkBlendFactor blend_factor(DWORD b)
@@ -2373,9 +3249,14 @@ static VkStencilOp stencil_op(DWORD op)
 static pthread_mutex_t cache_lock = PTHREAD_MUTEX_INITIALIZER;
 static int cache_online, cache_closed;
 static unsigned cache_failures;
+/* Taken on the calling thread, not the disk writes. Shutdown can take the last
+ * one while the executor prints these totals, so both are atomic. */
+static atomic_uint cache_snapshots;
+static _Atomic uint64_t cache_snapshot_us;
 
 static VkResult create_cached_pipeline(const VkGraphicsPipelineCreateInfo *ci, VkPipeline *pipe)
 {
+    const uint64_t t0 = usec_now();
     pthread_mutex_lock(&cache_lock);
     VkPipelineCache cache = cache_closed ? VK_NULL_HANDLE : vk.pcache;
     VkResult result = vkCreateGraphicsPipelines(vk.dev, cache, 1, ci, NULL, pipe);
@@ -2385,6 +3266,7 @@ static VkResult create_cached_pipeline(const VkGraphicsPipelineCreateInfo *ci, V
         vk.pcache_last_new = GetTickCount64();
     }
     pthread_mutex_unlock(&cache_lock);
+    gpu_build_us += usec_now() - t0;
     return result;
 }
 
@@ -2495,14 +3377,16 @@ static VkPipeline pipeline_make(const PipeKey *k)
     t0 = usec_now();
     VkResult status=create_cached_pipeline(&ci, &pipe);
     if ((status==VK_ERROR_OUT_OF_HOST_MEMORY || status==VK_ERROR_OUT_OF_DEVICE_MEMORY) &&
-        !vk.pipelines.retried) {
+        !vk.pipelines.retried && !edge_optional) {
         /* Keep the original shaders, render pass and material. Drop only
          * idle pipelines, and avoid growing the driver cache on retry.
          * Limit allocation pressure to one retry per submission. */
         vk.pipelines.retried=1;
         size_t prior=vk.pipelines.count;
+        const uint64_t again=usec_now();
         pc_pipeline_trim_idle(&vk.pipelines,prior>128 ? prior-128 : 0,pipeline_drop);
         status=vkCreateGraphicsPipelines(vk.dev,VK_NULL_HANDLE,1,&ci,NULL,&pipe);
+        gpu_build_us+=usec_now()-again;
         static unsigned attempts;
         if(attempts++<4) LOG("pipeline memory retry: released %zu idle, result %d",
                             prior-vk.pipelines.count,(int)status);
@@ -2624,6 +3508,8 @@ static void cache_snapshot(int final)
     CacheWrite *job = &cache_write;
     if (cache_writing || !vk.pcache_new || atomic_load(&cache_device_failed))
         return;
+    const uint64_t t0 = usec_now();
+    atomic_fetch_add_explicit(&cache_snapshots, 1, memory_order_relaxed);
     job->size = 0;
     if (!vkc_pipeline_path(job->path, sizeof job->path) ||
         vkGetPipelineCacheData(vk.dev, vk.pcache, &job->size, NULL) != VK_SUCCESS || !job->size)
@@ -2644,9 +3530,11 @@ static void cache_snapshot(int final)
     }
     cache_writing = 1;
     vk.pcache_new = 0;
+    atomic_fetch_add_explicit(&cache_snapshot_us, usec_now() - t0, memory_order_relaxed);
     return;
 failed:
     /* Snapshot and launch failures also stop recurring work on the executor. */
+    atomic_fetch_add_explicit(&cache_snapshot_us, usec_now() - t0, memory_order_relaxed);
     ++cache_failures;
 }
 
@@ -2659,6 +3547,9 @@ static void cache_shutdown(void)
     if (!cache_closed && cache_online && cache_reap(deadline) && GetTickCount64() < deadline) {
         cache_snapshot(1); /* one last attempt even after three idle failures */
         cache_reap(deadline);
+        fprintf(stderr, "  [VKCACHE] shutdown: %u cache snapshots (%.1f ms)\n",
+                atomic_load_explicit(&cache_snapshots, memory_order_relaxed),
+                (double)atomic_load_explicit(&cache_snapshot_us, memory_order_relaxed) / 1000.0);
     }
     cache_closed = 1;
     pthread_mutex_unlock(&cache_lock);
@@ -2676,15 +3567,20 @@ static void cache_tick(ULONGLONG now)
 /* The cost of shaders and pipelines so far, when it changed. */
 static void cache_perf_line(void)
 {
-    uint32_t n = vk.spv_builtin + vk.spv_hits + vk.spv_misses + vk.spv_reused + vk.pipes_made;
+    const unsigned snapshots = atomic_load_explicit(&cache_snapshots, memory_order_relaxed);
+    uint32_t n = vk.spv_builtin + vk.spv_hits + vk.spv_misses + vk.spv_reused + vk.pipes_made
+               + snapshots;
     if (n == vk.perf_printed)
         return;
     vk.perf_printed = n;
     fprintf(stderr, "  [VKCACHE] shaders: %u from cache (%.1f ms), %u compiled (%.1f ms), %u reused; "
-                    "pipelines: %u made (%.1f ms), %u built-in shaders, %u prepared vertex programs\n",
+                    "pipelines: %u made (%.1f ms), %u built-in shaders, %u prepared vertex programs, "
+                    "%u cache snapshots (%.1f ms)\n",
             vk.spv_hits, (double)vk.spv_load_us / 1000.0, vk.spv_misses,
             (double)vk.spv_compile_us / 1000.0, vk.spv_reused, vk.pipes_made,
-            (double)vk.pipes_us / 1000.0,vk.spv_builtin,vk.prepared_vertices);
+            (double)vk.pipes_us / 1000.0,vk.spv_builtin,vk.prepared_vertices,
+            snapshots,
+            (double)atomic_load_explicit(&cache_snapshot_us, memory_order_relaxed) / 1000.0);
 }
 
 /* ── Texture formats ───────────────────────────────────────────────────── */
@@ -3227,7 +4123,8 @@ static int canvas_readback(void)
                            vk.readback.buf, 1, &region);
     image_layout(vk.cmd, vk.color, VK_IMAGE_ASPECT_COLOR_BIT,
                  VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
-    frame_submit();
+    gpu_work.copies[COPY_READ]++;
+    frame_flush(FLUSH_READ);
     if (vk.device_failed || !device_ok(ring_invalidate(&vk.readback), "invalidate canvas readback"))
         return 0;
     vk.canvas_read_submission = vk.frame;
@@ -3324,6 +4221,7 @@ int d3d8_readback_begin(uint64_t tag)
                            s_rb[slot].buf.buf, 1, &region);
     image_layout(vk.cmd, vk.color, VK_IMAGE_ASPECT_COLOR_BIT,
                  VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
+    gpu_work.copies[COPY_READ]++;
     s_rb[slot].state = RB_FLIGHT;
     s_rb[slot].after = g_submits_issued;
     vk.work->capture = 1;
@@ -3368,7 +4266,7 @@ void d3d8_readback_reset(void)
             flight = 1;
     /* A copy still in the open command buffer names its buffer: finish it
      * before the buffer goes. */
-    if (flight && !frame_submit()) return;
+    if (flight && !frame_flush(FLUSH_READ)) return;
     frame_drain();
     if (vk.device_failed) return;
     for (i = 0; i < D3D8_READBACK_SLOTS; i++) {
@@ -3447,12 +4345,36 @@ static void color_to_float(DWORD argb, float out[4])
     out[3] = ((argb >> 24) & 0xFF) / 255.0f;
 }
 
+/* Uniforms equal to the last ones of the same kind in this recording keep
+ * their place in the ring. The comparison uses a CPU copy: mapped memory can
+ * be uncached. Nothing rewrites a place before the recording retires. */
+typedef struct {
+    uint64_t recording;
+    uint32_t at;
+    uint8_t bytes[sizeof(NV2APSConstants)];
+} UniformCopy;
+
+static uint32_t uniform_place(UniformCopy *last, const void *data, size_t size)
+{
+    if (vk.frame_open && last->recording == vk.frame && !memcmp(last->bytes, data, size)) {
+        gpu_work.constant_hits++;
+        return last->at;
+    }
+    const VkDeviceSize at = ring_take(&vk.work->ubo, size, vk.ubo_align);
+    memcpy(vk.work->ubo.map + at, data, size);
+    /* ring_take may have started another recording. */
+    last->recording = vk.frame_open ? vk.frame : 0;
+    last->at = (uint32_t)at;
+    memcpy(last->bytes, data, size);
+    return last->at;
+}
+
 /* The pixel shaders' constants for this draw, into the ring. */
 static uint32_t ps_constants(void)
 {
     NV2APSConstants c;
     const NV2ACombinerState *st = d3d8_combiners_binding(NULL);
-    VkDeviceSize at;
+    static UniformCopy last;
     int i;
 
     memset(&c, 0, sizeof c);
@@ -3471,15 +4393,13 @@ static uint32_t ps_constants(void)
     c.alpha_ref = (float)(vk.rs[D3DRS_ALPHAREF] & 0xFF) / 255.0f;
     c.alpha_func = vk.rs[D3DRS_ALPHAFUNC];
     c.alpha_test_enable = vk.rs[D3DRS_ALPHATESTENABLE] ? 1 : 0;
-    at = ring_take(&vk.work->ubo, sizeof c, vk.ubo_align);
-    memcpy(vk.work->ubo.map + at, &c, sizeof c);
-    return (uint32_t)at;
+    return uniform_place(&last, &c, sizeof c);
 }
 
 static uint32_t frame_constants(float zscale, const float texscale[2])
 {
     float f[12];
-    VkDeviceSize at;
+    static UniformCopy last;
 
     /* Widescreen placement (d3d8_SetDrawPlacement): clip x becomes x * kx + bx, as the
      * epilogue computes x * Screen.x - TexScale.w; TexScale.z keeps point sprites square
@@ -3493,9 +4413,8 @@ static uint32_t frame_constants(float zscale, const float texscale[2])
     f[5] = texscale ? texscale[1] : 1.0f;
     f[6] = rt_active ? 1.0f : d3d8_GetCanvasScaleY() / d3d8_GetCanvasScaleX();
     f[7] = rt_active ? 1.0f : s_place_kx - s_place_bx;
-    at = ring_take(&vk.work->ubo, sizeof f, vk.ubo_align);
-    memcpy(vk.work->ubo.map + at, f, sizeof f);
-    return (uint32_t)at;
+    _Static_assert(sizeof f <= sizeof last.bytes, "frame constants fit the copy");
+    return uniform_place(&last, f, sizeof f);
 }
 
 /* Memory layout is not texture-coordinate layout: block-compressed and
@@ -3549,6 +4468,42 @@ static VkRect2D draw_scissor(void)
     return (VkRect2D){ {(int32_t)left, (int32_t)top}, {right - left, bottom - top} };
 }
 
+/* Descriptor sets already written in this recording, by the exact handles in
+ * them. A set lives until its slot's pool is reset, and every image it names
+ * outlives the recording, so the serial of the recording is the whole
+ * lifetime check. A full neighbourhood only costs a new set, as before.
+ * Own work: djultra64. */
+enum { SET_CACHE = 4096, SET_PROBES = 8 };
+typedef struct {
+    uint64_t recording;
+    VkDescriptorSet set;
+    VkImageView views[STAGES];
+    VkSampler samplers[STAGES];
+} SetEntry;
+static SetEntry set_cache[SET_CACHE];
+
+/* The entry of these handles, or a free one with no set, or NULL. */
+static SetEntry *set_find(const VkImageView views[STAGES], const VkSampler samplers[STAGES])
+{
+    uint64_t hash = UINT64_C(0x9E3779B97F4A7C15);
+    for (unsigned i = 0; i < STAGES; ++i) {
+        hash = (hash ^ (uint64_t)(uintptr_t)views[i]) * UINT64_C(0xD6E8FEB86659FD93);
+        hash = (hash ^ hash >> 32 ^ (uint64_t)(uintptr_t)samplers[i]) * UINT64_C(0xD6E8FEB86659FD93);
+    }
+    hash ^= hash >> 32;
+    for (unsigned i = 0; i < SET_PROBES; ++i) {
+        SetEntry *entry = &set_cache[(hash + i) % SET_CACHE];
+        if (entry->recording != vk.frame) {
+            entry->set = VK_NULL_HANDLE;
+            return entry;
+        }
+        if (!memcmp(entry->views, views, sizeof entry->views)
+            && !memcmp(entry->samplers, samplers, sizeof entry->samplers))
+            return entry;
+    }
+    return NULL;
+}
+
 /* Everything but the vertex data: pipeline, descriptor set, dynamic state.
  * The caller has taken its ring space already and is inside the pass. */
 static int bind_draw(uint32_t vs, uint8_t layout, uint8_t instanced, VkPrimitiveTopology topo)
@@ -3573,10 +4528,11 @@ static int bind_draw(uint32_t vs, uint8_t layout, uint8_t instanced, VkPrimitive
         }
     }
     uint32_t ps = combiner_shader();
+    const int programmed = ps != 0;
     /* A missing shader may use the fixed material. A device which has
      * signalled loss must not record a fallback draw into this pass. */
     if (vk.device_failed) return 0;
-    int i, same = vk.bound_set != VK_NULL_HANDLE;
+    int i, same = vk.bound_set != VK_NULL_HANDLE, replaced = 0;
 
     if(!ps&&has_cube){
         static unsigned reported;if(reported++<8)LOG("cube shader unavailable; refusing incompatible2D fallback");
@@ -3586,6 +4542,9 @@ static int bind_draw(uint32_t vs, uint8_t layout, uint8_t instanced, VkPrimitive
         ps = (vk.tex[0] && vk.tex[0]->img) ? vk.ps_tex : vk.ps_notex;
     if (!vs || !ps)
         return 0;
+    unsigned edge;
+    const uint32_t rotated = edge_choose(topo, programmed && vs != vk.vs_fixed && !instanced && !vk.points, &edge);
+    if (vk.device_failed) return 0;
 
     memset(&k, 0, sizeof k);
     k.color_format = rt_active ? (rt_active->depth_only ? VK_FORMAT_UNDEFINED : rt_active->color_format) : VK_FORMAT_R8G8B8A8_UNORM;
@@ -3613,10 +4572,24 @@ static int bind_draw(uint32_t vs, uint8_t layout, uint8_t instanced, VkPrimitive
         k.szfail = (uint8_t)vk.rs[D3DRS_STENCILZFAIL];
         k.spass = (uint8_t)vk.rs[D3DRS_STENCILPASS];
     }
-    pipe = pipeline_get(&k);
+    pipe = VK_NULL_HANDLE;
+    if (rotated) {
+        k.ps = rotated;
+        edge_optional = 1;
+        pipe = pipeline_get(&k);
+        edge_optional = 0;
+        if (vk.device_failed) return 0;
+        edge = pipe ? EDGE_APPLIED : EDGE_FALLBACK;
+        if (!pipe) edge_refused[rotated] = 1;
+        k.ps = ps;
+    }
+    if (!pipe) pipe = pipeline_get(&k);
     if (!pipe)
         return 0;
+    gpu_work.draws++;
+    gpu_work.verified += (unsigned)draws_verified();
     if (pipe != vk.bound_pipe) {
+        gpu_work.pipeline_binds++;
         vkCmdBindPipeline(vk.cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipe);
         vk.bound_pipe = pipe;
     }
@@ -3625,7 +4598,7 @@ static int bind_draw(uint32_t vs, uint8_t layout, uint8_t instanced, VkPrimitive
         VkTex *t = vk.tex[i];
         if (t && t->img) {
             views[i] = sx_view(t,i);
-            if(views[i]!=t->view)vsj_backend_untracked();
+            if(views[i]!=t->view){vsj_backend_untracked();replaced=1;}
             t->used_frame = vk.frame;
         } else {
             const NV2ACombinerState*cs=d3d8_combiners_binding(NULL);
@@ -3641,6 +4614,15 @@ static int bind_draw(uint32_t vs, uint8_t layout, uint8_t instanced, VkPrimitive
         if (views[i] != vk.set_views[i] || samplers[i] != vk.set_samplers[i])
             same = 0;
     }
+    /* A replacement view has its own lifetime and is never looked up. */
+    SetEntry *known = same || replaced ? NULL : set_find(views, samplers);
+    if (known && known->set) {
+        memcpy(vk.set_views, views, sizeof views);
+        memcpy(vk.set_samplers, samplers, sizeof samplers);
+        vk.bound_set = known->set;
+        gpu_work.set_hits++;
+        same = 1;
+    }
     if (!same) {
         VkDescriptorSetAllocateInfo ai = { VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO };
         VkWriteDescriptorSet w[3 + 2 * STAGES];
@@ -3655,6 +4637,7 @@ static int bind_draw(uint32_t vs, uint8_t layout, uint8_t instanced, VkPrimitive
         if (vkAllocateDescriptorSets(vk.dev, &ai, &set) != VK_SUCCESS)
             return 0;                       /* draw_reserve keeps the pool from filling */
         vk.sets_used++;
+        gpu_work.set_writes++;
         memset(w, 0, sizeof w);
         memset(ii, 0, sizeof ii);
         for (i = 0; i < 3; i++) {
@@ -3690,7 +4673,15 @@ static int bind_draw(uint32_t vs, uint8_t layout, uint8_t instanced, VkPrimitive
         }
         vkUpdateDescriptorSets(vk.dev, 3 + 2 * STAGES, w, 0, NULL);
         vk.bound_set = set;
+        if (known) {
+            known->recording = vk.frame;
+            known->set = set;
+            memcpy(known->views, views, sizeof views);
+            memcpy(known->samplers, samplers, sizeof samplers);
+        }
     }
+    /* Every draw binds its own offsets, also when they did not change. */
+    gpu_work.set_binds++;
     vkCmdBindDescriptorSets(vk.cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, vk.pl, 0, 1,
                             &vk.bound_set, 3, vk.dyn_off);
 
@@ -3705,13 +4696,35 @@ static int bind_draw(uint32_t vs, uint8_t layout, uint8_t instanced, VkPrimitive
     float bias_units = vk.polygon_units;
     if (rt_active && ((rt_active->desc.format >> 4) & 0xFu) == 1)
         bias_units *= 16777215.0f / 65535.0f;
-    vkCmdSetDepthBias(vk.cmd, bias_units, 0.0f, vk.polygon_slope);
-    vkCmdSetBlendConstants(vk.cmd, vk.blend_color);
-    if (k.stencil) {
-        vkCmdSetStencilReference(vk.cmd, VK_STENCIL_FACE_FRONT_AND_BACK, vk.rs[D3DRS_STENCILREF] & 0xFF);
-        vkCmdSetStencilCompareMask(vk.cmd, VK_STENCIL_FACE_FRONT_AND_BACK, vk.rs[D3DRS_STENCILMASK] & 0xFF);
-        vkCmdSetStencilWriteMask(vk.cmd, VK_STENCIL_FACE_FRONT_AND_BACK, vk.rs[D3DRS_STENCILWRITEMASK] & 0xFF);
+    const float bias[2] = { bias_units, vk.polygon_slope };
+    if (!pass_state.bias_known || memcmp(pass_state.bias, bias, sizeof bias)) {
+        vkCmdSetDepthBias(vk.cmd, bias_units, 0.0f, vk.polygon_slope);
+        memcpy(pass_state.bias, bias, sizeof bias);
+        pass_state.bias_known = 1;
+    } else {
+        gpu_work.state_skips++;
     }
+    if (!pass_state.blend_known || memcmp(pass_state.blend, vk.blend_color, sizeof pass_state.blend)) {
+        vkCmdSetBlendConstants(vk.cmd, vk.blend_color);
+        memcpy(pass_state.blend, vk.blend_color, sizeof pass_state.blend);
+        pass_state.blend_known = 1;
+    } else {
+        gpu_work.state_skips++;
+    }
+    if (k.stencil) {
+        const uint32_t stencil[3] = { vk.rs[D3DRS_STENCILREF] & 0xFF, vk.rs[D3DRS_STENCILMASK] & 0xFF,
+                                      vk.rs[D3DRS_STENCILWRITEMASK] & 0xFF };
+        if (!pass_state.stencil_known || memcmp(pass_state.stencil, stencil, sizeof stencil)) {
+            vkCmdSetStencilReference(vk.cmd, VK_STENCIL_FACE_FRONT_AND_BACK, stencil[0]);
+            vkCmdSetStencilCompareMask(vk.cmd, VK_STENCIL_FACE_FRONT_AND_BACK, stencil[1]);
+            vkCmdSetStencilWriteMask(vk.cmd, VK_STENCIL_FACE_FRONT_AND_BACK, stencil[2]);
+            memcpy(pass_state.stencil, stencil, sizeof stencil);
+            pass_state.stencil_known = 1;
+        } else {
+            gpu_work.state_skips++;
+        }
+    }
+    edge_count.results[edge]++;
     return 1;
 }
 
@@ -4090,8 +5103,10 @@ static int gamma_make(void)
         return 0;
     tried = 1;
 
+    /* Above 1080 lines the area reduction may sample this image. */
     if (!image_make(vk.tw, vk.th, VK_FORMAT_R8G8B8A8_UNORM,
-                    VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT,
+                    VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT
+                    | (vk.th > 1080u ? VK_IMAGE_USAGE_SAMPLED_BIT : 0),
                     VK_IMAGE_ASPECT_COLOR_BIT, &vk.final, &vk.final_mem, &vk.final_view))
         return 0;
     memset(&att, 0, sizeof att);
@@ -4571,6 +5586,8 @@ static void rt_present_copy(void)
     if(!c) return;
     VkImageLayout old=c->layout;
     VkImageBlit b={0};
+    gpu_work.copies[COPY_STAGE]++;
+    gpu_span_begin(PC_VK_GPU_STAGED_COPY);
     rt_layout(c,VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
     image_layout(vk.cmd,vk.color,VK_IMAGE_ASPECT_COLOR_BIT,
                  VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
@@ -4588,6 +5605,7 @@ static void rt_present_copy(void)
     image_layout(vk.cmd,vk.color,VK_IMAGE_ASPECT_COLOR_BIT,
                  VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
     rt_layout(c,old);
+    gpu_span_end();
 }
 
 /* Move the existing resolve forward in the same command stream. This is
@@ -4605,10 +5623,35 @@ void pc_vk_stage_display(uint32_t color)
     if(!vk.frame_open) return;
     pass_end();
     rt_presented=c;
+    c->displayed=1;
     rt_missing_at_completion=0;
     rt_note_use(&c->life);
     rt_present_copy();
     rt_display_resolved=1;
+}
+
+#include "d3d8_vk_reduce.inc"
+
+/* Whether this recording will be shown at exactly half the canvas, from the
+ * window as it is now. The swap chain must already have the window's size and
+ * be usable: anything pending keeps the ordinary cutouts. Once per recording.
+ * A resize between here and its present still affects that one picture. */
+static int edge_half(void)
+{
+    static uint64_t recording = UINT64_MAX;
+    static int half;
+    if (recording == vk.frame) return half;
+    recording = vk.frame;
+    half = 0;
+    if (vk.th <= REDUCE_ORDINARY_LINES || !vk.window_requested || !vk.swap || vk.surface_lost
+        || vk.must_replace_swap || scene_source_active()) return 0;
+    const VkExtent2D pixels = wsi_drawable();
+    if (!pixels.width || !pixels.height || pixels.width != vk.swap_drawable.width
+        || pixels.height != vk.swap_drawable.height) return 0;
+    VkOffset3D to[2];
+    present_rect(vk.swap_ext.width, vk.swap_ext.height, to);
+    half = output_choose((uint32_t)(to[1].x - to[0].x), (uint32_t)(to[1].y - to[0].y)) == OUTPUT_HALF;
+    return half;
 }
 
 /* Log a change in the *displayed* source, independent of attachments that
@@ -4625,7 +5668,8 @@ static void trace_raster(int queued)
     const uint32_t rw = c ? c->raster_width : vk.tw;
     const uint32_t rh = c ? c->raster_height : vk.th;
     const uint32_t key[] = { c != NULL, logical_w, logical_h, rw, rh, vk.tw, vk.th,
-                             ww, wh, rect.x, rect.y, rect.width, rect.height };
+                             ww, wh, rect.x, rect.y, rect.width, rect.height,
+                             queued ? (uint32_t)output_kind : OUTPUT_NONE };
     static uint32_t last[sizeof key / sizeof key[0]];
     static uint64_t changes, last_report;
     if (!memcmp(last, key, sizeof key)) return;
@@ -4634,10 +5678,11 @@ static void trace_raster(int queued)
     if (++changes > 64 && rt_presents - last_report < 300) return;
     last_report = rt_presents;
     LOG("[RASTER] frame=%llu source=%s logical=%ux%u raster=%ux%u canvas=%ux%u "
-        "window=%ux%u viewport=%ux%u+%u+%u changes=%llu",
+        "window=%ux%u viewport=%ux%u+%u+%u changes=%llu targets_mib=%llu/%llu output=%s",
         (unsigned long long)rt_presents, c ? "target" : "main", logical_w, logical_h,
         rw, rh, vk.tw, vk.th, ww, wh, rect.width, rect.height, rect.x, rect.y,
-        (unsigned long long)changes);
+        (unsigned long long)changes, (unsigned long long)(rt_gpu_bytes >> 20),
+        (unsigned long long)(rt_budget >> 20), output_names[queued ? output_kind : OUTPUT_NONE]);
 }
 
 static PcVkResult canvas_present(void)
@@ -4647,6 +5692,7 @@ static PcVkResult canvas_present(void)
     int have = 0, shot = 0, suboptimal = 0;
 
     PcVkResult result = vk.window_requested ? PC_VK_SKIPPED : PC_VK_OFFSCREEN;
+    PcVkFrameEvent *event = &gpu_frames[gpu_frame % GPU_FRAMES].event;
     if (!vk.ready)
         return PC_VK_FAILED;
     {
@@ -4677,6 +5723,8 @@ static PcVkResult canvas_present(void)
                     perf.queued, perf.skipped, perf.samples, perf.low * ms, perf.p50 * ms,
                     perf.p95 * ms, perf.p99 * ms, perf.high * ms);
             }
+            gpu_work_lines();
+            edge_line();
             cache_perf_line();
             cache_tick(now);
             fflush(stderr);
@@ -4724,6 +5772,7 @@ static PcVkResult canvas_present(void)
         dpt_ticks(DPT_ACQUIRE,dpt_a_ok&&dpt_b_ok,dpt_a_ok?qa.QuadPart:0,dpt_b_ok?qb.QuadPart:0);
         if (dpt_a_ok && dpt_b_ok)
             g_acquire_ticks += (uint64_t)(qb.QuadPart - qa.QuadPart);
+        event->acquire_ns = dpt_a_ok && dpt_b_ok ? ticks_ns(qb.QuadPart - qa.QuadPart) : PC_VK_NS_UNKNOWN;
         if (r == VK_SUCCESS || r == VK_SUBOPTIMAL_KHR) {
             if (image >= vk.swap_n) {
                 device_ok(VK_ERROR_INITIALIZATION_FAILED,"acquired image index outside chain");
@@ -4742,7 +5791,9 @@ static PcVkResult canvas_present(void)
     if (vk.device_failed) return PC_VK_FAILED;
     /* Also without a swap image (minimised or occluded window): capturing this
      * present must give the colours of a shown frame. djultra64. */
+    if (s_gamma_on) gpu_span_begin(PC_VK_GPU_COMPOSE);
     const int ramped = gamma_draw();
+    gpu_span_end();
     if (vk.device_failed) return PC_VK_FAILED;
     if (ramped) display_effect = vk.final;
     if (have) {
@@ -4761,9 +5812,11 @@ static PcVkResult canvas_present(void)
         image_layout(vk.cmd, vk.swap_img[image], VK_IMAGE_ASPECT_COLOR_BIT,
                      VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
         if (plane) {
+            gpu_span_begin(PC_VK_GPU_COMPOSE);
             video_compose(from);
             from = video.out;
         }
+        gpu_span_begin(PC_VK_GPU_OUTPUT);
         memset(&blit, 0, sizeof blit);
         blit.srcSubresource.aspectMask = blit.dstSubresource.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
         blit.srcSubresource.layerCount = blit.dstSubresource.layerCount = 1;
@@ -4771,6 +5824,20 @@ static PcVkResult canvas_present(void)
         blit.srcOffsets[1].y = (int32_t)vk.th;
         blit.srcOffsets[1].z = 1;
         present_rect(vk.swap_ext.width, vk.swap_ext.height, blit.dstOffsets);
+        const uint32_t out_width = (uint32_t)(blit.dstOffsets[1].x - blit.dstOffsets[0].x);
+        const uint32_t out_height = (uint32_t)(blit.dstOffsets[1].y - blit.dstOffsets[0].y);
+        output_kind = output_choose(out_width, out_height);
+        if (output_kind == OUTPUT_AREA) {
+            const VkImageView view = plane ? video.out_view : ramped ? vk.final_view : vk.color_view;
+            if (reduce_draw(from, view, out_width, out_height)) {
+                from = reduce.image;
+                blit.srcOffsets[1] = (VkOffset3D){(int32_t)out_width, (int32_t)out_height, 1};
+            } else {
+                output_kind = OUTPUT_LINEAR;
+                gpu_work.reduce_failures++;
+            }
+            if (vk.device_failed) return PC_VK_FAILED;
+        }
         /* A full-extent blit overwrites every pixel. Only letterboxing or
          * pillarboxing needs a black background and the extra barrier. */
         if (blit.dstOffsets[0].x || blit.dstOffsets[0].y ||
@@ -4806,7 +5873,9 @@ static PcVkResult canvas_present(void)
         if (!ramped)
             image_layout(vk.cmd, vk.color, VK_IMAGE_ASPECT_COLOR_BIT,
                          VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
+        gpu_span_end();
     } else if (plane) {
+        gpu_span_begin(PC_VK_GPU_COMPOSE);
         if (!ramped)
             image_layout(vk.cmd, vk.color, VK_IMAGE_ASPECT_COLOR_BIT,
                          VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
@@ -4814,11 +5883,12 @@ static PcVkResult canvas_present(void)
         if (!ramped)
             image_layout(vk.cmd, vk.color, VK_IMAGE_ASPECT_COLOR_BIT,
                          VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
+        gpu_span_end();
     }
     VkSemaphore ready = have ? vk.swap_ready[image] : VK_NULL_HANDLE;
     frame_enqueue(have ? vk.work->acquired : VK_NULL_HANDLE,ready);
     if (!vk.work->serial || vk.device_failed) return PC_VK_FAILED;
-    if (!ready) frame_drain();
+    if (!ready) frame_drain_for(DRAIN_NO_SIGNAL);
     if (vk.device_failed) return PC_VK_FAILED;
     if (!vk.window_requested) trace_raster(0);
     if (have) {
@@ -4838,6 +5908,8 @@ static PcVkResult canvas_present(void)
         dpt_ticks(DPT_QUEUE_PRESENT,dpt_a_ok&&dpt_b_ok,dpt_a_ok?qa.QuadPart:0,dpt_b_ok?qb.QuadPart:0);
         if (dpt_a_ok && dpt_b_ok)
             g_present_ticks += (uint64_t)(qb.QuadPart - qa.QuadPart);
+        event->queue_ns = dpt_a_ok && dpt_b_ok ? ticks_ns(qb.QuadPart - qa.QuadPart) : PC_VK_NS_UNKNOWN;
+        event->time_ns = dpt_b_ok ? ticks_ns(qb.QuadPart) : PC_VK_NS_UNKNOWN;
         if (r == VK_ERROR_DEVICE_LOST) {
             device_ok(r,"present");
             return PC_VK_FAILED;
@@ -4845,8 +5917,10 @@ static PcVkResult canvas_present(void)
         /* Host overlays can own single-buffered resources. Explicit
          * snapshots/WSI leases and captures require a fully fenced cut. */
         if (ready && (vk.slot_count == 1 || shot || vk.work->capture || sn_enabled ||
-                      s_have_overlay || (r != VK_SUCCESS && r != VK_SUBOPTIMAL_KHR)))
-            frame_drain();
+                      s_have_overlay || (r != VK_SUCCESS && r != VK_SUBOPTIMAL_KHR))) {
+            frame_drain_for(vk.slot_count == 1 ? DRAIN_ONE_SLOT : shot || vk.work->capture ? DRAIN_CAPTURE :
+                            sn_enabled ? DRAIN_SNAPSHOT : s_have_overlay ? DRAIN_OVERLAY : DRAIN_WINDOW);
+        }
         if (vk.device_failed) return PC_VK_FAILED;
         if (shot && s_shot_pending) {
             shot_write();
@@ -4892,7 +5966,7 @@ static PcVkResult canvas_present(void)
 PcVkResult pc_vk_present(PcVkFrame *frame)
 {
     if (frame) *frame = (PcVkFrame){ .result = PC_VK_FAILED };
-    if (!vk.ready) return PC_VK_FAILED;
+    if (!vk.ready) return gpu_present_close(PC_VK_FAILED);
     dpt_begin_present();
     vsj_backend_boundary(VSJ_HOST_ENTER, 0, 0);
     PcVkResult result = canvas_present();
@@ -4902,7 +5976,7 @@ PcVkResult pc_vk_present(PcVkFrame *frame)
         vk.canvas_present_submission = vk.frame;
         if (frame) *frame = (PcVkFrame){rt_presents, vk.tw, vk.th, result};
     }
-    return result;
+    return gpu_present_close(result);
 }
 
 static HRESULT __stdcall dev_Present(IDirect3DDevice8 *s, const RECT *src, const RECT *dst,
@@ -4969,6 +6043,7 @@ static HRESULT canvas_clear(DWORD count, const D3DRECT *rects,
     rect.rect.extent.height = rt_active?rt_active->raster_height:vk.th;
     rect.layerCount = 1;
     if (!count) {
+        gpu_work.clears++;
         vkCmdClearAttachments(vk.cmd, n, att, 1, &rect);
         sn_targets(((flags&D3DCLEAR_TARGET)?1u:0)|((flags&(D3DCLEAR_ZBUFFER|D3DCLEAR_STENCIL))?2u:0));
     } else {
@@ -4989,6 +6064,7 @@ static HRESULT canvas_clear(DWORD count, const D3DRECT *rects,
             if(left>=right || top>=bottom)continue;
             rect.rect.offset=(VkOffset2D){(int32_t)left,(int32_t)top};
             rect.rect.extent=(VkExtent2D){right-left,bottom-top};
+            gpu_work.clears++;
             vkCmdClearAttachments(vk.cmd,n,att,1,&rect);
             sn_targets(((flags&D3DCLEAR_TARGET)?1u:0)|((flags&(D3DCLEAR_ZBUFFER|D3DCLEAR_STENCIL))?2u:0));
         }
@@ -5631,6 +6707,14 @@ static void swap_signals_make(void)
     }
 }
 
+/* The picture reaches the window by a blit, whatever its format. */
+static int wsi_format_blits(VkFormat format)
+{
+    VkFormatProperties props;
+    vkGetPhysicalDeviceFormatProperties(vk.phys, format, &props);
+    return (props.optimalTilingFeatures & VK_FORMAT_FEATURE_BLIT_DST_BIT) != 0;
+}
+
 static void swapchain_make(void)
 {
     VkSurfaceCapabilitiesKHR caps;
@@ -5646,7 +6730,7 @@ static void swapchain_make(void)
     if (!drawable.width || !drawable.height)
         return;
     if (old) {
-        frame_drain();
+        frame_drain_for(DRAIN_RESIZE);
         if (vk.device_failed) return;
         VkResult waited = vkDeviceWaitIdle(vk.dev);
         if (!scene_wsi_wait_ok(waited) || waited != VK_SUCCESS) {
@@ -5688,15 +6772,19 @@ static void swapchain_make(void)
     }
 
     ci.surface = vk.surface;
-    ci.imageFormat = fmts[0].format == VK_FORMAT_UNDEFINED ? VK_FORMAT_B8G8R8A8_UNORM : fmts[0].format;
-    ci.imageColorSpace = fmts[0].colorSpace;
     for (i = 0; i < nf; i++) {
-        /* A UNORM format: the picture is already display-referred. */
-        if (fmts[i].format == VK_FORMAT_B8G8R8A8_UNORM || fmts[i].format == VK_FORMAT_R8G8B8A8_UNORM) {
-            ci.imageFormat = fmts[i].format;
-            ci.imageColorSpace = fmts[i].colorSpace;
-            break;
-        }
+        const VkFormat format = fmts[i].format == VK_FORMAT_UNDEFINED ? VK_FORMAT_B8G8R8A8_UNORM : fmts[i].format;
+        /* A UNORM format: the picture is already display-referred. Otherwise
+         * the first one that can receive the blit. */
+        const int display = format == VK_FORMAT_B8G8R8A8_UNORM || format == VK_FORMAT_R8G8B8A8_UNORM;
+        if ((!display && ci.imageFormat != VK_FORMAT_UNDEFINED) || !wsi_format_blits(format)) continue;
+        ci.imageFormat = format;
+        ci.imageColorSpace = fmts[i].colorSpace;
+        if (display) break;
+    }
+    if (ci.imageFormat == VK_FORMAT_UNDEFINED) {
+        wsi_error("window format blit support", VK_ERROR_FORMAT_NOT_SUPPORTED);
+        return;
     }
     ci.imageExtent = caps.currentExtent;
     if (caps.currentExtent.width == 0xFFFFFFFFu) {
@@ -5859,6 +6947,22 @@ static int device_make(void)
     vk.ubo_align = props.limits.minUniformBufferOffsetAlignment;
     if (vk.ubo_align < 16)
         vk.ubo_align = 16;
+    /* RECOMP_GPU_TIMING=0 records no timestamps. */
+    const char *timing = getenv("RECOMP_GPU_TIMING");
+    if ((!timing || strcmp(timing, "0")) && isfinite(props.limits.timestampPeriod)
+            && props.limits.timestampPeriod > 0) {
+        uint32_t count = 0;
+        vkGetPhysicalDeviceQueueFamilyProperties(vk.phys, &count, NULL);
+        VkQueueFamilyProperties *families = count ? calloc(count, sizeof *families) : NULL;
+        if (families) {
+            vkGetPhysicalDeviceQueueFamilyProperties(vk.phys, &count, families);
+            /* 36 to 64 bits, or no timestamps at all. */
+            const uint32_t bits = vk.qfam < count ? families[vk.qfam].timestampValidBits : 0;
+            vk.stamp_mask = bits == 64 ? UINT64_MAX : bits >= 36 && bits < 64 ? (UINT64_C(1) << bits) - 1u : 0;
+            vk.stamp_ns = props.limits.timestampPeriod;
+            free(families);
+        }
+    }
 
     if (want_surface)
         dev_ext[n_dev++] = VK_KHR_SWAPCHAIN_EXTENSION_NAME;
@@ -5921,17 +7025,127 @@ static int measure_targets(uint32_t width,uint32_t height,uint64_t *color,uint64
         && attachment_bytes(width,height,vk.depth_fmt,RT_DEPTH_USAGE,depth);
 }
 
-static int choose_device_raster(void)
+/* below: admit fewer lines than this, zero for the whole adapter limit. */
+static int choose_device_raster(uint32_t below)
 {
+    static uint32_t request[2];     /* what the host asked for, before any fit */
     VkFormatProperties fp;
     vk.depth_fmt = VK_FORMAT_D24_UNORM_S8_UINT;
     vkGetPhysicalDeviceFormatProperties(vk.phys, vk.depth_fmt, &fp);
     if (!(fp.optimalTilingFeatures & VK_FORMAT_FEATURE_DEPTH_STENCIL_ATTACHMENT_BIT))
         vk.depth_fmt = VK_FORMAT_D32_SFLOAT_S8_UINT;
     if (!s_pc_raster.width || !s_fit_raster) return 1;
-    const PcVkRasterCaps caps = {vk.max_raster_width,vk.max_raster_height,rt_available(),measure_targets,0};
+    const uint64_t budget = rt_available();
+    const PcVkRasterCaps caps = {vk.max_raster_width,
+                                 below && below <= vk.max_raster_height ? below - 1u : vk.max_raster_height,
+                                 budget,measure_targets,
+                                 rt_budget_extended > rt_gpu_bytes ? rt_budget_extended - rt_gpu_bytes : 0};
+    if (!below) {
+        request[0] = s_pc_raster.width;
+        request[1] = s_pc_raster.height;
+    } else {
+        s_pc_raster.width = request[0];
+        s_pc_raster.height = request[1];
+    }
     return s_fit_raster(&caps,&s_pc_raster.width,&s_pc_raster.height)
         && !vk.device_failed && s_pc_raster.width && s_pc_raster.height;
+}
+
+/* Everything that has the size of the canvas and stays for the session: its
+ * two images, their framebuffer and the mapped buffer that reads it back. */
+static int canvas_parts_make(void)
+{
+    if (!image_make(vk.tw, vk.th, VK_FORMAT_R8G8B8A8_UNORM,
+                    VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT
+                    | VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT,
+                    VK_IMAGE_ASPECT_COLOR_BIT, &vk.color, &vk.color_mem, &vk.color_view)
+        || !image_make(vk.tw, vk.th, vk.depth_fmt, VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT,
+                       VK_IMAGE_ASPECT_DEPTH_BIT | VK_IMAGE_ASPECT_STENCIL_BIT,
+                       &vk.depth, &vk.depth_mem, &vk.depth_view))
+        return 0;
+    const VkImageView views[] = { vk.color_view, vk.depth_view };
+    const VkFramebufferCreateInfo fbci = {
+        .sType = VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO,
+        .renderPass = vk.pass, .attachmentCount = 2, .pAttachments = views,
+        .width = vk.tw, .height = vk.th, .layers = 1 };
+    if (vkCreateFramebuffer(vk.dev, &fbci, NULL, &vk.fb) != VK_SUCCESS) {
+        vk.fb = VK_NULL_HANDLE;
+        return 0;
+    }
+    return ring_make_ex(&vk.readback, (VkDeviceSize)vk.tw * vk.th * 4, VK_BUFFER_USAGE_TRANSFER_DST_BIT, 1);
+}
+
+/* Before any command: nothing is in use. */
+static void canvas_parts_drop(void)
+{
+    ring_destroy(&vk.readback);
+    if (vk.fb) vkDestroyFramebuffer(vk.dev, vk.fb, NULL);
+    rt_image_destroy(vk.depth, vk.depth_mem, vk.depth_view);
+    rt_image_destroy(vk.color, vk.color_mem, vk.color_view);
+    vk.fb = VK_NULL_HANDLE;
+    vk.color = vk.depth = VK_NULL_HANDLE;
+    vk.color_mem = vk.depth_mem = VK_NULL_HANDLE;
+    vk.color_view = vk.depth_view = VK_NULL_HANDLE;
+}
+
+/* Make once, together, and give back what a frame above 2160 lines keeps at
+ * the same time: six color and two depth targets and the double-width menu
+ * pair. They are the images the target pool will ask for, by the same path and
+ * so in the same memory types, while the canvas, the rings and the read-back
+ * buffer are resident. A driver that refuses this now would refuse a target in
+ * the middle of a frame. Own work: djultra64. */
+static int extended_targets_fit(uint64_t *normal, uint64_t *wide)
+{
+    enum { COLORS = 6, NORMAL = COLORS + 2, COUNT = NORMAL + 2 };
+    struct { VkImage image; VkDeviceMemory memory; VkImageView view; } made[COUNT];
+    uint64_t color, depth, room = rt_budget_extended;
+    unsigned n = 0;
+    *normal = *wide = 0;
+    /* These also check the extents against every limit of the device. */
+    if (vk.tw > vk.max_raster_width / 2u || !measure_targets(vk.tw, vk.th, &color, &depth)
+        || !measure_targets(vk.tw * 2u, vk.th, &color, &depth)) return 0;
+    for (; n < COUNT; ++n) {
+        const int is_color = n < COLORS || n == NORMAL;
+        VkDeviceSize charge = 0;
+        if (!image_make_layers_budget(n < NORMAL ? vk.tw : vk.tw * 2u, vk.th, 1, 1, 0,
+                is_color ? VK_FORMAT_R8G8B8A8_UNORM : vk.depth_fmt,
+                is_color ? RT_COLOR_USAGE : RT_DEPTH_USAGE,
+                is_color ? VK_IMAGE_ASPECT_COLOR_BIT : VK_IMAGE_ASPECT_DEPTH_BIT | VK_IMAGE_ASPECT_STENCIL_BIT,
+                &made[n].image, &made[n].memory, &made[n].view, room, &charge)) break;
+        room -= charge;
+        *(n < NORMAL ? normal : wide) += charge;
+    }
+    const int complete = n == COUNT;
+    while (n--) rt_image_destroy(made[n].image, made[n].memory, made[n].view);
+    return complete;
+}
+
+/* Settle the canvas before any guest work, after everything whose size does
+ * not depend on it. A raster above 2160 lines that the adapter cannot hold
+ * goes back whole, and the title policy chooses again with a lower limit from
+ * what the player asked for. Every other failure ends device creation. */
+static int canvas_make(void)
+{
+    for (;;) {
+        const uint32_t lines = vk.th;
+        const int extended = lines > RT_ORDINARY_LINES && s_pc_raster.width && s_fit_raster;
+        uint64_t normal = 0, wide = 0;
+        if (canvas_parts_make() && (!extended || extended_targets_fit(&normal, &wide))) {
+            if (!extended) return 1;
+            rt_budget = rt_budget_extended;
+            LOG("[CANVAS] %ux%u admitted: %llu MiB for its targets, budget %llu MiB, normal %llu MiB, "
+                "wide %llu MiB, readback %llu MiB", vk.tw, vk.th,
+                (unsigned long long)((normal + wide) >> 20), (unsigned long long)(rt_budget >> 20),
+                (unsigned long long)(normal >> 20), (unsigned long long)(wide >> 20),
+                (unsigned long long)(vk.readback.size >> 20));
+            return 1;
+        }
+        canvas_parts_drop();
+        if (!extended || vk.device_failed) return 0;
+        LOG("[CANVAS] %ux%u cannot be allocated, trying fewer lines", vk.tw, vk.th);
+        if (!choose_device_raster(lines) || !raster_size(vk.lw, vk.lh, 1, 0, &vk.tw, &vk.th)
+            || vk.th >= lines) return 0;
+    }
 }
 
 static int resources_make(void)
@@ -5944,28 +7158,20 @@ static int resources_make(void)
     VkAttachmentReference dref = { 1, VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL };
     VkSubpassDescription sub;
     VkRenderPassCreateInfo rpci = { VK_STRUCTURE_TYPE_RENDER_PASS_CREATE_INFO };
-    VkFramebufferCreateInfo fbci = { VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO };
     VkDescriptorSetLayoutBinding b[3 + 2 * STAGES];
     VkDescriptorSetLayoutCreateInfo dlci = { VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO };
     VkPipelineLayoutCreateInfo plci = { VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO };
     VkDescriptorPoolSize ps[3];
     VkDescriptorPoolCreateInfo dpci = { VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO };
     VkCommandBuffer cbs[2];
-    VkImageView views[2];
     VkImageAspectFlags daspect = VK_IMAGE_ASPECT_DEPTH_BIT | VK_IMAGE_ASPECT_STENCIL_BIT;
     VkCommandBufferBeginInfo bi = { VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO };
     VkSubmitInfo si = { VK_STRUCTURE_TYPE_SUBMIT_INFO };
     int i;
 
-    if (!image_make(vk.tw, vk.th, VK_FORMAT_R8G8B8A8_UNORM,
-                    VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT
-                    | VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT,
-                    VK_IMAGE_ASPECT_COLOR_BIT, &vk.color, &vk.color_mem, &vk.color_view)
-            || !image_make(vk.tw, vk.th, vk.depth_fmt, VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT,
-                           daspect, &vk.depth, &vk.depth_mem, &vk.depth_view)
-            || !image_make(1, 1, VK_FORMAT_R8G8B8A8_UNORM,
-                           VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT,
-                           VK_IMAGE_ASPECT_COLOR_BIT, &vk.dummy, &vk.dummy_mem, &vk.dummy_view))
+    if (!image_make(1, 1, VK_FORMAT_R8G8B8A8_UNORM,
+                    VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT,
+                    VK_IMAGE_ASPECT_COLOR_BIT, &vk.dummy, &vk.dummy_mem, &vk.dummy_view))
         return 0;
     if(!image_make_layers(1,1,1,6,1,VK_FORMAT_R8G8B8A8_UNORM,
           VK_IMAGE_USAGE_SAMPLED_BIT|VK_IMAGE_USAGE_TRANSFER_DST_BIT,VK_IMAGE_ASPECT_COLOR_BIT,
@@ -5993,16 +7199,6 @@ static int resources_make(void)
     rpci.subpassCount = 1;
     rpci.pSubpasses = &sub;
     if (vkCreateRenderPass(vk.dev, &rpci, NULL, &vk.pass) != VK_SUCCESS)
-        return 0;
-    views[0] = vk.color_view;
-    views[1] = vk.depth_view;
-    fbci.renderPass = vk.pass;
-    fbci.attachmentCount = 2;
-    fbci.pAttachments = views;
-    fbci.width = vk.tw;
-    fbci.height = vk.th;
-    fbci.layers = 1;
-    if (vkCreateFramebuffer(vk.dev, &fbci, NULL, &vk.fb) != VK_SUCCESS)
         return 0;
 
     /* Bindings as the HLSL registers map: b0-b2 at 0-2, t0-t3 at 8-11,
@@ -6065,6 +7261,12 @@ static int resources_make(void)
 
         if (vkCreateDescriptorPool(vk.dev, &dpci, NULL, &slot->dpool) != VK_SUCCESS)
             return 0;
+        if (vk.stamp_mask) {
+            const VkQueryPoolCreateInfo qpci = { .sType = VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO,
+                .queryType = VK_QUERY_TYPE_TIMESTAMP, .queryCount = GPU_QUERIES + 2 * GPU_PASSES };
+            if (vkCreateQueryPool(vk.dev, &qpci, NULL, &slot->queries) != VK_SUCCESS)
+                slot->queries = VK_NULL_HANDLE;     /* counted as lost, never fatal */
+        }
 
         if (!ring_make(&slot->vtx, 48u << 20, VK_BUFFER_USAGE_VERTEX_BUFFER_BIT)
                 || !ring_make(&slot->idx, 4u << 20, VK_BUFFER_USAGE_INDEX_BUFFER_BIT)
@@ -6075,7 +7277,7 @@ static int resources_make(void)
     vk.work = vk.slots;
     vk.cmd = vk.work->cmd;
     vk.cmd_up = vk.work->cmd_up;
-    if (!ring_make_ex(&vk.readback, (VkDeviceSize)vk.tw * vk.th * 4, VK_BUFFER_USAGE_TRANSFER_DST_BIT, 1))
+    if (!canvas_make())
         return 0;
 
     /* The attachments into the layouts the render pass expects, and the
@@ -6140,13 +7342,19 @@ int pc_vk_open_canvas(uint32_t width, uint32_t height)
     if (g_device_made) return vk.ready && vk.lw == width && vk.lh == height;
     if (vk.device_failed) return 0;
     memset(&vk, 0, sizeof vk);
+    memset(gpu_frames, 0, sizeof gpu_frames);
+    memset(set_cache, 0, sizeof set_cache);
+    memset(edge_entries, 0, sizeof edge_entries);
+    memset(edge_material, 0, sizeof edge_material);
+    memset(edge_material_failed, 0, sizeof edge_material_failed);
+    memset(edge_refused, 0, sizeof edge_refused);
     vk.lw = width;
     vk.lh = height;
     vk.scale = s_scaling ? s_render_scale : 1;
     vk.tw = s_scaling ? d3d8_canvas_width(vk.lw, vk.lh, vk.scale, s_canvas_num, s_canvas_den)
                       : vk.lw * vk.scale;
     vk.th = vk.lh * vk.scale;
-    if (!device_make() || !choose_device_raster()
+    if (!device_make() || !choose_device_raster(0)
         || ((s_guest_raster_explicit || s_pc_raster.width)
             && !raster_size(vk.lw,vk.lh,1,0,&vk.tw,&vk.th))
         || !resources_make()) {
