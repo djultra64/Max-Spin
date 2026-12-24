@@ -1178,6 +1178,16 @@ static void frame_begin(void)
     vk.frame++;
 }
 
+/* Dynamic state and set recorded in the current pass by bind_draw, the only
+ * place that sets them there. Every pass starts with nothing known. */
+static struct {
+    VkDescriptorSet set;
+    uint32_t offsets[3];
+    int bias_known, blend_known, stencil_known;
+    float bias[2], blend[4];
+    uint32_t stencil[3];
+} pass_state;
+
 static void pass_begin(void)
 {
     VkRenderPassBeginInfo rp = { VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO };
@@ -1199,6 +1209,7 @@ static void pass_begin(void)
     vkCmdSetViewport(vk.cmd, 0, 1, &vp);
     if (rt_gpu_bytes > gpu_work.peak_targets) gpu_work.peak_targets = rt_gpu_bytes;
     vk.in_pass = 1;
+    memset(&pass_state, 0, sizeof pass_state);
     vk.bound_pipe = VK_NULL_HANDLE;
     vk.bound_set = VK_NULL_HANDLE;
     vk.scissor_dirty = 1;
@@ -4088,9 +4099,15 @@ static int bind_draw(uint32_t vs, uint8_t layout, uint8_t instanced, VkPrimitive
             memcpy(known->samplers, samplers, sizeof samplers);
         }
     }
-    gpu_work.set_binds++;
-    vkCmdBindDescriptorSets(vk.cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, vk.pl, 0, 1,
-                            &vk.bound_set, 3, vk.dyn_off);
+    if (pass_state.set != vk.bound_set || memcmp(pass_state.offsets, vk.dyn_off, sizeof vk.dyn_off)) {
+        gpu_work.set_binds++;
+        vkCmdBindDescriptorSets(vk.cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, vk.pl, 0, 1,
+                                &vk.bound_set, 3, vk.dyn_off);
+        pass_state.set = vk.bound_set;
+        memcpy(pass_state.offsets, vk.dyn_off, sizeof vk.dyn_off);
+    } else {
+        gpu_work.state_skips++;
+    }
 
     if (vk.scissor_dirty) {
         VkRect2D sc = draw_scissor();
@@ -4103,12 +4120,33 @@ static int bind_draw(uint32_t vs, uint8_t layout, uint8_t instanced, VkPrimitive
     float bias_units = vk.polygon_units;
     if (rt_active && ((rt_active->desc.format >> 4) & 0xFu) == 1)
         bias_units *= 16777215.0f / 65535.0f;
-    vkCmdSetDepthBias(vk.cmd, bias_units, 0.0f, vk.polygon_slope);
-    vkCmdSetBlendConstants(vk.cmd, vk.blend_color);
+    const float bias[2] = { bias_units, vk.polygon_slope };
+    if (!pass_state.bias_known || memcmp(pass_state.bias, bias, sizeof bias)) {
+        vkCmdSetDepthBias(vk.cmd, bias_units, 0.0f, vk.polygon_slope);
+        memcpy(pass_state.bias, bias, sizeof bias);
+        pass_state.bias_known = 1;
+    } else {
+        gpu_work.state_skips++;
+    }
+    if (!pass_state.blend_known || memcmp(pass_state.blend, vk.blend_color, sizeof pass_state.blend)) {
+        vkCmdSetBlendConstants(vk.cmd, vk.blend_color);
+        memcpy(pass_state.blend, vk.blend_color, sizeof pass_state.blend);
+        pass_state.blend_known = 1;
+    } else {
+        gpu_work.state_skips++;
+    }
     if (k.stencil) {
-        vkCmdSetStencilReference(vk.cmd, VK_STENCIL_FACE_FRONT_AND_BACK, vk.rs[D3DRS_STENCILREF] & 0xFF);
-        vkCmdSetStencilCompareMask(vk.cmd, VK_STENCIL_FACE_FRONT_AND_BACK, vk.rs[D3DRS_STENCILMASK] & 0xFF);
-        vkCmdSetStencilWriteMask(vk.cmd, VK_STENCIL_FACE_FRONT_AND_BACK, vk.rs[D3DRS_STENCILWRITEMASK] & 0xFF);
+        const uint32_t stencil[3] = { vk.rs[D3DRS_STENCILREF] & 0xFF, vk.rs[D3DRS_STENCILMASK] & 0xFF,
+                                      vk.rs[D3DRS_STENCILWRITEMASK] & 0xFF };
+        if (!pass_state.stencil_known || memcmp(pass_state.stencil, stencil, sizeof stencil)) {
+            vkCmdSetStencilReference(vk.cmd, VK_STENCIL_FACE_FRONT_AND_BACK, stencil[0]);
+            vkCmdSetStencilCompareMask(vk.cmd, VK_STENCIL_FACE_FRONT_AND_BACK, stencil[1]);
+            vkCmdSetStencilWriteMask(vk.cmd, VK_STENCIL_FACE_FRONT_AND_BACK, stencil[2]);
+            memcpy(pass_state.stencil, stencil, sizeof stencil);
+            pass_state.stencil_known = 1;
+        } else {
+            gpu_work.state_skips++;
+        }
     }
     return 1;
 }
