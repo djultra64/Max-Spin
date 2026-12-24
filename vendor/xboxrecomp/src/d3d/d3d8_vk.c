@@ -2978,15 +2978,30 @@ static uint32_t combiner_shader(void)
  * triangles that leaves the depth alone. What was drawn before a card is seen
  * exactly as it was, and what comes later behind it shows through its border.
  *
+ * Where a texture is enlarged, the outline itself is drawn again (CUT_FIELD).
+ * Filtered alpha follows the sides of the texels, so a slanted edge stays a
+ * staircase of whole texels at any canvas size. There the alpha is averaged
+ * along the direction of the edge, found from the 4x4 texels around the point:
+ * the steps cancel out, and a stem or a wire one texel wide keeps its width.
+ * CUT_COVER then asks only on which side of the outline each canvas pixel is,
+ * at four places that share no row and no column. CUT_FRINGE blends with the
+ * new alpha. Only colors next to the edge change, and transparent texels do
+ * not count in them. A texture that is not enlarged keeps the plain ramp, and
+ * the program passes from one to the other between 1 and 4/3 canvas pixels
+ * for each texel.
+ *
  * Both need exactly 2x2 canvas pixels in each output pixel (cut_half), and
  * the program is chosen for a draw, so a draw without an alpha test keeps its
- * own. RECOMP_CUTOUT_AA=0 turns both off. The players are left out unless it
- * is 2: their hair comes before the scene behind it, so its borders would get
- * thinner. Where nothing tells the players apart, as in Training and Online,
- * every draw is left as it is. Own work: djultra64. */
+ * own. RECOMP_CUTOUT_AA=0 turns both off, and 3 leaves out only the new
+ * outlines. The players are left out unless it is 2: their hair comes before
+ * the scene behind it, so its borders would get thinner. Where nothing tells
+ * the players apart, as in Training and Online, every draw is left as it is.
+ * Own work: djultra64. */
 enum { CUT_COVER, CUT_FRINGE, CUT_MODES };
-/* The programs of these modes: one for the first, two for the second. */
+/* The programs of these modes: one for the first, two for the second. Each
+ * exists without and with the new outlines. */
 enum { CUT_PS_COVER, CUT_PS_SOLID, CUT_PS_REST, CUT_PROGRAMS };
+enum { CUT_FILTERED, CUT_CONTOUR, CUT_OUTLINES };
 enum { CUT_APPLIED, CUT_OFF, CUT_RATIO, CUT_SHADER, CUT_UNNAMED, CUT_PLAYER, CUT_VERTICES, CUT_TARGET,
        CUT_DEPTH, CUT_TEST, CUT_BLEND, CUT_TEXTURE, CUT_SMOOTH, CUT_ALPHA, CUT_KEY, CUT_PLAIN, CUT_RESULTS };
 static const char *const cut_names[CUT_RESULTS] = {
@@ -2995,13 +3010,17 @@ static const char *const cut_names[CUT_RESULTS] = {
 static struct {
     uint64_t results[CUT_RESULTS];
     uint64_t modes[CUT_MODES];              /* applied ones */
+    uint64_t contours;                      /* of them, with the new outlines */
     uint64_t players_live;                  /* of the results, outside replays and scenes */
     unsigned variants;
 } cut_count;
 
-/* By the draw's ordinary program and mode. */
-typedef struct { uint32_t shader[CUT_PROGRAMS]; uint8_t tried[CUT_MODES], refused[CUT_MODES]; } CutVariant;
-static CutVariant cut_variants[MAX_SHADERS + 1];
+/* By the draw's ordinary program, outline and mode. */
+typedef struct {
+    uint32_t shader[CUT_PROGRAMS];
+    uint8_t tried[CUT_MODES], refused[CUT_MODES];
+} CutVariant;
+static CutVariant cut_variants[MAX_SHADERS + 1][CUT_OUTLINES];
 /* Kinds of draws to print: those that can be improved, and the others. */
 enum { CUT_SHADER_RESERVE = 256, CUT_KINDS = 32 };
 static int cut_optional;                    /* the pipeline being made has an ordinary substitute */
@@ -3013,7 +3032,7 @@ static int cut_setting(void)
     static int setting = -1;
     if (setting < 0) {
         const char *e = getenv("RECOMP_CUTOUT_AA");
-        setting = e && !strcmp(e, "0") ? 0 : e && !strcmp(e, "2") ? 2 : 1;
+        setting = e && !strcmp(e, "0") ? 0 : e && !strcmp(e, "2") ? 2 : e && !strcmp(e, "3") ? 3 : 1;
     }
     return setting;
 }
@@ -3101,50 +3120,178 @@ static unsigned cut_check(VkPrimitiveTopology topo, int ordinary, const NV2AComb
     return cut_alpha_from_texture(st, program) ? CUT_APPLIED : CUT_ALPHA;
 }
 
-/* The draw's own program changed into `which`, or NULL unless the text is
- * exactly the expected one. Each canvas pixel belongs to one of CUT_PS_SOLID
- * and CUT_PS_REST, whatever its alpha. */
+/* Whether the outline of an eligible draw can be made again: texture 0 is
+ * read with a filter and its alpha is what is tested. CUT_COVER already asks
+ * for that. A player's hair comes here only with setting 2. */
+static int cut_outline(const NV2ACombinerState *st, PcMaterialProgram program, unsigned mode)
+{
+    const VkTex *t = vk.tex[0];
+    if (cut_setting() == 3) return CUT_FILTERED;
+    if (mode == CUT_COVER) return CUT_CONTOUR;
+    return (st->texture_program & 31u) == 1u && !(st->texture_control[0] & 3u) && st->texture_info[0].valid
+        && t && t->img && !t->cube && !t->borrowed && !t->sprite_view && vk.tss[0][16] != 1
+        && (t->format == D3DFMT_DXT3 || t->format == D3DFMT_DXT5)
+        && cut_alpha_from_texture(st, program) ? CUT_CONTOUR : CUT_FILTERED;
+}
+
+/* The pattern of the four canvas pixels of an output pixel. */
 #define CUT_ORDER \
     "    uint2 corner = (uint2)input.pos.xy & 1u;\n" \
     "    float order = (float)(corner.x == corner.y ? corner.x : 2u + corner.y);\n"
-#define CUT_READ(name) \
+
+/* Texture 0 at `at`, in texels, averaged along the edge that passes there:
+ * its alpha, and its color without the transparent part. The direction comes
+ * from the slopes between the 4x4 texels around the point, weighted so that
+ * nothing jumps when the 4x4 move on. Where they show no single direction, as
+ * at a corner or a lone texel, the average gets as short as needed. Without
+ * any slope it is the filtered texture. `keyed`: transparent texels are black,
+ * so the filtered color already contains the alpha. Four gathers and four
+ * reads, always of the largest level. */
+#define CUT_TAP(place) \
+    "    s = tex0.SampleLevel(samp0, (at + " place " * along) / size, 0.0);\n" \
+    "    sum += float4(keyed ? s.rgb : s.rgb * s.a, s.a);\n"
+#define CUT_FIELD \
+    "float3 cut_slopes(float4 up, float4 low, float3 weight) {\n" \
+    "    float3 over = 0.5 * (up.yzw - up.xyz + low.yzw - low.xyz);\n" \
+    "    float3 down = 0.5 * (low.xyz - up.xyz + low.yzw - up.yzw);\n" \
+    "    return float3(dot(weight, over * over), dot(weight, down * down), dot(weight, over * down));\n" \
+    "}\n" \
+    "float4 cut_contour(float2 at, float2 size, bool keyed) {\n" \
+    "    float2 cell = floor(at - 0.5);\n" \
+    "    float2 f = at - 0.5 - cell;\n" \
+    "    float4 a = tex0.GatherAlpha(samp0, cell / size);\n" \
+    "    float4 b = tex0.GatherAlpha(samp0, float2(cell.x + 2.0, cell.y) / size);\n" \
+    "    float4 c = tex0.GatherAlpha(samp0, float2(cell.x, cell.y + 2.0) / size);\n" \
+    "    float4 d = tex0.GatherAlpha(samp0, (cell + 2.0) / size);\n" \
+    "    float4 r0 = float4(a.w, a.z, b.w, b.z);\n" \
+    "    float4 r1 = float4(a.x, a.y, b.x, b.y);\n" \
+    "    float4 r2 = float4(c.w, c.z, d.w, d.z);\n" \
+    "    float4 r3 = float4(c.x, c.y, d.x, d.y);\n" \
+    "    float3 wx = float3(-0.5, 0.5, 1.5) - f.x;\n" \
+    "    float3 wy = float3(-0.5, 0.5, 1.5) - f.y;\n" \
+    "    wx = 1.0 - wx * wx / 2.25; wx = wx * wx;\n" \
+    "    wy = 1.0 - wy * wy / 2.25; wy = wy * wy;\n" \
+    "    float3 slope = wy.x * cut_slopes(r0, r1, wx) + wy.y * cut_slopes(r1, r2, wx) + wy.z * cut_slopes(r2, r3, wx);\n" \
+    "    float4 s;\n" \
+    "    if (slope.x + slope.y < 0.000001) {\n" \
+    "        s = tex0.SampleLevel(samp0, at / size, 0.0);\n" \
+    "        return float4(keyed ? saturate(s.rgb / max(s.a, 0.0001)) : s.rgb, s.a);\n" \
+    "    }\n" \
+    /* Twice the angle of the edge; the length is 1 for a single direction. */ \
+    "    float2 turn = float2(slope.y - slope.x, -2.0 * slope.z) / (slope.x + slope.y + 0.02);\n" \
+    "    float single = length(turn);\n" \
+    "    float2 along = turn.x >= 0.0 ? float2(single + turn.x, turn.y) : float2(turn.y, single - turn.x);\n" \
+    "    along = along * (2.0 * single / max(length(along), 0.000001));\n" \
+    "    float4 sum = float4(0, 0, 0, 0);\n" \
+    CUT_TAP("-0.75") CUT_TAP("-0.25") CUT_TAP("0.25") CUT_TAP("0.75") \
+    "    return float4(saturate(sum.rgb / max(sum.a, 0.0001)), 0.25 * sum.a);\n" \
+    "}\n"
+
+/* `enlarged` is 0 up to one texel for each canvas pixel and 1 from 3/4. */
+#define CUT_SCALE(uv) \
+    "    uint wide, high;\n" \
+    "    tex0.GetDimensions(wide, high);\n" \
+    "    float2 texels = float2(wide, high);\n" \
+    "    float2 at = " uv " * texels;\n" \
+    "    float2 right = ddx(at);\n" \
+    "    float2 down = ddy(at);\n" \
+    "    float enlarged = saturate(4.0 - 4.0 * max(length(right), length(down)));\n"
+
+#define CUT_READ_COVER(name) \
+    CUT_ORDER \
     "    float cover = " name ".a;\n" \
+    "    float margin = cover - (0.25 + order / 6.0);\n" \
     "    " name " = cover > 0.0 ? float4(saturate(" name ".rgb / cover), 1.0) : float4(0, 0, 0, 0);\n"
-static const char *cut_source(const char *text, unsigned which)
+/* Most texels have four equal neighbors: one gather more than before. */
+#define CUT_READ_COVER_CONTOUR(name, uv) \
+    CUT_READ_COVER(name) CUT_SCALE(uv) \
+    "    if (enlarged > 0.0) {\n" \
+    "        at += (0.25 - 0.5 * (float)corner.y) * right + (0.5 * (float)corner.x - 0.25) * down;\n" \
+    "        float4 near4 = tex0.GatherAlpha(samp0, (floor(at - 0.5) + 1.0) / texels);\n" \
+    "        float4 edge = float4(" name ".rgb, near4.x);\n" \
+    "        if (any(near4 != near4.xxxx)) edge = cut_contour(at, texels, true);\n" \
+    "        margin = lerp(margin, edge.a - 0.5, enlarged);\n" \
+    "        " name " = float4(lerp(" name ".rgb, edge.rgb,\n" \
+    "            cover > 0.0 ? enlarged * saturate(2.0 - 2.0 * cover) : 1.0), 1.0);\n" \
+    "    }\n"
+#define CUT_READ_FRINGE_CONTOUR(name, uv) \
+    CUT_SCALE(uv) \
+    "    if (enlarged > 0.0) {\n" \
+    "        float4 edge = cut_contour(at, texels, false);\n" \
+    "        " name " = float4(lerp(" name ".rgb, edge.rgb, enlarged * saturate(2.0 - 2.0 * " name ".a)),\n" \
+    "            lerp(" name ".a, edge.a, enlarged));\n" \
+    "    }\n"
+
+/* The draw's own program changed into `which`, or NULL unless the text is
+ * exactly the expected one. Each canvas pixel belongs to one of CUT_PS_SOLID
+ * and CUT_PS_REST, whatever its alpha. */
+static const char *cut_source(const char *text, unsigned which, int contour)
 {
     static const char tail[] = "    return result;\n}\n";
+    static const char entry[] = "float4 main(PS_IN input) : SV_TARGET {\n";
+    static const char field[] = CUT_FIELD;
     static const char *const tests[CUT_PROGRAMS] = {
-        CUT_ORDER "    if (cover <= 0.25 + order / 6.0) discard;\n",
+        "    if (margin <= 0.0) discard;\n",
         CUT_ORDER "    if (!(result.a * 4.0 > order + 0.5)) discard;\n",
         CUT_ORDER "    if (result.a * 4.0 > order + 0.5) discard;\n" };
-    static const struct { const char *read, *add; } reads[] = {
-        { "    float4 r_t0 = tex0.Sample(samp0, uv0);\n", CUT_READ("r_t0") },
+    static const struct { const char *read, *cover, *cover_contour, *fringe_contour; } reads[] = {
+        { "    float4 r_t0 = tex0.Sample(samp0, uv0);\n", CUT_READ_COVER("r_t0"),
+          CUT_READ_COVER_CONTOUR("r_t0", "uv0"), CUT_READ_FRINGE_CONTOUR("r_t0", "uv0") },
         { "    float4 layer0 = expand_sample(tex0.Sample(samp0, input.tc0.xy/input.tc0.w),alpha_only[0]);\n",
-          CUT_READ("layer0") } };
-    static char out[34 * 1024];
-    const char *end = strstr(text, tail), *read = NULL, *add = "";
-    size_t before = 0;
+          CUT_READ_COVER("layer0"), CUT_READ_COVER_CONTOUR("layer0", "(input.tc0.xy/input.tc0.w)"),
+          CUT_READ_FRINGE_CONTOUR("layer0", "(input.tc0.xy/input.tc0.w)") } };
+    static char out[40 * 1024];
+    const char *end = strstr(text, tail), *top = strstr(text, entry), *read = NULL, *add = "";
+    size_t before = 0, head = 0;
 
     if (!end || end[sizeof tail - 1] || !strstr(text, "float4 pos")) return NULL;
-    if (which == CUT_PS_COVER) {
+    if (which == CUT_PS_COVER || contour) {
         for (unsigned i = 0; i < 2 && !read; ++i)
             if ((read = strstr(text, reads[i].read)) != NULL) {
                 before = (size_t)(read - text) + strlen(reads[i].read);
-                add = reads[i].add;
+                add = which != CUT_PS_COVER ? reads[i].fringe_contour
+                    : contour ? reads[i].cover_contour : reads[i].cover;
             }
         if (!read || read > end) return NULL;
+        /* The function needs the texture declared above it. */
+        if (contour) {
+            if (!top || top > read) return NULL;
+            head = (size_t)(top - text);
+        }
     }
-    const int n = snprintf(out, sizeof out, "%.*s%s%.*s%s%s", (int)before, text, add,
+    const int n = snprintf(out, sizeof out, "%.*s%s%.*s%s%.*s%s%s", (int)head, text, contour ? field : "",
+                           (int)(before - head), text + head, add,
                            (int)((size_t)(end - text) - before), text + before,
                            tests[which], tail);
     return n > 0 && (size_t)n < sizeof out ? out : NULL;
 }
 
-/* The programs to use in place of `ps`, the second one 0 if there is only one,
- * or 0 to keep it. bind_draw counts the result once it knows whether the
- * pipelines could be made. */
-static int cut_choose(uint32_t ps, VkPrimitiveTopology topo, int ordinary, unsigned *result, unsigned *mode,
-                      uint32_t programs[2])
+/* Makes the programs of one outline once. Zero if they cannot be used. */
+static int cut_make(CutVariant *v, const NV2ACombinerState *st, PcMaterialProgram program, unsigned mode, int contour)
+{
+    const unsigned first = mode == CUT_COVER ? CUT_PS_COVER : CUT_PS_SOLID;
+    const unsigned last = mode == CUT_COVER ? CUT_PS_COVER : CUT_PS_REST;
+    /* The title's own programs come first. */
+    if (!v->tried[mode] && vk.shader_n + CUT_SHADER_RESERVE < MAX_SHADERS) {
+        static char hlsl[32768];
+        const char *text = pc_surface_shader(st, program);
+        v->tried[mode] = 1;
+        if (!text || vk.surface_rejected[program])
+            text = d3d8_combiners_generate_hlsl(d3d8_combiners_nv2a_state(), hlsl, (int)sizeof hlsl) < 0
+                ? NULL : hlsl;
+        for (unsigned i = first; text && i <= last; ++i) {
+            const char *changed = cut_source(text, i, contour);
+            if (changed) v->shader[i] = shader_make(changed, 0, "ps_cutout");
+            cut_count.variants += v->shader[i] != 0;
+        }
+    }
+    return v->shader[first] && v->shader[last] && !v->refused[mode];
+}
+
+/* The programs to use in place of `ps`, or NULL to keep it. bind_draw counts
+ * the result once it knows whether the pipelines could be made. If the new
+ * outlines cannot be had, the program without them is the next choice. */
+static CutVariant *cut_choose(uint32_t ps, VkPrimitiveTopology topo, int ordinary, unsigned *result, unsigned *mode)
 {
     PcMaterialProgram program = PC_MAT_DYNAMIC;
     const NV2ACombinerState *st = d3d8_combiners_binding(&program);
@@ -3152,7 +3299,7 @@ static int cut_choose(uint32_t ps, VkPrimitiveTopology topo, int ordinary, unsig
     *mode = CUT_COVER;
     if (!vk.rs[D3DRS_ALPHATESTENABLE] || !vk.rs[D3DRS_ALPHAFUNC] || vk.rs[D3DRS_ALPHAFUNC] == D3DCMP_ALWAYS) {
         *result = st && st->texture_control[0] & 3u ? CUT_KEY : CUT_PLAIN;
-        return 0;
+        return NULL;
     }
     *result = cut_check(topo, ordinary, st, program, mode);
     if (*result == CUT_APPLIED) {
@@ -3162,38 +3309,25 @@ static int cut_choose(uint32_t ps, VkPrimitiveTopology topo, int ordinary, unsig
         else if (!cut_half()) *result = CUT_RATIO;
     }
     cut_trace(*result, st, program);
-    if (*result != CUT_APPLIED) return 0;
+    if (*result != CUT_APPLIED) return NULL;
 
-    CutVariant *v = &cut_variants[ps];
-    const unsigned first = *mode == CUT_COVER ? CUT_PS_COVER : CUT_PS_SOLID;
-    const unsigned last = *mode == CUT_COVER ? CUT_PS_COVER : CUT_PS_REST;
-    /* The title's own programs come first. */
-    if (!v->tried[*mode] && vk.shader_n + CUT_SHADER_RESERVE < MAX_SHADERS) {
-        static char hlsl[32768];
-        const char *text = pc_surface_shader(st, program);
-        v->tried[*mode] = 1;
-        if (!text || vk.surface_rejected[program])
-            text = d3d8_combiners_generate_hlsl(d3d8_combiners_nv2a_state(), hlsl, (int)sizeof hlsl) < 0
-                ? NULL : hlsl;
-        for (unsigned i = first; text && i <= last; ++i) {
-            const char *changed = cut_source(text, i);
-            if (changed) v->shader[i] = shader_make(changed, 0, "ps_cutout");
-            cut_count.variants += v->shader[i] != 0;
-        }
+    for (int contour = cut_outline(st, program, *mode); contour >= CUT_FILTERED; --contour) {
+        CutVariant *v = &cut_variants[ps][contour];
+        if (cut_make(v, st, program, *mode, contour)) return v;
+        if (vk.device_failed) break;
     }
-    programs[0] = v->shader[first];
-    programs[1] = last > first ? v->shader[last] : 0;
-    if (programs[0] && (programs[1] || last == first) && !v->refused[*mode]) return 1;
     *result = CUT_SHADER;
-    return 0;
+    return NULL;
 }
 
 /* Totals since the start, each time the alpha-tested draws have doubled: a
  * few dozen lines in the longest session. `eligible` draws can be improved,
- * whatever happened to them. The other names are the reason each remaining
- * alpha-tested draw was left as it is; "key" and "plain" have no alpha test.
- * "player" counts only draws that would have been changed, and players_live
- * those of them outside replays and scenes. "unnamed" counts the ones that
+ * whatever happened to them. `contour` counts the applied ones whose program
+ * has the new outlines; whether a texture is enlarged is decided in it. The
+ * other names are the reason each remaining alpha-tested draw was left as it
+ * is; "key" and "plain" have no alpha test. "player" counts only draws that
+ * would have been changed, and players_live those of them outside replays and
+ * scenes. "unnamed" counts the ones that
  * would have been changed if anything told whether they are a player's. */
 static void cut_line(void)
 {
@@ -3203,12 +3337,13 @@ static void cut_line(void)
     for (unsigned i = 0; i < CUT_KEY; ++i) tested += n[i];
     if (tested >= next_draws) {
         next_draws = tested * 2u;
-        fprintf(stderr, "  [CUTOUT-AA] setting=%d tested=%llu eligible=%llu cover=%llu fringe=%llu variants=%u "
-                "players_live=%llu",
+        fprintf(stderr, "  [CUTOUT-AA] setting=%d tested=%llu eligible=%llu cover=%llu fringe=%llu "
+                "contour=%llu variants=%u players_live=%llu",
                 cut_setting(), (unsigned long long)tested,
                 (unsigned long long)(n[CUT_APPLIED] + n[CUT_OFF] + n[CUT_RATIO] + n[CUT_SHADER]),
                 (unsigned long long)cut_count.modes[CUT_COVER], (unsigned long long)cut_count.modes[CUT_FRINGE],
-                cut_count.variants, (unsigned long long)cut_count.players_live);
+                (unsigned long long)cut_count.contours, cut_count.variants,
+                (unsigned long long)cut_count.players_live);
         for (unsigned i = 0; i < CUT_RESULTS; ++i)
             fprintf(stderr, " %s=%llu", cut_names[i], (unsigned long long)n[i]);
         fputc('\n', stderr);
@@ -4587,9 +4722,8 @@ static int bind_draw(uint32_t vs, uint8_t layout, uint8_t instanced, VkPrimitive
     if (!vs || !ps)
         return 0;
     unsigned cut, cut_mode;
-    uint32_t variant[2];
-    const int changed = cut_choose(ps, topo, programmed && vs != vk.vs_fixed && !instanced && !vk.points,
-                                   &cut, &cut_mode, variant);
+    CutVariant *variant = cut_choose(ps, topo, programmed && vs != vk.vs_fixed && !instanced && !vk.points,
+                                     &cut, &cut_mode);
     cut_rest = VK_NULL_HANDLE;
     if (vk.device_failed) return 0;
 
@@ -4620,13 +4754,13 @@ static int bind_draw(uint32_t vs, uint8_t layout, uint8_t instanced, VkPrimitive
         k.spass = (uint8_t)vk.rs[D3DRS_STENCILPASS];
     }
     pipe = VK_NULL_HANDLE;
-    if (changed) {
+    if (variant) {
         const uint8_t zwrite = k.zwrite;
-        k.ps = variant[0];
+        k.ps = variant->shader[cut_mode == CUT_COVER ? CUT_PS_COVER : CUT_PS_SOLID];
         cut_optional = 1;
         pipe = pipeline_get(&k);
-        if (pipe && variant[1]) {
-            k.ps = variant[1];
+        if (pipe && cut_mode == CUT_FRINGE) {
+            k.ps = variant->shader[CUT_PS_REST];
             k.zwrite = 0;
             cut_rest = pipeline_get(&k);
             if (!cut_rest) pipe = VK_NULL_HANDLE;
@@ -4635,9 +4769,10 @@ static int bind_draw(uint32_t vs, uint8_t layout, uint8_t instanced, VkPrimitive
         if (vk.device_failed) return 0;
         if (pipe) {
             cut_count.modes[cut_mode]++;
+            cut_count.contours += variant == &cut_variants[ps][CUT_CONTOUR];
         } else {
             cut = CUT_SHADER;
-            cut_variants[ps].refused[cut_mode] = 1;
+            variant->refused[cut_mode] = 1;
         }
         k.ps = ps;
         k.zwrite = zwrite;
