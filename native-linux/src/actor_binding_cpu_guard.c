@@ -20,6 +20,9 @@ XMMS(SAVE)
 MMS(SAVE)
 #undef SAVE
 memcpy(s->fp,g_fp_stack,sizeof s->fp);s->top=g_fp_top;s->cmp=g_fp_cmp;s->df=g_df;s->cw=g_fp_control_word;s->cc=g_fp_cc;s->memory_offset=g_xbox_mem_offset;s->force_return=g_force_return;s->code_lo=g_xbox_code_lo;s->code_hi=g_xbox_code_hi;if(fegetenv(&s->environment))abort();}
+/* The memory offset, force-return switch and code bounds belong to the whole
+ * process. They are set once, before the guest starts, and other guest threads
+ * read them while they run, so they are copied by save and never written back. */
 void vab_cpu_restore(const VabGuestCpu*s){
 #define RESTORE(r,i) r=s->gpr[i];
 REGS(RESTORE)
@@ -30,5 +33,5 @@ XMMS(RESTORE)
 #define RESTORE(r,i) r=s->mm[i];
 MMS(RESTORE)
 #undef RESTORE
-memcpy(g_fp_stack,s->fp,sizeof s->fp);g_fp_top=s->top;g_fp_cmp=s->cmp;g_df=s->df;g_fp_control_word=s->cw;g_fp_cc=s->cc;g_xbox_mem_offset=s->memory_offset;g_force_return=s->force_return;g_xbox_code_lo=s->code_lo;g_xbox_code_hi=s->code_hi;if(fesetenv(&s->environment))abort();}
+memcpy(g_fp_stack,s->fp,sizeof s->fp);g_fp_top=s->top;g_fp_cmp=s->cmp;g_df=s->df;g_fp_control_word=s->cw;g_fp_cc=s->cc;if(fesetenv(&s->environment))abort();}
 void vab_cpu_observe_call(void(*original)(void),void(*probe)(void*,unsigned),void*user){assert(original);if(!probe){original();return;}VabGuestCpu cpu;vab_cpu_save(&cpu);probe(user,0);vab_cpu_restore(&cpu);original();vab_cpu_save(&cpu);probe(user,1);vab_cpu_restore(&cpu);}
