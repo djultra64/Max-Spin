@@ -15,6 +15,7 @@ extern _Thread_local uint32_t g_eax, g_ecx, g_esp;
 extern ptrdiff_t g_xbox_mem_offset;
 extern size_t xbox_GetMappedSize(void);
 extern size_t g_xbox_total_ram;
+extern uint64_t SDL_GetTicksNS(void);
 extern void __real_sub_000EC950(void);
 extern void __real_sub_000ED720(void);
 extern void __real_sub_001006C0(void);
@@ -41,22 +42,27 @@ extern void __real_sub_000F0330(void);
 #define EVERY_VBLANK 0x80000001u
 enum { ORIGINAL, ADAPTIVE, FORCED };
 static int ready, policy, allow_intro;
-
-typedef struct {
-    int previous_fast, clean_needed;
-} Governor;
+static int64_t tick = 16666667;          /* one vertical blank, ns */
 
 typedef struct {
     PcFramePhase phase;
     uint32_t app, sequence;
-    uint64_t begin;
-    int fast, half, emergency, downshifted;
+    int fast, half, settling;
+    /* Schedule of the content, one tick for each image at 60. */
+    int entered, rest;
+    int64_t began, last, due, shown;    /* shown: content of the last image */
+    uint32_t frames, whole, between, omitted, stalls;
+    int64_t content, rest_ns, stall_ns, lost_ns, late_max;
+    /* Production of the images since the last discontinuity. */
+    struct { int64_t debt; unsigned images, misses; } brief, longer;
+    int brief_over, overload;
+    int64_t longer_debt;                /* of the previous half, 0 if it was sound */
+    uint32_t misses;
 } MatchPhase;
 
 /* Only the guest update thread owns these objects. The loader thread must
  * never inherit its caller's animation or intro scope. */
 static _Thread_local MatchPhase match;
-static _Thread_local Governor governors[PC_FRAME_SCENE+1];
 static _Thread_local uint32_t animating;
 
 enum { MAX_ACTORS = 64, MAX_CHILDREN = 32, MAX_DEPTH = 8 };
@@ -103,6 +109,10 @@ void topspin_scene_rate_init(int verified, TopspinCinematicFps preference)
     policy = preference == TOPSPIN_CINEMATIC_60 ? ADAPTIVE : ORIGINAL;
     if (rate && *rate)
         policy = !strcmp(rate,"60") ? ADAPTIVE : !strcmp(rate,"force60") ? FORCED : ORIGINAL;
+    /* Same limits as the clock that paces the display. */
+    const char *vblank = getenv("RECOMP_VBLANK_HZ");
+    const double hz = vblank ? strtod(vblank,NULL) : 0;
+    tick = (int64_t)(1e9/(hz >= 1 && hz <= 1000 ? hz : 60));
     allow_intro = policy != ORIGINAL && loading && !strcmp(loading,"1");
 }
 
@@ -181,36 +191,11 @@ static void set_match_rate(int fast)
     match.fast = fast;
 }
 
-static int compare_ns(const void *a, const void *b)
+static void decision(const char *reason)
 {
-    uint64_t x = *(const uint64_t *)a, y = *(const uint64_t *)b;
-    return (x > y) - (x < y);
-}
-
-static uint64_t p95(PcExecHistory *h)
-{
-    if (!h->count) return 0;
-    qsort(h->ns,h->count,sizeof h->ns[0],compare_ns);
-    return h->ns[(h->count*95-1)/100];
-}
-
-static unsigned over(const PcExecHistory *h, uint64_t budget)
-{
-    unsigned n = 0;
-    for (unsigned i=0; i<h->count; ++i) n += h->ns[i] > budget;
-    return n;
-}
-
-static int within_budget(const PcExecHistory *h, uint64_t cost, uint64_t limit)
-{
-    return cost <= limit && 100*over(h,16000000) <= h->count;
-}
-
-static void decision(const char *reason, uint64_t cost)
-{
-    fprintf(stderr,"[SCENE-RATE] %s %d reason=%s exec_p95=%.2f\n",
+    fprintf(stderr,"[SCENE-RATE] %s %d reason=%s seq=%u interval=%d\n",
             match.phase == PC_FRAME_REPLAY ? "replay" : "scene",
-            match.fast ? 60 : 30, reason, cost/1e6);
+            match.fast ? 60 : 30,reason,match.sequence,match.fast ? 1 : 2);
 }
 
 static void report_motion(void)
@@ -223,6 +208,16 @@ static void report_motion(void)
             motion.director,motion.held_director,motion.poses,motion.kept,
             motion.held[HELD_STEP],motion.held[HELD_MOVED],motion.held[HELD_CALL],
             motion.trees,motion.scene_held,motion.cameras,motion.first,motion.last);
+    if (!match.entered) return;
+    /* Content shown for the time it took: 1.000 is the speed of the title. */
+    const int64_t elapsed = match.last-match.began, played = elapsed-match.rest_ns;
+    fprintf(stderr,"[MOTION] time %s seq=%u whole=%u between=%u omitted=%u elapsed_ms=%.0f"
+            " paused_ms=%.0f stalls=%u/%.0fms lost_ms=%.1f late_max_ms=%.1f misses=%u"
+            " speed=%.3f\n",
+            match.phase == PC_FRAME_REPLAY ? "replay" : "scene",match.sequence,
+            match.whole,match.between,match.omitted,elapsed/1e6,match.rest_ns/1e6,
+            match.stalls,match.stall_ns/1e6,match.lost_ns/1e6,match.late_max/1e6,match.misses,
+            played > 0 ? (double)match.content/played : 1.0);
 }
 
 static void end_phase(void)
@@ -231,17 +226,6 @@ static void end_phase(void)
     topspin_motion_end();
     report_motion();
     memset(&split,0,sizeof split);
-    Governor *g = &governors[match.phase];
-    g->previous_fast = match.fast;
-    if (g->clean_needed && !match.downshifted) {
-        PcExecHistory h;
-        pc_frame_stats_history(match.phase,PC_EXEC_HISTORY,&h);
-        uint64_t elapsed = h.total - match.begin;
-        if (elapsed < h.count) h.count = (unsigned)elapsed;
-        if (h.count < 30) { /* too short to judge */ }
-        else if (within_budget(&h,p95(&h),13000000)) --g->clean_needed;
-        else g->clean_needed = 2;
-    }
     match = (MatchPhase){0};
     pc_frame_stats_set_phase(PC_FRAME_LIVE);
 }
@@ -252,41 +236,21 @@ static void begin_phase(PcFramePhase phase, uint32_t app, int supported)
         /* A repeated start can reassert the original interval. Keep the latch. */
         if (match.fast && !supported) {
             /* The title already restored two vblanks. Leave it there. */
-            match.fast = 0;
-            PcExecHistory h;
-            pc_frame_stats_history(phase,30,&h);
-            decision("guard",p95(&h));
+            match.fast = match.half = 0;
+            decision("guard");
         } else if (match.fast) set_match_rate(1);
         return;
     }
     end_phase();
-    PcExecHistory h;
-    pc_frame_stats_history(phase,PC_EXEC_HISTORY,&h);
-    match = (MatchPhase){.phase=phase, .app=app, .begin=h.total};
+    match = (MatchPhase){.phase=phase, .app=app};
     memset(&motion,0,sizeof motion);
     match.sequence = topspin_motion_begin(phase == PC_FRAME_REPLAY ? PC_TAG_PHASE_REPLAY : PC_TAG_PHASE_REACTION,app);
     pc_frame_stats_set_phase(phase);
-    const Governor *g = &governors[phase];
-    uint64_t cost = p95(&h);
-    const char *reason;
-    int fast = 0;
-    if (!supported) reason = "guard";
-    else if (policy == ORIGINAL) reason = "original";
-    else if (policy == FORCED) {
-        fast = 1;
-        reason = "force60";
-    } else if (g->clean_needed) reason = "cooldown";
-    else if (h.count >= 120) {
-        fast = within_budget(&h,cost,g->previous_fast ? 14500000 : 13000000);
-        reason = fast ? "headroom" : "budget";
-    } else if (phase == PC_FRAME_SCENE) {
-        pc_frame_stats_history(PC_FRAME_LIVE,PC_EXEC_HISTORY,&h);
-        cost = p95(&h);
-        fast = h.count >= 120 && within_budget(&h,cost,11000000);
-        reason = h.count < 120 ? "history" : fast ? "live" : "live-budget";
-    } else reason = "history";
-    if (fast) set_match_rate(1);
-    decision(reason,cost);
+    /* Every sequence starts at 60, whatever the previous ones cost. */
+    const char *reason = !supported ? "guard" : policy == ORIGINAL ? "original" :
+                         policy == FORCED ? "force60" : "start";
+    if (supported && policy != ORIGINAL) set_match_rate(1);
+    decision(reason);
 }
 
 /* The two speeds of the title. Its slow motion leaves cursors at one half. */
@@ -355,19 +319,6 @@ static int playback(uint32_t r)
            word(r+0xaa0) == 2 && valid_cursor(r);
 }
 
-static void check_budget(void)
-{
-    if (policy != ADAPTIVE) return;
-    PcExecHistory h;
-    pc_frame_stats_history(match.phase,30,&h);
-    if (h.total - match.begin >= 30 && over(&h,16700000) >= 8) match.emergency = 1;
-    if (!match.emergency || match.half) return;
-    set_match_rate(0);
-    match.downshifted = 1;
-    governors[match.phase].clean_needed = 2;
-    decision("overload",p95(&h));
-}
-
 /* The condition the title itself tests before it advances a replay. */
 static int paused(uint32_t app)
 {
@@ -385,6 +336,114 @@ static void identify(uint32_t app, uint32_t flags)
     else if (match.phase) phase = match.phase == PC_FRAME_REPLAY ? PC_TAG_PHASE_REPLAY :
                                   PC_TAG_PHASE_REACTION;
     topspin_motion_update(app,phase,flags);
+}
+
+static void judge_again(void)
+{
+    memset(&match.brief,0,sizeof match.brief);
+    memset(&match.longer,0,sizeof match.longer);
+    match.brief_over = match.overload = 0;
+    match.longer_debt = 0;
+}
+
+/* Sustained overload: two windows of 15 images in a row that each lost a whole
+ * tick with repeated misses, or a drift that grows through 120 images. */
+static void judge(int64_t gap)
+{
+    const int64_t debt = (gap < 2*tick ? gap : 2*tick)-tick;
+    const int miss = gap > tick+tick/16;
+    match.misses += miss;
+    match.brief.debt += debt;
+    match.brief.misses += miss;
+    match.longer.debt += debt;
+    match.longer.misses += miss;
+    if (++match.brief.images == 15) {
+        const int over = match.brief.debt >= tick && match.brief.misses >= 5;
+        if (over && match.brief_over) match.overload = 1;
+        match.brief_over = over;
+        memset(&match.brief,0,sizeof match.brief);
+    }
+    if (++match.longer.images == 60) {
+        const int over = match.longer.debt > 0 && match.longer.misses >= 5;
+        if (over && match.longer_debt && match.longer_debt+match.longer.debt >= 2*tick)
+            match.overload = 1;
+        match.longer_debt = over ? match.longer.debt : 0;
+        memset(&match.longer,0,sizeof match.longer);
+    }
+}
+
+/* Before each update. Original steps are due every two ticks and are never
+ * left out. When time runs short the image between two steps is, so playback
+ * keeps its speed. Lost time is only accepted where the title would lose it. */
+static void schedule(uint32_t app)
+{
+    const int64_t now = (int64_t)SDL_GetTicksNS();
+    const int rest = paused(app);
+    if (match.settling) {
+        match.settling = 0;
+        if (word(INTERVAL) == EVERY_VBLANK && *address(app+0x11c) == 1) set_interval(2);
+    }
+    if (!match.entered) {
+        match.entered = 1;
+        match.began = match.last = match.due = now;
+    }
+    const int64_t gap = now-match.last, period = match.fast ? tick : 2*tick;
+    match.last = now;
+    if (match.rest) match.rest_ns += gap;
+    else match.content += match.shown;
+
+    int64_t late = now-match.due, limit = 2*period;
+    if (rest || match.rest) {
+        /* A pause has no content. Go on from here, on time. */
+        match.due = now;
+        late = 0;
+        judge_again();
+    } else {
+        if (gap > 3*period) {
+            /* A load or a hitch. The title would not hurry after it either. */
+            ++match.stalls;
+            match.stall_ns += gap-period;
+            limit = period;
+        }
+        if (match.fast && match.frames) judge(gap);
+        if (late < 0 && match.frames < 6 && !match.omitted) {
+            /* The first images set the cadence, and the first one was slow. */
+            match.due = now;
+            late = 0;
+        }
+        /* The display clock may also differ slightly from this one. */
+        int64_t lost = late > limit ? late-limit : late > gap/1024 ? gap/1024 : late > 0 ? late : 0;
+        match.lost_ns += lost;
+        match.due += lost;
+        late -= lost;
+        if (late > match.late_max) match.late_max = late;
+    }
+    match.rest = rest;
+
+    if (match.fast && active() && !rest) {
+        if (match.half && late >= tick-tick/4) {
+            topspin_motion_omitted();
+            ++match.omitted;
+            match.half = 0;
+            match.due += tick;
+            match.content += tick;
+        }
+        if (!match.half && match.overload && policy == ADAPTIVE && !scaled.count) {
+            /* This step still follows the last image by one tick. The strict
+             * original interval is written before the next one. */
+            *address(app+0x11c) = 1;
+            match.fast = 0;
+            match.settling = 1;
+            decision("overload");
+        }
+    }
+    if (!rest) {
+        if (match.half) ++match.between;
+        else ++match.whole;
+        ++match.frames;
+    }
+    match.shown = match.fast ? tick : 2*tick;
+    match.due += match.shown;
 }
 
 /* The scene is drawn first and the rules draw the first overlay. */
@@ -406,13 +465,13 @@ void __wrap_sub_000F5C60(void)
 void topspin_scene_frame(void)
 {
     uint32_t app = g_ecx, sp = g_esp;
+    if (ready && match.phase && app == match.app && ram(sp,4) && application(app)) schedule(app);
     if (ready) identify(app,!match.fast || app != match.app ? 0 :
                         match.half ? PC_TAG_INTERMEDIATE : PC_TAG_WHOLE);
     if (!ready || policy == ORIGINAL) {
         __real_sub_000ED720();
         return;
     }
-    if (match.fast && app == match.app && ram(sp,4) && active()) check_budget();
     __real_sub_000ED720();
     /* A start may have been dispatched inside this very update. */
     if (match.fast && app == match.app && g_esp == sp+4 && ram(sp,4) && active())
