@@ -22,6 +22,9 @@ extern void __real_sub_001006C0(void);
 extern void __real_sub_000F5C60(void);
 extern void __real_sub_00143DE0(void);
 extern void __real_sub_000853C0(void);
+extern void __real_sub_001462C0(void);
+extern void __real_sub_00079C40(void);
+extern void __real_sub_001B4CD0(void);
 extern void sub_000EFF40_gen(void);
 extern void __real_sub_0015AA70(void);
 extern void __real_sub_000ED020(void);
@@ -333,6 +336,36 @@ void __wrap_sub_000853C0(void)
     if (ready && ram(sp,0x14) && (word(sp) == 0x7911f || word(sp) == 0x79133)) pc = word(sp+0x10);
     __real_sub_000853C0();
     if (pc) topspin_motion_visible(pc,(g_eax & 0xff) == 1);
+}
+
+/* The drawing of one body in every traversal, with all that it carries. */
+void __wrap_sub_001462C0(void)
+{
+    const int token = topspin_motion_body(g_ecx,g_esp);
+    __real_sub_001462C0();
+    topspin_motion_body_end(token);
+}
+
+/* An extra pass over a body, only while a scene asks for it. Its manager draws
+ * here and not in 79AE0. */
+void __wrap_sub_00079C40(void)
+{
+    const uint32_t manager = g_ecx;
+    const int token = topspin_motion_direct(manager,g_esp);
+    topspin_motion_draw(TOPSPIN_DRAW_MODEL,manager,0);
+    __real_sub_00079C40();
+    topspin_motion_draw(TOPSPIN_DRAW_MODEL_END,0,0);
+    topspin_motion_body_end(token);
+}
+
+/* Nothing can stop these triangles once the title is here. The routine reuses
+ * its arguments, so the number of indices is read first. */
+void __wrap_sub_001B4CD0(void)
+{
+    uint32_t indices = 0;
+    const int known = topspin_motion_read(g_esp+8,&indices);
+    __real_sub_001B4CD0();
+    topspin_motion_geometry(known,indices);
 }
 
 void __wrap_sub_0015AA70(void)

@@ -229,19 +229,18 @@ static void material_before(const VabGuestCpu*cpu){
 #define HPT_START() VabGuestCpu cpu;vab_cpu_save(&cpu)
 #define HPT_ORIGINAL(original) guest_thread_restore(&cpu);original();vab_cpu_save(&cpu)
 extern void __real_sub_00079AE0(void),__real_sub_00085450(void),__real_sub_0006BCA0(void),__real_sub_00086810(void),sub_00068AE0_hair_trace_original(void);
-void (*topspin_draw_tier_observer)(uint32_t,uint32_t,uint32_t);
-void (*topspin_draw_leaf_observer)(uint32_t,uint32_t);
-static uint32_t stacked(uint32_t offset){uint32_t n=0;if(g_esp>=0x10000u&&g_esp<=0x03ffffe0u)memcpy(&n,(const void*)((uintptr_t)g_xbox_mem_offset+g_esp+offset),4);return n;}
-/* The title pops nothing here, but its return address is gone afterwards. */
-static void select_tier(void){
- void(*observer)(uint32_t,uint32_t,uint32_t)=topspin_draw_tier_observer;if(!observer){__real_sub_00086810();return;}
- uint32_t pc=stacked(0),position=stacked(4);__real_sub_00086810();observer(pc,position,g_eax);
-}
+/* The observer hears the start and the end of every call, whatever this trace
+ * does. It reads what it needs itself and changes no register. */
+void (*topspin_draw_observer)(TopspinDrawEvent,uint32_t,uint32_t);
+#define TELL(event,a,b) do{if(topspin_draw_observer)topspin_draw_observer(event,a,b);}while(0)
+static void select_tier(void){TELL(TOPSPIN_DRAW_TIER,g_esp,0);__real_sub_00086810();TELL(TOPSPIN_DRAW_TIER_END,g_eax,0);}
+static void draw_manager(void){TELL(TOPSPIN_DRAW_MODEL,g_ecx,0);__real_sub_00079AE0();TELL(TOPSPIN_DRAW_MODEL_END,0,0);}
+static void draw_mesh(void){TELL(TOPSPIN_DRAW_MESH,g_ecx,0);sub_00068AE0_hair_trace_original();TELL(TOPSPIN_DRAW_MESH_END,0,0);}
 #define HPT_OFF(original) if(!enabled()){original();return;}
-void __wrap_sub_00079AE0(void){HPT_OFF(__real_sub_00079AE0);HPT_START();HptManager m={0};manager_before(&m,&cpu);HPT_ORIGINAL(__real_sub_00079AE0);manager_after(&m);guest_thread_restore(&cpu);}
+void __wrap_sub_00079AE0(void){HPT_OFF(draw_manager);HPT_START();HptManager m={0};manager_before(&m,&cpu);HPT_ORIGINAL(draw_manager);manager_after(&m);guest_thread_restore(&cpu);}
 void __wrap_sub_00085450(void){HPT_OFF(__real_sub_00085450);HPT_START();HptModel m={0};model_before(&m,&cpu);HPT_ORIGINAL(__real_sub_00085450);model_after(&m);guest_thread_restore(&cpu);}
 void __wrap_sub_0006BCA0(void){HPT_OFF(__real_sub_0006BCA0);HPT_START();HptRigid r={0};rigid_before(&r,&cpu);HPT_ORIGINAL(__real_sub_0006BCA0);rigid_after(&r);guest_thread_restore(&cpu);}
-void sub_00068AE0(void){if(topspin_draw_leaf_observer)topspin_draw_leaf_observer(g_ecx,stacked(4));HPT_OFF(sub_00068AE0_hair_trace_original);HPT_START();material_before(&cpu);HPT_ORIGINAL(sub_00068AE0_hair_trace_original);guest_thread_restore(&cpu);}
+void sub_00068AE0(void){HPT_OFF(draw_mesh);HPT_START();material_before(&cpu);HPT_ORIGINAL(draw_mesh);guest_thread_restore(&cpu);}
 void __wrap_sub_00086810(void){
  HPT_OFF(select_tier);HPT_START();HptManager*m=manager_scope;uint32_t caller=0;int matching=0;
  if(m&&m->admitted&&argument(&cpu,1)==m->manager+0x10&&argument(&cpu,2)==m->thresholds&&argument(&cpu,3)==m->threshold_count){matching=1;caller=argument(&cpu,0);}

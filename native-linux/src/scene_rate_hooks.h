@@ -34,21 +34,33 @@ void topspin_motion_overlay(void);
 void topspin_motion_leave(uint32_t return_pc);
 /* At the entry of 6D150: its stack and the camera F0330 is drawing. */
 void topspin_motion_view(uint32_t esp, uint32_t entry);
-/* The gates of a body, in the order of the title. */
+/* The gates of a body, in the order of the title. A traversal asks if each one
+ * is visible, looks at its enable byte and draws it with one of its routines.
+ * body and direct take the object or the manager in ECX and the stack at the
+ * entry. Their answer goes to body_end after the original. */
 void topspin_motion_actors(uint32_t owner, int begin);
-void topspin_motion_tier(uint32_t return_pc, uint32_t position, uint32_t tier);
 void topspin_motion_visible(uint32_t return_pc, int visible);
-void topspin_motion_actor(uint32_t object, int begin);
+int topspin_motion_body(uint32_t object, uint32_t esp);
+int topspin_motion_direct(uint32_t manager, uint32_t esp);
+void topspin_motion_body_end(int token);
+/* After 1B4CD0, the only routine that writes the triangles of a mesh. indices
+ * counts them, and means nothing unless known. */
+void topspin_motion_geometry(int known, uint32_t indices);
 /* At the entry of 74520: its stack. */
 void topspin_motion_palette(uint32_t esp);
-void topspin_motion_leaf(uint32_t drawable, uint32_t context);
 
-/* Optional observers of two calls in hair_pass_trace.c, installed once before
- * the guest starts. They run on whichever thread draws and only count.
- * tier: return address, position argument and the tier the title chose.
- * leaf: one mesh and the context it is drawn with, on every route.
- * NULL costs one comparison. */
-extern void (*topspin_draw_tier_observer)(uint32_t,uint32_t,uint32_t);
-extern void (*topspin_draw_leaf_observer)(uint32_t,uint32_t);
+/* Optional observer of three calls in hair_pass_trace.c, installed once before
+ * the guest starts. It runs on whichever thread draws and only counts. NULL
+ * costs one comparison. */
+typedef enum {
+    TOPSPIN_DRAW_TIER,                  /* 86810 starts: its stack */
+    TOPSPIN_DRAW_TIER_END,              /* the tier it chose */
+    TOPSPIN_DRAW_MODEL,                 /* a manager starts to draw: the manager */
+    TOPSPIN_DRAW_MODEL_END,
+    TOPSPIN_DRAW_MESH,                  /* 68AE0 starts one mesh: the mesh */
+    TOPSPIN_DRAW_MESH_END
+} TopspinDrawEvent;
+extern void (*topspin_draw_observer)(TopspinDrawEvent,uint32_t,uint32_t);
+void topspin_motion_draw(TopspinDrawEvent event, uint32_t a, uint32_t b);
 
 #endif

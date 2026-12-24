@@ -406,8 +406,9 @@ function(topspin_add_image image target_name)
         target_sources(${target_name} PRIVATE src/scene_rate_hooks.c src/scene_rate_adapter.c)
         target_compile_definitions(${target_name} PRIVATE TOPSPIN_SCENE_RATE=1)
         # The director is a same-file call and uses the pipeline's manual route.
-        # The first four only observe. The others serve the opt-in loading path.
+        # The first two lines only observe. The third serves the opt-in loading path.
         foreach(hook IN ITEMS 001006C0 000F5C60 00143DE0 000853C0
+                              001462C0 00079C40 001B4CD0
                               0015AA70 000ED020 00016437 0001563A 00143EB0 0014C6D0 0013E4F0)
             target_link_options(${target_name} PRIVATE "-Wl,--wrap=sub_${hook}")
         endforeach()
