@@ -85,7 +85,7 @@ class VideoSettings(unittest.TestCase):
                     exact = base == h and keep == ssaa
                     expected = [h // 9 * 16, h, raster // 9 * 16, raster, base, int(keep), int(exact)]
                     self.assertEqual(actual, expected if base else [0])
-                    self.assertEqual('Device limit' in run.stderr, not exact)
+                    self.assertEqual('Admission limit' in run.stderr, not exact)
 
     def test_device_budget_accounts_for_depth_alignment_and_shared_attachments(self):
         heights = (720, 900, 1080, 1440, 1800, 2160)
