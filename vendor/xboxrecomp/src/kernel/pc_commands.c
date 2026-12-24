@@ -5,6 +5,7 @@
  * a second cursor that could go stale at wrap or on a compatibility write.
  */
 #include "pc_commands.h"
+#include "pc_frame_tag.h"
 #include <stdatomic.h>
 #include <stdlib.h>
 #if defined(_WIN32)
@@ -127,4 +128,59 @@ void pc_commands_stop(void)
     atomic_store(&reader, NULL);
     atomic_store(&published, 0);
     pc_commands_notify();
+}
+
+/* Frame identity. The registration is final. Producer tags and their joins
+ * are not collected yet, so every mark is refused and all counts are zero. */
+_Static_assert(sizeof(PcFrameTag) == 88, "the frame tag layout is shared with the host");
+enum { TAG_EMPTY, TAG_WRITING, TAG_READY };
+static _Atomic int tag_state;
+static PcFrameCallbacks tag_callbacks;
+static PcFrameWorker tag_worker;
+
+int pc_frame_tag_register(const PcFrameCallbacks *callbacks, const PcFrameWorker *worker)
+{
+    int empty = TAG_EMPTY;
+    if (!callbacks || !worker || callbacks->version != PC_FRAME_TAG_VERSION ||
+        !atomic_compare_exchange_strong(&tag_state, &empty, TAG_WRITING)) return 0;
+    tag_callbacks = *callbacks;
+    tag_worker = *worker;
+    atomic_store_explicit(&tag_state, TAG_READY, memory_order_release);
+    return 1;
+}
+
+const PcFrameCallbacks *pc_frame_callbacks(void)
+{
+    static const PcFrameCallbacks none = {.version = PC_FRAME_TAG_VERSION};
+    return atomic_load_explicit(&tag_state, memory_order_acquire) == TAG_READY ?
+           &tag_callbacks : &none;
+}
+
+void pc_frame_tag_init(PcFrameTag *tag)
+{
+    *tag = (PcFrameTag){.version = PC_FRAME_TAG_VERSION};
+    if (atomic_load_explicit(&tag_state, memory_order_acquire) != TAG_READY ||
+        !tag_worker.generation || !tag_worker.image) return;
+    tag->generation = tag_worker.generation;
+    tag->image = tag_worker.image;
+    tag->leg = tag_worker.leg;
+    tag->valid = PC_TAG_HAS_WORKER;
+}
+
+int pc_frame_tag_mark(uint32_t at, const PcFrameTag *tag)
+{
+    (void)at;
+    (void)tag;
+    return 0;
+}
+
+void pc_frame_tag_wrap(uint32_t at, uint32_t reset)
+{
+    (void)at;
+    (void)reset;
+}
+
+void pc_frame_tag_counts(PcFrameTagCounts *out)
+{
+    *out = (PcFrameTagCounts){0};
 }

@@ -1,0 +1,177 @@
+/* Identity of guest work from its update to the displayed image, and the
+ * optional host callbacks that receive it. Own work: djultra64.
+ *
+ * Everything is passed by value or valid only during the call. No guest
+ * pointers. No dependency on host symbols: the host registers callbacks.
+ * All functions here have their single definition in pc_commands.c.
+ *
+ * Every *_ns value is on the system monotonic clock in nanoseconds:
+ * QueryPerformanceCounter converted by its frequency on Windows and
+ * CLOCK_MONOTONIC on Linux. It is comparable between worker processes. */
+#ifndef PC_FRAME_TAG_H
+#define PC_FRAME_TAG_H
+#include <stdint.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+#define PC_FRAME_TAG_VERSION 1u
+#define PC_FRAME_NS_UNKNOWN UINT64_MAX  /* a time or duration that was not measured */
+
+/* Phase of the guest update that produced the work. Never inferred later. */
+enum {
+    PC_TAG_PHASE_UNKNOWN,
+    PC_TAG_PHASE_STARTUP,               /* worker start to its first interactive or match update */
+    PC_TAG_PHASE_LOAD,                  /* loading, including the pan while data still arrives */
+    PC_TAG_PHASE_INPUT_WAIT,            /* loaded, waiting for the player (PRESS START) */
+    PC_TAG_PHASE_INTRO,                 /* fly-over or walk-on, neither loading nor waiting */
+    PC_TAG_PHASE_LIVE,                  /* live play and ordinary interactive screens */
+    PC_TAG_PHASE_REACTION,              /* scene between points */
+    PC_TAG_PHASE_WIPE,                  /* wipe into or out of a replay or scene */
+    PC_TAG_PHASE_REPLAY,                /* replay playback */
+    PC_TAG_PHASE_PAUSED,                /* guest pause */
+    PC_TAG_PHASE_TRANSITION,            /* cut between phases that belongs to neither */
+    PC_TAG_PHASE_SUSPENDED,             /* no foreground output, for example a minimized window */
+    PC_TAG_PHASES
+};
+
+/* PcFrameTag.valid. A field whose bit is clear is unknown and must read zero. */
+enum {
+    PC_TAG_HAS_WORKER      = 1u << 0,   /* generation, image and leg */
+    PC_TAG_HAS_PHASE       = 1u << 1,
+    PC_TAG_HAS_SEQUENCE    = 1u << 2,
+    PC_TAG_HAS_UPDATE      = 1u << 3,
+    PC_TAG_HAS_SHOT        = 1u << 4,
+    PC_TAG_HAS_VIEW        = 1u << 5,
+    PC_TAG_HAS_VIEW_COUNT  = 1u << 6,
+    PC_TAG_HAS_PASS        = 1u << 7,
+    PC_TAG_HAS_ACTOR       = 1u << 8,
+    PC_TAG_HAS_PUBLICATION = 1u << 9,
+    PC_TAG_HAS_RANGE       = 1u << 10,  /* wrap, packet_begin and packet_end */
+    PC_TAG_HAS_INTERVAL    = 1u << 11,
+    PC_TAG_HAS_FLIP        = 1u << 12,
+    PC_TAG_HAS_PRESENT     = 1u << 13
+};
+
+/* PcFrameTag.flags. Neither WHOLE nor INTERMEDIATE means unknown. */
+enum {
+    PC_TAG_WHOLE          = 1u << 0,    /* authoritative original step */
+    PC_TAG_INTERMEDIATE   = 1u << 1,    /* visual sample between two original steps */
+    PC_TAG_DISCONTINUITY  = 1u << 2,    /* first update after a cut, seek, skip or resume */
+    PC_TAG_VERIFIED_SCENE = 1u << 3,    /* view and pass come from a verified match scene, not the HUD */
+    PC_TAG_MIXED          = 1u << 4     /* joined work disagreed: the disagreeing fields are cleared */
+};
+
+typedef struct PcFrameTag {
+    uint64_t present_id;    /* C: logical presentation, from 1, never reused in a worker */
+    uint32_t version;       /* PC_FRAME_TAG_VERSION */
+    uint32_t valid;         /* PC_TAG_HAS_* */
+    uint32_t flags;         /* PC_TAG_WHOLE and following */
+    uint32_t generation;    /* A: worker start number in this session, from 1 */
+    uint32_t image;         /* A: opaque host image number, nonzero */
+    uint32_t leg;           /* A: review route leg, 0 outside the route */
+    uint32_t phase;         /* B: PC_TAG_PHASE_* */
+    uint32_t sequence;      /* B: distinct replay, scene or intro, from 1 in a worker */
+    uint32_t update;        /* B: guest update serial, also consumed by an omitted intermediate */
+    uint32_t shot;          /* B: camera shot within the sequence, from 1 */
+    uint32_t view;          /* B: view in this update, from 0 for the main one */
+    uint32_t view_count;    /* B: views drawn by this update */
+    uint32_t pass;          /* B: pass number, equal across updates for the same view pass */
+    uint32_t actor;         /* B: token stable in a sequence, never a guest address */
+    uint32_t publication;   /* C: PUT publication serial of the last command word */
+    uint32_t wrap;          /* C: times the producer returned to the start of its buffer */
+    uint32_t packet_begin;  /* C: first command byte, contiguous offset (address & 0x0fffffff) */
+    uint32_t packet_end;    /* C: exclusive end, same units and wrap */
+    uint32_t interval;      /* C: vblanks in the actual swap request, 1 to 7 */
+    uint32_t flip;          /* C: executor flip counter of this image */
+} PcFrameTag;               /* 88 bytes, no padding */
+
+/* ---- Worker identity and registration (A to C) ------------------------ */
+
+typedef struct PcFrameWorker {
+    uint32_t generation;    /* worker start number in this session, from 1; 0 if unknown */
+    uint32_t image;         /* opaque host image number, nonzero */
+    uint32_t leg;           /* review route leg, 0 outside the route */
+} PcFrameWorker;
+
+/* Points in the life of one logical presentation. */
+enum {
+    PC_FRAME_STAGE_REQUESTED = 1,       /* swap request decoded, before its display dispatch */
+    PC_FRAME_STAGE_COMPLETED,           /* flip increment: all its commands were executed */
+    PC_FRAME_STAGE_STALLED,             /* executor starts waiting for the display slot */
+    PC_FRAME_STAGE_RELEASED             /* display slot free, presentation follows */
+};
+
+/* Executor time since the previous present callback. PC_FRAME_NS_UNKNOWN if
+ * not sampled. The five spans never overlap. */
+typedef struct PcFrameCost {
+    uint64_t busy_ns;       /* exclusive command execution */
+    uint64_t idle_ns;       /* nothing published */
+    uint64_t stall_ns;      /* waiting for the display slot */
+    uint64_t software_ns;   /* waiting for software methods */
+    uint64_t wake_late_ns;  /* wake overshoot past the requested time */
+} PcFrameCost;
+
+enum {
+    PC_FRAME_SPAN_FILE_OPEN = 1,
+    PC_FRAME_SPAN_FILE_READ,
+    PC_FRAME_SPAN_SAVE                  /* one save stage */
+};
+typedef struct PcFrameSpan {
+    uint64_t begin_ns, end_ns;          /* both on the shared clock */
+    uint64_t bytes;                     /* transferred, 0 if not applicable */
+    uint32_t kind;                      /* PC_FRAME_SPAN_* */
+    uint32_t stage;                     /* save stage in commit order from 1, else 0 */
+} PcFrameSpan;
+
+/* Any member may be NULL. A callback must not block, call the guest or keep
+ * a pointer it received. */
+typedef struct PcFrameCallbacks {
+    uint32_t version;                   /* PC_FRAME_TAG_VERSION */
+    /* Executor thread. detail is the raw 0x0100 parameter for REQUESTED, else 0. */
+    void (*stage)(const PcFrameTag *tag, uint32_t stage, uint32_t detail, uint64_t now_ns);
+    /* Executor thread, after RELEASED and immediately before the host present
+     * of the same image. Exactly once for each present_id. */
+    void (*present)(const PcFrameTag *tag, const PcFrameCost *cost);
+    /* Any thread, possibly several at once. */
+    void (*span)(const PcFrameSpan *span);
+} PcFrameCallbacks;
+
+/* Once per process, before the guest or the executor starts. Copies both
+ * arguments. Returns 1 if stored, 0 for a wrong version, a missing argument
+ * or a second registration. There is no unregistration. */
+int pc_frame_tag_register(const PcFrameCallbacks *callbacks, const PcFrameWorker *worker);
+/* Any thread. Never NULL. The table never changes once registered. */
+const PcFrameCallbacks *pc_frame_callbacks(void);
+
+/* ---- Production (B to C) ---------------------------------------------- */
+
+/* Any thread. Clears the tag, then sets its version and worker identity. */
+void pc_frame_tag_init(PcFrameTag *tag);
+
+/* Guest thread that owns the command buffer, before it publishes PUT.
+ * Command words from `at` on belong to this tag until the next mark. `at` is
+ * the guest address of the next word to be written. PC_FRAME_MARK_NEXT starts
+ * at the next publication when that address is unknown. For a span buffered
+ * across scopes, mark its original tag, then mark the current tag again.
+ * Fields owned by C are ignored. Returns 1 if kept, 0 if dropped (counted). */
+#define PC_FRAME_MARK_NEXT 0u
+int pc_frame_tag_mark(uint32_t at, const PcFrameTag *tag);
+/* Same thread. The producer left `at` and continues at `reset`. */
+void pc_frame_tag_wrap(uint32_t at, uint32_t reset);
+
+/* Totals since the worker started. Any thread. */
+typedef struct PcFrameTagCounts {
+    uint64_t marks;         /* accepted marks */
+    uint64_t overflow;      /* marks or ranges lost to a full ring */
+    uint64_t unknown;       /* presentations without a producer tag */
+    uint64_t mixed;         /* presentations with PC_TAG_MIXED */
+    uint64_t ambiguous;     /* consumed ranges that matched no single publication */
+} PcFrameTagCounts;
+void pc_frame_tag_counts(PcFrameTagCounts *out);
+
+#ifdef __cplusplus
+}
+#endif
+#endif
