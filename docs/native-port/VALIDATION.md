@@ -25,7 +25,8 @@ Una imagen llega tarde cuando supera en 1,5 ms o más el intervalo pedido.
 
 En Windows, el menú principal se quedó parado una vez entre 16 arranques. En
 esa misma sesión, el jugador cercano faltaba en una imagen antes del saque
-en los tres cambios que se miraron. Los dos fallos se corrigieron después.
+en los tres cambios que se miraron. La
+causa encontrada de cada fallo se corrigió después en el código.
 
 Estos cambios son posteriores a las sesiones y no tienen todavía un resultado en
 juego: la imagen repetida al final de escenas y repeticiones, el contorno de
