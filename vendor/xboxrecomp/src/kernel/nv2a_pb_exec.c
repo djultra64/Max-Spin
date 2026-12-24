@@ -437,6 +437,18 @@ static PcFrameTag packet, batch_tag, drawing, staged;
 static uint64_t next_present;
 static int have_draws, completed, requested;
 static int packet_indirect, batch_indirect, have_indirect_draws;
+/* Fields of the current image that two of its draws claimed with different
+ * values. No later draw can bring one of them back. JOIN_STEP stands for
+ * WHOLE against INTERMEDIATE. */
+enum { JOIN_STEP = 1u << 30, JOIN_TARGETS = 4 };
+static uint32_t disputed;
+/* How the draws of a worker joined into images. The executor counts in one and
+ * leaves a copy with each image, which is what the host may read. */
+static struct JoinCounts {
+    uint64_t draws, neutral, unmarked, split, images, silent, other;
+    uint64_t disputed[6];               /* images: phase, sequence, update, shot, views, step */
+    struct { uint32_t w, h; uint64_t n; } target[JOIN_TARGETS]; /* of the neutral draws */
+} joined, joined_seen;
 /* One state clock, independent of the periodic legacy stall counters.
  * Exclude the synchronous host presentation itself. Only the portion of a
  * command wait beyond its one-millisecond bound moves from idle to late. */
@@ -749,6 +761,7 @@ static void finish_cost(const PcFrameTag *tag)
     if (!atomic_compare_exchange_strong(&cost_owner, &expected, COST_ADDING)) return;
     if (!totals.n) pc_frame_tag_init(&totals.tag);
     add_cost(&totals, tag, r);
+    joined_seen = joined;
     unsigned i;
     for (i = 0; i < n_groups; ++i) {
         PcFrameTag *key = &groups[i].tag;
@@ -770,6 +783,33 @@ static void finish_cost(const PcFrameTag *tag)
         last_summary = state_start;
         if (i < COST_GROUPS) pending_progress = &groups[i];
     }
+}
+
+/* neutral: draws that name their update and no phase. unmarked: neither. split:
+ * primitives whose own commands disagreed. disputed: images in which two draws
+ * claimed different values, by field. silent: images whose phase nobody told. */
+static void join_report(const PcFrameTag *worker)
+{
+    char targets[JOIN_TARGETS*48] = " none";
+    size_t used = 0;
+    for (unsigned i = 0; i < JOIN_TARGETS && joined_seen.target[i].n; ++i) {
+        int n = snprintf(targets + used, sizeof targets - used, " %ux%u:%llu", joined_seen.target[i].w,
+                         joined_seen.target[i].h, (unsigned long long)joined_seen.target[i].n);
+        if (n < 0 || (size_t)n >= sizeof targets - used) break;
+        used += (size_t)n;
+    }
+    fprintf(stderr, "[REPLAY-TRACE] pb=join generation=%u image=%u leg=%u images=%llu silent=%llu draws=%llu"
+            " neutral=%llu unmarked=%llu split=%llu disputed_phase=%llu disputed_sequence=%llu"
+            " disputed_update=%llu disputed_shot=%llu disputed_views=%llu disputed_step=%llu"
+            " neutral_targets%s other=%llu\n",
+            worker->generation, worker->image, worker->leg,
+            (unsigned long long)joined_seen.images, (unsigned long long)joined_seen.silent,
+            (unsigned long long)joined_seen.draws, (unsigned long long)joined_seen.neutral,
+            (unsigned long long)joined_seen.unmarked, (unsigned long long)joined_seen.split,
+            (unsigned long long)joined_seen.disputed[0], (unsigned long long)joined_seen.disputed[1],
+            (unsigned long long)joined_seen.disputed[2], (unsigned long long)joined_seen.disputed[3],
+            (unsigned long long)joined_seen.disputed[4], (unsigned long long)joined_seen.disputed[5],
+            targets, (unsigned long long)joined_seen.other);
 }
 
 void nv2a_pb_cost_report(void)
@@ -797,6 +837,7 @@ void nv2a_pb_cost_report(void)
     fprintf(stderr, "[REPLAY-TRACE] pb=marks generation=%u image=%u leg=%u refused=%llu discarded=%llu\n",
             worker.generation, worker.image, worker.leg,
             (unsigned long long)refused, (unsigned long long)discarded);
+    join_report(&worker);
     if (!totals.n) return;
     for (unsigned i = 0; i < COST_SLOW && slow[i].gap; ++i) {
         const PcFrameTag *t = &slow[i].tag;
@@ -856,6 +897,7 @@ void nv2a_pb_tag_reset(void)
     if (have_draws) {
         drawing = packet;
         drawing.flags = PC_TAG_MIXED;
+        disputed = UINT32_MAX;
     }
     if (!completed && staged.present_id) {
         uint64_t id = staged.present_id;
@@ -871,6 +913,20 @@ void nv2a_pb_tag_reset(void)
 #endif
 }
 
+static void join_publication(PcFrameTag *a, const PcFrameTag *b)
+{
+    a->publication = b->publication;
+    a->valid = (a->valid & ~PC_TAG_HAS_PUBLICATION) | (b->valid & PC_TAG_HAS_PUBLICATION);
+    if ((a->valid & b->valid & PC_TAG_HAS_RANGE) && a->wrap == b->wrap &&
+        a->packet_begin <= b->packet_begin) a->packet_end = b->packet_end;
+    else {
+        a->valid &= ~PC_TAG_HAS_RANGE;
+        a->wrap = a->packet_begin = a->packet_end = 0;
+    }
+}
+
+/* One packet or primitive. What a part of it does not say is unknown for all
+ * of it, so a field in only one of them is a disagreement too. */
 static void intersect_tag(PcFrameTag *a, const PcFrameTag *b)
 {
 #define INTERSECT(bit, field) \
@@ -891,14 +947,68 @@ static void intersect_tag(PcFrameTag *a, const PcFrameTag *b)
     a->flags = ((a->flags | b->flags) & (PC_TAG_MIXED | PC_TAG_DISCONTINUITY)) |
                (a->flags & b->flags & (PC_TAG_WHOLE | PC_TAG_INTERMEDIATE | PC_TAG_VERIFIED_SCENE));
     if (a->flags & PC_TAG_MIXED) a->flags &= ~PC_TAG_VERIFIED_SCENE;
-    a->publication = b->publication;
-    a->valid = (a->valid & ~PC_TAG_HAS_PUBLICATION) | (b->valid & PC_TAG_HAS_PUBLICATION);
-    if ((a->valid & b->valid & PC_TAG_HAS_RANGE) && a->wrap == b->wrap &&
-        a->packet_begin <= b->packet_begin) a->packet_end = b->packet_end;
-    else {
-        a->valid &= ~PC_TAG_HAS_RANGE;
-        a->wrap = a->packet_begin = a->packet_end = 0;
+    join_publication(a, b);
+}
+
+/* One more draw of an image. The title also draws during its update, before
+ * the image can tell its phase or sequence: those draws name only the update.
+ * They do not deny the rest, so a field nobody has claimed yet is taken from
+ * whoever claims it. Two different values leave it unknown for this image. */
+static void join_image(PcFrameTag *a, const PcFrameTag *b)
+{
+    const uint32_t step = PC_TAG_WHOLE | PC_TAG_INTERMEDIATE;
+#define JOIN(bit, field) \
+    if ((b->valid & bit) && !(disputed & bit)) { \
+        if (!(a->valid & bit)) { \
+            a->field = b->field; a->valid |= bit; \
+        } else if (a->field != b->field) { \
+            a->field = 0; a->valid &= ~bit; a->flags |= PC_TAG_MIXED; disputed |= bit; \
+        } \
     }
+    JOIN(PC_TAG_HAS_PHASE, phase)
+    JOIN(PC_TAG_HAS_SEQUENCE, sequence)
+    JOIN(PC_TAG_HAS_UPDATE, update)
+    JOIN(PC_TAG_HAS_SHOT, shot)
+    JOIN(PC_TAG_HAS_VIEW_COUNT, view_count)
+#undef JOIN
+    a->flags |= b->flags & (PC_TAG_MIXED | PC_TAG_DISCONTINUITY);
+    if (!(disputed & JOIN_STEP)) a->flags |= b->flags & step;
+    if ((a->flags & step) == step) {
+        a->flags = (a->flags & ~step) | PC_TAG_MIXED;
+        disputed |= JOIN_STEP;
+    }
+    join_publication(a, b);
+}
+
+static void count_draw(const PcFrameTag *tag)
+{
+    ++joined.draws;
+    joined.split += (tag->flags & PC_TAG_MIXED) != 0;
+    if (tag->valid & PC_TAG_HAS_PHASE) return;
+    if (!(tag->valid & PC_TAG_HAS_UPDATE)) {
+        ++joined.unmarked;
+        return;
+    }
+    ++joined.neutral;
+    for (unsigned i = 0; i < JOIN_TARGETS; ++i) {
+        if (!joined.target[i].n) {
+            joined.target[i].w = s_gpu.clip_w;
+            joined.target[i].h = s_gpu.clip_h;
+        } else if (joined.target[i].w != s_gpu.clip_w || joined.target[i].h != s_gpu.clip_h) continue;
+        ++joined.target[i].n;
+        return;
+    }
+    ++joined.other;
+}
+
+static void count_image(void)
+{
+    static const uint32_t field[] = {PC_TAG_HAS_PHASE, PC_TAG_HAS_SEQUENCE, PC_TAG_HAS_UPDATE,
+                                     PC_TAG_HAS_SHOT, PC_TAG_HAS_VIEW_COUNT, JOIN_STEP};
+    ++joined.images;
+    joined.silent += !((drawing.valid | disputed) & PC_TAG_HAS_PHASE);
+    for (unsigned i = 0; i < sizeof field/sizeof *field; ++i)
+        joined.disputed[i] += (disputed & field[i]) != 0;
 }
 
 void nv2a_pb_tag_packet(uint32_t at, uint32_t end, int continuation, int indirect)
@@ -945,8 +1055,12 @@ static void tag_draw(void)
         return;
     }
     PcFrameTag tag = frame_identity();
-    if (have_draws) intersect_tag(&drawing, &tag);
-    else drawing = tag;
+    count_draw(&tag);
+    if (have_draws) join_image(&drawing, &tag);
+    else {
+        drawing = tag;
+        disputed = 0;
+    }
     have_draws = 1;
 }
 
@@ -974,6 +1088,7 @@ static void frame_stage(uint32_t stage, uint32_t detail)
         if (have_draws || have_indirect_draws) {
             /* An indirect-only frame cannot borrow the flip packet's tag. */
             if (!have_draws) pc_frame_tag_init(&drawing);
+            else count_image();
             drawing.present_id = staged.present_id;
             drawing.interval = staged.interval;
             drawing.valid |= staged.valid & (PC_TAG_HAS_PRESENT | PC_TAG_HAS_INTERVAL);

@@ -60,7 +60,10 @@ enum {
     PC_TAG_INTERMEDIATE   = 1u << 1,    /* visual sample between two original steps */
     PC_TAG_DISCONTINUITY  = 1u << 2,    /* first update after a cut, seek, skip or resume */
     PC_TAG_VERIFIED_SCENE = 1u << 3,    /* view and pass come from a verified match scene, not the HUD */
-    PC_TAG_MIXED          = 1u << 4     /* joined work disagreed: the disagreeing fields are cleared */
+    /* Joined work disagreed: the disagreeing fields are cleared. The draws of an
+     * image disagree only if two of them claim different values. One that leaves
+     * a field unknown does not deny it. */
+    PC_TAG_MIXED          = 1u << 4
 };
 
 typedef struct PcFrameTag {
