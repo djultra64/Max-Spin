@@ -7,7 +7,7 @@
 #include <string.h>
 #include <sys/stat.h>
 static const unsigned heights[]={TOPSPIN_RESOLUTION_HEIGHTS};
-static const char*const aa_labels[]={"GAME SETTINGS","OFF","MSAA 2X","MSAA 4X","MSAA 8X","SSAA 2X2"};
+static const char*const aa_labels[]={"GAME AA","OFF","MSAA 2X","MSAA 4X","MSAA 8X","SSAA 2X2"};
 static const char*const filter_labels[]={"ORIGINAL","SUPER-XBR 2X","SUPER-XBR 4X"};
 /* Under Gamescope the launcher forces fullscreen in the session copy only, so
  * a saved windowed mode is not a pending change. */
@@ -32,9 +32,16 @@ int topspin_native_graphics_configure(TopspinNativeGraphics*m,const char*path,To
 void topspin_native_graphics_begin(TopspinNativeGraphics*m){
  if(!m||!m->configured)return;
  m->requested=m->saved;
- if(!available(m,&m->saved)){m->requested=m->running;m->requested.cinematic_fps=m->saved.cinematic_fps;strcpy(m->status,"UNSUPPORTED SETTINGS");return;}
- if(same(&m->saved,&m->running))snprintf(m->status,sizeof m->status,"RUNNING %u X %u",topspin_graphics_resolution_width(m->running.resolution_height),m->running.resolution_height);
- else strcpy(m->status,"RESTART TO APPLY");
+ int pending=!same(&m->saved,&m->running);
+ const char*state=pending?"NOW":"RUNNING";
+ if(!available(m,&m->saved)){
+  m->requested=m->running;m->requested.cinematic_fps=m->saved.cinematic_fps;
+  state="FALLBACK";pending=0;
+ }
+ unsigned factor=m->running.aa==TOPSPIN_AA_SSAA2X2?2u:1u;
+ unsigned height=m->running.resolution_height;
+ snprintf(m->status,sizeof m->status,"%s %s %uX%u%s",state,aa_labels[m->running.aa],
+          topspin_graphics_resolution_width(height)*factor,height*factor,pending?" - RESTART":"");
 }
 int topspin_native_graphics_adjust(TopspinNativeGraphics*m,unsigned row,int direction){
  if(!m||!m->configured||row>4||(direction!=1&&direction!=-1))return 0;
