@@ -70,7 +70,7 @@ class VideoSettings(unittest.TestCase):
             env = dict(self.environment, TOPSPIN_GRAPHICS_INI=str(self.ini))
             h = int(values['resolution_height'])
             ssaa = values['aa'] == 'ssaa2x2'
-            for mw, mh in ((8192, 4096), (7680, 2160), (7679, 2160), (4096, 4096),
+            for mw, mh in ((15360, 4320), (15359, 4320), (15360, 4319), (8192, 4096), (7680, 2160), (7679, 2160), (4096, 4096),
                            (5120, 1440), (8192, 1000), (2560, 720), (2559, 4096), (8192, 719)):
                 with self.subTest(choice=choice['label'], mw=mw, mh=mh):
                     run = subprocess.run([self.binary, 'fit', str(mw), str(mh)], capture_output=True,
@@ -90,37 +90,42 @@ class VideoSettings(unittest.TestCase):
     def test_device_budget_accounts_for_depth_alignment_and_shared_attachments(self):
         heights = (720, 900, 1080, 1440, 1800, 2160)
         env = dict(self.environment, TOPSPIN_GRAPHICS_INI=str(self.ini))
-        for h, aa in ((2160, 'guest'), (1080, 'ssaa2x2')):
+        for h, aa in ((2160, 'guest'), (1080, 'ssaa2x2'), (2160, 'ssaa2x2')):
             values = DEFAULTS | dict(resolution_height=h, aa=aa)
             data = ''.join(f'{k}={v}\n' for k, v in values.items()).encode('ascii')
             self.ini.write_bytes(data)
             for depth, pad in ((4, 0), (4, 65536), (8, 32768)):
-                # Five colors and three distinct depths, including one double-width pair.
                 def size(lines):
-                    return lines * (lines // 9 * 16) * (6 * 4 + 4 * depth) + pad * 8
-                for budget in (size(2160), size(2160) - 1, 128 << 20, size(720), size(720) - 1):
-                    with self.subTest(aa=aa, depth=depth, pad=pad, budget=budget):
-                        run = subprocess.run([self.binary, 'fit', '8192', '4096', str(budget),
-                                              str(depth), str(pad)], cwd=self.base, env=env,
+                    extra = 2 if lines > 2160 else 0
+                    return lines * (lines // 9 * 16) * ((6 + extra) * 4 + 4 * depth) + pad * (8 + extra)
+                target = h * (2 if aa == 'ssaa2x2' else 1)
+                for budget, extended in ((size(2160), 0), (size(2160) - 1, size(4320)),
+                                         (128 << 20, 0), (size(720), 0), (size(720) - 1, 0),
+                                         (size(2160), size(4320)), (size(2160), size(4320) - 1),
+                                         (size(4320), 0), (size(4320), size(4320) - 1)):
+                    with self.subTest(h=h, aa=aa, depth=depth, pad=pad, budget=budget, extended=extended):
+                        run = subprocess.run([self.binary, 'fit', '15360', '4320', str(budget),
+                                              str(depth), str(pad), str(extended)], cwd=self.base, env=env,
                                              text=True, capture_output=True)
                         self.assertEqual(run.returncode, 0, run.stderr)
                         base = max((v for v in heights if v <= h and size(v) <= budget), default=0)
-                        keep = aa == 'ssaa2x2' and budget >= size(2160)
+                        limit = (extended or budget) if target > 2160 else budget
+                        keep = base == h and aa == 'ssaa2x2' and limit >= size(target)
                         raster = base * (2 if keep else 1)
                         expected = [h // 9 * 16, h, raster // 9 * 16, raster, base,
-                                    int(keep), int(raster == 2160)]
+                                    int(keep), int(raster == target)]
                         self.assertEqual(list(map(int, run.stdout.split())), expected if base else [0])
                         self.assertEqual(self.ini.read_bytes(), data)
 
     def test_unsupported_saved_aa_does_not_prevent_start_or_drop_the_resolution(self):
         for height in (1440, 1800, 2160):
-            for aa in ('ssaa2x2', 'msaa4'):
+            for aa in ('off', 'msaa2', 'msaa4', 'msaa8'):
                 with self.subTest(height=height, aa=aa):
                     self.launch(dict(resolution_height=height, aa=aa, filter2d='superxbr2x',
                                      window_mode='fullscreen'), height, height, 2, 1)
 
-    def test_session_pin_cannot_force_supersampling_above_4k(self):
-        self.launch(dict(aa='ssaa2x2'), 1440, 1440, TOPSPIN_SESSION_INTERNAL_HEIGHT='1440')
+    def test_session_pin_preserves_supersampling_above_4k(self):
+        self.launch(dict(aa='ssaa2x2'), 2160, 4320, TOPSPIN_SESSION_INTERNAL_HEIGHT='2160')
 
     def test_unimplemented_cap_does_not_change_render_size(self):
         self.launch(dict(resolution_height=900, frame_cap=120), 900, 900)

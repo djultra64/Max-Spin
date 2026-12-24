@@ -8,7 +8,7 @@ extern "C" {
 /* Before any device: supervisor TOPSPIN_SESSION_INTERNAL_HEIGHT pins one
  * persistent-window session; fresh owner query must remove inherited pin.
  * TOPSPIN_SESSION_RENDER_INI pins the entire raw preference per supervisor.
- * SSAA2x2 uses2x raster dimensions at720/900/1080; output remains nominal.
+ * SSAA2x2 doubles both raster axes at all six heights; output remains nominal.
  * Otherwise explicit TOPSPIN_INTERNAL_HEIGHT720..2160 wins over
  * TOPSPIN_GRAPHICS_INI, then720default. Invalid INI safely falls back720 without
  * overwriting it. A recognized but unsupported AA or cap falls back separately
