@@ -6238,6 +6238,7 @@ void pc_vk_stage_display(uint32_t color)
 }
 
 #include "d3d8_vk_between.inc"
+#include "d3d8_vk_scanout.inc"
 
 #include "d3d8_vk_reduce.inc"
 
@@ -6327,10 +6328,12 @@ static PcVkResult canvas_present(void)
             if (g_queue_stats.queued || g_queue_stats.skipped) {
                 PcPresentReport perf = pc_present_finish(&g_queue_stats);
                 const double ms = qf.QuadPart > 0 ? 1000.0 / (double)qf.QuadPart : 0;
+                char screen[320];
+                scanout_text(screen, sizeof screen);
                 LOG("[FRAME-PACING] queued=%u skipped=%u samples=%u queue_interval_ms "
-                    "min=%.2f p50=%.2f p95=%.2f p99=%.2f max=%.2f",
+                    "min=%.2f p50=%.2f p95=%.2f p99=%.2f max=%.2f%s",
                     perf.queued, perf.skipped, perf.samples, perf.low * ms, perf.p50 * ms,
-                    perf.p95 * ms, perf.p99 * ms, perf.high * ms);
+                    perf.p95 * ms, perf.p99 * ms, perf.high * ms, screen);
             }
             gpu_work_lines();
             figure_line();
@@ -6510,6 +6513,8 @@ static PcVkResult canvas_present(void)
         pi.swapchainCount = 1;
         pi.pSwapchains = &vk.swap;
         pi.pImageIndices = &image;
+        ScanoutRequest shown = {0};
+        pi.pNext = scanout_request(&shown);
         LARGE_INTEGER qa, qb;
         int dpt_a_ok=QueryPerformanceCounter(&qa);
         r = vkQueuePresentKHR(vk.queue, &pi);
@@ -6537,6 +6542,8 @@ static PcVkResult canvas_present(void)
             if (vk.device_failed) return PC_VK_FAILED;
         }
         const int queued = r == VK_SUCCESS || r == VK_SUBOPTIMAL_KHR;
+        if (queued) scanout_queued(&shown, event->time_ns, event->gpu_ns, vk.slot_count == 1);
+        scanout_collect();
         pc_present_observe(&g_queue_stats, queued, dpt_b_ok ? qb.QuadPart : 0);
         if (queued) { result = PC_VK_QUEUED; trace_raster(1); }
         if (!queued) {
@@ -7452,6 +7459,7 @@ static void swapchain_make(void)
     /* Supplying oldSwapchain retires it even on failure. Never reuse it on
      * the next attempt. A driver rejecting a low-latency mode can use FIFO. */
     overlay_format(ci.imageFormat);
+    ci.flags = scanout_flags();
     r = vkCreateSwapchainKHR(vk.dev, &ci, NULL, &vk.swap);
     swap_signals_release();
     vk.swap_n = 0;
@@ -7485,6 +7493,7 @@ static void swapchain_make(void)
             swap_signals_make();
             LOG("swap chain %ux%u, %u images, present mode %d", ci.imageExtent.width,
                 ci.imageExtent.height, vk.swap_n, (int)ci.presentMode);
+            scanout_begin(ci.flags);
         }
     }
     if (old)
@@ -7518,6 +7527,8 @@ static int device_make(void)
     }
     if (has_ext(iext, n_iext, "VK_KHR_get_physical_device_properties2"))
         inst_ext[n_inst++] = "VK_KHR_get_physical_device_properties2";
+    if (want_surface && has_ext(iext, n_iext, "VK_KHR_get_surface_capabilities2"))
+        inst_ext[n_inst++] = "VK_KHR_get_surface_capabilities2";
     app.pApplicationName = g_window_title;
     app.apiVersion = VK_API_VERSION_1_1;
     ici.pApplicationInfo = &app;
@@ -7586,7 +7597,20 @@ static int device_make(void)
     dci.pQueueCreateInfos = &qci;
     dci.enabledExtensionCount = n_dev;
     dci.ppEnabledExtensionNames = dev_ext;
-    if (vkCreateDevice(vk.phys, &dci, NULL, &vk.dev) != VK_SUCCESS) {
+    /* Times from the display are never worth a session without a device. */
+    const unsigned scanout_ext = want_surface ? scanout_extensions(dev_ext + n_dev, 8 - n_dev) : 0;
+#ifdef SCANOUT_API
+    if (scanout_ext) dci.pNext = &scanout_features.timing;
+#endif
+    dci.enabledExtensionCount = n_dev + scanout_ext;
+    VkResult made = vkCreateDevice(vk.phys, &dci, NULL, &vk.dev);
+    if (made == VK_SUCCESS && scanout_ext) scanout_device();
+    if (made != VK_SUCCESS && scanout_ext) {
+        dci.pNext = NULL;
+        dci.enabledExtensionCount = n_dev;
+        made = vkCreateDevice(vk.phys, &dci, NULL, &vk.dev);
+    }
+    if (made != VK_SUCCESS) {
         LOG("no Vulkan logical device");
         return 0;
     }

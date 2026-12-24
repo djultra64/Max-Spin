@@ -112,6 +112,7 @@ static int menu_pc_enabled;
 #include "kernel/kernel.h"
 #include "kernel/xbox_memory_layout.h"
 #include "kernel/nv2a_flip.h"
+#include "kernel/pc_display.h"
 #include "kernel/pc_geometry.h"
 #include "kernel/pc_texture_bindings.h"
 #include "kernel/pc_material_state.h"
@@ -583,6 +584,7 @@ static void present(void) {
     pthread_mutex_lock(&present_lock);
     if(atomic_load(&frame_closing)) { pthread_mutex_unlock(&present_lock); return; }
     pc_vk_identify_present(pc_frame_take_present());
+    pc_display_steer(pc_vk_pace(pc_display_shift()));
     PcVkResult result=pc_vk_present(&canvas);
     uint64_t now=SDL_GetTicksNS();
     uint64_t exec_ns=PC_FRAME_NS_UNKNOWN,fence_ns=PC_FRAME_NS_UNKNOWN;
@@ -634,6 +636,7 @@ static int present_between(int now) {
     pthread_mutex_lock(&present_lock);
     if(atomic_load(&frame_closing)) { pthread_mutex_unlock(&present_lock); return 0; }
     pc_vk_identify_present(0);
+    pc_display_steer(pc_vk_pace(pc_display_shift()));
     PcVkResult result=pc_vk_present(&canvas);
     drain_frame_events();
     pthread_mutex_unlock(&present_lock);

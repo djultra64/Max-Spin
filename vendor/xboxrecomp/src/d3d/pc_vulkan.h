@@ -171,6 +171,11 @@ PcVkResult pc_vk_present(PcVkFrame *frame);
 /* Render owner only. Consume this frame's fence waits and compile counts. */
 uint64_t pc_vk_frame_timing(uint32_t *shaders, uint32_t *pipelines);
 
+/* Render owner, immediately before pc_vk_present. shift_ns is how far the host
+ * clock has been moved. Returns how far it should be, so that images are ready
+ * shortly before a refresh and none waits for a second one. */
+int64_t pc_vk_pace(int64_t shift_ns);
+
 /* ---- Frame events -------------------------------------------------------
  * Identity comes from kernel/pc_frame_tag.h. Times use the same clock and
  * PC_VK_NS_UNKNOWN has the value of PC_FRAME_NS_UNKNOWN. */
@@ -188,7 +193,8 @@ void pc_vk_identify_present(uint64_t present_id);
 typedef enum {
     PC_VK_EVENT_QUEUED = 1,             /* pc_vk_present returned: one for each call, any result */
     PC_VK_EVENT_RETIRED,                /* all submissions of the presentation finished on the GPU */
-    PC_VK_EVENT_DISPLAYED               /* actual presentation time, only where supported */
+    PC_VK_EVENT_DISPLAYED,              /* actual presentation time, only where supported */
+    PC_VK_EVENT_UNSEEN                  /* it never reached the display: a later image replaced it */
 } PcVkEventKind;
 /* GPU timestamp spans of one presentation, summed over its submissions. */
 typedef enum {
@@ -217,6 +223,8 @@ typedef struct PcVkFrameEvent {
     uint32_t slot;                      /* recording slot, from 0 */
     uint32_t submissions;               /* queue submissions it needed, with forced flushes */
     uint32_t queries_lost;              /* timestamps unavailable, overflowed or not requested */
+    /* Valid in DISPLAYED: from the end of its work to the refresh that showed it. */
+    uint64_t waited_ns;
 } PcVkFrameEvent;
 
 /* Copy and remove pending events, oldest first. One consumer at a time: the
