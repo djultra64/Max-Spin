@@ -1255,12 +1255,19 @@ static uint64_t tick_time;
 /* The same tick without the delay of its delivery. */
 static EvenTick tick_even;
 
+/* The tick that comes after this many others, as far as it is known now. A
+ * clock that knows of a move to come answers with it here. */
+static uint64_t tick_deadline(uint32_t ticks)
+{
+    return tick_even.time+period(ticks);
+}
+
 static void publish_next_flip(uint32_t context, const volatile uint32_t *q)
 {
     uint64_t at=0;
     if (q && tick_time && tick_context==context && tick_serial==q[SERIAL]) {
         const uint32_t slot=FIRST_SLOT+SLOT_WORDS*(q[READ_INDEX]&1u), wait=q[slot+1]-tick_serial;
-        if (q[slot] && wait && wait<=8) at=tick_even.time+period(wait);
+        if (q[slot] && wait && wait<=8) at=tick_deadline(wait);
     }
     atomic_store_explicit(&next_flip,at,memory_order_release);
 }

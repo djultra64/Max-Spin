@@ -2,6 +2,7 @@
  * The optional reference uses the same memory, time, interrupt and event. */
 #include "pc_frame_queue.h"
 #include "even_tick.h"
+#include "kernel/nv2a_between_late.h"
 #include <stddef.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -252,6 +253,27 @@ static void check_even_tick(void)
     even_tick_step(&e,1,at,period);
     CHECK(e.time == at && !e.late[0] && !e.late[1] && !e.late[2]);
 }
+
+/* Which of the two made a picture late: the one in between or the clock. */
+static void check_late_cause(void)
+{
+    const uint64_t ms = 1000000, slot = 1000*ms;
+#define CAUSE(...) between_cause(&(BetweenTurn){ .slot = slot, __VA_ARGS__ },4*ms,2*ms)
+    CHECK(CAUSE(.ended=slot-9*ms,.released=slot,.presented=slot+ms,.drawn=1) == BETWEEN_IN_TIME);
+    CHECK(CAUSE(.ended=slot-9*ms,.released=slot+ms,.presented=slot+2*ms,.drawn=1) == BETWEEN_IN_TIME);
+    /* Its work: past the slot, waited for, or in the way of the present. */
+    CHECK(CAUSE(.ended=slot+1,.released=slot+5*ms,.presented=slot+6*ms) == BETWEEN_OVERRAN);
+    CHECK(CAUSE(.ended=slot-ms,.released=slot-2*ms,.presented=slot,.again=1) == BETWEEN_OVERRAN);
+    CHECK(CAUSE(.ended=slot-9*ms,.released=slot,.presented=slot+ms,.waited=1) == BETWEEN_WAITED);
+    CHECK(CAUSE(.ended=slot-9*ms,.released=slot,.presented=slot+5*ms,.drawn=1) == BETWEEN_PRESENT);
+    /* The clock: let go late with nothing at work. */
+    CHECK(CAUSE(.ended=slot-9*ms,.released=slot+5*ms,.presented=slot+6*ms,.drawn=1) == BETWEEN_CLOCK);
+    CHECK(CAUSE(.ended=slot-9*ms,.released=slot+3*ms,.presented=slot+4*ms) == BETWEEN_CLOCK);
+    /* Both at once is not excused. */
+    CHECK(CAUSE(.ended=slot-9*ms,.released=slot+5*ms,.presented=slot+10*ms,.drawn=1) == BETWEEN_PRESENT);
+    CHECK(CAUSE(.ended=slot-9*ms,.released=slot+5*ms,.presented=slot+6*ms,.waited=1) == BETWEEN_WAITED);
+#undef CAUSE
+}
 #endif
 
 int main(void)
@@ -264,6 +286,7 @@ int main(void)
     if (!topspin_display_init(OWNER) || !service) return 2;
     reject_unknown();
     check_even_tick();
+    check_late_cause();
 #endif
     check_requests();
     unsigned long long legacy = 0;

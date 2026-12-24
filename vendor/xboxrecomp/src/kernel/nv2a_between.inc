@@ -35,6 +35,7 @@
  * speaks against a picture before it and not only the first of it. It also
  * looks at replays, which get no picture in between. */
 #include "../d3d/pc_vulkan.h"
+#include "nv2a_between_late.h"
 
 enum { BT_DRAWS = 2560, BT_BANKS = 1024, BT_WINDOW = 32, BT_NONE = 0xffff, BT_WORLDS = 12,
        BT_PAUSE = 16,                   /* most steps left out after failed attempts */
@@ -79,7 +80,8 @@ static struct {
     int placed, adrift;                 /* the last step named the shot; the camera is not known since then */
     int ended;                          /* the title's picture was delayed: none for the rest of it */
     uint64_t slot;                      /* of the title's picture that an attempt was made before, or 0 */
-    uint64_t released;                  /* when the title's picture was let go */
+    uint64_t over, released;            /* the attempt was over; the title's picture was let go */
+    int held_up;                        /* it had to wait for that */
     unsigned waits;                     /* pc_vk_between_delayed before it */
     int drawn;                          /* and the second one went to the GPU, after the title's had finished */
     uint64_t cpu_sum, title_sum, second_sum;
@@ -655,13 +657,36 @@ static void between_failed(const char *why)
     mid.next_pause = !mid.next_pause ? 1 : mid.next_pause * 2 < BT_PAUSE ? mid.next_pause * 2 : BT_PAUSE;
 }
 
-/* The title's own picture had to wait for one of these, or came late after it. */
-static void between_delayed(const char *why)
+/* The title's own picture was late. If that was the attempt's doing, the rest
+ * of the passage has none. If the display clock moved, only the next steps are
+ * left out, until the new slots are known. The line says which it was. */
+static void between_late(BetweenCause cause, uint64_t by)
 {
+    static const char *const why[] = { "", "the attempt ended after the slot", "its work was waited for",
+                                       "the present after it took too long" };
+    const char *passage = between_passage(mid.phase, mid.sequence);
+    if (cause == BETWEEN_IN_TIME) return;
+    if (cause == BETWEEN_CLOCK) {
+        ++mid.clock;
+        mid.calm = BT_CALM;
+        fprintf(stderr, "[BETWEEN] %s sequence=%u late_us=%llu cause=clock (the display clock moved, nothing of the "
+                "picture in between was at work): %u steps left out\n", passage, mid.sequence,
+                (unsigned long long)by / 1000, (unsigned)BT_CALM);
+        return;
+    }
     ++mid.delayed;
-    if (!mid.ended) fprintf(stderr, "[BETWEEN] %s sequence=%u update=%u %s: only the title's pictures until its end\n",
-                            between_passage(mid.phase, mid.sequence), mid.sequence, mid.step[1]->update, why);
+    if (cause == BETWEEN_OVERRAN) ++mid.overran;
+    if (!mid.ended) fprintf(stderr, "[BETWEEN] %s sequence=%u late_us=%llu cause=between (%s): only the title's "
+                            "pictures until its end\n", passage, mid.sequence, (unsigned long long)by / 1000, why[cause]);
     mid.ended = 1;
+}
+
+/* The deadline: when the next picture is let go, or 0 if that is not known.
+ * The host answers, and nothing else here knows the clock. */
+static uint64_t between_deadline(void)
+{
+    const PcFrameCallbacks *host = pc_frame_callbacks();
+    return host->next_flip ? host->next_flip() : 0;
 }
 
 /* When it would be ready if it was as slow as the slowest of the last ones. */
@@ -675,8 +700,7 @@ static uint64_t between_ready_ns(uint64_t recent)
  * known. Everything here must end before that slot. */
 static void between_try(BetweenStep *old, BetweenStep *now)
 {
-    const PcFrameCallbacks *host = pc_frame_callbacks();
-    const uint64_t begun = pc_commands_now(), slot = host->next_flip ? host->next_flip() : 0;
+    const uint64_t begun = pc_commands_now(), slot = between_deadline();
     const uint64_t recent = pc_vk_recent_gpu_ns(), present = between_expect(&mid.present, 1000000);
     if (!slot || slot > begun + 3 * BT_REFRESH || !recent) {
         between_limit(slot ? "gpu time unknown" : "slot unknown");
@@ -714,7 +738,7 @@ static void between_try(BetweenStep *old, BetweenStep *now)
     }
     mid.slot = slot;
     mid.waits = pc_vk_between_delayed();
-    mid.drawn = 0;
+    mid.drawn = mid.held_up = 0;
     const int left = guest_turn_leave();
     mid.last_how = 0;
     between_pair(old, now);
@@ -776,31 +800,20 @@ static void between_try(BetweenStep *old, BetweenStep *now)
             }
         }
     }
-    if (held_up) {
-        ++mid.overran;
-        between_delayed("ended after the slot");
-    }
+    mid.held_up = held_up;
     guest_turn_return(left);
 }
 
-/* The title's picture that an attempt was made before has been presented. The
- * attempt was over before the slot, or between_try has already said otherwise.
- * If the display clock lets the picture go later than that, the clock has moved
- * and stays there, as it also does in live play: nothing waited for the attempt.
- * What counts is the time from then on. The next steps are left out until the
- * new slots are known. */
+/* The title's picture that an attempt was made before has been presented. */
 static void between_presented(void)
 {
-    const uint64_t now = pc_commands_now(), slot = mid.slot;
-    const uint64_t from = mid.released > slot ? mid.released : slot;
+    const uint64_t slot = mid.slot;
+    const BetweenTurn turn = { .slot = slot, .ended = mid.over, .released = mid.released, .presented = pc_commands_now(),
+                               .again = mid.held_up, .waited = pc_vk_between_delayed() != mid.waits, .drawn = mid.drawn };
+    const uint64_t after = turn.presented > slot ? turn.presented - slot : 0;
     mid.slot = 0;
-    if (now > slot && (now - slot) / 1000 > mid.after_us) mid.after_us = (uint32_t)((now - slot) / 1000);
-    if (pc_vk_between_delayed() != mid.waits) between_delayed("its work was waited for");
-    else if (mid.drawn && now > from + BT_LATE) between_delayed("the next present was late");
-    else if (from > slot + BT_MARGIN) {
-        ++mid.clock;
-        mid.calm = BT_CALM;
-    }
+    if (after / 1000 > mid.after_us) mid.after_us = (uint32_t)(after / 1000);
+    between_late(between_cause(&turn, BT_LATE, BT_MARGIN), after);
 }
 
 /* The line of one step: what was done, and everything against it. room_us is
@@ -866,8 +879,7 @@ static void between_show(const PcFrameTag *tag)
         ++mid.steps;
         const uint32_t shown = mid.shown, limited = mid.limited;
         int searched = 0;
-        const PcFrameCallbacks *host = pc_frame_callbacks();
-        const uint64_t slot = between_log && host->next_flip ? host->next_flip() : 0;
+        const uint64_t slot = between_log ? between_deadline() : 0;
         const int64_t room = slot ? ((int64_t)(slot - pc_commands_now()) - BT_REFRESH) / 1000 : -1000000;
         const uint32_t drawn = now->n;
         char surfaces[640];
@@ -930,4 +942,6 @@ static void between_show(const PcFrameTag *tag)
     between_two = two;
     if (follow) between_arm();
     else pc_vk_keep_draws(0);
+    /* All that was done for a picture in between ends here, its log too. */
+    if (mid.slot) mid.over = pc_commands_now();
 }
