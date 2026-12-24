@@ -17,6 +17,7 @@
 #include "character_command.h"
 #include "portable_paths.h"
 #include "session_log.h"
+#include "session_picture.h"
 #ifndef MAXSPIN_VERSION /* CMake sets the release number. */
 #define MAXSPIN_VERSION "development"
 #endif
@@ -32,7 +33,8 @@ static SessionLog session_log;
 static LRESULT CALLBACK procedure(HWND h,UINT m,WPARAM w,LPARAM l)
 {
  if(m==WM_CLOSE){if(!closing)close_deadline=GetTickCount64()+WORKER_CLOSE_MS;closing=1;if(quit_event)SetEvent(quit_event);return 0;}
- if(m==WM_ERASEBKGND)return 1;
+ LRESULT painted;
+ if(session_picture_message(h,m,w,&painted))return painted;
  if(m==WM_DESTROY){PostQuitMessage(0);return 0;}
  if(m==WM_DPICHANGED){
   RECT next=*(RECT*)l;

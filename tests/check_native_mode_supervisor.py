@@ -62,7 +62,7 @@ def build_fixture_launcher(cc, work):
         encoding="ascii",
     )
     sources = (
-        "launcher_windows.c", "graphics_settings_windows.c", "ui_layout_windows.c",
+        "launcher_windows.c", "session_picture.c", "graphics_settings_windows.c", "ui_layout_windows.c",
         "character_windows.c", "character_launcher.c", "character_launcher_windows.c",
         "character_command.c",
     )
@@ -73,7 +73,7 @@ def build_fixture_launcher(cc, work):
         *(str(WINDOWS / "src" / source) for source in sources),
         str(FRONTEND / "src/graphics_settings.c"), str(modal), "-mwindows", "-municode",
         "-Wl,--stack,8388608,--wrap=MessageBoxW,--wrap=__imp_MessageBoxW",
-        "-lshell32", "-lcomdlg32", "-luser32", "-lole32", "-ladvapi32",
+        "-lshell32", "-lcomdlg32", "-luser32", "-lgdi32", "-lole32", "-ladvapi32",
         "-o", str(launcher),
     ], work, "fixture-launcher-build.log")
     return launcher, asset_name

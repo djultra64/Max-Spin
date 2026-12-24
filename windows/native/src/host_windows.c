@@ -3,6 +3,7 @@
 #define VK_USE_PLATFORM_WIN32_KHR
 #include "host_windows.h"
 #include <windows.h>
+#include "session_picture.h"
 #include <vulkan/vulkan.h>
 #include "d3d8_vk.h"
 #include "d3d8_xbox.h"
@@ -16,6 +17,8 @@
 extern void guest_turn_set_code(const void*,size_t);
 static HWND drawable;
 static HWND presentation_view;
+static int view_shown;
+static ULONGLONG view_ready;
 static wchar_t *wide(const char *s) {
  if(!s)return NULL;int n=MultiByteToWideChar(CP_UTF8,MB_ERR_INVALID_CHARS,s,-1,NULL,0);
  if(!n)return NULL;wchar_t *w=malloc((size_t)n*sizeof*w);if(w&&!MultiByteToWideChar(CP_UTF8,MB_ERR_INVALID_CHARS,s,-1,w,n)){free(w);w=NULL;}return w;
@@ -96,7 +99,9 @@ int topspin_windows_register_guest_code(void) {
 uintptr_t topspin_windows_parent_window(void) {const char *s=getenv("MAX_SPIN_PARENT_HWND");if(!s)return 0;char *end;unsigned long long value=strtoull(s,&end,0);if(!*s||*end||!value||!IsWindow((HWND)(uintptr_t)value)){fputs("[HOST] Invalid parent HWND\n",stderr);exit(2);}return (uintptr_t)value;}
 /* Keep one foreground window in the supervisor. Each renderer needs a native
  * target owned by its own process. In particular, FIFO can consistently fail
- * with VK_ERROR_NATIVE_WINDOW_IN_USE_KHR on another process's HWND. */
+ * with VK_ERROR_NATIVE_WINDOW_IN_USE_KHR on another process's HWND.
+ * The view stays hidden until it has an image, so the supervisor's window
+ * keeps showing the previous mode's last one meanwhile. */
 static LRESULT CALLBACK view_proc(HWND view, UINT message, WPARAM w, LPARAM l)
 {
  if(message==WM_ERASEBKGND)return 1;
@@ -115,12 +120,51 @@ int topspin_windows_attach_drawable(uintptr_t hwnd,int*w,int*h)
  WNDCLASSW klass={.lpfnWndProc=view_proc,.hInstance=module,.lpszClassName=L"MaxSpinRenderView"};
  if(!RegisterClassW(&klass)&&GetLastError()!=ERROR_CLASS_ALREADY_EXISTS)return 0;
  presentation_view=CreateWindowExW(WS_EX_NOACTIVATE|WS_EX_NOPARENTNOTIFY,
-     klass.lpszClassName,L"",WS_CHILD|WS_VISIBLE|WS_DISABLED,0,0,*w,*h,drawable,NULL,module,NULL);
+     klass.lpszClassName,L"",WS_CHILD|WS_DISABLED,0,0,*w,*h,drawable,NULL,module,NULL);
  if(!presentation_view){
   fprintf(stderr,"[WINDOW] Cannot create a local presentation view, Win32 %lu\n",GetLastError());
   return 0;
  }
  return 1;
+}
+
+/* Main-thread only, on every pass once an image has been queued. The desktop
+ * needs a moment to take over that image. A view shown at once can be black
+ * for one refresh. */
+void topspin_windows_show_drawable(void)
+{
+ if(!presentation_view||view_shown)return;
+ if(!view_ready)view_ready=GetTickCount64();
+ if(GetTickCount64()-view_ready<40)return;
+ view_shown=1;
+ ShowWindow(presentation_view,SW_SHOWNA);
+ PostMessageW(drawable,MAXSPIN_PICTURE_SHOWN,0,0);
+}
+
+static int covers_screen(HWND window)
+{
+ RECT client;
+ MONITORINFO info={.cbSize=sizeof info};
+ return GetClientRect(window,&client)&&
+     GetMonitorInfoW(MonitorFromWindow(window,MONITOR_DEFAULTTONEAREST),&info)&&
+     client.right>=info.rcMonitor.right-info.rcMonitor.left&&
+     client.bottom>=info.rcMonitor.bottom-info.rcMonitor.top;
+}
+
+/* Call after the last image, before this process and its view end. The wait
+ * lets the images already queued reach the screen, so none of them is newer
+ * than the one kept. A window that covers the screen goes black instead: the
+ * driver may show its images without the desktop, and a copy is then black or
+ * minutes old. A supervisor that does not answer is left alone. */
+void topspin_windows_hold_image(void)
+{
+ if(!presentation_view||!view_shown)return;
+ const int keep=!covers_screen(drawable);
+ if(keep)Sleep(50);
+ DWORD_PTR kept=0;
+ ULONGLONG start=GetTickCount64();
+ if(!SendMessageTimeoutW(drawable,MAXSPIN_PICTURE_HOLD,keep,0,SMTO_ABORTIFHUNG,1000,&kept))kept=0;
+ fprintf(stderr,"[WINDOW] between modes: %s ms=%llu\n",kept?"last image":"black",(unsigned long long)(GetTickCount64()-start));
 }
 
 /* Main-thread only. Resizing the child automatically invalidates the swap

@@ -521,6 +521,14 @@ static void drain_frame_events(void) {
     pc_frame_drain_done(lost);
 }
 
+/* Windows destroys this mode's view with the process. Leave its last image,
+ * or black, in the window that the next mode will use. */
+static void keep_last_image(void) {
+#ifdef _WIN32
+    topspin_windows_hold_image();
+#endif
+}
+
 static void report_frame_stats(void) {
     int state=FRAME_RUNNING;
     if(!atomic_compare_exchange_strong(&frame_closing,&state,FRAME_CLOSING)) {
@@ -538,6 +546,7 @@ static void report_frame_stats(void) {
     for(unsigned retry=0; pthread_mutex_trylock(&present_lock); ++retry) {
         if(retry==50) {
             fputs("[FRAME-PACING] shutdown=owner-busy\n",stderr);
+            keep_last_image();
             atomic_store(&frame_closing,FRAME_REPORTED);
             return;
         }
@@ -556,6 +565,7 @@ static void report_frame_stats(void) {
     uint64_t times[2];
     pc_frame_worker_finish(shutdown,vk_done,times);
     publish_endpoints(times);
+    keep_last_image();
     atomic_store(&frame_closing,FRAME_REPORTED);
 }
 
@@ -1125,6 +1135,7 @@ int main(int argc,char **argv) {
         if(parent_hwnd) {
             host.drawable_size(&window_w,&window_h,NULL);
             display_info(window_w,window_h,parent_hwnd,mode_changed);
+            if(atomic_load(&host_window_presented)) topspin_windows_show_drawable();
         }
 #endif
         topspin_controls_finish_events();
