@@ -130,12 +130,13 @@ def build_worker(args, work):
     handoff = (WINDOWS / "src/image_handoff_windows.c" if WINDOWS_HOST
                else FRONTEND / "src/image_handoff.c")
     if WINDOWS_HOST:
-        flags = ["-DWIN32_LEAN_AND_MEAN", "-DNOMINMAX", "-DGUEST_TURN_NO_WRAPPERS",
+        flags = ["-DWIN32_LEAN_AND_MEAN", "-DNOMINMAX", "-DGUEST_TURN_NO_WRAPPERS=",
                  "-I", str(WINDOWS / "runtime")]
         libraries = ["-luser32"]
         view = work / "presentation-view.exe"
         run_build([args.cc, "-std=gnu11", "-O1", *flags, "-I", str(sdk/"src"),
                    "-I", str(sdk/"src/d3d"), str(WINDOWS/"tests/presentation_view.c"),
+                   str(WINDOWS/"runtime/guest_turn_windows.c"),
                    "-lvulkan-1", "-luser32", "-ladvapi32", "-o", str(view)], work, "fixture-view-build.log")
         subprocess.run([str(view)], cwd=work, check=True, timeout=15)
     elif args.protocol_only:

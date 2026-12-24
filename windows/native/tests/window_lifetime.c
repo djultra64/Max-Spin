@@ -12,7 +12,6 @@
 #include "pc_gpu.h"
 #include "d3d8_xbox.h"
 static unsigned created,destroyed;
-void guest_turn_set_code(const void*a,size_t b){(void)a;(void)b;}
 void xbox_HostInputFocus(int a){(void)a;}void xbox_HostInputKey(int a,int b){(void)a;(void)b;}
 IDirect3DDevice8*xbox_GetD3DDevice(void){return NULL;}
 static LRESULT CALLBACK procedure(HWND h,UINT m,WPARAM w,LPARAM l){if(m==WM_CREATE)created++;if(m==WM_DESTROY)destroyed++;return DefWindowProcW(h,m,w,l);}

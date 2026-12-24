@@ -12,7 +12,6 @@ static SHORT synthetic_key(int key) { return key==VK_RETURN && held ? (SHORT)0x8
 #define GetAsyncKeyState synthetic_key
 #include "../src/host_windows.c"
 
-void guest_turn_set_code(const void *start,size_t length) { (void)start; (void)length; abort(); }
 IDirect3DDevice8 *xbox_GetD3DDevice(void) { abort(); }
 void xbox_HostInputFocus(int focus) { focused=focus; }
 void xbox_HostInputKey(int key,int down)

@@ -5,7 +5,6 @@
 #include <errno.h>
 #include "d3d8_xbox.h"
 #include "sprite_ui_admission.h"
-void guest_turn_set_code(const void*a,size_t b){(void)a;(void)b;}
 void xbox_HostInputFocus(int a){(void)a;}void xbox_HostInputKey(int a,int b){(void)a;(void)b;}
 IDirect3DDevice8*xbox_GetD3DDevice(void){return NULL;}
 static const void*map(void*u,uint32_t a,size_t n){(void)u;(void)a;(void)n;return NULL;}
