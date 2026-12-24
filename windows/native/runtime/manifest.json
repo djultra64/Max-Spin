@@ -27,8 +27,8 @@
         },
         {
           "path": "src/kernel/nv2a_pb_exec.c",
-          "baseline_sha256": "1f6934106e88270b7a3cf89d6a825055e3d5c4852a0ac4e863d10cc55ab69978",
-          "result_sha256": "66cba96d56e6c671b9ff6eb999c8924c17115211bc5a1e638801e331ad32a320"
+          "baseline_sha256": "f6b6d8112f2f2a95bfd46d6ed56f6a76fb17f869950a43f646e0f2e08623c25a",
+          "result_sha256": "953653ac7684991f1144939edc6b0bc4b6eddf74650f20965c9f664248bbe41f"
         },
         {
           "path": "src/kernel/xbox_memory_layout.c",
