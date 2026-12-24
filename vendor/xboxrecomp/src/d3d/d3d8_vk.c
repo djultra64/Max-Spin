@@ -6686,66 +6686,96 @@ static int choose_device_raster(uint32_t below)
         && !vk.device_failed && s_pc_raster.width && s_pc_raster.height;
 }
 
-static int canvas_images_make(void)
+/* Everything that has the size of the canvas and stays for the session: its
+ * two images, their framebuffer and the mapped buffer that reads it back. */
+static int canvas_parts_make(void)
 {
-    return image_make(vk.tw, vk.th, VK_FORMAT_R8G8B8A8_UNORM,
-                      VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT
-                      | VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT,
-                      VK_IMAGE_ASPECT_COLOR_BIT, &vk.color, &vk.color_mem, &vk.color_view)
-        && image_make(vk.tw, vk.th, vk.depth_fmt, VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT,
-                      VK_IMAGE_ASPECT_DEPTH_BIT | VK_IMAGE_ASPECT_STENCIL_BIT,
-                      &vk.depth, &vk.depth_mem, &vk.depth_view);
+    if (!image_make(vk.tw, vk.th, VK_FORMAT_R8G8B8A8_UNORM,
+                    VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT
+                    | VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT,
+                    VK_IMAGE_ASPECT_COLOR_BIT, &vk.color, &vk.color_mem, &vk.color_view)
+        || !image_make(vk.tw, vk.th, vk.depth_fmt, VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT,
+                       VK_IMAGE_ASPECT_DEPTH_BIT | VK_IMAGE_ASPECT_STENCIL_BIT,
+                       &vk.depth, &vk.depth_mem, &vk.depth_view))
+        return 0;
+    const VkImageView views[] = { vk.color_view, vk.depth_view };
+    const VkFramebufferCreateInfo fbci = {
+        .sType = VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO,
+        .renderPass = vk.pass, .attachmentCount = 2, .pAttachments = views,
+        .width = vk.tw, .height = vk.th, .layers = 1 };
+    if (vkCreateFramebuffer(vk.dev, &fbci, NULL, &vk.fb) != VK_SUCCESS) {
+        vk.fb = VK_NULL_HANDLE;
+        return 0;
+    }
+    return ring_make_ex(&vk.readback, (VkDeviceSize)vk.tw * vk.th * 4, VK_BUFFER_USAGE_TRANSFER_DST_BIT, 1);
 }
 
-/* Reserve once, and give back, what a frame above 2160 lines keeps at the same
- * time: six color and two depth targets and the double-width menu pair. The
- * canvas itself is already allocated. A driver that refuses this now would
- * refuse a target in the middle of a frame. Own work: djultra64. */
-static int extended_targets_fit(uint64_t *need)
+/* Before any command: nothing is in use. */
+static void canvas_parts_drop(void)
 {
-    uint64_t color, depth, wide_color, wide_depth;
-    *need = 0;
-    if (vk.tw > vk.max_raster_width / 2u || !measure_targets(vk.tw, vk.th, &color, &depth)
-        || !measure_targets(vk.tw * 2u, vk.th, &wide_color, &wide_depth)) return 0;
-    const uint64_t sizes[] = {color,color,color,color,color,color,depth,depth,wide_color,wide_depth};
-    enum { COUNT = sizeof sizes / sizeof sizes[0] };
-    VkDeviceMemory blocks[COUNT];
+    ring_destroy(&vk.readback);
+    if (vk.fb) vkDestroyFramebuffer(vk.dev, vk.fb, NULL);
+    rt_image_destroy(vk.depth, vk.depth_mem, vk.depth_view);
+    rt_image_destroy(vk.color, vk.color_mem, vk.color_view);
+    vk.fb = VK_NULL_HANDLE;
+    vk.color = vk.depth = VK_NULL_HANDLE;
+    vk.color_mem = vk.depth_mem = VK_NULL_HANDLE;
+    vk.color_view = vk.depth_view = VK_NULL_HANDLE;
+}
+
+/* Make once, together, and give back what a frame above 2160 lines keeps at
+ * the same time: six color and two depth targets and the double-width menu
+ * pair. They are the images the target pool will ask for, by the same path and
+ * so in the same memory types, while the canvas, the rings and the read-back
+ * buffer are resident. A driver that refuses this now would refuse a target in
+ * the middle of a frame. Own work: djultra64. */
+static int extended_targets_fit(uint64_t *normal, uint64_t *wide)
+{
+    enum { COLORS = 6, NORMAL = COLORS + 2, COUNT = NORMAL + 2 };
+    struct { VkImage image; VkDeviceMemory memory; VkImageView view; } made[COUNT];
+    uint64_t color, depth, room = rt_budget_extended;
     unsigned n = 0;
+    *normal = *wide = 0;
+    /* These also check the extents against every limit of the device. */
+    if (vk.tw > vk.max_raster_width / 2u || !measure_targets(vk.tw, vk.th, &color, &depth)
+        || !measure_targets(vk.tw * 2u, vk.th, &color, &depth)) return 0;
     for (; n < COUNT; ++n) {
-        const VkMemoryAllocateInfo ai = { .sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO,
-            .allocationSize = sizes[n],
-            .memoryTypeIndex = mem_type(UINT32_MAX, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT) };
-        const VkResult result = vkAllocateMemory(vk.dev, &ai, NULL, &blocks[n]);
-        if (result == VK_ERROR_DEVICE_LOST) (void)device_ok(result, "reserve render targets");
-        if (result != VK_SUCCESS) break;
-        *need += sizes[n];
+        const int is_color = n < COLORS || n == NORMAL;
+        VkDeviceSize charge = 0;
+        if (!image_make_layers_budget(n < NORMAL ? vk.tw : vk.tw * 2u, vk.th, 1, 1, 0,
+                is_color ? VK_FORMAT_R8G8B8A8_UNORM : vk.depth_fmt,
+                is_color ? RT_COLOR_USAGE : RT_DEPTH_USAGE,
+                is_color ? VK_IMAGE_ASPECT_COLOR_BIT : VK_IMAGE_ASPECT_DEPTH_BIT | VK_IMAGE_ASPECT_STENCIL_BIT,
+                &made[n].image, &made[n].memory, &made[n].view, room, &charge)) break;
+        room -= charge;
+        *(n < NORMAL ? normal : wide) += charge;
     }
     const int complete = n == COUNT;
-    while (n) vkFreeMemory(vk.dev, blocks[--n], NULL);
-    return complete && *need <= rt_budget_extended;
+    while (n--) rt_image_destroy(made[n].image, made[n].memory, made[n].view);
+    return complete;
 }
 
-/* Allocate the canvas before any guest work. A raster above 2160 lines that
- * the adapter cannot hold goes back to the title policy with a lower limit.
- * Every other failure ends device creation, as it always did. */
+/* Settle the canvas before any guest work, after everything whose size does
+ * not depend on it. A raster above 2160 lines that the adapter cannot hold
+ * goes back whole, and the title policy chooses again with a lower limit from
+ * what the player asked for. Every other failure ends device creation. */
 static int canvas_make(void)
 {
     for (;;) {
         const uint32_t lines = vk.th;
         const int extended = lines > RT_ORDINARY_LINES && s_pc_raster.width && s_fit_raster;
-        uint64_t need = 0;
-        if (canvas_images_make() && (!extended || extended_targets_fit(&need))) {
+        uint64_t normal = 0, wide = 0;
+        if (canvas_parts_make() && (!extended || extended_targets_fit(&normal, &wide))) {
             if (!extended) return 1;
             rt_budget = rt_budget_extended;
-            LOG("[CANVAS] %ux%u admitted: %llu MiB for its targets, budget %llu MiB",
-                vk.tw, vk.th, (unsigned long long)(need >> 20), (unsigned long long)(rt_budget >> 20));
+            LOG("[CANVAS] %ux%u admitted: %llu MiB for its targets, budget %llu MiB, normal %llu MiB, "
+                "wide %llu MiB, readback %llu MiB", vk.tw, vk.th,
+                (unsigned long long)((normal + wide) >> 20), (unsigned long long)(rt_budget >> 20),
+                (unsigned long long)(normal >> 20), (unsigned long long)(wide >> 20),
+                (unsigned long long)(vk.readback.size >> 20));
             return 1;
         }
-        rt_image_destroy(vk.color, vk.color_mem, vk.color_view);
-        rt_image_destroy(vk.depth, vk.depth_mem, vk.depth_view);
-        vk.color = vk.depth = VK_NULL_HANDLE;
-        vk.color_mem = vk.depth_mem = VK_NULL_HANDLE;
-        vk.color_view = vk.depth_view = VK_NULL_HANDLE;
+        canvas_parts_drop();
         if (!extended || vk.device_failed) return 0;
         LOG("[CANVAS] %ux%u cannot be allocated, trying fewer lines", vk.tw, vk.th);
         if (!choose_device_raster(lines) || !raster_size(vk.lw, vk.lh, 1, 0, &vk.tw, &vk.th)
@@ -6763,23 +6793,20 @@ static int resources_make(void)
     VkAttachmentReference dref = { 1, VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL };
     VkSubpassDescription sub;
     VkRenderPassCreateInfo rpci = { VK_STRUCTURE_TYPE_RENDER_PASS_CREATE_INFO };
-    VkFramebufferCreateInfo fbci = { VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO };
     VkDescriptorSetLayoutBinding b[3 + 2 * STAGES];
     VkDescriptorSetLayoutCreateInfo dlci = { VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO };
     VkPipelineLayoutCreateInfo plci = { VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO };
     VkDescriptorPoolSize ps[3];
     VkDescriptorPoolCreateInfo dpci = { VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO };
     VkCommandBuffer cbs[2];
-    VkImageView views[2];
     VkImageAspectFlags daspect = VK_IMAGE_ASPECT_DEPTH_BIT | VK_IMAGE_ASPECT_STENCIL_BIT;
     VkCommandBufferBeginInfo bi = { VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO };
     VkSubmitInfo si = { VK_STRUCTURE_TYPE_SUBMIT_INFO };
     int i;
 
-    if (!canvas_make()
-            || !image_make(1, 1, VK_FORMAT_R8G8B8A8_UNORM,
-                           VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT,
-                           VK_IMAGE_ASPECT_COLOR_BIT, &vk.dummy, &vk.dummy_mem, &vk.dummy_view))
+    if (!image_make(1, 1, VK_FORMAT_R8G8B8A8_UNORM,
+                    VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT,
+                    VK_IMAGE_ASPECT_COLOR_BIT, &vk.dummy, &vk.dummy_mem, &vk.dummy_view))
         return 0;
     if(!image_make_layers(1,1,1,6,1,VK_FORMAT_R8G8B8A8_UNORM,
           VK_IMAGE_USAGE_SAMPLED_BIT|VK_IMAGE_USAGE_TRANSFER_DST_BIT,VK_IMAGE_ASPECT_COLOR_BIT,
@@ -6807,16 +6834,6 @@ static int resources_make(void)
     rpci.subpassCount = 1;
     rpci.pSubpasses = &sub;
     if (vkCreateRenderPass(vk.dev, &rpci, NULL, &vk.pass) != VK_SUCCESS)
-        return 0;
-    views[0] = vk.color_view;
-    views[1] = vk.depth_view;
-    fbci.renderPass = vk.pass;
-    fbci.attachmentCount = 2;
-    fbci.pAttachments = views;
-    fbci.width = vk.tw;
-    fbci.height = vk.th;
-    fbci.layers = 1;
-    if (vkCreateFramebuffer(vk.dev, &fbci, NULL, &vk.fb) != VK_SUCCESS)
         return 0;
 
     /* Bindings as the HLSL registers map: b0-b2 at 0-2, t0-t3 at 8-11,
@@ -6895,7 +6912,7 @@ static int resources_make(void)
     vk.work = vk.slots;
     vk.cmd = vk.work->cmd;
     vk.cmd_up = vk.work->cmd_up;
-    if (!ring_make_ex(&vk.readback, (VkDeviceSize)vk.tw * vk.th * 4, VK_BUFFER_USAGE_TRANSFER_DST_BIT, 1))
+    if (!canvas_make())
         return 0;
 
     /* The attachments into the layouts the render pass expects, and the
