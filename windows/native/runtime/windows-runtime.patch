@@ -93,7 +93,7 @@
      }
  
      EnterCriticalSection(&g_timer_lock);
-@@ -7013,7 +7014,11 @@
+@@ -7128,7 +7129,11 @@
  {
      CRITICAL_SECTION *cs = bridge_try_cs_shadow(STACK_ARG(0));
      if (!cs) { g_eax = 0; return; }
@@ -105,7 +105,7 @@
  }
  
  /* ── Rtl Misc stubs (ordinals 288, 297, 319, 321) ─────────── */
-@@ -8199,7 +8204,7 @@
+@@ -8314,7 +8319,7 @@
          hThread = XBOX_TO_NATIVE(STACK_ARG(0));
  
      if (hThread)
@@ -114,7 +114,7 @@
      else
          g_eax = 0;
  }
-@@ -8212,7 +8217,7 @@
+@@ -8327,7 +8332,7 @@
          hThread = XBOX_TO_NATIVE(STACK_ARG(0));
  
      if (hThread)
@@ -123,7 +123,7 @@
      else
          g_eax = 0;
  }
-@@ -8905,7 +8910,7 @@
+@@ -9042,7 +9047,7 @@
                      bridge_run_thread_inline(fn, start_context1, start_context2);
                  } else {
                      HANDLE th = bridge_spawn_thread(fn, start_context1,
@@ -132,7 +132,7 @@
                      if (xbox_handle_ptr && th)
                          bridge_write_handle(xbox_handle_ptr, th);
                  }
-@@ -10453,6 +10458,11 @@
+@@ -10590,6 +10595,11 @@
  
  static int guest_cpu_enabled(void)
  {
@@ -144,7 +144,7 @@
      if (g_guest_cpu_on < 0) {
          const char *e = getenv("RECOMP_GUEST_LOCK");
          InitializeCriticalSection(&g_guest_cpu);
-@@ -10789,9 +10799,7 @@
+@@ -10926,9 +10936,7 @@
          fprintf(stderr, "  [KERNEL] → returned 0x%08X\n", g_eax);
          fflush(stderr);
      }

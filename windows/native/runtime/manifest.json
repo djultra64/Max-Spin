@@ -3,12 +3,12 @@
   "patches": [
     {
       "path": "windows-runtime.patch",
-      "sha256": "5ad45bb211f808ac90c43c79a4c16ae6f8c92da6ebcf188eec1011d0e4c5ade7",
+      "sha256": "a5cd48788c9b1457f36f124958a73c47b71afe37ed97d1a5e1ff921bb152a7a6",
       "files": [
         {
           "path": "src/kernel/kernel_bridge.c",
-          "baseline_sha256": "531ac0cb41f440e3597dc5b834dd025992d5e79ab88431f8463e2417f2502e32",
-          "result_sha256": "4d409fce9d7e6f94b865e35abcfc193e476a4a5ab42e12d0b3cd71954467c18b"
+          "baseline_sha256": "0f8218db1715b56686714357cf21e2ca44990f886a7dd3a11e1c37d4da57d458",
+          "result_sha256": "2bcb39de7253e773fc351c3d06b05f48a8b3fc9b342bcf41905becd2b0359e21"
         },
         {
           "path": "src/kernel/kernel_rtl.c",
@@ -53,8 +53,8 @@
       "files": [
         {
           "path": "src/kernel/kernel_bridge.c",
-          "baseline_sha256": "4d409fce9d7e6f94b865e35abcfc193e476a4a5ab42e12d0b3cd71954467c18b",
-          "result_sha256": "df92cce3b3117188870ae0c7c38eb82ffda45a40133f944fa287c7a022c7281e"
+          "baseline_sha256": "2bcb39de7253e773fc351c3d06b05f48a8b3fc9b342bcf41905becd2b0359e21",
+          "result_sha256": "a323e4503a6c738643cde7cd391a502acaddf6415d6ddcfa7f0db073d067d8a5"
         },
         {
           "path": "src/kernel/kernel_file.c",
