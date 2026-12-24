@@ -3086,6 +3086,9 @@ static unsigned cut_check(VkPrimitiveTopology topo, int ordinary, const NV2AComb
     if (test != D3DCMP_GREATER && test != D3DCMP_GREATEREQUAL) return CUT_TEST;
     if (vk.rs[D3DRS_ALPHABLENDENABLE]) {
         *mode = CUT_FRINGE;
+        /* Under LESS the original blends a triangle that comes twice only
+         * once, but the pixels that write no depth would take both. */
+        if (vk.rs[D3DRS_ZFUNC] != D3DCMP_LESSEQUAL) return CUT_DEPTH;
         return vk.rs[D3DRS_SRCBLEND] == D3DBLEND_SRCALPHA && vk.rs[D3DRS_DESTBLEND] == D3DBLEND_INVSRCALPHA
             && vk.rs[D3DRS_BLENDOP] == 1 ? CUT_APPLIED : CUT_BLEND;
     }
