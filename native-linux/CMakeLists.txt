@@ -408,7 +408,7 @@ function(topspin_add_image image target_name)
         # The director is a same-file call and uses the pipeline's manual route.
         foreach(hook IN ITEMS 001006C0 000632F0 00162830 00145FA0 0015AA70 000F6E60
                               000ED020 00016437 0001563A 00143EB0 0014C6D0 0013E4F0
-                              00101180 001311F0 000F5C60)
+                              00101180 001311F0 000F5C60 000F0330)
             target_link_options(${target_name} PRIVATE "-Wl,--wrap=sub_${hook}")
         endforeach()
         target_link_options(${target_name} PRIVATE "-Wl,--wrap=sub_00138340" "-Wl,--wrap=sub_001AE760" "-Wl,--wrap=sub_001B4C30")

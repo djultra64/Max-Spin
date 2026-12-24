@@ -34,6 +34,7 @@ extern void __real_sub_00101180(void);
 extern void __real_sub_001311F0(void);
 extern void __real_sub_000EB620(void);
 extern void __real_sub_000F5C60(void);
+extern void __real_sub_000F0330(void);
 
 #define INTERVAL 0x1b939cu
 #define DIRTY    0x1bbd36u
@@ -82,7 +83,7 @@ static _Thread_local struct {
 enum { HELD_STEP, HELD_MOVED, HELD_CALL, HELD_REASONS };
 static _Thread_local struct {
     uint32_t steps, keys, events, stops, director, held_director;
-    uint32_t poses, kept, held[HELD_REASONS], trees, scene_held;
+    uint32_t poses, kept, held[HELD_REASONS], trees, scene_held, cameras;
     float first, last;
     int seen;
 } motion;
@@ -215,13 +216,13 @@ static void decision(const char *reason, uint64_t cost)
 static void report_motion(void)
 {
     fprintf(stderr,"[MOTION] end %s seq=%u rate=%d steps=%u keys=%u events=%u stops=%u"
-            " director=%u/%u poses=%u kept=%u held=%u/%u/%u trees=%u scene_held=%u"
+            " director=%u/%u poses=%u kept=%u held=%u/%u/%u trees=%u scene_held=%u cameras=%u"
             " cursor=%.3f..%.3f\n",
             match.phase == PC_FRAME_REPLAY ? "replay" : "scene",match.sequence,
             match.fast ? 60 : 30,motion.steps,motion.keys,motion.events,motion.stops,
             motion.director,motion.held_director,motion.poses,motion.kept,
             motion.held[HELD_STEP],motion.held[HELD_MOVED],motion.held[HELD_CALL],
-            motion.trees,motion.scene_held,motion.first,motion.last);
+            motion.trees,motion.scene_held,motion.cameras,motion.first,motion.last);
 }
 
 static void end_phase(void)
@@ -629,6 +630,17 @@ void sub_000EFF40(void)
         ++motion.director;
     }
     sub_000EFF40_gen();
+}
+
+/* The views of the director. cameras= counts draws whose camera could not be
+ * kept on original steps and so moved at the rate of the images. */
+void __wrap_sub_000F0330(void)
+{
+    if (match.phase == PC_FRAME_REPLAY && active() && director(match.app,g_ecx)) {
+        if (!topspin_pose_cameras(g_ecx,match.half,__real_sub_000F0330)) ++motion.cameras;
+        return;
+    }
+    __real_sub_000F0330();
 }
 
 void __wrap_sub_00145FA0(void)

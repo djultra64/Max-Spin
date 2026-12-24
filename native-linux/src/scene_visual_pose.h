@@ -16,4 +16,9 @@ int topspin_pose_animate(uint32_t root);
 /* Points that follow the bones of the replay, derived again from the pose. */
 int topspin_pose_attach(uint32_t replay);
 
+/* Draw the replay cameras of one update. The title moves a crane and averages
+ * its targets once per drawn frame, so an intermediate draws half of that step
+ * and puts the state back. Returns 0 if a camera had to keep the plain call. */
+int topspin_pose_cameras(uint32_t director, int half, void (*render)(void));
+
 #endif
