@@ -53,6 +53,7 @@ typedef struct {
     uint8_t tracks;                     /* bodies for each player, latched */
     uint8_t stepped, sampled, spacing, shot, director;
     uint8_t expected, returned;         /* views, by bit */
+    uint8_t unclear;                    /* views drawn without knowing which */
     float root[SLOTS][3];
     ViewTrace view[VIEWS];
 } UpdateTrace;
@@ -131,6 +132,7 @@ static _Thread_local struct {
     uint32_t first, last, rendered;     /* updates that reached an image */
     uint32_t shots, doubtful;           /* cuts of the main camera, and leaps */
     uint32_t uncounted;                 /* images whose cameras were not as counted */
+    uint32_t unclear;                   /* and those with a view nobody recognized */
     int shot_unsure, views_unsure;
     Applied shown;                      /* main camera of the last image */
     uint32_t excess, skipped, traversals, moved, other, altered;
@@ -329,7 +331,8 @@ static void dump(void)
     ++m.dumped;
     fprintf(stderr,"[REPLAY-TRACE] first %s seq=%u reason=%s updates=%u"
             " (view=viewport:asked/visible/enabled/started/refused/drawn/extra/known"
-            ":tiers:own:carried:silent, bodies are player*tracks+track, hexadecimal)\n",name(),s.id,reasons[s.reason],n);
+            ":tiers:own:carried:silent, bodies are player*tracks+track, hexadecimal)\n",
+            name(),s.id,reasons[s.reason],n);
     for (uint32_t i=s.history-n; i<s.history; ++i) {
         const UpdateTrace *u = &ring[i%RING];
         char views[VIEWS*128], sample[96] = " sample=none", cursor[48] = "held";
@@ -341,7 +344,7 @@ static void dump(void)
             if (!((u->expected | u->returned) & bit)) continue;
             int wrote = snprintf(views+used,sizeof views-used,
                                  " v%u%s=%u,%u,%u,%u:%X/%X/%X/%X/%X/%X/%X/%X:%04X:%04X:%04X:%04X",
-                                 v,!(u->returned & bit) ? "-lost" : w->unread ? "-unknown" :
+                                 v,!(u->returned & bit) ? u->unclear ? "-unclear" : "-lost" : w->unread ? "-unknown" :
                                  w->traversals ? "" : "-empty",
                                  w->viewport[0],w->viewport[1],w->viewport[2],w->viewport[3],
                                  w->asked,w->visible,w->enabled,w->started,w->refused,w->drawn,
@@ -621,7 +624,7 @@ static void identify(uint32_t app, uint32_t phase, uint32_t flags)
         /* A second image of the same update. */
         memset(m.now.view,0,sizeof m.now.view);
         m.now.roots = 0;
-        m.now.tracks = m.now.returned = 0;
+        m.now.tracks = m.now.returned = m.now.unclear = 0;
     }
     if (m.phase == PC_TAG_PHASE_PAUSED && phase != PC_TAG_PHASE_PAUSED) m.cut = 1;
     m.phase = m.tag.phase = phase;
@@ -670,6 +673,14 @@ void topspin_motion_render_end(void)
     }
     m.rendering = 0;
     m.owner = 0;
+}
+
+/* The title draws a view and nothing tells which one. Until this image ends no
+ * view can be called lost. */
+static void enter_unclear(void)
+{
+    enter(UNKNOWN_VIEW,PASS_NONE);
+    m.now.unclear = 1;
 }
 
 static uint32_t current_view(void)
@@ -724,8 +735,8 @@ void topspin_motion_view(uint32_t esp, uint32_t entry)
         /* The border and the camera come before anything of its scene. */
         enter(view,PASS_NONE);
     } else {
-        const int same = m.entry && entry == m.entry;
-        enter(same ? view : UNKNOWN_VIEW,same && view != UNKNOWN_VIEW ? PASS_SCENE : PASS_NONE);
+        if (m.entry && entry == m.entry && view != UNKNOWN_VIEW) enter(view,PASS_SCENE);
+        else enter_unclear();
     }
     if (m.view < 0) return;
     ViewTrace *v = &m.now.view[m.view];
@@ -740,7 +751,7 @@ static void confirm_view(uint32_t esp)
     const uint32_t pc = ram(esp,16) && word(esp) == 0xea941 ? word(esp+12) : 0;
     if (pc == 0xeb664 && !m.entry) enter(0,PASS_SCENE);
     else if (pc != 0xf071e || !m.entry || m.tag.pass != PASS_SCENE || !m.tag.view)
-        enter(UNKNOWN_VIEW,PASS_NONE);
+        enter_unclear();
 }
 
 /* ---- Bodies -------------------------------------------------------------- */
@@ -1154,7 +1165,7 @@ static void examine(void)
                 ++c->empty;
                 anomaly(ANOMALY_VIEW);
             }
-        } else if (u->expected & bit) {
+        } else if ((u->expected & bit) && !u->unclear) {
             ++c->missed;
             anomaly(ANOMALY_VIEW);
         }
@@ -1170,6 +1181,7 @@ static void examine(void)
         ++s.uncounted;
         s.views_unsure = 1;
     }
+    s.unclear += u->unclear;
     const UpdateTrace *last = h ? &ring[(h-1)%RING] : NULL;
     const UpdateTrace *before = h > 1 ? &ring[(h-2)%RING] : NULL;
     if (last && before && !((u->flags | last->flags) & PC_TAG_DISCONTINUITY)) {
@@ -1200,11 +1212,12 @@ static void report(void)
 {
     if (topspin_motion_line())
         fprintf(stderr,"[REPLAY-TRACE] end %s seq=%u first=%u last=%u updates=%u images=%u"
-            " shots=%u%s doubtful=%u uncounted=%u traversals=%u skipped=%u other_draws=%u"
-            " excess=%u moved=%u records=%u samples=%u out_of_range=%u early_end=%u late_start=%u altered=%u jumps=%u jump_sq=%.3f"
-            " other_threads=%u anomalies=%04X\n",
+            " shots=%u%s doubtful=%u uncounted=%u unclear=%u traversals=%u skipped=%u"
+            " other_draws=%u excess=%u moved=%u records=%u samples=%u out_of_range=%u"
+            " early_end=%u late_start=%u altered=%u jumps=%u jump_sq=%.3f other_threads=%u"
+            " anomalies=%04X\n",
             name(),s.id,s.first,s.last,s.updates,s.rendered,s.shots,
-            s.shot_unsure ? "?" : "",s.doubtful,s.uncounted,s.traversals,s.skipped,s.other,
+            s.shot_unsure ? "?" : "",s.doubtful,s.uncounted,s.unclear,s.traversals,s.skipped,s.other,
             s.excess,s.moved,s.records,s.samples,s.out_of_range,s.early_end,s.late_start,s.altered,
             s.jumps,s.jump_max > 0 ? s.jump_max : 0.0f,
             (unsigned)atomic_load_explicit(&strangers,memory_order_relaxed),s.reasons);
