@@ -10,6 +10,9 @@ static uint32_t PB_SEGMENT_NAME(uint32_t va, uint32_t end_va, uint32_t *jump_va)
     if (s_pend.count) {
         if (va != s_pend.va) {
             s_pend.count = 0;                   /* the walk moved elsewhere */
+#ifdef XBOXRECOMP_VISUAL_EXPORT
+            if (s_exec_enabled) nv2a_pb_tag_reset();
+#endif
         } else {
 #ifdef XBOXRECOMP_VISUAL_EXPORT
             uint32_t limit = va + 4 * s_pend.count;

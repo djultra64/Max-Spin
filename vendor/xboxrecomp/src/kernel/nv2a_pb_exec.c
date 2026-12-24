@@ -435,7 +435,7 @@ static uint64_t flip_exec_ns;
  * increment. A later binding (or next image's draw) cannot rename it. */
 static PcFrameTag packet, batch_tag, drawing, staged;
 static uint64_t next_present;
-static int have_draws, completed;
+static int have_draws, completed, requested;
 /* One state clock, independent of the periodic legacy stall counters.
  * Exclude the synchronous host presentation itself. Only the portion of a
  * command wait beyond its one-millisecond bound moves from idle to late. */
@@ -819,6 +819,21 @@ void nv2a_pb_tag_reset(void)
 {
     pc_frame_tag_init(&packet);
     batch_tag = packet;
+    /* A skipped partial batch must not lend its actor or phase to later
+     * commands. Keep the identity of an already completed image intact. */
+    if (have_draws) {
+        drawing = packet;
+        drawing.flags = PC_TAG_MIXED;
+    }
+    if (!completed && staged.present_id) {
+        uint64_t id = staged.present_id;
+        uint32_t interval = staged.interval;
+        staged = packet;
+        staged.flags = PC_TAG_MIXED;
+        staged.present_id = id;
+        staged.interval = interval;
+        staged.valid |= PC_TAG_HAS_PRESENT | (interval ? PC_TAG_HAS_INTERVAL : 0);
+    }
 #ifdef XBOXRECOMP_VISUAL_EXPORT
     pc_vk_tag_draws(NULL);
 #endif
@@ -901,10 +916,11 @@ static void frame_stage(uint32_t stage, uint32_t detail)
     }
     if (stage == PC_FRAME_STAGE_REQUESTED) {
         uint32_t interval = (detail >> 5) & 7u;
-        if (staged.valid & PC_TAG_HAS_INTERVAL) {
+        if (requested) {
             staged.flags |= PC_TAG_MIXED;
             if (staged.interval != interval) interval = 0;
         }
+        requested = 1;
         staged.interval = interval;
         if (interval) staged.valid |= PC_TAG_HAS_INTERVAL;
         else staged.valid &= ~PC_TAG_HAS_INTERVAL;
@@ -4146,7 +4162,7 @@ void nv2a_pb_exec_method(uint32_t subch, uint32_t method, uint32_t param)
             pgraph_d3d11_frame_end_tagged(before_host_present);
             nv2a_pb_cost_state(PC_EXEC_BUSY);
             staged = (PcFrameTag){0};
-            completed = 0;
+            completed = requested = 0;
             history_present_complete();
             s_hair_completed_pending=0;
         }
