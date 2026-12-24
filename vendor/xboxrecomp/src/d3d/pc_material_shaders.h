@@ -20,22 +20,6 @@
     "    float4 layer" #n " = expand_sample(tex" #n ".Sample(samp" #n ", " \
     "input.tc" #n ".xy/input.tc" #n ".w),alpha_only[" #n "]);\n"
 
-/* A cutout is one alpha decision per canvas pixel. When four canvas pixels
- * make one output pixel, their centers form a square and an edge near an axis
- * crosses them two by two. Moving each decision a quarter pixel turns the
- * square into a rotated grid, with four different rows and columns, at the
- * cost of one texture read as before. The gradients stay those of the
- * unmoved coordinate, so the mip level does not change. */
-#define PC_EDGE_COORDINATE(uv) \
-    "    float2 across = ddx(" uv "), down = ddy(" uv ");\n" \
-    "    float2 turn = float2(((uint)input.pos.y & 1u) != 0u ? -0.25 : 0.25,\n" \
-    "                         ((uint)input.pos.x & 1u) != 0u ? 0.25 : -0.25);\n" \
-    "    float2 turned = " uv " + turn.x * across + turn.y * down;\n"
-#define PC_EDGE_SAMPLE \
-    "    float2 straight = input.tc0.xy/input.tc0.w;\n" \
-    PC_EDGE_COORDINATE("straight") \
-    "    float4 layer0 = expand_sample(tex0.SampleGrad(samp0, turned, across, down),alpha_only[0]);\n"
-
 #define PC_LIGHT \
     "    float4 result = clamp(base, -1.0, 1.0);\n" \
     "    result.rgb = saturate(input.color1.rgb + result.rgb);\n" \
@@ -60,31 +44,6 @@ static const char s_ps_texture_tint[] =
 
 static const char s_ps_channel_mix[] =
     PC_TEX(0) PC_SURFACE_INPUTS PC_SAMPLE(0)
-    "    float4 base = saturate(layer0 * input.color0);\n"
-    "    float a = saturate(dot(2.0*max(c0[1].rgb,0.0)-1.0,base.rgb));\n"
-    "    float b = saturate(dot(2.0*max(c1[1].rgb,0.0)-1.0,base.rgb));\n"
-    "    float c = saturate(dot(2.0*max(c0[2].rgb,0.0)-1.0,base.rgb));\n"
-    "    float3 first = saturate(max(c1[2].rgb,0.0)*a);\n"
-    "    float3 weight = max(fc0.rgb,0.0);\n"
-    "    float3 mix = first + weight*b + (1.0-weight)*(max(fc1.rgb,0.0)*c);\n"
-    "    float4 result = float4(saturate(mix),base.a);\n"
-    PS_ALPHA_TAIL;
-
-/* The single-texture materials with a rotated cutout. Same formulas. */
-static const char s_ps_texture_light_edge[] =
-    PC_TEX(0) PC_SURFACE_INPUTS PC_EDGE_SAMPLE
-    "    float4 base = input.color0 * layer0;\n"
-    PC_LIGHT;
-static const char s_ps_texture_diffuse_edge[] =
-    PC_TEX(0) PC_SURFACE_INPUTS PC_EDGE_SAMPLE
-    "    float4 base = max(layer0,0.0) * max(input.color0,0.0);\n"
-    PC_LIGHT;
-static const char s_ps_texture_tint_edge[] =
-    PC_TEX(0) PC_SURFACE_INPUTS PC_EDGE_SAMPLE
-    "    float4 base = max(c0[0],0.0) * max(layer0,0.0);\n"
-    PC_LIGHT;
-static const char s_ps_channel_mix_edge[] =
-    PC_TEX(0) PC_SURFACE_INPUTS PC_EDGE_SAMPLE
     "    float4 base = saturate(layer0 * input.color0);\n"
     "    float a = saturate(dot(2.0*max(c0[1].rgb,0.0)-1.0,base.rgb));\n"
     "    float b = saturate(dot(2.0*max(c1[1].rgb,0.0)-1.0,base.rgb));\n"
@@ -141,15 +100,10 @@ static const char s_ps_court[] =
     X(s_ps_environment, 0, "ps_environment") \
     X(s_ps_environment_mask, 0, "ps_environment_mask") \
     X(s_ps_dual_texture, 0, "ps_dual_texture") \
-    X(s_ps_court, 0, "ps_court") \
-    X(s_ps_texture_light_edge, 0, "ps_texture_light_edge") \
-    X(s_ps_texture_diffuse_edge, 0, "ps_texture_diffuse_edge") \
-    X(s_ps_texture_tint_edge, 0, "ps_texture_tint_edge") \
-    X(s_ps_channel_mix_edge, 0, "ps_channel_mix_edge")
+    X(s_ps_court, 0, "ps_court")
 
 #undef PC_TEX
 #undef PC_SAMPLE
-#undef PC_EDGE_SAMPLE
 #undef PC_SURFACE_INPUTS
 #undef PC_LIGHT
 #undef PC_REFLECTION
