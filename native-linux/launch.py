@@ -203,6 +203,8 @@ def review_route(environment):
         'TOPSPIN_DRIVER_PRESENT_TIMING',
     )
     for name in conflicts:
+        if name == 'TOPSPIN_MANUAL_DIAGNOSTICS' and environment.get(name) == '0':
+            continue
         if environment.get(name):
             raise ValueError(f'Owner review conflicts with {name}')
     if environment.get('TOPSPIN_REVIEW_1080') == '1':

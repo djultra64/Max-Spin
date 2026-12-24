@@ -202,7 +202,10 @@ static int review_conflict(HANDLE log)
   L"TOPSPIN_DRIVER_PRESENT_TIMING",
  };
  for(unsigned i=0;i<sizeof names/sizeof names[0];++i){
-  if(GetEnvironmentVariableW(names[i],NULL,0)>1){
+  wchar_t value[2];
+  DWORD length=GetEnvironmentVariableW(names[i],value,2);
+  if(length==1&&value[0]==L'0'&&!wcscmp(names[i],L"TOPSPIN_MANUAL_DIAGNOSTICS"))continue;
+  if(length){
    char line[128];
    snprintf(line,sizeof line,"[LAUNCH] Owner review conflicts with %ls\r\n",names[i]);
    log_text(log,line);
