@@ -270,7 +270,10 @@ typedef struct VkTex {
     SxVkAuth sprite_auth;
     uint64_t sprite_storage,sprite_version;
     uint64_t   used_frame;      /* last frame a draw sampled img */
-    int        edge_shared;     /* another pass relies on its exact cutout */
+    /* Rotated cutouts: another draw relies on its exact cutout, and the
+     * presentation (plus one) of its first use as one. */
+    int        edge_shared;
+    uint64_t   edge_since;
 } VkTex;
 
 static VkImageView sx_view(const VkTex*,unsigned);
@@ -328,6 +331,7 @@ typedef struct {
     D3D8VkTarget desc;
     uint32_t raster_width,raster_height;
     int depth_only,current;
+    int displayed;                  /* its present contents' owner reached the display */
     VkFormat color_format;
     unsigned color_bytes;
     VkTex tex;
@@ -2065,6 +2069,7 @@ static int rt_adopt(RtColor *c)
     int depth=z && rt_claim(&z->life,z->addr);
     if(!color && !depth) return 0;
     vsj_backend_untracked();
+    if(color) c->displayed=0;
     if(color && c->feedback.img) c->feedback_written=UINT64_MAX;
     if(depth && z->packed) {
         for(unsigned i=0;i<STAGES;i++)
@@ -2438,6 +2443,7 @@ int d3d8_vk_rt_present_vsj_body(uint32_t addr)
     RtColor *c=rt_find(addr);
     if(!c || c->depth_only || c->color_bytes!=4) return 0;
     rt_presented=c;
+    c->displayed=1;
     rt_note_use(&c->life);
     return 1;
 }
@@ -2881,78 +2887,148 @@ static uint32_t combiner_shader(void)
 
 /* Alpha-tested edges (net, hair, crowd) are not geometry: extra canvas pixels
  * alone leave them on an ordered grid. When exactly 2x2 canvas pixels make one
- * output pixel, a proven single-texture cutout of a verified scene uses the
- * same material with a rotated decision (PC_EDGE_COORDINATE). Any doubt keeps
- * the original shader and counts the reason. RECOMP_EDGE_AA=0 disables it.
- * Own work: djultra64. */
-enum { EDGE_APPLIED, EDGE_PLAIN, EDGE_UNVERIFIED, EDGE_TOPOLOGY, EDGE_TARGET, EDGE_TEXTURE,
-       EDGE_TEST, EDGE_STENCIL, EDGE_SHARED, EDGE_LATE, EDGE_SHADER, EDGE_RESULTS };
+ * output pixel, a proven single-texture cutout of the displayed scene can use
+ * the same material with a rotated decision (PC_EDGE_COORDINATE).
+ * Diagnostic only: RECOMP_EDGE_AA=1 enables it, anything else is off. The
+ * draws are classified and counted either way, off looks up no variant, and
+ * the ordinary shader is always chosen first and replaces a variant that
+ * cannot be used. Not proven by these checks: that the title's coordinates
+ * have no seam within the quarter-pixel move, and that no other surface
+ * repeats this geometry with another texture. Own work: djultra64. */
+enum { EDGE_APPLIED, EDGE_OFF, EDGE_PLAIN, EDGE_UNVERIFIED, EDGE_TOPOLOGY, EDGE_TARGET, EDGE_TEXTURE,
+       EDGE_TEST, EDGE_DEPTH, EDGE_BLEND, EDGE_EXPRESSION, EDGE_SHARED, EDGE_SETTLING, EDGE_RATIO,
+       EDGE_LATE, EDGE_SHADER, EDGE_FALLBACK, EDGE_RESULTS };
+static const char *const edge_names[EDGE_RESULTS] = {
+    "applied", "off", "plain", "unverified", "topology", "target", "texture", "test", "depth", "blend",
+    "expression", "shared", "settling", "ratio", "late", "shader", "fallback" };
 static struct {
     unsigned results[EDGE_RESULTS];     /* draws since the last line */
-    unsigned alpha, key, blend;         /* kinds among the applied ones */
-    unsigned variants;                  /* generated ones ready on this device */
-    uint32_t generation, view, phase;   /* last applied draw */
+    unsigned alpha, key, blend;         /* kinds among the eligible ones */
+    unsigned variants;                  /* ready on this device */
 } edge_count;
-static int edge_half;                   /* last window image: exactly 2x2 per pixel */
 
 typedef struct {
     uint32_t size, shader;
     int late;                           /* not compiled yet, wait for a quiet phase */
     uint8_t key[sizeof(NV2ACombinerState)];
 } EdgeEntry;
-enum { EDGE_SLOTS = 64, EDGE_SHADER_RESERVE = 256 };
+enum { EDGE_SLOTS = 64, EDGE_SHADER_RESERVE = 256, EDGE_SETTLE = 8, EDGE_CLASSES = 48 };
 static EdgeEntry edge_entries[EDGE_SLOTS];
 static uint32_t edge_material[PC_MAT_COUNT];
 static uint8_t edge_material_failed[PC_MAT_COUNT];
+static uint8_t edge_refused[MAX_SHADERS + 1];   /* variants without a pipeline */
+static int edge_optional;               /* the pipeline being made has an ordinary substitute */
+static int edge_half(void);
 
 static int edge_enabled(void)
 {
     static int on = -1;
     if (on < 0) {
         const char *e = getenv("RECOMP_EDGE_AA");
-        on = !e || strcmp(e, "0");
+        on = e && !strcmp(e, "1");
     }
-    return on && edge_half;
+    return on;
 }
 
-/* Whether this programmable draw is such a cutout. The texture information of
- * the four stages is already declared. */
-static unsigned edge_check(VkPrimitiveTopology topo, int instanced)
+/* One line for each different kind of cutout, up to EDGE_CLASSES of them. */
+static void edge_trace(unsigned result, PcMaterialProgram program, DWORD test, int key)
 {
-    const NV2ACombinerState *st = d3d8_combiners_binding(NULL);
-    VkTex *t = vk.tex[0];
-    if (!draws_verified()) return EDGE_UNVERIFIED;
-    if (instanced || vk.points
-        || (topo != VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST && topo != VK_PRIMITIVE_TOPOLOGY_TRIANGLE_STRIP
-            && topo != VK_PRIMITIVE_TOPOLOGY_TRIANGLE_FAN)) return EDGE_TOPOLOGY;
-    /* One guest sample per pixel, drawn at the size of the canvas. */
-    if (!rt_active || rt_active->depth_only || !rt_active->depth
-        || (rt_active->desc.format & 0xF0FFu) != 0x28u
-        || rt_active->raster_width != vk.tw || rt_active->raster_height != vk.th) return EDGE_TARGET;
-    if (!st || !t || !t->img) return EDGE_PLAIN;
+    static uint32_t seen[EDGE_CLASSES][14];
+    static unsigned count;
+    if (count == EDGE_CLASSES) return;
+    const int target = rt_active && !rt_active->depth_only;
+    const uint32_t now[14] = {
+        result, (uint32_t)program, (uint32_t)test, vk.rs[D3DRS_ALPHAREF] & 0xFF, (uint32_t)key,
+        vk.rs[D3DRS_ALPHABLENDENABLE] != 0, draw_tag.view, draw_tag.pass,
+        target ? rt_active->desc.color : 0, target && rt_active->depth ? rt_active->depth->addr : 0,
+        target ? rt_active->raster_width : 0, target ? rt_active->raster_height : 0,
+        vk.rs[D3DRS_ZFUNC], (vk.rs[D3DRS_ZENABLE] != 0) | (vk.rs[D3DRS_ZWRITEENABLE] != 0) << 1 };
+    for (unsigned i = 0; i < count; ++i)
+        if (!memcmp(seen[i], now, sizeof now)) return;
+    memcpy(seen[count++], now, sizeof now);
+    fprintf(stderr, "  [DRAW-CLASS] %u: result=%s material=%u test=%u ref=%u key=%u blend=%u view=%u pass=%u "
+            "color=%08x depth=%08x size=%ux%u zfunc=%u z=%u\n",
+            count, edge_names[result], now[1], now[2], now[3], now[4], now[5], now[6], now[7],
+            now[8], now[9], now[10], now[11], now[12], now[13]);
+}
 
-    /* Passes that repeat a surface must agree about its holes. A texture seen
-     * in one keeps its original cutout in all of them. */
-    const DWORD test = vk.rs[D3DRS_ALPHATESTENABLE] ? vk.rs[D3DRS_ALPHAFUNC] : D3DCMP_ALWAYS;
+/* What this draw is, from its state alone. The texture information of the four
+ * stages is already declared, and `ordinary` means its own pixel program over
+ * its own vertices, not instanced. EDGE_OFF: a proven cutout, not applied. */
+static unsigned edge_check(VkPrimitiveTopology topo, int ordinary)
+{
+    PcMaterialProgram program;
+    const NV2ACombinerState *st = d3d8_combiners_binding(&program);
+    VkTex *t = vk.tex[0];
+    const uint32_t needed = PC_TAG_HAS_VIEW | PC_TAG_HAS_PASS;
+    if (!draws_verified() || (draw_tag.valid & needed) != needed || (draw_tag.flags & PC_TAG_MIXED))
+        return EDGE_UNVERIFIED;
+    if (!st) return EDGE_PLAIN;
+
+    const DWORD func = vk.rs[D3DRS_ALPHATESTENABLE] ? vk.rs[D3DRS_ALPHAFUNC] : D3DCMP_ALWAYS;
+    const DWORD test = func ? func : D3DCMP_ALWAYS;
     const DWORD ref = vk.rs[D3DRS_ALPHAREF] & 0xFF;
-    const int key = (st->texture_control[0] & 3u) == 3u && st->texture_key_known[0];
-    if (!vk.rs[D3DRS_ZENABLE] || !vk.rs[D3DRS_ZWRITEENABLE] || vk.rs[D3DRS_ZFUNC] == D3DCMP_EQUAL
-        || !(vk.rs[D3DRS_COLORWRITEENABLE] & 7u)) {
-        t->edge_shared = 1;
-        return EDGE_SHARED;
+    const unsigned control = st->texture_control[0] & 3u;
+    const int key = control == 3u && st->texture_key_known[0];
+    const int cut = test != D3DCMP_ALWAYS || control;
+    const int solid = vk.rs[D3DRS_ZENABLE] && vk.rs[D3DRS_ZWRITEENABLE]
+        && (vk.rs[D3DRS_ZFUNC] == D3DCMP_LESS || vk.rs[D3DRS_ZFUNC] == D3DCMP_LESSEQUAL)
+        && (vk.rs[D3DRS_COLORWRITEENABLE] & 7u) == 7u && !vk.rs[D3DRS_STENCILENABLE] && !vk.polygon_offset;
+    const int blend = vk.rs[D3DRS_ALPHABLENDENABLE] != 0;
+    unsigned result = EDGE_OFF;
+
+    if (!cut)
+        result = EDGE_PLAIN;
+    else if (!ordinary
+             || (topo != VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST && topo != VK_PRIMITIVE_TOPOLOGY_TRIANGLE_STRIP
+                 && topo != VK_PRIMITIVE_TOPOLOGY_TRIANGLE_FAN))
+        result = EDGE_TOPOLOGY;
+    /* A displayed picture with one guest sample per pixel, at canvas size. */
+    else if (!rt_active || rt_active->depth_only || !rt_active->depth || !rt_active->displayed
+             || (rt_active->desc.format & 0xF0FFu) != 0x28u
+             || rt_active->desc.width != vk.lw || rt_active->desc.height != vk.lh
+             || rt_active->raster_width != vk.tw || rt_active->raster_height != vk.th)
+        result = EDGE_TARGET;
+    /* Only stage 0, as an ordinary projected 2D texture of the title. */
+    else if ((st->texture_program & 0xFFFFFu) != 1u || !st->texture_info[0].valid || !t || !t->img
+             || t->cube || t->borrowed || t->sprite_view
+             || t->format == D3DFMT_D16 || t->format == D3DFMT_LIN_D16
+             || t->format == D3DFMT_YUY2 || t->format == D3DFMT_UYVY
+             || vk.tss[0][13] > D3DTADDRESS_CLAMP || vk.tss[0][14] > D3DTADDRESS_CLAMP
+             || vk.tss[0][16] > D3DTEXF_LINEAR || vk.tss[0][17] > D3DTEXF_LINEAR)
+        result = EDGE_TEXTURE;
+    /* A test that opens holes where the texture is transparent, or the exact
+     * key alone. */
+    else if (control ? !key || test != D3DCMP_ALWAYS
+                     : !(test == D3DCMP_GREATER || (test == D3DCMP_GREATEREQUAL && ref)
+                         || (test == D3DCMP_NOTEQUAL && !ref)))
+        result = EDGE_TEST;
+    else if (!solid)
+        result = EDGE_DEPTH;
+    else if (blend && (vk.rs[D3DRS_SRCBLEND] != D3DBLEND_SRCALPHA
+                       || vk.rs[D3DRS_DESTBLEND] != D3DBLEND_INVSRCALPHA || vk.rs[D3DRS_BLENDOP] != 1))
+        result = EDGE_BLEND;
+    /* These materials test the alpha of the texture times a factor. Nothing
+     * proves that for a generated program. */
+    else if (!control && (!pc_surface_shader(st, program) || vk.surface_rejected[program]
+                          || (program != PC_MAT_TEXTURE_LIGHT && program != PC_MAT_TEXTURE_DIFFUSE
+                              && program != PC_MAT_TEXTURE_TINT && program != PC_MAT_CHANNEL_MIX)))
+        result = EDGE_EXPRESSION;
+
+    /* Draws that repeat a surface must agree about its holes: a texture seen
+     * in any other role than this cutout or an opaque one stays exact. */
+    if (rt_active && !rt_active->depth_only && rt_active->raster_width == vk.tw && rt_active->raster_height == vk.th)
+        for (unsigned i = 0; i < STAGES; ++i)
+            if (vk.tex[i] && (st->texture_program >> (5u * i) & 31u)
+                && (i || (result != EDGE_OFF && (result != EDGE_PLAIN || !solid || blend))))
+                vk.tex[i]->edge_shared = 1;
+    if (result == EDGE_OFF) {
+        if (!t->edge_since) t->edge_since = rt_presents + 1;
+        if (t->edge_shared) result = EDGE_SHARED;
+        else if (rt_presents + 1 - t->edge_since < EDGE_SETTLE) result = EDGE_SETTLING;
     }
-    if ((test == D3DCMP_ALWAYS || !test) && !(st->texture_control[0] & 3u)) return EDGE_PLAIN;
-    if (t->edge_shared) return EDGE_SHARED;
-    if (vk.rs[D3DRS_STENCILENABLE]) return EDGE_STENCIL;
-    /* Only stage 0, as an ordinary projected 2D texture. */
-    if ((st->texture_program & 0xFFFFFu) != 1u || !st->texture_info[0].valid || t->cube || t->borrowed
-        || t->format == D3DFMT_D16 || t->format == D3DFMT_LIN_D16
-        || t->format == D3DFMT_YUY2 || t->format == D3DFMT_UYVY) return EDGE_TEXTURE;
-    /* A test that opens holes where the texture is transparent. */
-    if (!key && (st->texture_control[0] & 3u)) return EDGE_TEST;
-    if (test != D3DCMP_ALWAYS && test && !(test == D3DCMP_GREATER || (test == D3DCMP_GREATEREQUAL && ref)
-                                           || (test == D3DCMP_NOTEQUAL && !ref))) return EDGE_TEST;
-    return EDGE_APPLIED;
+    if (cut) edge_trace(result, program, test, key);
+    return result;
 }
 
 /* Compiling takes longer than a frame. Do it only while nothing moves: later
@@ -2972,17 +3048,21 @@ static int edge_may_compile(void)
 }
 
 /* The generated program with its only read of stage 0 moved. NULL unless the
- * text is exactly the expected one. */
+ * text is exactly the expected one: the coordinate is declared before the
+ * read, and the texture appears nowhere else. */
 static const char *edge_source(const NV2ACombinerState *st)
 {
+    static const char declared[] = "    float2 uv0 = ";
     static const char read[] = "    float4 r_t0 = tex0.Sample(samp0, uv0);\n";
     static const char turned[] = PC_EDGE_COORDINATE("uv0")
         "    float4 r_t0 = tex0.SampleGrad(samp0, turned, across, down);\n";
     static char text[32768], out[sizeof text + sizeof turned];
     if (d3d8_combiners_generate_hlsl(st, text, (int)sizeof text) < 0) return NULL;
     char *at = strstr(text, read);
-    if (!at || strstr(at + 1, "tex0.") || !strstr(text, "    float2 uv0 = ")
-        || !strstr(text, "SV_POSITION")) return NULL;
+    if (!at) return NULL;
+    char *uv = strstr(text, declared), *use = strstr(text, "tex0.");
+    if (!uv || uv > at || strstr(uv + 1, declared) || !use || use < at
+        || strstr(at + sizeof read - 1, "tex0.") || !strstr(text, "float4 pos     : SV_POSITION;")) return NULL;
     const size_t before = (size_t)(at - text);
     memcpy(out, text, before);
     memcpy(out + before, turned, sizeof turned - 1);
@@ -2990,16 +3070,18 @@ static const char *edge_source(const NV2ACombinerState *st)
     return out;
 }
 
-/* The rotated variant of the program in force, or 0 with the reason. */
+/* The rotated variant of an eligible program, or 0 with the reason. */
 static uint32_t edge_shader(unsigned *result)
 {
     PcMaterialProgram program;
     const NV2ACombinerState *st = d3d8_combiners_binding(&program);
     const char *material = NULL;
     int missing = 0;
+    /* The title's own programs come first. */
+    const int room = vk.shader_n + EDGE_SHADER_RESERVE < MAX_SHADERS;
 
     *result = EDGE_SHADER;
-    if (pc_surface_shader(st, program) && !vk.surface_rejected[program]) {
+    if (!(st->texture_control[0] & 3u)) {
         switch (program) {
         case PC_MAT_TEXTURE_LIGHT:   material = s_ps_texture_light_edge; break;
         case PC_MAT_TEXTURE_DIFFUSE: material = s_ps_texture_diffuse_edge; break;
@@ -3008,14 +3090,15 @@ static uint32_t edge_shader(unsigned *result)
         default:                     return 0;
         }
         if (edge_material[program]) return edge_material[program];
-        if (edge_material_failed[program] == 1) return 0;
+        if (edge_material_failed[program] == 1 || !room) return 0;
         const int compile = !edge_material_failed[program] || edge_may_compile();
         if (!compile) { *result = EDGE_LATE; return 0; }
         /* The first attempt only looks for a built-in or cached program. */
         const int first = !edge_material_failed[program];
         edge_material[program] = shader_module(material, strlen(material), 0, "ps_edge", NULL,
                                                first ? &missing : NULL);
-        if (!edge_material[program]) edge_material_failed[program] = missing ? 2 : 1;
+        if (edge_material[program]) edge_count.variants++;
+        else edge_material_failed[program] = missing ? 2 : 1;
         if (missing) *result = EDGE_LATE;
         return edge_material[program];
     }
@@ -3033,11 +3116,11 @@ static uint32_t edge_shader(unsigned *result)
     if (!entry) return 0;
     const int first = !entry->size;
     if (!first && (entry->shader || !entry->late)) return entry->shader;
+    if (!room) return 0;
     if (!first && !edge_may_compile()) { *result = EDGE_LATE; return 0; }
     entry->size = size;
     entry->late = 0;
     memcpy(entry->key, key, size);
-    if (vk.shader_n + EDGE_SHADER_RESERVE >= MAX_SHADERS) return 0;
     const char *source = edge_source(st);
     if (!source) return 0;
     entry->shader = shader_module(source, strlen(source), 0, "ps_edge", NULL, first ? &missing : NULL);
@@ -3047,40 +3130,43 @@ static uint32_t edge_shader(unsigned *result)
     return entry->shader;
 }
 
-/* The shader of a verified cutout, or 0 for the ordinary choice. */
-static uint32_t edge_choose(VkPrimitiveTopology topo, int instanced)
+/* Classify the draw. With the switch on, also the variant for a proven cutout,
+ * or 0. bind_draw decides whether it is used and counts the result. */
+static uint32_t edge_choose(VkPrimitiveTopology topo, int ordinary, unsigned *result)
 {
+    *result = edge_check(topo, ordinary);
+    if (*result != EDGE_OFF) return 0;
+    edge_count.alpha += vk.rs[D3DRS_ALPHATESTENABLE] != 0;
+    edge_count.key += (d3d8_combiners_binding(NULL)->texture_control[0] & 3u) != 0;
+    edge_count.blend += vk.rs[D3DRS_ALPHABLENDENABLE] != 0;
     if (!edge_enabled()) return 0;
-    unsigned result = edge_check(topo, instanced);
-    uint32_t shader = 0;
-    if (result == EDGE_APPLIED && !(shader = edge_shader(&result)) && vk.device_failed) return 0;
-    if (shader) {
-        result = EDGE_APPLIED;
-        edge_count.alpha += vk.rs[D3DRS_ALPHATESTENABLE] != 0;
-        edge_count.key += (d3d8_combiners_binding(NULL)->texture_control[0] & 3u) == 3u;
-        edge_count.blend += vk.rs[D3DRS_ALPHABLENDENABLE] != 0;
-        edge_count.generation = draw_tag.generation;
-        edge_count.view = draw_tag.view;
-        edge_count.phase = draw_tag.phase;
+    if (!edge_half()) {
+        *result = EDGE_RATIO;
+        return 0;
     }
-    edge_count.results[result]++;
+    const uint32_t shader = edge_shader(result);
+    if (shader && edge_refused[shader]) {
+        *result = EDGE_FALLBACK;
+        return 0;
+    }
     return shader;
 }
 
-/* Every two seconds, only while the mode has seen a draw. */
+/* Every two seconds while there are draws. `eligible` are the proven cutouts,
+ * whatever happened to them afterwards. */
 static void edge_line(void)
 {
     const unsigned *n = edge_count.results;
     unsigned total = 0;
     for (unsigned i = 0; i < EDGE_RESULTS; ++i) total += n[i];
-    if (total)
-        fprintf(stderr, "  [EDGE-AA] draws=%u applied=%u alpha=%u key=%u blend=%u plain=%u unverified=%u "
-                "topology=%u target=%u texture=%u test=%u stencil=%u shared=%u late=%u shader=%u "
-                "variants=%u generation=%u view=%u phase=%u\n",
-                total, n[EDGE_APPLIED], edge_count.alpha, edge_count.key, edge_count.blend, n[EDGE_PLAIN],
-                n[EDGE_UNVERIFIED], n[EDGE_TOPOLOGY], n[EDGE_TARGET], n[EDGE_TEXTURE], n[EDGE_TEST],
-                n[EDGE_STENCIL], n[EDGE_SHARED], n[EDGE_LATE], n[EDGE_SHADER], edge_count.variants,
-                edge_count.generation, edge_count.view, edge_count.phase);
+    if (total) {
+        fprintf(stderr, "  [EDGE-AA] enabled=%d draws=%u eligible=%u alpha=%u key=%u blend=%u variants=%u",
+                edge_enabled(), total, n[EDGE_APPLIED] + n[EDGE_OFF] + n[EDGE_RATIO] + n[EDGE_LATE]
+                + n[EDGE_SHADER] + n[EDGE_FALLBACK], edge_count.alpha, edge_count.key, edge_count.blend,
+                edge_count.variants);
+        for (unsigned i = 0; i < EDGE_RESULTS; ++i) fprintf(stderr, " %s=%u", edge_names[i], n[i]);
+        fputc('\n', stderr);
+    }
     memset(edge_count.results, 0, sizeof edge_count.results);
     edge_count.alpha = edge_count.key = edge_count.blend = 0;
 }
@@ -3291,7 +3377,7 @@ static VkPipeline pipeline_make(const PipeKey *k)
     t0 = usec_now();
     VkResult status=create_cached_pipeline(&ci, &pipe);
     if ((status==VK_ERROR_OUT_OF_HOST_MEMORY || status==VK_ERROR_OUT_OF_DEVICE_MEMORY) &&
-        !vk.pipelines.retried) {
+        !vk.pipelines.retried && !edge_optional) {
         /* Keep the original shaders, render pass and material. Drop only
          * idle pipelines, and avoid growing the driver cache on retry.
          * Limit allocation pressure to one retry per submission. */
@@ -4441,8 +4527,8 @@ static int bind_draw(uint32_t vs, uint8_t layout, uint8_t instanced, VkPrimitive
             return 0;
         }
     }
-    uint32_t ps = vs == vk.vs_fixed ? 0 : edge_choose(topo, instanced);
-    if (!ps) ps = combiner_shader();
+    uint32_t ps = combiner_shader();
+    const int programmed = ps != 0;
     /* A missing shader may use the fixed material. A device which has
      * signalled loss must not record a fallback draw into this pass. */
     if (vk.device_failed) return 0;
@@ -4456,6 +4542,9 @@ static int bind_draw(uint32_t vs, uint8_t layout, uint8_t instanced, VkPrimitive
         ps = (vk.tex[0] && vk.tex[0]->img) ? vk.ps_tex : vk.ps_notex;
     if (!vs || !ps)
         return 0;
+    unsigned edge;
+    const uint32_t rotated = edge_choose(topo, programmed && vs != vk.vs_fixed && !instanced && !vk.points, &edge);
+    if (vk.device_failed) return 0;
 
     memset(&k, 0, sizeof k);
     k.color_format = rt_active ? (rt_active->depth_only ? VK_FORMAT_UNDEFINED : rt_active->color_format) : VK_FORMAT_R8G8B8A8_UNORM;
@@ -4483,7 +4572,18 @@ static int bind_draw(uint32_t vs, uint8_t layout, uint8_t instanced, VkPrimitive
         k.szfail = (uint8_t)vk.rs[D3DRS_STENCILZFAIL];
         k.spass = (uint8_t)vk.rs[D3DRS_STENCILPASS];
     }
-    pipe = pipeline_get(&k);
+    pipe = VK_NULL_HANDLE;
+    if (rotated) {
+        k.ps = rotated;
+        edge_optional = 1;
+        pipe = pipeline_get(&k);
+        edge_optional = 0;
+        if (vk.device_failed) return 0;
+        edge = pipe ? EDGE_APPLIED : EDGE_FALLBACK;
+        if (!pipe) edge_refused[rotated] = 1;
+        k.ps = ps;
+    }
+    if (!pipe) pipe = pipeline_get(&k);
     if (!pipe)
         return 0;
     gpu_work.draws++;
@@ -4624,6 +4724,7 @@ static int bind_draw(uint32_t vs, uint8_t layout, uint8_t instanced, VkPrimitive
             gpu_work.state_skips++;
         }
     }
+    edge_count.results[edge]++;
     return 1;
 }
 
@@ -5522,6 +5623,7 @@ void pc_vk_stage_display(uint32_t color)
     if(!vk.frame_open) return;
     pass_end();
     rt_presented=c;
+    c->displayed=1;
     rt_missing_at_completion=0;
     rt_note_use(&c->life);
     rt_present_copy();
@@ -5529,6 +5631,28 @@ void pc_vk_stage_display(uint32_t color)
 }
 
 #include "d3d8_vk_reduce.inc"
+
+/* Whether this recording will be shown at exactly half the canvas, from the
+ * window as it is now. The swap chain must already have the window's size and
+ * be usable: anything pending keeps the ordinary cutouts. Once per recording.
+ * A resize between here and its present still affects that one picture. */
+static int edge_half(void)
+{
+    static uint64_t recording = UINT64_MAX;
+    static int half;
+    if (recording == vk.frame) return half;
+    recording = vk.frame;
+    half = 0;
+    if (vk.th <= REDUCE_ORDINARY_LINES || !vk.window_requested || !vk.swap || vk.surface_lost
+        || vk.must_replace_swap || scene_source_active()) return 0;
+    const VkExtent2D pixels = wsi_drawable();
+    if (!pixels.width || !pixels.height || pixels.width != vk.swap_drawable.width
+        || pixels.height != vk.swap_drawable.height) return 0;
+    VkOffset3D to[2];
+    present_rect(vk.swap_ext.width, vk.swap_ext.height, to);
+    half = output_choose((uint32_t)(to[1].x - to[0].x), (uint32_t)(to[1].y - to[0].y)) == OUTPUT_HALF;
+    return half;
+}
 
 /* Log a change in the *displayed* source, independent of attachments that
  * happen to be active when the title flips. No readback or GPU query.
@@ -5703,7 +5827,6 @@ static PcVkResult canvas_present(void)
         const uint32_t out_width = (uint32_t)(blit.dstOffsets[1].x - blit.dstOffsets[0].x);
         const uint32_t out_height = (uint32_t)(blit.dstOffsets[1].y - blit.dstOffsets[0].y);
         output_kind = output_choose(out_width, out_height);
-        edge_half = output_kind == OUTPUT_HALF && vk.th > REDUCE_ORDINARY_LINES;
         if (output_kind == OUTPUT_AREA) {
             const VkImageView view = plane ? video.out_view : ramped ? vk.final_view : vk.color_view;
             if (reduce_draw(from, view, out_width, out_height)) {
@@ -7224,6 +7347,7 @@ int pc_vk_open_canvas(uint32_t width, uint32_t height)
     memset(edge_entries, 0, sizeof edge_entries);
     memset(edge_material, 0, sizeof edge_material);
     memset(edge_material_failed, 0, sizeof edge_material_failed);
+    memset(edge_refused, 0, sizeof edge_refused);
     vk.lw = width;
     vk.lh = height;
     vk.scale = s_scaling ? s_render_scale : 1;
