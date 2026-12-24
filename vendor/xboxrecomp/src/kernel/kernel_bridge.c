@@ -1439,7 +1439,7 @@ static void bridge_ExQueryNonVolatileSetting(void)
 
     g_eax = (uint32_t)st;
 }
-
+#include "pc_commands.h"
 static void (*bridge_pre_exit)(void);
 void xbox_SetPreExitCallback(void (*callback)(void)) { bridge_pre_exit = callback; }
 
@@ -1534,10 +1534,10 @@ static void bridge_HalReturnToFirmware(void)
                     waited);
     }
     if (bridge_pre_exit) bridge_pre_exit();
+    nv2a_pb_cost_report();
     if (handoff_status) ExitProcess((DWORD)handoff_status);
     else xbox_HalReturnToFirmware(routine);
 }
-
 static void bridge_ExAllocatePool(void)
 {
     uint32_t size = STACK_ARG(0);

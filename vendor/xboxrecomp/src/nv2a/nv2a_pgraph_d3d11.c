@@ -13,6 +13,10 @@
 
 #include "nv2a_pgraph_d3d11.h"
 #include "../d3d/pc_texture_bytes.h"
+#include "../kernel/pc_commands.h"
+
+static PcReplay replay;
+PcReplay *pgraph_replay_counters(void) { return &replay; }
 #if defined(XBOXRECOMP_HAVE_VULKAN)
 #include "d3d/d3d8_sprite_xbr.h"
 #include "../kernel/nv2a_vsh_interp.h"
@@ -62,6 +66,13 @@ void pgraph_d3d11_present_surface(uint32_t guest_color)
     if(present_surface_callback)present_surface_callback(guest_color);
 }
 static PgraphTextureAliasCallback texture_alias_callback;
+static uint64_t alias_routing;
+static uint64_t (*sample_allocations)(void);
+
+void pgraph_track_allocations(uint64_t (*sample)(void))
+{
+    sample_allocations = sample;
+}
 static PgraphPolygonOffsetCallback polygon_offset_callback;
 static PgraphShadowFuncCallback shadow_func_callback;
 static PgraphTextureShaderControlCallback texture_shader_control_callback;
@@ -96,6 +107,7 @@ void pgraph_d3d11_set_polygon_offset_state(int enabled,float factor,float units)
 void pgraph_d3d11_set_texture_alias_callback(PgraphTextureAliasCallback callback)
 {
     texture_alias_callback=callback;
+    ++alias_routing;
 }
 void pgraph_d3d11_set_surface_callback(PgraphSurfaceCallback callback)
 {
@@ -969,14 +981,22 @@ int pgraph_d3d11_method(int subchannel, uint32_t method, uint32_t param)
 static int g_bind_stage;      /* the stage texture binds go to (0..3) */
 static int g_pack_bound[4];
 static uint32_t g_bound_mip_levels[4];
-int pgraph_d3d11_try_surface_texture(uint32_t addr,uint32_t w,uint32_t h,uint32_t fmt,uint32_t pitch)
+int pgraph_probe_texture(uint32_t addr,uint32_t w,uint32_t h,uint32_t fmt,uint32_t pitch,PcAliasProbe *probe)
 {
+    if (probe) *probe = (PcAliasProbe){0};
     static int guest_targets = -1;
     if (!texture_alias_callback || !w || !h) return 0;
     if (guest_targets < 0) guest_targets = getenv("RECOMP_GUEST_TARGETS") != NULL;
     if (!guest_targets) return 0;
+    /* Only the PB path can hand back a proof, and only for pitch zero.
+     * All target binding, packing and alias selection runs on this owner. */
+    if (probe && !pitch && sample_allocations)
+        *probe = (PcAliasProbe){sample_allocations(),alias_routing,(uint32_t)g_bind_stage,addr,w,h,fmt};
+    ++replay.count[PB_ALIAS_PROBES];
     int result=texture_alias_callback((unsigned)g_bind_stage,addr,w,h,fmt,pitch);
     if(result) {
+        if (probe) probe->serial = 0;
+        ++replay.count[result>0 ? PB_ALIAS_OK : PB_ALIAS_FAILED];
         g_pack_bound[g_bind_stage]=0;
         g_bound_mip_levels[g_bind_stage]=1;
         if(result<0) {
@@ -988,6 +1008,11 @@ int pgraph_d3d11_try_surface_texture(uint32_t addr,uint32_t w,uint32_t h,uint32_
     }
     return result;
 }
+int pgraph_d3d11_try_surface_texture(uint32_t addr,uint32_t w,uint32_t h,uint32_t fmt,uint32_t pitch)
+{
+    return pgraph_probe_texture(addr,w,h,fmt,pitch,NULL);
+}
+
 int pgraph_d3d11_try_texture_pack(const RecompTextureSource *source,
                                 RecompTextureSample sample, void *user)
 {
@@ -1017,6 +1042,8 @@ typedef struct {
 #if defined(XBOXRECOMP_HAVE_VULKAN)
     uint64_t validated_epoch, allocation_epoch, completed;
     const void *validated_source;
+    uint64_t shadow_generation;
+    uint32_t shadow_offset;
     PcVkTexture *tex;
 #else
     IDirect3DTexture8 *tex;
@@ -1448,9 +1475,66 @@ static int ready_indexed_pixels(ReadyTexture *entry,const ReadyPalette *palette,
     return 1;
 }
 
+#if defined(XBOXRECOMP_HAVE_VULKAN)
+/* The original-rate review leg keeps a bounded second copy, never used for
+ * binding or invalidation. A rollover explicitly loses comparison coverage.
+ * No source address, pixels or hashes are printed. */
+static uint8_t shadow_pool[8u << 20];
+static uint32_t shadow_used;
+static uint64_t shadow_generation = 1;
+
+static const uint8_t *shadow_copy(const ReadyTexture *entry)
+{
+    return replay.shadow && entry->shadow_generation == shadow_generation ?
+        shadow_pool + entry->shadow_offset : NULL;
+}
+
+static void observe_update(ReadyTexture *entry, const uint8_t *data, int changed,
+                           int fresh, int forced, uint64_t epoch)
+{
+    const uint8_t *old = shadow_copy(entry);
+    if (!fresh && !forced) replay.count[PB_COMPARE_BYTES] += entry->bytes;
+    if (changed < 0) ++replay.count[PB_UPDATE_FAILED];
+    else if (changed) {
+        /* A boolean backend result cannot name the changed mip subset.
+         * Report only known source bytes. Count uncovered chains separately. */
+        if (fresh || forced || entry->levels == 1) {
+            replay.count[PB_UPDATE_BYTES] += entry->bytes;
+            replay.count[PB_CHANGED_LEVELS] += entry->levels;
+        } else if (old) {
+            uint32_t at = 0;
+            for (unsigned i = 0; i < entry->levels; ++i) {
+                uint32_t w = entry->width >> i, h = entry->height >> i, bpp;
+                int compressed;
+                uint32_t n = ready_tex_bytes(entry->format, w ? w : 1, h ? h : 1, &compressed, &bpp);
+                if (!pc_texture_equal(old + at, data + at, n)) {
+                    replay.count[PB_UPDATE_BYTES] += n;
+                    ++replay.count[PB_CHANGED_LEVELS];
+                }
+                at += n;
+            }
+        } else ++replay.count[PB_PARTIAL_UNKNOWN];
+    }
+    if (!replay.shadow || changed < 0 || !epoch || entry->bytes > sizeof shadow_pool) {
+        entry->shadow_generation = 0;
+        return;
+    }
+    if (!old) {
+        if (entry->bytes > sizeof shadow_pool - shadow_used) {
+            ++shadow_generation;
+            shadow_used = 0;
+        }
+        entry->shadow_generation = shadow_generation;
+        entry->shadow_offset = shadow_used;
+        shadow_used += entry->bytes;
+    }
+    if (!old || changed) memcpy(shadow_pool + entry->shadow_offset, data, entry->bytes);
+}
+#endif
+
 static int ready_bind_texture(uint32_t guest_addr,const void *data,
     uint32_t width,uint32_t height,uint32_t nv2a_format,uint32_t levels,
-    const ReadyPalette *palette,uint64_t epoch)
+    const ReadyPalette *palette,uint64_t epoch,const PcAliasProbe *probe)
 {
     unsigned stage=(unsigned)g_bind_stage;
     uint32_t palette_addr=palette?palette->addr:0;
@@ -1476,7 +1560,14 @@ static int ready_bind_texture(uint32_t guest_addr,const void *data,
         ready_chain_bytes(nv2a_format, width, height, levels, &compressed, &bpp);
     if(!bytes) goto unbind;
     /* The GPU owns the most recent contents of a render-target alias. */
-    int alias=palette?0:pgraph_d3d11_try_surface_texture(guest_addr,width,height,nv2a_format,0);
+    int alias=0;
+    if (probe && probe->serial && epoch && data && !palette && !texture_pack_active() &&
+        probe->address == guest_addr && probe->stage == stage && probe->format == nv2a_format &&
+        probe->width == width && probe->height == height && probe->routing == alias_routing &&
+        sample_allocations && sample_allocations() == probe->serial)
+        ++replay.count[PB_ALIAS_SAVED];
+    else if (!palette)
+        alias=pgraph_d3d11_try_surface_texture(guest_addr,width,height,nv2a_format,0);
     if(alias) return alias>0;
 
     ReadyTexture *oldest = s_ready_tex, *vacant = NULL;
@@ -1531,16 +1622,38 @@ static int ready_bind_texture(uint32_t guest_addr,const void *data,
          * GPU drain or a write through another API invalidates the shortcut. */
         uint32_t base, size;
         uint64_t allocation = 0, completed = pc_vk_completed_submissions();
-        if (!epoch || palette || s_ready_tex_force || bytes < 4096 ||
-            !xbox_ContiguousEpoch(guest_addr,bytes,&base,&size,&allocation) || !allocation)
-            epoch = 0;
-        if (!epoch || entry->validated_epoch != epoch || entry->validated_source != data ||
-            entry->allocation_epoch != allocation || entry->completed != completed) {
+        unsigned reason = PB_EPOCH_HIT;
+        if (palette) reason = PB_MISS_INDEXED;
+        else if (!epoch) reason = PB_MISS_OFF;
+        else if (s_ready_tex_force) reason = PB_MISS_FORCE;
+        else if (bytes < 4096) reason = PB_MISS_SMALL;
+        else if (!xbox_ContiguousEpoch(guest_addr,bytes,&base,&size,&allocation) || !allocation)
+            reason = PB_MISS_ALLOCATION;
+        if (reason != PB_EPOCH_HIT) epoch = 0;
+        else if (fresh) reason = PB_MISS_COLD;
+        else if (entry->allocation_epoch != allocation) reason = PB_MISS_REUSED;
+        else if (entry->validated_source != data) reason = PB_MISS_SOURCE;
+        else if (entry->completed != completed) reason = PB_MISS_COMPLETED;
+        else if (entry->validated_epoch != epoch) reason = PB_MISS_EPOCH;
+        ++replay.count[reason];
+        if (reason != PB_EPOCH_HIT) {
             changed=pc_vk_texture_update(entry->tex,data,bytes,s_ready_tex_force);
+            observe_update(entry,data,changed,fresh,s_ready_tex_force,epoch);
             entry->validated_epoch = epoch;
             entry->validated_source = data;
             entry->allocation_epoch = allocation;
             entry->completed = completed;
+        } else {
+            replay.count[PB_HIT_BYTES] += bytes;
+            if (replay.shadow) {
+                const uint8_t *old = shadow_copy(entry);
+                if (!old) ++replay.count[PB_SHADOW_SKIPPED];
+                else {
+                    ++replay.count[PB_SHADOW_CHECKS];
+                    replay.count[PB_SHADOW_BYTES] += bytes;
+                    if (!pc_texture_equal(old,data,bytes)) ++replay.count[PB_SHADOW_MISMATCH];
+                }
+            }
         }
 #else
         uint64_t sig=ready_chain_sig(data,nv2a_format,width,height,levels);
@@ -1585,13 +1698,19 @@ unbind:
 int pgraph_d3d11_set_texture_mips_ready(uint32_t guest_addr,const void *data,
     uint32_t width,uint32_t height,uint32_t nv2a_format,uint32_t levels)
 {
-    return ready_bind_texture(guest_addr,data,width,height,nv2a_format,levels,NULL,0);
+    return ready_bind_texture(guest_addr,data,width,height,nv2a_format,levels,NULL,0,NULL);
 }
 
 int pgraph_d3d11_set_guest_texture(uint32_t guest_addr,const void *data,
     uint32_t width,uint32_t height,uint32_t nv2a_format,uint32_t levels,uint64_t epoch)
 {
-    return ready_bind_texture(guest_addr,data,width,height,nv2a_format,levels,NULL,epoch);
+    return ready_bind_texture(guest_addr,data,width,height,nv2a_format,levels,NULL,epoch,NULL);
+}
+
+int pgraph_bind_probed_texture(uint32_t guest_addr,const void *data,uint32_t width,
+    uint32_t height,uint32_t nv2a_format,uint32_t levels,uint64_t epoch,const PcAliasProbe *probe)
+{
+    return ready_bind_texture(guest_addr,data,width,height,nv2a_format,levels,NULL,epoch,probe);
 }
 
 int pgraph_d3d11_set_indexed_texture_ready(uint32_t guest_addr,const void *indices,
@@ -1606,7 +1725,7 @@ int pgraph_d3d11_set_indexed_texture_ready(uint32_t guest_addr,const void *indic
         return 0;
     }
     const ReadyPalette pal={palette_addr,entries,palette,dump};
-    return ready_bind_texture(guest_addr,indices,width,height,D3DFMT_LIN_A8R8G8B8,1,&pal,0);
+    return ready_bind_texture(guest_addr,indices,width,height,D3DFMT_LIN_A8R8G8B8,1,&pal,0,NULL);
 }
 
 /* Wrap, mirror and border as the title asked. Every bind used to leave both
@@ -1721,11 +1840,18 @@ void pgraph_d3d11_set_frame_end_callback(void (*callback)(void))
 {
     s_frame_end_callback = callback;
 }
-void pgraph_d3d11_frame_end(void)
+void pgraph_d3d11_frame_end_tagged(void (*before_present)(void))
 {
     pgraph_d3d11_flush();
-    if (s_frame_end_callback)
+    if (s_frame_end_callback) {
+        if (before_present) before_present();
         s_frame_end_callback();
+    }
+}
+
+void pgraph_d3d11_frame_end(void)
+{
+    pgraph_d3d11_frame_end_tagged(NULL);
 }
 void pgraph_d3d11_set_combiner_state(const Nv2aCombiner *rc)
 {
@@ -2001,8 +2127,10 @@ void pgraph_d3d11_draw_ready(uint32_t nv2a_prim_mode,
     }
 
 #endif
-    if (!ready_state(&zscale, nv2a_prim_mode >= 5))
+    if (!ready_state(&zscale, nv2a_prim_mode >= 5)) {
+        ++replay.count[PB_NO_WRITE];
         return;
+    }
 #if defined(XBOXRECOMP_HAVE_VULKAN)
     if(!nv2a_prim_mode || nv2a_prim_mode>sizeof pc_modes/sizeof *pc_modes) return;
     if(!pc_vk_draw_screen(pc_modes[nv2a_prim_mode-1],verts,count,zscale)) {
@@ -2012,6 +2140,8 @@ void pgraph_d3d11_draw_ready(uint32_t nv2a_prim_mode,
     }
     g_pg.stats.draw_calls++;
     g_pg.stats.vertices_submitted+=count;
+    ++replay.count[PB_SCREEN];
+    replay.count[PB_GPU_VERTICES]+=count;
 #else
     IDirect3DDevice8 *dev=xbox_GetD3DDevice();
     OutputVertex *out;
@@ -2200,8 +2330,10 @@ int pgraph_d3d11_draw_program(uint32_t primitive,const float *verts, uint32_t nv
         return -1;
     hash = nv2a_vsh_program_hash();
     if (!primitive || nidx<pgraph_primitive_minimum(primitive)) return -1;
-    if (!ready_state(&zscale, primitive>=5))
+    if (!ready_state(&zscale, primitive>=5)) {
+        ++replay.count[PB_NO_WRITE];
         return 1;                           /* writes nothing: done */
+    }
     consts = nv2a_vsh_constants(&version);
     ts[0] = tex_u_scale;
     ts[1] = tex_v_scale;
@@ -2228,6 +2360,10 @@ int pgraph_d3d11_draw_program(uint32_t primitive,const float *verts, uint32_t nv
     if(r<=0) return -1;
     g_pg.stats.draw_calls++;
     g_pg.stats.vertices_submitted += nidx;
+    ++replay.count[PB_MESH];
+    replay.count[PB_GPU_VERTICES]+=nidx;
+    if(replay.revision != version) ++replay.count[PB_MESH_REVISIONS];
+    replay.revision=version;
     return 1;
 }
 

@@ -100,7 +100,17 @@ int xbox_ContiguousEpoch(uint32_t a,uint32_t b,uint32_t *c,uint32_t *d,uint64_t 
 int xbox_Nv2aDrainSnapshot(XboxNv2aDrainState *s) {(void)s;return 0;}
 int nv2a_executor_is_owner(void) {return 0;}
 /* The synthetic stream has neither concurrent producers nor DMA interrupts. */
+#include "kernel/pc_commands.h"
+int pc_commands_tagging(void) {return 0;}
+void pc_commands_mark_losses(uint64_t *refused,uint64_t *discarded) {*refused=*discarded=0;}
 uint32_t pc_commands_ticket(void) {return 0;}
+uint64_t pc_commands_now(void) {return PC_FRAME_NS_UNKNOWN;}
+void pc_commands_skip(void) {}
+void pc_commands_presented(const PcFrameTag *tag) {(void)tag;}
+void pc_frame_tag_init(PcFrameTag *tag) {*tag=(PcFrameTag){.version=PC_FRAME_TAG_VERSION};}
+const PcFrameCallbacks *pc_frame_callbacks(void) {static const PcFrameCallbacks none={0}; return &none;}
+int pc_commands_packet(uint32_t at,uint32_t end,PcFrameTag *out)
+{(void)at; (void)end; pc_frame_tag_init(out); return 0;}
 uint64_t xbox_Nv2aProgressEpoch(void) {return 0;}
 static unsigned completed_flips, legacy_blits;
 void xbox_Nv2aFrameCounterFlip(void) {++completed_flips;}

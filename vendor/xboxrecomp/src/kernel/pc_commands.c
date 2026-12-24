@@ -17,6 +17,7 @@
 #elif defined(__linux__)
 #include <errno.h>
 #include <linux/futex.h>
+#include <sched.h>
 #include <sys/syscall.h>
 #include <time.h>
 #include <unistd.h>
@@ -74,17 +75,27 @@ void pc_commands_notify(void)
 #endif
 }
 
+static void lock_tags(void);
+static void unlock_tags(void);
+static void attach_marks(uint32_t previous, uint32_t value);
+
 void pc_commands_publish(volatile uint32_t *word, uint32_t address, uint32_t value)
 {
     if (address != 0xfd800040u || !atomic_load_explicit(&reader, memory_order_acquire)) {
         *word = value;  /* dummy channel, unrecognised device or diagnostic fallback */
         return;
     }
+    int tagged = pc_commands_tagging();
+    if (tagged) {
+        lock_tags();
+        attach_marks(pc_commands_position(word), value);
+    }
 #if defined(_MSC_VER) && !defined(__clang__)
     InterlockedExchange((volatile LONG *)word, (LONG)value);
 #else
     __atomic_store_n(word, value, __ATOMIC_RELEASE);
 #endif
+    if (tagged) unlock_tags();
     if (!atomic_load_explicit(&published, memory_order_relaxed))
         atomic_store(&published, 1);
     pc_commands_notify();
@@ -130,8 +141,7 @@ void pc_commands_stop(void)
     pc_commands_notify();
 }
 
-/* Frame identity. The registration is final. Producer tags and their joins
- * are not collected yet, so every mark is refused and all counts are zero. */
+/* Frame identity. The registration is final. */
 _Static_assert(sizeof(PcFrameTag) == 88, "the frame tag layout is shared with the host");
 enum { TAG_EMPTY, TAG_WRITING, TAG_READY };
 static _Atomic int tag_state;
@@ -149,38 +159,369 @@ int pc_frame_tag_register(const PcFrameCallbacks *callbacks, const PcFrameWorker
     return 1;
 }
 
+int pc_commands_tagging(void)
+{
+    return atomic_load_explicit(&tag_state, memory_order_acquire) == TAG_READY;
+}
+
 const PcFrameCallbacks *pc_frame_callbacks(void)
 {
     static const PcFrameCallbacks none = {.version = PC_FRAME_TAG_VERSION};
-    return atomic_load_explicit(&tag_state, memory_order_acquire) == TAG_READY ?
-           &tag_callbacks : &none;
+    return pc_commands_tagging() ? &tag_callbacks : &none;
 }
 
 void pc_frame_tag_init(PcFrameTag *tag)
 {
     *tag = (PcFrameTag){.version = PC_FRAME_TAG_VERSION};
-    if (atomic_load_explicit(&tag_state, memory_order_acquire) != TAG_READY ||
-        !tag_worker.generation || !tag_worker.image) return;
+    if (!pc_commands_tagging() || !tag_worker.generation || !tag_worker.image) return;
     tag->generation = tag_worker.generation;
     tag->image = tag_worker.image;
     tag->leg = tag_worker.leg;
     tag->valid = PC_TAG_HAS_WORKER;
 }
 
+/* PUT, never the wake ticket, commits this stream. Writers serialize only
+ * metadata and the one mapped store. A snapshot fixes the upper bound for
+ * this run. Slots below it belong to the reader until it advances tag_consumed.
+ * No scan locks, guest pointers or callbacks in the packet hot path. */
+enum { MARK_CAP = 2048, RANGE_CAP = 16384 };
+typedef struct {
+    PcFrameTag tag;
+    uint32_t at, reset;
+} TagMark;
+typedef struct {
+    PcFrameTag tag;
+    uint64_t allocation;
+} TagRange;
+static TagMark pending[MARK_CAP];
+static TagRange ranges[RANGE_CAP];
+static PcFrameTag active;
+static PcAllocationQuery allocation_query;
+static atomic_flag tag_lock = ATOMIC_FLAG_INIT;
+static _Atomic uint64_t marks, overflow, unknown, mixed, ambiguous, tag_consumed;
+static _Atomic uint64_t refused_marks, discarded_marks;
+static uint64_t written, snapshot_end, incarnation, invalid_before, mark_epoch;
+static uint32_t mark_count, publication, wrap, last_put;
+static int broken;
+static _Thread_local char tag_producer;
+static uintptr_t owner;
+
+static void lock_tags(void)
+{
+    unsigned spins = 0;
+    while (atomic_flag_test_and_set_explicit(&tag_lock, memory_order_acquire)) {
+        if (spins < 64) {
+            ++spins;
+            continue;
+        }
+        /* A preempted holder may be pinned to this CPU. */
+#if defined(_WIN32)
+        SwitchToThread();
+#elif defined(__linux__)
+        sched_yield();
+#endif
+    }
+}
+
+static void unlock_tags(void)
+{
+    atomic_flag_clear_explicit(&tag_lock, memory_order_release);
+}
+
+void pc_commands_track(PcAllocationQuery query)
+{
+    lock_tags();
+    allocation_query = query;
+    unlock_tags();
+}
+
+static int canonical(uint32_t a)
+{
+    return !(a & 3u) && (a & 0x7fffffffu) < 0x04000000u;
+}
+
+static uint64_t allocation(uint32_t at, uint32_t bytes)
+{
+    uint32_t base, size;
+    uint64_t epoch;
+    return allocation_query && allocation_query(0x80000000u | at, bytes,
+                                                 &base, &size, &epoch) ? epoch : 0;
+}
+
+static TagMark *reserve_mark(void)
+{
+    if (mark_count == MARK_CAP) {
+        ++overflow;
+        broken = 1;
+    }
+    if (owner && owner != (uintptr_t)&tag_producer) {
+        if (mark_count) broken = 1;
+        else pc_frame_tag_init(&active);
+    }
+    if (broken) return NULL;
+    owner = (uintptr_t)&tag_producer;
+    return &pending[mark_count++];
+}
+
 int pc_frame_tag_mark(uint32_t at, const PcFrameTag *tag)
 {
-    (void)at;
-    (void)tag;
-    return 0;
+    if (!pc_commands_tagging()) {
+        ++refused_marks;
+        return 0;
+    }
+    lock_tags();
+    if (!tag || tag->version != PC_FRAME_TAG_VERSION || !canonical(at) ||
+        (at && !(at & 0x0fffffffu))) broken = 1;
+    if (!broken && at && !mark_epoch && allocation_query) {
+        mark_epoch = allocation(at & 0x0fffffffu, 4);
+        if (!mark_epoch) broken = 1;
+    }
+    TagMark *m = reserve_mark();
+    if (m) {
+        m->at = at & 0x0fffffffu;
+        m->reset = 0;
+        PcFrameTag *t = &m->tag;
+        pc_frame_tag_init(t);
+        t->flags = tag->flags & (PC_TAG_WHOLE | PC_TAG_INTERMEDIATE |
+                                 PC_TAG_DISCONTINUITY | PC_TAG_VERIFIED_SCENE);
+#define COPY_FIELD(bit, field) if (tag->valid & bit) { t->field = tag->field; t->valid |= bit; }
+        COPY_FIELD(PC_TAG_HAS_PHASE, phase)
+        COPY_FIELD(PC_TAG_HAS_SEQUENCE, sequence)
+        COPY_FIELD(PC_TAG_HAS_UPDATE, update)
+        COPY_FIELD(PC_TAG_HAS_SHOT, shot)
+        COPY_FIELD(PC_TAG_HAS_VIEW, view)
+        COPY_FIELD(PC_TAG_HAS_VIEW_COUNT, view_count)
+        COPY_FIELD(PC_TAG_HAS_PASS, pass)
+        COPY_FIELD(PC_TAG_HAS_ACTOR, actor)
+#undef COPY_FIELD
+        ++marks;
+    } else ++refused_marks;
+    unlock_tags();
+    return m != NULL;
 }
 
 void pc_frame_tag_wrap(uint32_t at, uint32_t reset)
 {
-    (void)at;
-    (void)reset;
+    if (!pc_commands_tagging()) return;
+    lock_tags();
+    at = canonical(at) ? at & 0x0fffffffu : 0;
+    reset = canonical(reset) ? reset & 0x0fffffffu : 0;
+    if (!reset || at <= reset) broken = 1;
+    if (!broken && !mark_epoch && allocation_query) {
+        mark_epoch = allocation(at, 4);
+        if (!mark_epoch) broken = 1;
+    }
+    TagMark *m = reserve_mark();
+    if (m) {
+        *m = (TagMark){.at = at, .reset = reset};
+    }
+    unlock_tags();
+}
+
+static int append_range(uint32_t begin, uint32_t end)
+{
+    if (begin > end) return 0;
+    if (begin == end) return 1;
+    if (written - atomic_load_explicit(&tag_consumed, memory_order_acquire) >= RANGE_CAP) {
+        ++overflow;
+        return 0;
+    }
+    TagRange *r = &ranges[written++ % RANGE_CAP];
+    r->allocation = incarnation;
+    r->tag = active;
+    r->tag.valid |= PC_TAG_HAS_RANGE | PC_TAG_HAS_PUBLICATION;
+    r->tag.publication = publication;
+    r->tag.wrap = wrap;
+    r->tag.packet_begin = begin;
+    r->tag.packet_end = end;
+    return 1;
+}
+
+static void attach_marks(uint32_t previous, uint32_t value)
+{
+    uint32_t at = previous & 0x0fffffffu, put = value & 0x0fffffffu;
+    uint64_t start = written;
+    uint64_t epoch = canonical(value) && put ? allocation(put, 4) : 0;
+    ++publication;
+    if (!epoch || !canonical(previous) || !at || at != last_put ||
+        epoch != incarnation || owner != (uintptr_t)&tag_producer) {
+        pc_frame_tag_init(&active);
+        if (incarnation && (at != last_put || epoch != incarnation)) {
+            invalid_before = written;
+        }
+    }
+    if (!epoch || !canonical(previous) || !at || allocation(at, 4) != epoch ||
+        (mark_epoch && mark_epoch != epoch) ||
+        (mark_count && owner != (uintptr_t)&tag_producer)) broken = 1;
+    incarnation = epoch;
+    const PcFrameTag *deferred = NULL;
+    int addressed = 0;
+    for (unsigned i = 0; i < mark_count && !broken; ++i) {
+        TagMark *m = &pending[i];
+        /* A leading MARK_NEXT starts at the previous PUT. Once a precise
+         * boundary exists, the next safe boundary is the new PUT. A later
+         * precise mark supersedes that fallback, even across a wrap. */
+        if (!m->at && addressed) {
+            deferred = &m->tag;
+            continue;
+        }
+        uint32_t next = m->at ? m->at : at;
+        if (m->reset) {
+            /* The old interval includes the jump word itself. */
+            if (allocation(next, 4) != epoch || allocation(m->reset, 4) != epoch ||
+                !append_range(at, next + 4)) broken = 1;
+            ++wrap;
+            at = m->reset;
+        } else {
+            if (!append_range(at, next)) broken = 1;
+            if (m->at) {
+                addressed = 1;
+                deferred = NULL;
+            }
+            active = m->tag;
+            at = next;
+        }
+    }
+    if (broken || !append_range(at, put)) {
+        /* The entire publication rolls back, including marks accepted
+         * before the failure. Wrap records are not producer marks. */
+        unsigned lost = 0;
+        for (unsigned i = 0; i < mark_count; ++i)
+            if (!pending[i].reset) ++lost;
+        if (lost) discarded_marks += lost;
+        invalid_before = written = start;
+        pc_frame_tag_init(&active);
+        owner = 0;
+    } else if (deferred) active = *deferred;
+    last_put = put;
+    mark_count = broken = 0;
+    mark_epoch = 0;
+}
+
+/* Reader only. Keep a partial range across software stalls. No jump into
+ * another allocation, lap or uncommitted publication may inherit it. */
+static uint32_t tag_cursor;
+static uint64_t validated;
+static uint32_t read_wrap;
+static int have_wrap;
+
+void pc_commands_skip(void)
+{
+    atomic_store_explicit(&tag_consumed, snapshot_end, memory_order_release);
+    tag_cursor = 0;
+    have_wrap = 0;
+    validated = 0;
+}
+
+uint32_t pc_commands_snapshot(const volatile uint32_t *put, uint32_t get)
+{
+    uint32_t p = pc_commands_position(put) & 0x0fffffffu;
+    if (p == get || !pc_commands_tagging()) return p;
+    lock_tags();
+    p = pc_commands_position(put) & 0x0fffffffu;
+    snapshot_end = written;
+    if (!get || p != last_put) pc_commands_skip();
+    else if (tag_consumed < invalid_before) {
+        atomic_store_explicit(&tag_consumed, invalid_before, memory_order_release);
+        tag_cursor = 0;
+        have_wrap = 0;
+    }
+    validated = 0;
+    unlock_tags();
+    return p;
+}
+
+int pc_commands_packet(uint32_t at, uint32_t end, PcFrameTag *out)
+{
+    if (!pc_commands_tagging()) {
+        pc_frame_tag_init(out);
+        return 0;
+    }
+    uint64_t i = atomic_load_explicit(&tag_consumed, memory_order_relaxed);
+    int found = 0, lost = 0;
+    at &= 0x0fffffffu;
+    end &= 0x0fffffffu;
+    while (i < snapshot_end && at < end) {
+        const TagRange *r = &ranges[i % RANGE_CAP];
+        const PcFrameTag *t = &r->tag;
+        uint32_t begin = tag_cursor ? tag_cursor : t->packet_begin;
+        /* A forward skip may discard earlier ranges in this lap only.
+         * Crossing the producer's wrap requires its actual landing point. */
+        if (have_wrap && read_wrap != t->wrap && at != begin) {
+            lost = 1;
+            break;
+        }
+        read_wrap = t->wrap;
+        have_wrap = 1;
+        if (at < begin) {
+            lost = 1;
+            at = begin;
+            continue;
+        }
+        if (at < t->packet_end) {
+            if (validated != r->allocation) validated = allocation(at, t->packet_end - at);
+            if (!validated || validated != r->allocation) {
+                lost = 1;
+                validated = 0;
+            } else if (!found) {
+                *out = *t;
+                found = 1;
+            } else if (out->wrap != t->wrap || out->packet_end != at ||
+                       out->flags != t->flags || out->valid != t->valid ||
+                       out->sequence != t->sequence || out->update != t->update ||
+                       out->phase != t->phase || out->shot != t->shot ||
+                       out->view != t->view || out->view_count != t->view_count ||
+                       out->pass != t->pass || out->actor != t->actor) lost = 1;
+            if (found) {
+                out->publication = t->publication;
+                out->packet_end = t->packet_end;
+            }
+            at = end < t->packet_end ? end : t->packet_end;
+            if (at < t->packet_end) {
+                tag_cursor = at;
+                break;
+            }
+        }
+        tag_cursor = 0;
+        atomic_store_explicit(&tag_consumed, ++i, memory_order_release);
+    }
+    if (!found || lost || at != end) {
+        pc_frame_tag_init(out);
+        ++ambiguous;
+        return 0;
+    }
+    return 1;
+}
+
+void pc_commands_presented(const PcFrameTag *tag)
+{
+    if (!pc_commands_tagging()) return;
+    if (!(tag->valid & (PC_TAG_HAS_PHASE | PC_TAG_HAS_UPDATE | PC_TAG_HAS_SEQUENCE))) ++unknown;
+    if (tag->flags & PC_TAG_MIXED) ++mixed;
+}
+
+void pc_commands_mark_losses(uint64_t *refused, uint64_t *discarded)
+{
+    *refused = atomic_load(&refused_marks);
+    *discarded = atomic_load(&discarded_marks);
 }
 
 void pc_frame_tag_counts(PcFrameTagCounts *out)
 {
-    *out = (PcFrameTagCounts){0};
+    if (out) *out = (PcFrameTagCounts){marks, overflow, unknown, mixed, ambiguous};
+}
+
+uint64_t pc_commands_now(void)
+{
+#if defined(_WIN32)
+    LARGE_INTEGER n, f;
+    if (QueryPerformanceFrequency(&f) && f.QuadPart > 0 && QueryPerformanceCounter(&n))
+        return n.QuadPart / f.QuadPart * UINT64_C(1000000000) +
+               n.QuadPart % f.QuadPart * UINT64_C(1000000000) / f.QuadPart;
+#else
+    struct timespec n;
+    if (!clock_gettime(CLOCK_MONOTONIC, &n))
+        return n.tv_sec * UINT64_C(1000000000) + n.tv_nsec;
+#endif
+    return PC_FRAME_NS_UNKNOWN;
 }

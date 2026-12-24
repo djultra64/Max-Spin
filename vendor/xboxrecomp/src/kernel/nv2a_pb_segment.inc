@@ -10,7 +10,15 @@ static uint32_t PB_SEGMENT_NAME(uint32_t va, uint32_t end_va, uint32_t *jump_va)
     if (s_pend.count) {
         if (va != s_pend.va) {
             s_pend.count = 0;                   /* the walk moved elsewhere */
+#ifdef XBOXRECOMP_VISUAL_EXPORT
+            if (s_tag_enabled) nv2a_pb_tag_reset();
+#endif
         } else {
+#ifdef XBOXRECOMP_VISUAL_EXPORT
+            uint32_t limit = va + 4 * s_pend.count;
+            if (s_tag_enabled && va != end_va)
+                nv2a_pb_tag_packet(va, limit < end_va ? limit : end_va, 1, s_sub_active);
+#endif
 #ifdef PB_BLOCK
             if (s_pend.noninc || (s_pend.method&~0xffu)==0xb00 || (s_pend.method&~0xffu)==0x1b00
                     || pc_material_state_group(s_pend.method)<PC_MATERIAL_STATE_GROUPS) {
@@ -49,6 +57,13 @@ static uint32_t PB_SEGMENT_NAME(uint32_t va, uint32_t end_va, uint32_t *jump_va)
     while (va != end_va && words < 0x100000u
            && va >= XBOX_CONTIG_BASE && va < XBOX_CONTIG_BASE + XBOX_CONTIG_WINDOW) {
         uint32_t w = PB_READ_HEADER(va);
+#ifdef XBOXRECOMP_VISUAL_EXPORT
+        if (s_tag_enabled) {
+            int method = !(w & 0xa0030003u);
+            uint32_t limit = va + 4 + (method ? 4 * ((w >> 18) & 0x7ffu) : 0);
+            nv2a_pb_tag_packet(va, limit < end_va ? limit : end_va, 0, s_sub_active);
+        }
+#endif
         g_pb_live_va = va;
         va += 4;
         words++;

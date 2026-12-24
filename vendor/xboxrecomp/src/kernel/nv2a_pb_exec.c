@@ -39,6 +39,7 @@
 #include "pc_geometry.h"
 #include "pc_texture_bindings.h"
 #include "pc_commands.h"
+#include <stdatomic.h>
 #include "pc_material_state.h"
 #include "pc_vertex_upload.h"
 
@@ -429,6 +430,581 @@ void xbox_Nv2aSetFlipHz(int hz) { InterlockedExchange(&s_flip_hz_override, hz > 
 static uint32_t frame_interval;
 static LARGE_INTEGER flip_frequency, flip_left;
 static uint64_t flip_exec_ns;
+
+/* Executor-only. Track drawing separately from the image staged at the
+ * increment. A later binding (or next image's draw) cannot rename it. */
+static PcFrameTag packet, batch_tag, drawing, staged;
+static uint64_t next_present;
+static int have_draws, completed, requested;
+static int packet_indirect, batch_indirect, have_indirect_draws;
+/* One state clock, independent of the periodic legacy stall counters.
+ * Exclude the synchronous host presentation itself. Only the portion of a
+ * command wait beyond its one-millisecond bound moves from idle to late. */
+static PcFrameCost frame_cost;
+static uint64_t state_start, late;
+static unsigned cost_state;
+static int clock_failed;
+
+void nv2a_pb_cost_late(uint64_t ns)
+{
+    late += ns;
+}
+
+static void flush_progress(void);
+
+void nv2a_pb_cost_state(unsigned state)
+{
+    if (state == cost_state) return;
+    /* Both the frame-end and idle service paths leave NONE after the
+     * synchronous host present returns. Keep log I/O outside its deadline. */
+    if (cost_state == PC_EXEC_NONE) flush_progress();
+    uint64_t now = pc_commands_now();
+    if (now == PC_FRAME_NS_UNKNOWN || now < state_start) clock_failed = 1;
+    if (!clock_failed) {
+        uint64_t delta = now - state_start;
+        switch (cost_state) {
+        case PC_EXEC_BUSY: frame_cost.busy_ns += delta; break;
+        case PC_EXEC_IDLE:
+            if (late > delta) late = delta;
+            frame_cost.idle_ns += delta - late;
+            frame_cost.wake_late_ns += late;
+            late = 0;
+            break;
+        case PC_EXEC_DISPLAY: frame_cost.stall_ns += delta; break;
+        case PC_EXEC_SOFTWARE: frame_cost.software_ns += delta; break;
+        }
+    }
+    state_start = now;
+    cost_state = state;
+}
+
+/* Only summaries leave the process. Each trace row covers a view/pass/actor
+ * in one update, never a list of vertex or palette contents. */
+enum { TRACE_ROWS = 48, TRACE_FRAMES = 9, COST_GROUPS = 128, BUSY_BINS = 401 };
+typedef struct {
+    PcFrameTag tag;
+    uint32_t x, y, w, h, draws, accepted, rejected, masked, alias, stale;
+    uint32_t first_const, last_const, mesh_revision, vertices, reasons;
+} TraceRow;
+typedef struct {
+    TraceRow rows[TRACE_ROWS];
+    uint64_t id;
+    unsigned used;
+} TraceFrame;
+typedef struct {
+    PcFrameTag tag;
+    uint64_t first, last, n, peak, peak_id, bins[BUSY_BINS], sum[PB_COUNTERS];
+} CostGroup;
+static CostGroup groups[COST_GROUPS], totals;
+enum { COST_SLOW = 16 };
+typedef struct {
+    PcFrameTag tag;
+    uint64_t gap, count[PB_COUNTERS];
+} SlowFrame;
+static SlowFrame slow[COST_SLOW];
+static uint64_t slow_count, last_present;
+
+static void remember_gap(const PcFrameTag *tag, PcReplay *r)
+{
+    /* Callback-to-callback includes the previous host presentation. Keep
+     * the longest gaps paired with this specific frame's exclusive spans. */
+    uint64_t previous = last_present;
+    last_present = state_start;
+    if (!previous || state_start == PC_FRAME_NS_UNKNOWN || state_start <= previous ||
+        state_start - previous <= 20000000) return;
+    ++slow_count;
+    unsigned slot = 0;
+    for (unsigned i = 1; i < COST_SLOW; ++i)
+        if (slow[i].gap < slow[slot].gap) slot = i;
+    if (slow[slot].gap >= state_start - previous) return;
+    slow[slot].gap = state_start - previous;
+    slow[slot].tag = *tag;
+    memcpy(slow[slot].count, r->count, sizeof r->count);
+}
+static TraceFrame trace_ring[TRACE_FRAMES], trace_frame;
+static unsigned trace_count, trace_next, after_trigger;
+static uint64_t trigger, group_lost;
+static unsigned n_groups;
+static uint64_t last_summary;
+static atomic_int cost_owner;
+enum { COST_FREE, COST_ADDING, COST_CLOSED };
+static uint32_t previous_revision;
+static int rejected_reason;
+static uint32_t attempted_vertices;
+
+static void observe_batch(PcReplay *r, uint64_t accepted, uint64_t meshes, uint64_t masked, uint64_t alias,
+                          uint64_t stale, uint32_t revision)
+{
+    int drawn = r->count[PB_MESH] + r->count[PB_SCREEN] != accepted;
+    int suppressed = r->count[PB_NO_WRITE] != masked;
+    if (!drawn && !suppressed) ++r->count[rejected_reason];
+    if (batch_tag.phase != PC_TAG_PHASE_REPLAY || (trigger && !after_trigger)) return;
+    unsigned i;
+    for (i = 0; i < trace_frame.used; ++i) {
+        TraceRow *row = &trace_frame.rows[i];
+        const PcFrameTag *t = &row->tag;
+        if (t->actor == batch_tag.actor && t->view == batch_tag.view && t->pass == batch_tag.pass &&
+            t->shot == batch_tag.shot && t->sequence == batch_tag.sequence &&
+            t->update == batch_tag.update && t->valid == batch_tag.valid && t->flags == batch_tag.flags &&
+            row->x == s_gpu.clip_x && row->y == s_gpu.clip_y &&
+            row->w == s_gpu.clip_w && row->h == s_gpu.clip_h) break;
+    }
+    if (i == TRACE_ROWS) {
+        ++r->count[PB_TRACE_LOST];
+        return;
+    }
+    TraceRow *row = &trace_frame.rows[i];
+    if (i == trace_frame.used) {
+        ++trace_frame.used;
+        *row = (TraceRow){.tag=batch_tag, .first_const=revision, .x=s_gpu.clip_x, .y=s_gpu.clip_y,
+                          .w=s_gpu.clip_w, .h=s_gpu.clip_h};
+    }
+    ++row->draws;
+    row->vertices += attempted_vertices;
+    row->accepted += drawn;
+    row->masked += suppressed;
+    if (!drawn && !suppressed) {
+        ++row->rejected;
+        row->reasons |= 1u << rejected_reason;
+    }
+    row->alias += (uint32_t)(r->count[PB_ALIAS_FAILED] - alias);
+    row->stale += (uint32_t)(r->count[PB_SHADOW_MISMATCH] - stale);
+    nv2a_vsh_constants(&row->last_const);
+    if (drawn && r->count[PB_MESH] != meshes) row->mesh_revision = r->revision;
+}
+
+static int lost_actor(const TraceFrame *previous)
+{
+    if (!previous->used || !trace_frame.used) return 0;
+    const PcFrameTag *now = &trace_frame.rows[0].tag;
+    for (unsigned i = 0; i < previous->used; ++i) {
+        const TraceRow *row = &previous->rows[i];
+        const PcFrameTag *tag = &row->tag;
+        if (!row->accepted || !(tag->valid & PC_TAG_HAS_ACTOR) || tag->shot != now->shot ||
+            tag->sequence != now->sequence || tag->update + 1 != now->update ||
+            (now->flags & PC_TAG_DISCONTINUITY)) continue;
+        unsigned j;
+        for (j = 0; j < trace_frame.used; ++j) {
+            const TraceRow *next = &trace_frame.rows[j];
+            if (next->accepted && (next->tag.valid & PC_TAG_HAS_ACTOR) &&
+                next->tag.actor == tag->actor && next->tag.view == tag->view &&
+                next->tag.pass == tag->pass) break;
+        }
+        if (j == trace_frame.used) return 1;
+    }
+    return 0;
+}
+
+static void remember_trace(const PcFrameTag *tag, const PcReplay *r)
+{
+    if ((trace_frame.used || tag->phase == PC_TAG_PHASE_REPLAY) && (!trigger || after_trigger)) {
+        const TraceFrame *previous = &trace_ring[(trace_next + TRACE_FRAMES - 1) % TRACE_FRAMES];
+        if (trigger) --after_trigger;
+        else if (r->count[PB_ALIAS_FAILED] || r->count[PB_SHADOW_MISMATCH] ||
+                 r->count[PB_ROUTE] || r->count[PB_BACKEND] ||
+                 (trace_count && (lost_actor(previous) || (previous->used && !trace_frame.used)))) {
+            trigger = tag->present_id;
+            after_trigger = TRACE_FRAMES / 2;
+        }
+        trace_frame.id = tag->present_id;
+        trace_ring[trace_next] = trace_frame;
+        trace_next = (trace_next + 1) % TRACE_FRAMES;
+        if (trace_count < TRACE_FRAMES) ++trace_count;
+    }
+    trace_frame.used = 0;
+}
+
+static void add_cost(CostGroup *g, const PcFrameTag *tag, const PcReplay *r)
+{
+    if (!g->n) g->first = tag->present_id;
+    g->last = tag->present_id;
+    ++g->n;
+    for (unsigned i = 0; i < PB_COUNTERS; ++i) g->sum[i] += r->count[i];
+    if (r->count[PB_UNKNOWN_CLOCK]) return;
+    uint64_t busy = r->count[PB_BUSY_NS];
+    uint64_t bin = (busy + 249999) / 250000;
+    ++g->bins[bin < BUSY_BINS ? bin : BUSY_BINS - 1];
+    if (busy > g->peak) {
+        g->peak = busy;
+        g->peak_id = tag->present_id;
+    }
+}
+
+static void print_cost(const char *kind, const CostGroup *g)
+{
+    if (!g->n) return;
+    static const char *const names[PB_COUNTERS] = {
+        [PB_ATTEMPTS]="attempts",
+        [PB_VERTICES]="vertices",
+        [PB_MESH]="mesh",
+        [PB_SCREEN]="screen",
+        [PB_GPU_VERTICES]="gpu_vertices",
+        [PB_EMPTY]="empty",
+        [PB_ROUTE]="route",
+        [PB_ALIAS_DROP]="alias_drop",
+        [PB_NO_WRITE]="no_write",
+        [PB_BACKEND]="backend",
+        [PB_SHORT_BATCH]="short_batch",
+        [PB_CPU_FALLBACK]="cpu_fallback",
+        [PB_GUEST_FAILED]="guest_failed",
+        [PB_CLEARS]="clears",
+        [PB_EPOCHS]="epochs",
+        [PB_ALIAS_PROBES]="alias_probes",
+        [PB_ALIAS_OK]="alias_ok",
+        [PB_ALIAS_FAILED]="alias_failed",
+        [PB_ALIAS_SAVED]="alias_saved",
+        [PB_GATHER_VERTICES]="gather_vertices",
+        [PB_GATHER_BYTES]="gather_bytes",
+        [PB_GATHER_SAMPLES]="gather_samples",
+        [PB_GATHER_NS]="gather_ns",
+        [PB_CONST_STEPS]="const_steps",
+        [PB_CONST_CHANGES]="const_changes",
+        [PB_MESH_REVISIONS]="mesh_revisions",
+        [PB_EPOCH_HIT]="epoch_hit",
+        [PB_HIT_BYTES]="hit_bytes",
+        [PB_MISS_COLD]="miss_cold",
+        [PB_MISS_OFF]="miss_off",
+        [PB_MISS_INDEXED]="miss_indexed",
+        [PB_MISS_FORCE]="miss_force",
+        [PB_MISS_SMALL]="miss_small",
+        [PB_MISS_ALLOCATION]="miss_allocation",
+        [PB_MISS_EPOCH]="miss_epoch",
+        [PB_MISS_SOURCE]="miss_source",
+        [PB_MISS_REUSED]="miss_reused",
+        [PB_MISS_COMPLETED]="miss_completed",
+        [PB_COMPARE_BYTES]="compare_bytes",
+        [PB_UPDATE_BYTES]="update_bytes",
+        [PB_CHANGED_LEVELS]="changed_levels",
+        [PB_PARTIAL_UNKNOWN]="partial_unknown",
+        [PB_UPDATE_FAILED]="update_failed",
+        [PB_SHADOW_CHECKS]="shadow_checks",
+        [PB_SHADOW_BYTES]="shadow_bytes",
+        [PB_SHADOW_MISMATCH]="shadow_mismatch",
+        [PB_SHADOW_SKIPPED]="shadow_skipped",
+        [PB_TRACE_LOST]="trace_lost",
+        [PB_UNKNOWN_CLOCK]="unknown_clock",
+        [PB_BUSY_NS]="busy_ns",
+        [PB_IDLE_NS]="idle_ns",
+        [PB_STALL_NS]="stall_ns",
+        [PB_SOFTWARE_NS]="software_ns",
+        [PB_WAKE_LATE_NS]="wake_late_ns",
+        [PB_INDIRECT_PACKETS]="indirect_packets",
+        [PB_INDIRECT_DRAWS]="indirect_draws",
+    };
+    uint64_t goal = ((g->n - g->sum[PB_UNKNOWN_CLOCK]) * 95 + 99) / 100;
+    unsigned bin = 0;
+    while (bin < BUSY_BINS - 1 && goal > g->bins[bin]) goal -= g->bins[bin++];
+    char fields[2048];
+    size_t used = 0;
+    for (unsigned i = 0; i < PB_COUNTERS; ++i) {
+        int n = snprintf(fields + used, sizeof fields - used, " %s=%llu", names[i],
+                         (unsigned long long)g->sum[i]);
+        if (n < 0 || (size_t)n >= sizeof fields - used) break;
+        used += (size_t)n;
+    }
+    fields[used] = 0;
+    const PcFrameTag *t = &g->tag;
+    fprintf(stderr, "[REPLAY-COST] pb=%s generation=%u image=%u leg=%u sequence=%u phase=%u views=%u interval=%u"
+            " first=%llu last=%llu n=%llu busy_p95_ms=%.2f busy_max_ns=%llu peak_id=%llu%s\n",
+            kind,t->generation,t->image,t->leg,t->sequence,t->phase,t->view_count,t->interval,
+            (unsigned long long)g->first,(unsigned long long)g->last,(unsigned long long)g->n,
+            !goal ? -1.0 : bin == BUSY_BINS-1 ? -2.0 : bin * .25,
+            (unsigned long long)g->peak,(unsigned long long)g->peak_id,fields);
+}
+
+static const CostGroup *pending_progress;
+
+static void flush_progress(void)
+{
+    if (pending_progress) {
+        print_cost("progress", pending_progress);
+        pending_progress = NULL;
+    }
+}
+
+static void finish_cost(const PcFrameTag *tag)
+{
+    PcReplay *r = pgraph_replay_counters();
+    uint32_t revision;
+    nv2a_vsh_constants(&revision);
+    r->count[PB_CONST_STEPS] = (uint32_t)(revision - previous_revision);
+    previous_revision = revision;
+    static uint64_t previous_changes;
+    uint64_t changes = nv2a_vsh_constant_changes();
+    r->count[PB_CONST_CHANGES] = changes - previous_changes;
+    previous_changes = changes;
+    if (frame_cost.busy_ns == PC_FRAME_NS_UNKNOWN) ++r->count[PB_UNKNOWN_CLOCK];
+    else {
+        r->count[PB_BUSY_NS] = frame_cost.busy_ns;
+        r->count[PB_IDLE_NS] = frame_cost.idle_ns;
+        r->count[PB_STALL_NS] = frame_cost.stall_ns;
+        r->count[PB_SOFTWARE_NS] = frame_cost.software_ns;
+        r->count[PB_WAKE_LATE_NS] = frame_cost.wake_late_ns;
+    }
+    /* Ordinary worker handoff bypasses executor shutdown. The host may seal
+     * the completed summaries here. Neither side holds this across I/O. */
+    int expected = COST_FREE;
+    if (!atomic_compare_exchange_strong(&cost_owner, &expected, COST_ADDING)) return;
+    if (!totals.n) pc_frame_tag_init(&totals.tag);
+    add_cost(&totals, tag, r);
+    unsigned i;
+    for (i = 0; i < n_groups; ++i) {
+        PcFrameTag *key = &groups[i].tag;
+        if (key->sequence == tag->sequence && key->phase == tag->phase &&
+            key->view_count == tag->view_count && key->interval == tag->interval) break;
+    }
+    if (i < COST_GROUPS) {
+        if (i == n_groups) groups[n_groups++].tag = *tag;
+        add_cost(&groups[i], tag, r);
+    } else ++group_lost;
+    remember_trace(tag, r);
+    remember_gap(tag, r);
+    memset(r->count, 0, sizeof r->count);
+    atomic_store(&cost_owner, COST_FREE);
+    if (!last_summary) last_summary = state_start;
+    if (state_start != PC_FRAME_NS_UNKNOWN && state_start >= last_summary &&
+        state_start - last_summary >= UINT64_C(2000000000)) {
+        last_summary = state_start;
+        if (i < COST_GROUPS) pending_progress = &groups[i];
+    }
+}
+
+void nv2a_pb_cost_report(void)
+{
+    /* A terminating host cannot wait indefinitely for a stopped owner. */
+    int expected;
+    uint64_t start = pc_commands_now();
+    do {
+        expected = COST_FREE;
+        if (atomic_compare_exchange_strong(&cost_owner, &expected, COST_CLOSED)) break;
+        if (expected == COST_CLOSED) return;
+        uint64_t now = pc_commands_now();
+        if (now == PC_FRAME_NS_UNKNOWN || now - start >= 50000000) {
+            fputs("[REPLAY-COST] pb=owner-busy\n",stderr);
+            return;
+        }
+    } while (1);
+    for (unsigned i = 0; i < n_groups; ++i) print_cost("group", &groups[i]);
+    print_cost("total", &totals);
+    uint64_t refused, discarded;
+    PcFrameTag worker;
+    pc_frame_tag_init(&worker);
+    pc_commands_mark_losses(&refused, &discarded);
+    fprintf(stderr, "[REPLAY-TRACE] pb=marks generation=%u image=%u leg=%u refused=%llu discarded=%llu\n",
+            worker.generation, worker.image, worker.leg,
+            (unsigned long long)refused, (unsigned long long)discarded);
+    if (!totals.n) return;
+    for (unsigned i = 0; i < COST_SLOW && slow[i].gap; ++i) {
+        const PcFrameTag *t = &slow[i].tag;
+        const uint64_t *c = slow[i].count;
+        fprintf(stderr,"[REPLAY-COST] pb=gap generation=%u image=%u leg=%u sequence=%u phase=%u views=%u"
+                " present_id=%llu over20=%llu gap_ns=%llu busy_ns=%llu idle_ns=%llu stall_ns=%llu"
+                " software_ns=%llu wake_late_ns=%llu attempts=%llu gather_ns=%llu compare_bytes=%llu update_bytes=%llu\n",
+                t->generation,t->image,t->leg,t->sequence,t->phase,t->view_count,
+                (unsigned long long)t->present_id,(unsigned long long)slow_count,(unsigned long long)slow[i].gap,
+                (unsigned long long)c[PB_BUSY_NS],(unsigned long long)c[PB_IDLE_NS],
+                (unsigned long long)c[PB_STALL_NS],(unsigned long long)c[PB_SOFTWARE_NS],
+                (unsigned long long)c[PB_WAKE_LATE_NS],(unsigned long long)c[PB_ATTEMPTS],
+                (unsigned long long)c[PB_GATHER_NS],(unsigned long long)c[PB_COMPARE_BYTES],
+                (unsigned long long)c[PB_UPDATE_BYTES]);
+    }
+    fprintf(stderr,"[REPLAY-TRACE] pb=ring generation=%u image=%u leg=%u trigger=%llu frames=%u ungrouped=%llu\n",
+            totals.tag.generation,totals.tag.image,totals.tag.leg,(unsigned long long)trigger,
+            trace_count,(unsigned long long)group_lost);
+    /* Keep routine image handoffs short. Leg 3 is the validation worker. */
+    if (!trigger && totals.tag.leg != 3) return;
+    for (unsigned i = 0; i < trace_count; ++i) {
+        TraceFrame *f = &trace_ring[(trace_next + TRACE_FRAMES - trace_count + i) % TRACE_FRAMES];
+        for (unsigned j = 0; j < f->used; ++j) {
+            TraceRow *row = &f->rows[j];
+            PcFrameTag *t = &row->tag;
+            fprintf(stderr, "[REPLAY-TRACE] pb=batch generation=%u image=%u leg=%u present_id=%llu sequence=%u"
+                    " update=%u shot=%u views=%u view=%u pass=%u actor=%u valid=%x flags=%x publication=%u wrap=%u"
+                    " rect=%u,%u,%u,%u attempts=%u accepted=%u rejected=%u masked=%u reasons=%x vertices=%u"
+                    " alias_failed=%u stale=%u const_first=%u const_last=%u mesh_revision=%u\n",
+                    t->generation,t->image,t->leg,(unsigned long long)f->id,t->sequence,t->update,t->shot,
+                    t->view_count,t->view,t->pass,t->actor,t->valid,t->flags,t->publication,t->wrap,
+                    row->x,row->y,row->w,row->h,row->draws,row->accepted,row->rejected,row->masked,row->reasons,
+                    row->vertices,row->alias,row->stale,row->first_const,row->last_const,row->mesh_revision);
+        }
+    }
+}
+static void deliver_frame(const PcFrameTag *tag)
+{
+    const PcFrameCallbacks *cb = pc_frame_callbacks();
+    nv2a_pb_cost_state(PC_EXEC_NONE);
+    if (clock_failed)
+        frame_cost = (PcFrameCost){UINT64_MAX, UINT64_MAX, UINT64_MAX, UINT64_MAX, UINT64_MAX};
+    pc_commands_presented(tag);
+    finish_cost(tag);
+    if (cb->present) cb->present(tag, &frame_cost);
+    frame_cost = (PcFrameCost){0};
+    late = clock_failed = 0;
+}
+
+void nv2a_pb_tag_reset(void)
+{
+    pc_frame_tag_init(&packet);
+    packet_indirect = batch_indirect = 0;
+    batch_tag = packet;
+    /* A skipped partial batch must not lend its actor or phase to later
+     * commands. Keep the identity of an already completed image intact. */
+    if (have_draws) {
+        drawing = packet;
+        drawing.flags = PC_TAG_MIXED;
+    }
+    if (!completed && staged.present_id) {
+        uint64_t id = staged.present_id;
+        uint32_t interval = staged.interval;
+        staged = packet;
+        staged.flags = PC_TAG_MIXED;
+        staged.present_id = id;
+        staged.interval = interval;
+        staged.valid |= PC_TAG_HAS_PRESENT | (interval ? PC_TAG_HAS_INTERVAL : 0);
+    }
+#ifdef XBOXRECOMP_VISUAL_EXPORT
+    pc_vk_tag_draws(NULL);
+#endif
+}
+
+static void intersect_tag(PcFrameTag *a, const PcFrameTag *b)
+{
+#define INTERSECT(bit, field) \
+    if (((a->valid ^ b->valid) & bit) || a->field != b->field) { \
+        a->field = 0; a->valid &= ~bit; a->flags |= PC_TAG_MIXED; \
+    }
+    INTERSECT(PC_TAG_HAS_PHASE, phase)
+    INTERSECT(PC_TAG_HAS_SEQUENCE, sequence)
+    INTERSECT(PC_TAG_HAS_UPDATE, update)
+    INTERSECT(PC_TAG_HAS_SHOT, shot)
+    INTERSECT(PC_TAG_HAS_VIEW_COUNT, view_count)
+    INTERSECT(PC_TAG_HAS_VIEW, view)
+    INTERSECT(PC_TAG_HAS_PASS, pass)
+    INTERSECT(PC_TAG_HAS_ACTOR, actor)
+#undef INTERSECT
+    if ((a->flags ^ b->flags) & (PC_TAG_WHOLE | PC_TAG_INTERMEDIATE))
+        a->flags |= PC_TAG_MIXED;
+    a->flags = ((a->flags | b->flags) & (PC_TAG_MIXED | PC_TAG_DISCONTINUITY)) |
+               (a->flags & b->flags & (PC_TAG_WHOLE | PC_TAG_INTERMEDIATE | PC_TAG_VERIFIED_SCENE));
+    if (a->flags & PC_TAG_MIXED) a->flags &= ~PC_TAG_VERIFIED_SCENE;
+    a->publication = b->publication;
+    a->valid = (a->valid & ~PC_TAG_HAS_PUBLICATION) | (b->valid & PC_TAG_HAS_PUBLICATION);
+    if ((a->valid & b->valid & PC_TAG_HAS_RANGE) && a->wrap == b->wrap &&
+        a->packet_begin <= b->packet_begin) a->packet_end = b->packet_end;
+    else {
+        a->valid &= ~PC_TAG_HAS_RANGE;
+        a->wrap = a->packet_begin = a->packet_end = 0;
+    }
+}
+
+void nv2a_pb_tag_packet(uint32_t at, uint32_t end, int continuation, int indirect)
+{
+    PcFrameTag t;
+    /* A CALL target has no in-ring publication. Leave the return cursor
+     * untouched. Never use whatever scene happened to issue that CALL. */
+    packet_indirect = indirect;
+    if (s_gpu.prim && !indirect) batch_indirect = 0;
+    if (indirect) {
+        if (!continuation) ++pgraph_replay_counters()->count[PB_INDIRECT_PACKETS];
+        pc_frame_tag_init(&t);
+    } else pc_commands_packet(at, end, &t);
+    if (continuation) {
+        PcFrameTag header = packet;
+        intersect_tag(&header, &t);
+        t = header;
+    }
+    if (!memcmp(&packet, &t, sizeof t)) return;
+    packet = t;
+    if (s_gpu.prim) intersect_tag(&batch_tag, &packet);
+#ifdef XBOXRECOMP_VISUAL_EXPORT
+    pc_vk_tag_draws(s_gpu.prim ? &batch_tag : &packet);
+#endif
+}
+
+static PcFrameTag frame_identity(void)
+{
+    PcFrameTag tag = s_gpu.prim ? batch_tag : packet;
+    if (!tag.version) pc_frame_tag_init(&tag);
+    tag.valid &= ~(PC_TAG_HAS_VIEW | PC_TAG_HAS_PASS | PC_TAG_HAS_ACTOR);
+    tag.view = tag.pass = tag.actor = 0;
+    tag.flags &= ~PC_TAG_VERIFIED_SCENE;
+    return tag;
+}
+
+static void tag_draw(void)
+{
+    /* Only wholly indirect batches lack a publication by construction.
+     * A primitive crossing CALL/RETURN still participates in intersection. */
+    if (s_gpu.prim ? batch_indirect : packet_indirect) {
+        ++pgraph_replay_counters()->count[PB_INDIRECT_DRAWS];
+        have_indirect_draws = 1;
+        return;
+    }
+    PcFrameTag tag = frame_identity();
+    if (have_draws) intersect_tag(&drawing, &tag);
+    else drawing = tag;
+    have_draws = 1;
+}
+
+static void frame_stage(uint32_t stage, uint32_t detail)
+{
+    const PcFrameCallbacks *cb = pc_frame_callbacks();
+    if (!staged.present_id) {
+        if (have_indirect_draws && !have_draws) pc_frame_tag_init(&staged);
+        else staged = have_draws ? drawing : frame_identity();
+        staged.present_id = ++next_present;
+        staged.valid |= PC_TAG_HAS_PRESENT;
+    }
+    if (stage == PC_FRAME_STAGE_REQUESTED) {
+        uint32_t interval = (detail >> 5) & 7u;
+        if (requested) {
+            staged.flags |= PC_TAG_MIXED;
+            if (staged.interval != interval) interval = 0;
+        }
+        requested = 1;
+        staged.interval = interval;
+        if (interval) staged.valid |= PC_TAG_HAS_INTERVAL;
+        else staged.valid &= ~PC_TAG_HAS_INTERVAL;
+    }
+    if (stage == PC_FRAME_STAGE_COMPLETED || (!completed && stage == PC_FRAME_STAGE_STALLED)) {
+        if (have_draws || have_indirect_draws) {
+            /* An indirect-only frame cannot borrow the flip packet's tag. */
+            if (!have_draws) pc_frame_tag_init(&drawing);
+            drawing.present_id = staged.present_id;
+            drawing.interval = staged.interval;
+            drawing.valid |= staged.valid & (PC_TAG_HAS_PRESENT | PC_TAG_HAS_INTERVAL);
+            drawing.flags |= staged.flags & PC_TAG_MIXED;
+            staged = drawing;
+        }
+        if (completed) staged.flags |= PC_TAG_MIXED;
+        staged.flip = s_gpu.flips;
+        staged.valid |= PC_TAG_HAS_FLIP;
+        completed = 1;
+        have_draws = have_indirect_draws = 0;
+    }
+    if (stage == PC_FRAME_STAGE_STALLED) nv2a_pb_cost_state(PC_EXEC_DISPLAY);
+    if (stage == PC_FRAME_STAGE_RELEASED) nv2a_pb_cost_state(PC_EXEC_BUSY);
+    if (cb->stage) cb->stage(&staged, stage, detail, pc_commands_now());
+}
+
+static void before_host_present(void)
+{
+    deliver_frame(&staged);
+}
+
+/* Optional entry for the host's idle movie path, which bypasses FLIP_STALL.
+ * No guest commands, inferred interval or borrowed in-progress identity. */
+void nv2a_pb_idle_present(void)
+{
+    PcFrameTag tag;
+    pc_frame_tag_init(&tag);
+    tag.present_id = ++next_present;
+    tag.flip = s_gpu.flips;
+    tag.valid |= PC_TAG_HAS_PRESENT | PC_TAG_HAS_FLIP;
+    const PcFrameCallbacks *cb = pc_frame_callbacks();
+    if (cb->stage) cb->stage(&tag, PC_FRAME_STAGE_RELEASED, 0, pc_commands_now());
+    deliver_frame(&tag);
+}
 
 static void flip_wait_enter(void)
 {
@@ -1255,6 +1831,7 @@ static uint32_t ready_texture_levels(const Texture *t)
 static uint64_t texture_epoch = 1;
 void nv2a_pb_texture_boundary(void)
 {
+    ++pgraph_replay_counters()->count[PB_EPOCHS];
     if (texture_epoch) ++texture_epoch; /* wrap permanently disables reuse */
 }
 
@@ -1296,7 +1873,8 @@ static void bind_texture_ready(const Texture *t)
     /* A packed Z24S8 alias requires the original single-level pitch, and
      * the host attachment only models fixed point depth. */
     uint32_t alias_pitch=t->levels<=1 && !(s_gpu.control0&NV097_SET_CONTROL0_Z_FORMAT)?t->pitch:0;
-    int alias=t->cube?0:pgraph_d3d11_try_surface_texture(t->offset,w,h,t->color,alias_pitch);
+    PcAliasProbe probe={0};
+    int alias=t->cube?0:pgraph_probe_texture(t->offset,w,h,t->color,alias_pitch,&probe);
     if(t==&s_gpu.texs[0])s_capture_stage0_alias=alias==1;
     if(alias) { if(alias<0)s_texture_alias_failed=1; return; }
     if(t->cube){
@@ -1355,8 +1933,10 @@ static void bind_texture_ready(const Texture *t)
             || !w || !h || w > 4096 || h > 4096) {
         uint32_t levels=ready_texture_levels(t);
         if(!levels){pgraph_d3d11_set_texture_ready(0,NULL,0,0,0);return;}
-        pgraph_d3d11_set_guest_texture(t->offset,mem+t->offset,linear_row_texels(t),
-                                       h,t->color,levels,guest_texture_epoch(t));
+        /* Only original DXT sources can have a nonzero command epoch.
+         * Changing row width, pitch, routing or allocation forces a recheck. */
+        pgraph_bind_probed_texture(t->offset,mem+t->offset,linear_row_texels(t),
+                                   h,t->color,levels,guest_texture_epoch(t),&probe);
         return;
     }
 
@@ -2122,10 +2702,15 @@ static void draw_primitive(void)
 
     if (!s_gpu.prim || !s_gpu.idx_count)
         return;
+    attempted_vertices = s_gpu.idx_count;
+    pgraph_replay_counters()->count[PB_VERTICES] += s_gpu.idx_count;
+    rejected_reason = PB_SHORT_BATCH;
     int history_routed=route_guest_surface();
     history_record(PB_HISTORY_DRAW,NV097_SET_BEGIN_END,s_gpu.prim,history_routed);
-    if (!history_routed)
+    if (!history_routed) {
+        rejected_reason = PB_ROUTE;
         return;
+    }
     /* Texture color keys precede dependent texture stages, independently of
      * alpha testing and blending. Never invent an unobserved key value. */
     for(unsigned stage=0;stage<4;stage++)
@@ -2258,6 +2843,9 @@ static void draw_primitive(void)
                       (compact || (s_gpu.prim >= 5 && s_gpu.prim <= 10) || s_gpu.prim == 1) &&
                       pgraph_d3d11_program_usable(used, s_gpu.prim == 1);
             if (gpu) {
+                static uint32_t gather_serial;
+                int sample = (++gather_serial & 31u) == 0;
+                uint64_t begin = sample ? pc_commands_now() : 0;
                 static uint32_t gm_tag[VC_SIZE], gm_gen[VC_SIZE], gm_cur;
                 static uint16_t gm_val[VC_SIZE];
                 static uint32_t source[NV_MAX_INDICES];
@@ -2290,6 +2878,16 @@ static void draw_primitive(void)
                     lidx[k] = (uint16_t)gnv++;
                 }
                 upload_vertex_stream(gv, source, gnv, maximum, used, per * 4);
+                PcReplay *r = pgraph_replay_counters();
+                r->count[PB_GATHER_VERTICES] += gnv;
+                r->count[PB_GATHER_BYTES] += (uint64_t)gnv * per * 16;
+                if (sample) {
+                    uint64_t end = pc_commands_now();
+                    if (end != PC_FRAME_NS_UNKNOWN && end >= begin) {
+                        ++r->count[PB_GATHER_SAMPLES];
+                        r->count[PB_GATHER_NS] += end - begin;
+                    }
+                }
                 if(compact && s_gpu.prim!=8 && s_gpu.prim!=9){
                     primitive=s_gpu.prim;
                     gtri=lidx;
@@ -2606,7 +3204,11 @@ prepare_screen_vertices:
                         for (k = 0; k < n; k++)
                             ready[k].color |= 0x00FFFFFFu;
                 }
-                if(s_texture_alias_failed) return;
+                if(s_texture_alias_failed) {
+                    rejected_reason = PB_ALIAS_DROP;
+                    return;
+                }
+                if (n >= minimum) rejected_reason = PB_BACKEND;
                 if (n >= minimum && gpu) {
                     /* Uniform pre-RCP homogeneous rebasing only on the
                      * owned packed copy. Capture that same GPU input truth. */
@@ -2626,6 +3228,7 @@ prepare_screen_vertices:
                     if (drawn <= 0) {
                         pgraph_d3d11_set_point_mode(0, 0.0f);
                         if (drawn == 0) return;
+                        ++pgraph_replay_counters()->count[PB_CPU_FALLBACK];
                         /* No draw was recorded. Transform the original input
                          * stream once and submit the screen-space batch.
                          * Only the packed GPU copy has been rebased. */
@@ -3276,7 +3879,10 @@ void nv2a_pb_exec_method(uint32_t subch, uint32_t method, uint32_t param)
          * ordered by the decoder, GET_REPORT uses the CPU z-pass counter,
          * and software methods and flips have their own acknowledgements.
          * None of these reads back a Vulkan image. */
-        if (!pc_vk_guest_complete()) return;
+        if (!pc_vk_guest_complete()) {
+            ++pgraph_replay_counters()->count[PB_GUEST_FAILED];
+            return;
+        }
 #endif
     }
     if (subch == 0 && method == 0x1D70)
@@ -3289,7 +3895,10 @@ void nv2a_pb_exec_method(uint32_t subch, uint32_t method, uint32_t param)
 
     if (method == 0x0100 && param != 0) {
         extern void nv2a_pb_stall(void);
-        if (!subch && (param & 31u) == 1u) frame_interval = (param >> 5) & 7u;
+        if (!subch && (param & 31u) == 1u) {
+            frame_interval = (param >> 5) & 7u;
+            frame_stage(PC_FRAME_STAGE_REQUESTED, param);
+        }
         kernel_nv2a_software_method(subch, method, param);
         nv2a_pb_stall();                   /* and wait for it, as the GPU does */
     }
@@ -3420,16 +4029,30 @@ void nv2a_pb_exec_method(uint32_t subch, uint32_t method, uint32_t param)
             fprintf(stderr, "  [BATCH] f%u clear 0x%X on surface 0x%08X to 0x%08X%c", s_gpu.flips,
                     param, dma_resolve(s_gpu.color_offset), s_gpu.clear_color, 10);
         ++s_gpu.clears;
+        ++pgraph_replay_counters()->count[PB_CLEARS];
         break;
 
     case NV097_SET_BEGIN_END:
         if (param) {
+            batch_tag = packet;
+            batch_indirect = packet_indirect;
             s_gpu.prim = param;
             s_draw_arrays = 0;
             s_gpu.idx_count = 0;
             s_gpu.inline_count = 0;
             s_gpu.imm_count = 0;
         } else {
+            PcReplay *r = pgraph_replay_counters();
+            uint64_t meshes = r->count[PB_MESH], accepted = meshes + r->count[PB_SCREEN];
+            uint64_t masked = r->count[PB_NO_WRITE], alias = r->count[PB_ALIAS_FAILED];
+            uint64_t stale = r->count[PB_SHADOW_MISMATCH];
+            uint32_t revision;
+            nv2a_vsh_constants(&revision);
+            tag_draw();
+            r->shadow = batch_tag.leg == 3 && batch_tag.phase == PC_TAG_PHASE_REPLAY;
+            ++r->count[PB_ATTEMPTS];
+            rejected_reason = PB_EMPTY;
+            attempted_vertices = 0;
             /* Three ways a batch can have arrived, and only one is in use at
              * a time: vertices completed by SET_VERTEX4F, a payload written
              * with INLINE_ARRAY, or indices into the title's own arrays. */
@@ -3439,6 +4062,10 @@ void nv2a_pb_exec_method(uint32_t subch, uint32_t method, uint32_t param)
                 draw_inline_array();
             else
                 draw_primitive();
+            observe_batch(r, accepted, meshes, masked, alias, stale, revision);
+#ifdef XBOXRECOMP_VISUAL_EXPORT
+            if (batch_tag.flags & PC_TAG_MIXED) pc_vk_tag_draws(&packet);
+#endif
             s_gpu.prim = 0;
             s_gpu.inline_count = 0;
             s_gpu.imm_count = 0;
@@ -3522,6 +4149,7 @@ void nv2a_pb_exec_method(uint32_t subch, uint32_t method, uint32_t param)
             s_gpu.flip_write=(nv2a_flip_surface()>>20)&7u;
         }
         s_gpu.flips++;
+        frame_stage(PC_FRAME_STAGE_COMPLETED, 0);
         frame_trace_flip();
         return;
 
@@ -3544,15 +4172,18 @@ void nv2a_pb_exec_method(uint32_t subch, uint32_t method, uint32_t param)
              * A busy scanout buffer cannot be reused until that ack arrives.
              * Publish releases already read before stopping the executor. */
             xbox_Nv2aReleasePump(1);
+            frame_stage(PC_FRAME_STAGE_STALLED, 0);
             flip_wait_enter();
             nv2a_flip_wait();
             s_gpu.flip_read=(nv2a_flip_surface()>>24)&7u;
         } else {
+            frame_stage(PC_FRAME_STAGE_STALLED, 0);
             flip_wait_enter();
             flip_pace();
             s_gpu.flip_read = s_gpu.flip_write;
         }
         QueryPerformanceCounter(&flip_left);
+        frame_stage(PC_FRAME_STAGE_RELEASED, 0);
         /* And this is a completed swap, which is what a title's own swap
          * counter counts -- see xbox_Nv2aFrameCounterFlip. */
         xbox_Nv2aFrameCounterFlip();
@@ -3571,7 +4202,11 @@ void nv2a_pb_exec_method(uint32_t subch, uint32_t method, uint32_t param)
 #endif
             pgraph_d3d11_present_surface(completed_color);
             history_record(PB_HISTORY_PRESENT,NV097_FLIP_STALL,completed_color,1);
-            pgraph_d3d11_frame_end();
+            extern void pgraph_d3d11_frame_end_tagged(void (*before_present)(void));
+            pgraph_d3d11_frame_end_tagged(before_host_present);
+            nv2a_pb_cost_state(PC_EXEC_BUSY);
+            staged = (PcFrameTag){0};
+            completed = requested = 0;
             history_present_complete();
             s_hair_completed_pending=0;
         }

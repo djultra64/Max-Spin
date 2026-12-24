@@ -1419,6 +1419,7 @@ static void framebuffer_probe_tick(void)
  * position, behind PUT while the executor is stopped at a software method
  * (nv2a_pb_stall), level with it otherwise. */
 #include "pc_commands.h"
+#include "resource_epoch_api.h"
 /* Selected before launching the render owner. Never have two writers sample
  * and publish the millisecond clock independently. */
 static int s_ack_ticks = 1;
@@ -1467,12 +1468,13 @@ uint32_t xbox_Nv2aBacklog(void)
     return put >= at ? put - at : put + (limit - base) - at;
 }
 
+extern void kernel_nv2a_swm_state(int *queued, uint32_t *intr, int *servicing, uint32_t *fifo);
+
 /* What a hitch probe says about the GPU (guest_turn_probe, win32_compat.c): where
  * the executor is against PUT, whether it is stopped at a software method and for
  * how long, the interrupt side's state, and the fence against Direct3D's latest. */
 int xbox_nv2a_probe_json(char *out, size_t size)
 {
-    extern void kernel_nv2a_swm_state(int *queued, uint32_t *intr, int *servicing, uint32_t *fifo);
     uint32_t latest = 0, fence = 0, intr = 0, fifo = 0;
     uint32_t put = s_put_reg ? pc_commands_position(s_put_reg) & 0x0FFFFFFFu : 0;
     volatile uint32_t *f = g_fence_mirror_count ? fence_location(0, &latest) : NULL;
@@ -1503,6 +1505,7 @@ static DWORD WINAPI nv2a_ack_thread(LPVOID param)
     s_put_reg = (volatile uint32_t *)((char *)regs + NV2A_USER_DMA_PUT);
     nv2a_executor_jobs_start();
     nv2a_visual_start();
+    nv2a_pb_cost_state(PC_EXEC_IDLE);
 #if defined(__APPLE__)
     /* This thread is the GPU: every frame waits for it, in Direct3D's fence hold if not
      * before. Guest threads and the APU's frame thread run at user-interactive QoS; left at
@@ -1550,7 +1553,7 @@ static DWORD WINAPI nv2a_ack_thread(LPVOID param)
             extern uint32_t nv2a_pb_run(uint32_t, uint32_t, int *);
             extern int kernel_nv2a_swm_busy(void);
             int lineage_initial = !s_run_pos ? vpli_ack_begin_hook() : 0;
-            uint32_t p = pc_commands_position(put) & 0x0FFFFFFFu;
+            uint32_t p = pc_commands_snapshot(put, s_run_pos);
 
             /* Run the push buffer from where the executor stopped, unless it
              * stopped at a software method the title has not handled yet.
@@ -1626,8 +1629,10 @@ static DWORD WINAPI nv2a_ack_thread(LPVOID param)
                                   / (double)s_freq.QuadPart;
                 }
                 s_probe_waiting = 0;
+                nv2a_pb_cost_state(PC_EXEC_BUSY);
                 at = nv2a_pb_run(XBOX_CONTIG_BASE | s_run_pos,
                                  XBOX_CONTIG_BASE | p, &stalled);
+                nv2a_pb_cost_state(stalled ? PC_EXEC_SOFTWARE : PC_EXEC_IDLE);
                 nv2a_executor_jobs_service(); /* PB invocation has fully returned */
                 /* At PUT with nothing more to read, what was held back for the
                  * prefetch model takes effect. */
@@ -1706,6 +1711,15 @@ static DWORD WINAPI nv2a_ack_thread(LPVOID param)
                     extern void nv2a_pb_leave_subroutine(void);
                     nv2a_pb_leave_subroutine();
                 }
+            }
+            /* An ack at PUT can finish long before another command appears.
+             * Observe it without clearing the historical wait or changing GET. */
+            if (s_waiting && s_run_pos == p) {
+                int queued, servicing;
+                uint32_t intr, fifo;
+                /* The execution gate latches FIFO usage. Only sample here. */
+                kernel_nv2a_swm_state(&queued, &intr, &servicing, &fifo);
+                if (!queued && !intr && !servicing) nv2a_pb_cost_state(PC_EXEC_IDLE);
             }
             /* Level with PUT -- idle, or stopped at a software method that was
              * the last thing before it -- there is nothing more to read, so
@@ -1978,13 +1992,26 @@ static DWORD WINAPI nv2a_ack_thread(LPVOID param)
          * chance to consume the picture before presenting it on idle. */
         const int drained = !s_probe_waiting &&
             s_run_pos == (pc_commands_position(s_put_reg) & 0x0fffffffu);
-        if (drained) nv2a_executor_service_run();
+        if (drained) {
+            nv2a_executor_service_run();
+            nv2a_pb_cost_state(PC_EXEC_IDLE);
+        }
         /* A software method in flight, legacy sample counters and the optional
          * independent visual clock all require continuous service. */
         if (!drained || s_ack_ticks || (g_mcpx_regs && !g_apu_mmio_trapped) ||
-                nv2a_visual_enabled() || !pc_commands_wait(ticket))
+                nv2a_visual_enabled()) {
             Sleep(0);
+        } else {
+            uint64_t begin = pc_commands_now();
+            if (!pc_commands_wait(ticket)) Sleep(0);
+            else {
+                uint64_t end = pc_commands_now();
+                if (end != PC_FRAME_NS_UNKNOWN && end > begin && end - begin > 1000000)
+                    nv2a_pb_cost_late(end - begin - 1000000);
+            }
+        }
     }
+    nv2a_pb_cost_report();
     nv2a_visual_stop();
     nv2a_executor_jobs_stop();
     return 0;
@@ -2027,12 +2054,42 @@ static void tick_thread_start(void)
     fprintf(stderr, "  KeTickCount: own 1 ms thread (RECOMP_TICK_THREAD=0 to leave it to the ack loop)%c", 10);
 }
 
+/* Even and unchanged means no tracked allocation was replaced between
+ * two points in this one binding. This is not a content-validity epoch. */
+static _Atomic uint64_t allocation_serial = 2;
+static uint64_t sample_allocations(void)
+{
+    uint64_t n = atomic_load_explicit(&allocation_serial, memory_order_acquire);
+    return (n & 1) ? 0 : n;
+}
+
+static void allocation_edge(void)
+{
+    /* Only called under g_contig_lock. Wrap disables the optimization. */
+    if (atomic_load_explicit(&allocation_serial, memory_order_relaxed))
+        atomic_fetch_add_explicit(&allocation_serial, 1, memory_order_acq_rel);
+}
+
+static void forward_span(const PcFrameSpan *span)
+{
+    const PcFrameCallbacks *cb = pc_frame_callbacks();
+    if (cb->span) cb->span(span);
+}
+
 static void xbox_Nv2aAckStart(void)
 {
+    extern void xbox_file_observe(uint64_t (*)(void), void (*)(const PcFrameSpan *));
+    xbox_file_observe(pc_commands_now, forward_span);
+#ifdef _WIN32
+    extern void xbox_save_observe(uint64_t (*)(void), void (*)(const PcFrameSpan *));
+    xbox_save_observe(pc_commands_now, forward_span);
+#endif
     tick_thread_start();
     s_ack_ticks = !g_tick_thread;
     dsp_ack_init();
     poke_init();
+    pc_commands_track(xbox_ContiguousEpoch);
+    pgraph_track_allocations(sample_allocations);
     g_nv2a_ack_stop = 0;
 #if !defined(_WIN32)
     guest_turn_note_extra("gpu", xbox_nv2a_probe_json);
@@ -4176,12 +4233,14 @@ uint32_t xbox_ContiguousAllocRange(uint32_t size, uint32_t low,
                 continue;
             front = a - g_contig_blocks[i].addr;
             back = end - (a + size);
+            allocation_edge();
             g_contig_blocks[i].addr = a;
             g_contig_blocks[i].size = size;
             g_contig_blocks[i].free = 0;
             g_contig_blocks[i].epoch = contig_new_epoch();
             if (back)  contig_insert(i + 1, a + size, back, 1);
             if (front) contig_insert(i, a - front, front, 1);
+            allocation_edge();
             result = a;
             break;
         }
@@ -4210,10 +4269,12 @@ uint32_t xbox_ContiguousAllocRange(uint32_t size, uint32_t low,
             return 0;
         }
         if (reclaim) {
+            allocation_edge();
             if (result > g_contig_next)    /* the alignment gap stays usable */
                 contig_insert(g_contig_block_count, g_contig_next,
                               result - g_contig_next, 1);
             contig_insert(g_contig_block_count, result, size, 0);
+            allocation_edge();
         }
         g_contig_next = result + size;
         {
@@ -4245,6 +4306,7 @@ int xbox_ContiguousFree(uint32_t addr)
     for (i = 0; i < g_contig_block_count; i++) {
         if (g_contig_blocks[i].addr != addr || g_contig_blocks[i].free)
             continue;
+        allocation_edge();
         g_contig_blocks[i].free = 1;
         g_contig_blocks[i].epoch = 0;
         found = 1;
@@ -4262,6 +4324,7 @@ int xbox_ContiguousFree(uint32_t addr)
                     (g_contig_block_count - i - 1) * sizeof g_contig_blocks[0]);
             g_contig_block_count--;
         }
+        allocation_edge();
         break;
     }
     ReleaseSRWLockExclusive(&g_contig_lock);
