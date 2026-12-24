@@ -94,12 +94,14 @@ int topspin_graphics_settings_format(const TopspinGraphicsSettings*s,char*out,si
  char text[1024];int size=snprintf(text,sizeof text,
   "# Max Spin settings format. Restart the game to apply changes.\nversion=1\n"
   "# 16:9 height in pixels. Choose 720, 900, 1080, 1440, 1800 or 2160.\nresolution_height=%u\n"
-  "# Use guest for game AA or ssaa2x2 at up to 1080p.\naa=%s\n"
-  "# 2D filter. Choose original, superxbr2x or superxbr4x.\nfilter2d=%s\n"
+  "# Game AA (guest) usually uses one sample in matches. ssaa2x2 doubles both axes before viewport fitting.\n"
+  "# 1080p with SSAA is 1:1 at 4K. Hardware limits drop SSAA first, then resolution. See MaxSpin.log.\naa=%s\n"
+  "# Selected menu sprites. Choose original, superxbr2x or superxbr4x.\nfilter2d=%s\n"
   "# Game speed is calibrated for 60 FPS.\nframe_cap=%u\n"
   "# Use windowed or fullscreen (desktop resolution).\nwindow_mode=%s\n"
   "# Game language. Choose english, french or german.\nlanguage=%s\n"
-  "# Replays and cutscenes. Choose 60 or original.\ncinematic_fps=%s\n",
+  "# 60 starts each supported sequence at 60 FPS. Sustained overload can return it to 30 until the next sequence.\n"
+  "# Choose 60 or original. Original keeps the game's timing.\ncinematic_fps=%s\n",
   s->resolution_height,aa_names[s->aa],filter_names[s->filter2d],s->frame_cap,window_names[s->window_mode],language_names[s->language],cinematic_names[s->cinematic_fps]);
  if(!out||size<0||(size_t)size>=sizeof text||bytes<=(size_t)size)return failure(error,n,"INI output buffer too small");
  memcpy(out,text,(size_t)size+1);return success(error,n);

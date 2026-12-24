@@ -360,12 +360,14 @@ def write_initial_graphics(root, *, fullscreen=False):
         out.write(
             '# Max Spin settings format. Restart the game to apply changes.\nversion=1\n'
             '# 16:9 height in pixels. Choose 720, 900, 1080, 1440, 1800 or 2160.\nresolution_height=720\n'
-            '# Use guest for game AA or ssaa2x2 at up to 1080p.\naa=guest\n'
-            '# 2D filter. Choose original, superxbr2x or superxbr4x.\nfilter2d=original\n'
+            '# Game AA (guest) usually uses one sample in matches. ssaa2x2 doubles both axes before viewport fitting.\n'
+            '# 1080p with SSAA is 1:1 at 4K. Hardware limits drop SSAA first, then resolution. See MaxSpin.log.\naa=guest\n'
+            '# Selected menu sprites. Choose original, superxbr2x or superxbr4x.\nfilter2d=original\n'
             '# Game speed is calibrated for 60 FPS.\nframe_cap=60\n'
             f'# Use windowed or fullscreen (desktop resolution).\nwindow_mode={mode}\n'
             '# Game language. Choose english, french or german.\nlanguage=english\n'
-            f'# Replays and cutscenes. Choose 60 or original.\ncinematic_fps={_cinematic_default()}\n'
+            '# 60 starts each supported sequence at 60 FPS. Sustained overload can return it to 30 until the next sequence.\n'
+            f'# Choose 60 or original. Original keeps the game\'s timing.\ncinematic_fps={_cinematic_default()}\n'
         )
     return True
 

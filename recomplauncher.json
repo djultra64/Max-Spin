@@ -105,36 +105,39 @@
       "id": "cinematic_fps",
       "label": "Replays and cutscenes",
       "group": "Video",
-      "help": "Replays can run at 60 FPS if your PC keeps up. Scenes between points keep their original 30 FPS motion. Match intros, Training and Online stay at 30 FPS.",
+      "help": "60 starts each supported sequence at 60 FPS. Sustained overload can return it to 30 until the next sequence. Original keeps the game's timing. Save and restart the whole game.",
       "defaults": { "cinematic_fps": "60" },
       "choices": [
         { "label": "60 FPS", "set": { "cinematic_fps": "60" } },
-        { "label": "30 FPS (original)", "set": { "cinematic_fps": "original" } }
+        { "label": "Original", "set": { "cinematic_fps": "original" } }
       ]
     },
     {
       "id": "resolution",
       "label": "Resolution and antialiasing",
       "group": "Video",
-      "help": "SSAA renders twice the width and height before reducing the image to your chosen resolution.",
+      "help": "Game AA typically uses one sample in matches. SSAA 2×2 doubles both axes before fitting the viewport. At 1080p with SSAA on a 4K viewport the image is 1:1. If hardware limits require it, the game drops SSAA first, then lowers resolution for this session. Check [RENDER-CONFIG] in MaxSpin.log. Save and restart the whole game.",
       "defaults": { "resolution_height": "720", "aa": "guest" },
       "choices": [
-        { "label": "1280 × 720", "set": { "resolution_height": "720", "aa": "guest" } },
-        { "label": "1600 × 900", "set": { "resolution_height": "900", "aa": "guest" } },
-        { "label": "1920 × 1080", "set": { "resolution_height": "1080", "aa": "guest" } },
-        { "label": "2560 × 1440", "set": { "resolution_height": "1440", "aa": "guest" } },
-        { "label": "3200 × 1800", "set": { "resolution_height": "1800", "aa": "guest" } },
-        { "label": "3840 × 2160", "set": { "resolution_height": "2160", "aa": "guest" } },
+        { "label": "1280 × 720 · Game AA", "set": { "resolution_height": "720", "aa": "guest" } },
+        { "label": "1600 × 900 · Game AA", "set": { "resolution_height": "900", "aa": "guest" } },
+        { "label": "1920 × 1080 · Game AA", "set": { "resolution_height": "1080", "aa": "guest" } },
+        { "label": "2560 × 1440 · Game AA", "set": { "resolution_height": "1440", "aa": "guest" } },
+        { "label": "3200 × 1800 · Game AA", "set": { "resolution_height": "1800", "aa": "guest" } },
+        { "label": "3840 × 2160 · Game AA", "set": { "resolution_height": "2160", "aa": "guest" } },
         { "label": "1280 × 720 · SSAA 2×2", "set": { "resolution_height": "720", "aa": "ssaa2x2" } },
         { "label": "1600 × 900 · SSAA 2×2", "set": { "resolution_height": "900", "aa": "ssaa2x2" } },
-        { "label": "1920 × 1080 · SSAA 2×2", "set": { "resolution_height": "1080", "aa": "ssaa2x2" } }
+        { "label": "1920 × 1080 · SSAA 2×2", "set": { "resolution_height": "1080", "aa": "ssaa2x2" } },
+        { "label": "2560 × 1440 · SSAA 2×2", "set": { "resolution_height": "1440", "aa": "ssaa2x2" } },
+        { "label": "3200 × 1800 · SSAA 2×2", "set": { "resolution_height": "1800", "aa": "ssaa2x2" } },
+        { "label": "3840 × 2160 · SSAA 2×2", "set": { "resolution_height": "2160", "aa": "ssaa2x2" } }
       ]
     },
     {
       "id": "window",
       "label": "Display mode",
       "group": "Video",
-      "help": "Choose a window or fill the desktop. A first start in Big Picture selects fullscreen. Gamescope uses fullscreen for the session.",
+      "help": "Choose a window or fill the desktop. A first start in Big Picture selects fullscreen. Gamescope uses fullscreen for the session. Use a 60 or 120 Hz display mode or working VRR that covers 60 Hz.",
       "defaults": { "window_mode": "windowed" },
       "choices": [
         { "label": "Windowed", "set": { "window_mode": "windowed" } },
@@ -145,7 +148,7 @@
       "id": "filter",
       "label": "2D sprite filter",
       "group": "Video",
-      "help": "Keep the original artwork or smooth sprite edges with Super-xBR.",
+      "help": "Keep the original artwork or smooth selected menu sprites with Super-xBR.",
       "defaults": { "filter2d": "original" },
       "choices": [
         { "label": "Original", "set": { "filter2d": "original" } },

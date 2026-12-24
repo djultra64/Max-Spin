@@ -40,7 +40,7 @@ ${CC:-cc} -std=gnu11 -O1 -g -D_GNU_SOURCE -DXBOXRECOMP_HAVE_VULKAN=1 $wsi_cflags
 
 cd "$out"
 if [ "$#" -eq 0 ]; then
-    set -- guest720 guest900 guest1080 ssaa720 ssaa900 ssaa1080 guest1440 guest1800 guest2160 fractional-clip native-canvas
+    set -- guest720 guest900 guest1080 ssaa720 ssaa900 ssaa1080 guest1440 guest1800 guest2160 ssaa1440 ssaa1800 ssaa2160 fractional-clip native-canvas
     if [ "$wsi" = 1 ]; then
         set -- "$@" limit-width limit-ssaa limit-height limit-unsupported limit-same limit-budget limit-minimum
         set -- "$@" window-fit window-tiny window-4x3 window-ssaa window-changes window-init-loss window-host-wait

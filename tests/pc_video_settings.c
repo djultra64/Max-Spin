@@ -67,14 +67,15 @@ int main(int argc, char **argv)
     if (!topspin_configure_render_scale()) return 2;
     unsigned w, h;
     topspin_render_output_size(&w, &h);
-    if ((argc == 4 || argc == 7) && !strcmp(argv[1], "fit")) {
+    if ((argc == 4 || argc == 7 || argc == 8) && !strcmp(argv[1], "fit")) {
         limit_w = (uint32_t)strtoul(argv[2], NULL, 10);
         limit_h = (uint32_t)strtoul(argv[3], NULL, 10);
         uint32_t rw = numerator / 9u * 16u, rh = numerator;
         value.resolution_height = h;
         value.aa = topspin_render_antialiasing();
         PcVkRasterCaps caps = {limit_w, limit_h, UINT64_MAX, measure, 0};
-        if (argc == 7) {
+        if (argc >= 7) {
+            if (argc == 8) caps.extended_target_budget = strtoull(argv[7],NULL,10);
             caps.target_budget = strtoull(argv[4],NULL,10);
             depth_bytes = atoi(argv[5]);
             padded = atoi(argv[6]);
@@ -82,7 +83,7 @@ int main(int argc, char **argv)
         int accepted = topspin_render_fit(&caps, &rw, &rh);
         int measured = measurements;
         int ready = topspin_render_graphics_ready(&value, NULL);
-        assert(measured <= 12 && measured == measurements);
+        assert(measured <= 18 && measured == measurements);
         unsigned after_w, after_h;
         topspin_render_output_size(&after_w, &after_h);
         assert(w == after_w && h == after_h);

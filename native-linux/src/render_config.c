@@ -11,7 +11,7 @@
 #include <string.h>
 static unsigned output_width=1280,output_height=720;
 static unsigned active_height=720;
-static unsigned available_modes=~0u;
+static unsigned available_modes,requested_factor=1;
 static TopspinCinematicFps cinematic_fps;
 TopspinCinematicFps topspin_render_cinematic_fps(void){return cinematic_fps;}
 static TopspinGraphicsAA running_aa=TOPSPIN_AA_GUEST;
@@ -26,7 +26,7 @@ static int known_height(const char *text,unsigned *height)
  return 0;
 }
 static int implemented(const TopspinGraphicsSettings *s)
-{return s && topspin_graphics_settings_validate(s,NULL,0) && (s->aa==TOPSPIN_AA_GUEST || (s->aa==TOPSPIN_AA_SSAA2X2 && s->resolution_height<=1080))
+{return s && topspin_graphics_settings_validate(s,NULL,0) && (s->aa==TOPSPIN_AA_GUEST || s->aa==TOPSPIN_AA_SSAA2X2)
  && s->filter2d<TOPSPIN_FILTER_COUNT && s->frame_cap==60;}
 int topspin_render_graphics_ready(const TopspinGraphicsSettings *s,void *unused)
 {
@@ -45,18 +45,27 @@ int topspin_render_fit(const PcVkRasterCaps *caps,uint32_t *width,uint32_t *heig
 {
  uint32_t mw=caps->max_width,mh=caps->max_height;
  unsigned long long mib=(unsigned long long)(caps->target_budget>>20);
- unsigned requested_aa=running_aa==TOPSPIN_AA_SSAA2X2?2u:1u;
- unsigned factor=requested_aa;
- available_modes=topspin_canvas_modes(caps);
+ unsigned factor=requested_factor;
+ unsigned lines=output_height*requested_factor;
+ TopspinCanvasMeasurement sample;
+ available_modes=topspin_canvas_measure_modes(caps,lines,&sample);
+ fprintf(stderr,"[RENDER-CONFIG] requested_lines=%u admission=%s color_bytes=%llu depth_bytes=%llu wide_color_bytes=%llu wide_depth_bytes=%llu budget_bytes=%llu\n",
+         lines,(available_modes&topspin_canvas_bit(lines)) && !(available_modes&topspin_canvas_bit(output_height))?"base":sample.result,
+         (unsigned long long)sample.color,(unsigned long long)sample.depth,
+         (unsigned long long)sample.wide_color,(unsigned long long)sample.wide_depth,
+         (unsigned long long)topspin_canvas_budget(caps,lines));
  if(!topspin_canvas_fit(available_modes,output_height,&factor,width,height)){
-  fprintf(stderr,"[RENDER-CONFIG] Device limit %ux%u, %llu MiB. Cannot fit the 720p render targets including 2560x720 attachments.\n",mw,mh,mib);
+  fprintf(stderr,"[RENDER-CONFIG] Admission limit %ux%u, %llu MiB. Cannot fit the 720p render targets including 2560x720 attachments.\n",mw,mh,mib);
   return 0;
  }
  active_height=*height/factor;
  running_aa=factor==2?TOPSPIN_AA_SSAA2X2:TOPSPIN_AA_GUEST;
- if(active_height!=output_height||factor!=requested_aa)
-  fprintf(stderr,"[RENDER-CONFIG] Device limit %ux%u, %llu MiB for render targets. Requested %up x%u, using %up x%u. Output remains %ux%u.\n",
-          mw,mh,mib,output_height,requested_aa,active_height,factor,output_width,output_height);
+ fprintf(stderr,"[RENDER-CONFIG] requested=%up/%s effective=%up/%s raster=%ux%u wide=%ux%u budget_bytes=%llu modes=0x%x\n",
+         output_height,requested_factor==2?"ssaa2x2":"guest",active_height,factor==2?"ssaa2x2":"guest",
+         *width,*height,*width*2u,*height,(unsigned long long)topspin_canvas_budget(caps,*height),available_modes);
+ if(active_height!=output_height||factor!=requested_factor)
+  fprintf(stderr,"[RENDER-CONFIG] Admission limit %ux%u, %llu MiB for requested raster. Requested %up x%u, using %up x%u. Output remains %ux%u.\n",
+          mw,mh,(unsigned long long)(topspin_canvas_budget(caps,lines)>>20),output_height,requested_factor,active_height,factor,output_width,output_height);
  return 1;
 }
 TopspinGraphicsAA topspin_render_antialiasing(void){return running_aa;}
@@ -103,7 +112,7 @@ int topspin_configure_render_scale(void)
   fprintf(stderr,"[RENDER-CONFIG] Unsupported frame cap %u. Using 60 FPS for this session.\n",saved.frame_cap);
   saved.frame_cap=60;
  }
- if(saved.aa!=TOPSPIN_AA_GUEST && (saved.aa!=TOPSPIN_AA_SSAA2X2 || height>1080)){
+ if(saved.aa!=TOPSPIN_AA_GUEST && saved.aa!=TOPSPIN_AA_SSAA2X2){
   fprintf(stderr,"[RENDER-CONFIG] Unsupported antialiasing at %up. Using the game's AA for this session.\n",height);
   saved.aa=TOPSPIN_AA_GUEST;
  }
@@ -130,10 +139,12 @@ int topspin_configure_render_scale(void)
  output_width=old_host_only?1280u*scale:height/9u*16u;
  output_height=old_host_only?720u*scale:height;
  active_height=output_height;
- available_modes=~0u;
+ available_modes=0;
+ requested_factor=multiplier;
  running_aa=saved.aa;
  cinematic_fps=saved.cinematic_fps;
- fprintf(stderr,"[RENDER-CONFIG] AA=%s; configured canvas raster %ux%u before presentation resolve\n",running_aa==TOPSPIN_AA_SSAA2X2?"SSAA2x2":"guest",output_width*multiplier,output_height*multiplier);
+ const char *source=session_height?"session":explicit_height||old_host_only?"env":loaded_preferences?"ini":"default";
+ fprintf(stderr,"[RENDER-CONFIG] source=%s AA=%s; requested canvas raster %ux%u before presentation resolve\n",source,running_aa==TOPSPIN_AA_SSAA2X2?"SSAA2x2":"guest",output_width*multiplier,output_height*multiplier);
  fprintf(stderr,"[RENDER-CONFIG] title720p widescreen; requested internal/output %ux%u; %s; requires process restart\n",output_width,output_height,old_host_only?"legacy host-only scale, guest RT unchanged":"real guest RGBA raster density");
  return 1;
 }
