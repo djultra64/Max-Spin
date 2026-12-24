@@ -1,6 +1,7 @@
 /* Full represented guest CPU/fenv preserved around observations. djultra64. */
 #include "actor_draw_hooks.h"
 #include "visual_pb_hooks.h"
+#include "scene_rate_hooks.h"
 #ifndef RECOMP_GENERATED_CODE
 #define RECOMP_GENERATED_CODE
 #endif
@@ -40,7 +41,9 @@ static void call_original(unsigned va,void(*original)(void)){
 #define WRAP(name,address) extern void name##_vadb_original(void);void name(void){call_original(address,name##_vadb_original);}
 WRAP(sub_000862B0,0x862b0)
 WRAP(sub_00086430,0x86430)
-WRAP(sub_000F1A30,0xf1a30)
+/* Counted on every traversal, with or without a collector. */
+extern void sub_000F1A30_vadb_original(void);
+void sub_000F1A30(void){uint32_t owner=g_ecx;topspin_motion_actors(owner,1);call_original(0xf1a30,sub_000F1A30_vadb_original);topspin_motion_actors(owner,0);}
 WRAP(sub_00074B90,0x74b90)
 WRAP(sub_00146320,0x146320)
 WRAP(sub_000857C0,0x857c0)

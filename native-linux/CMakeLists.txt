@@ -403,12 +403,12 @@ function(topspin_add_image image target_name)
     topspin_port_adapter(${target_name} "${image}" "${image_digest}")
     if(image STREQUAL "game")
         target_sources(${target_name} PRIVATE src/game_loading_hooks.c src/loading_layout.c)
-        target_sources(${target_name} PRIVATE src/scene_rate_hooks.c)
+        target_sources(${target_name} PRIVATE src/scene_rate_hooks.c src/scene_rate_adapter.c)
         target_compile_definitions(${target_name} PRIVATE TOPSPIN_SCENE_RATE=1)
         # The director is a same-file call and uses the pipeline's manual route.
         foreach(hook IN ITEMS 001006C0 000632F0 0005DE40 00162830 00145FA0 0015AA70 000F6E60
                               000ED020 00016437 0001563A 00143EB0 0014C6D0 0013E4F0
-                              00101180 001311F0)
+                              00101180 001311F0 000F5C60)
             target_link_options(${target_name} PRIVATE "-Wl,--wrap=sub_${hook}")
         endforeach()
         target_link_options(${target_name} PRIVATE "-Wl,--wrap=sub_00138340" "-Wl,--wrap=sub_001AE760" "-Wl,--wrap=sub_001B4C30")

@@ -1,6 +1,8 @@
 /* Match timing for the verified USA Game worker. Own work: djultra64. */
 #include "scene_rate_hooks.h"
 #include "pc_frame_queue.h"
+#include "hair_pass_trace.h"
+#include "kernel/pc_frame_tag.h"
 
 #include <stddef.h>
 #include <stdint.h>
@@ -30,6 +32,8 @@ extern void __real_sub_0014C6D0(void);
 extern void __real_sub_0013E4F0(void);
 extern void __real_sub_00101180(void);
 extern void __real_sub_001311F0(void);
+extern void __real_sub_000EB620(void);
+extern void __real_sub_000F5C60(void);
 
 #define INTERVAL 0x1b939cu
 #define DIRTY    0x1bbd36u
@@ -71,6 +75,8 @@ void topspin_scene_rate_init(int verified, TopspinCinematicFps preference)
 {
     ready = verified;
     if (!ready) return;
+    topspin_draw_tier_observer = topspin_motion_tier;
+    topspin_draw_part_observer = topspin_motion_part;
     const char *rate = getenv("TOPSPIN_SCENE_RATE");
     const char *loading = getenv("TOPSPIN_SCENE_RATE_INTRO");
     policy = preference == TOPSPIN_CINEMATIC_60 ? ADAPTIVE : ORIGINAL;
@@ -189,6 +195,7 @@ static void decision(const char *reason, uint64_t cost)
 static void end_phase(void)
 {
     if (!match.phase) return;
+    topspin_motion_end();
     Governor *g = &governors[match.phase];
     g->previous_fast = match.fast;
     if (g->clean_needed && !match.downshifted) {
@@ -221,6 +228,7 @@ static void begin_phase(PcFramePhase phase, uint32_t app, int supported)
     PcExecHistory h;
     pc_frame_stats_history(phase,PC_EXEC_HISTORY,&h);
     match = (MatchPhase){.phase=phase, .app=app, .begin=h.total};
+    topspin_motion_begin(phase == PC_FRAME_REPLAY ? PC_TAG_PHASE_REPLAY : PC_TAG_PHASE_REACTION,app);
     pc_frame_stats_set_phase(phase);
     const Governor *g = &governors[phase];
     uint64_t cost = p95(&h);
@@ -335,9 +343,46 @@ static void check_budget(void)
     decision("overload",p95(&h));
 }
 
+/* The condition the title itself tests before it advances a replay. */
+static int paused(uint32_t app)
+{
+    uint32_t menu = word(app+0x6424);
+    return ram(0x413550,4) && !*address(0x413550) && ram(menu,16) &&
+           (*address(menu+4) || word(menu+0xc));
+}
+
+static void identify(uint32_t app, uint32_t flags)
+{
+    if (!application(app)) return;
+    uint32_t phase = PC_TAG_PHASE_LIVE, wipe = word(app+0x6400);
+    if (paused(app)) phase = PC_TAG_PHASE_PAUSED;
+    else if (object(wipe,0x244,0x244f18) && *address(wipe+0x240)) phase = PC_TAG_PHASE_WIPE;
+    else if (match.phase) phase = match.phase == PC_FRAME_REPLAY ? PC_TAG_PHASE_REPLAY :
+                                  PC_TAG_PHASE_REACTION;
+    topspin_motion_update(app,phase,flags);
+}
+
+/* The scene is drawn first and the rules draw the first overlay. */
+void topspin_scene_render(void)
+{
+    uint32_t app = g_ecx;
+    int known = application(app);
+    if (known) topspin_motion_render(app,1);
+    __real_sub_000EB620();
+    if (known) topspin_motion_render(app,0);
+}
+
+void __wrap_sub_000F5C60(void)
+{
+    if (ready) topspin_motion_overlay();
+    __real_sub_000F5C60();
+}
+
 void topspin_scene_frame(void)
 {
     uint32_t app = g_ecx, sp = g_esp;
+    if (ready) identify(app,!match.fast || app != match.app ? 0 :
+                        match.half ? PC_TAG_INTERMEDIATE : PC_TAG_WHOLE);
     if (!ready || policy == ORIGINAL) {
         __real_sub_000ED720();
         return;

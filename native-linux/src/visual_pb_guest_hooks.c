@@ -1,6 +1,7 @@
 /* Exact original store once; preserve complete represented CPU. djultra64. */
 #include "visual_pb_hooks.h"
 #include "kernel/pc_commands.h"
+#include "kernel/pc_frame_tag.h"
 #define RECOMP_GENERATED_CODE
 #include "actor_binding_cpu_guard.h"
 #include <stdint.h>
@@ -21,6 +22,8 @@ void topspin_pb_lineage_put_store(uint32_t address,uint32_t value){
  VabGuestCpu saved;vab_cpu_save(&saved);int scoped=topspin_pb_observe_scope_enter();vpli_store_put(b,address,value,original_store,pointer);if(scoped)topspin_pb_observe_scope_leave();vab_cpu_restore(&saved);
 }
 void topspin_pb_lineage_wrap(uint32_t at,uint32_t word,uint32_t reset){
+ /* The producer jumps here with or without an installed observer. */
+ pc_frame_tag_wrap(at,reset);
  VpliBridge*b=vpli_hooks_bridge();if(!b)return;VabGuestCpu saved;vab_cpu_save(&saved);int scoped=topspin_pb_observe_scope_enter();(void)vpli_observe_wrap(b,at,word,reset);if(scoped)topspin_pb_observe_scope_leave();vab_cpu_restore(&saved);
 }
 

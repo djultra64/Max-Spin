@@ -10,6 +10,7 @@
 /* frame_capture.h also imports the graphics ABI; title CPU hooks need only
  * this argument-free event publication API. */
 extern void topspin_frame_capture_replay_view(void);
+extern void topspin_motion_view(uint32_t return_pc, const uint32_t rect[4]);
 extern _Thread_local uint32_t g_esp, g_ecx, g_eax;
 extern void __real_sub_0018338A(void);
 extern ptrdiff_t g_xbox_mem_offset;
@@ -182,6 +183,11 @@ void __wrap_sub_0006D150(void)
     if(g_esp>=0x10000u && g_esp<=0x03ffffecu) {
         uint32_t caller;
         memcpy(&caller,(void*)((uintptr_t)g_xbox_mem_offset+g_esp),4);
+        if(caller==0x000F0527u || caller==0x000F07A2u) {
+            uint32_t rect[4];
+            memcpy(rect,(void*)((uintptr_t)g_xbox_mem_offset+g_esp+4),sizeof rect);
+            topspin_motion_view(caller,rect);
+        }
         if(caller==0x000F0527u) {
             topspin_frame_capture_replay_view();
             const char *trace=getenv("TOPSPIN_REPLAY_RENDER_CAPTURE");

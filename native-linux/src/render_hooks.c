@@ -10,7 +10,6 @@ extern ptrdiff_t g_xbox_mem_offset;
 extern uint64_t SDL_GetTicksNS(void);
 extern uint32_t GetCurrentThreadId(void);
 extern uint32_t topspin_physics_last_ball(void);
-extern void __real_sub_000EB620(void);
 static uint32_t word(uint32_t va){uint32_t n;memcpy(&n,(void*)((uintptr_t)g_xbox_mem_offset+va),4);return n;}
 static int range(uint32_t va,uint32_t size){return va>=0x10000u && va<=0x04000000u-size;}
 static uint64_t cpu_ns(void){struct timespec t;return clock_gettime(CLOCK_THREAD_CPUTIME_ID,&t)?UINT64_MAX:(uint64_t)t.tv_sec*1000000000u+(uint64_t)t.tv_nsec;}
@@ -96,7 +95,7 @@ static void observe(uint32_t pc,void (*original)(void))
     s.cpu_end_ns=cpu_ns();s.wall_end_ns=SDL_GetTicksNS();s.after=snapshot(s.context);
     topspin_render_trace_sample(&s);
 }
-void __wrap_sub_000EB620(void){observe(0xeb620,__real_sub_000EB620);}
+void __wrap_sub_000EB620(void){observe(0xeb620,topspin_scene_render);}
 void __wrap_sub_000ED720(void){observe(0xed720,topspin_scene_frame);}
 
 /* Keep the trace around the same event handler used without tracing. */
