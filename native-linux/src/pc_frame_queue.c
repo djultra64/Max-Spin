@@ -366,8 +366,38 @@ static uint64_t present_id(const PcFrameTag *tag)
            (tag->valid & PC_TAG_HAS_PRESENT) ? tag->present_id : 0;
 }
 
+/* Images the guest asked to replace by the one before, by update serial. An
+ * image whose update is unknown to the executor is always shown. */
+enum { HOLDS = 8 };
+static _Atomic uint32_t holds[HOLDS], holds_asked, holds_done;
+static int hold_requested;              /* render owner, from request to completion */
+
+void pc_frame_hold(uint32_t update)
+{
+    if (!update) return;
+    atomic_fetch_add_explicit(&holds_asked,1,memory_order_relaxed);
+    atomic_store_explicit(&holds[update%HOLDS],update,memory_order_release);
+}
+
+static int hold_matches(const PcFrameTag *tag)
+{
+    if (!(tag->valid & PC_TAG_HAS_UPDATE) || !tag->update) return 0;
+    uint32_t update = tag->update;
+    return atomic_compare_exchange_strong(&holds[update%HOLDS],&update,0);
+}
+
+int pc_frame_take_hold(void)
+{
+    const int hold = hold_requested;
+    hold_requested = 0;
+    return hold;
+}
+
+void pc_frame_held(void) { atomic_fetch_add_explicit(&holds_done,1,memory_order_relaxed); }
+
 static void frame_stage(const PcFrameTag *tag, uint32_t stage, uint32_t detail, uint64_t now)
 {
+    if (stage == PC_FRAME_STAGE_REQUESTED) hold_requested = tag && hold_matches(tag);
     uint64_t id = present_id(tag);
     if (!id) { ++stage_loss; return; }
     Stages *s = &stages[id%IN_FLIGHT];
@@ -1017,6 +1047,8 @@ void pc_frame_stats_report(const char *image)
                        i<PC_FRAME_SPAN_SAVE?0:i-PC_FRAME_SPAN_SAVE,
                        n,atomic_load(&spans[i].elapsed),atomic_load(&spans[i].bytes));
     }
+    const uint32_t asked=atomic_load(&holds_asked), done=atomic_load(&holds_done);
+    if (asked) fprintf(stderr,"[SCENE-HOLD] total gen=%u asked=%u repeated=%u\n",generation,asked,done);
     pthread_mutex_lock(&sequence_lock);
     unsigned incomplete=0;
     for (unsigned i=0; i<SEQUENCES; ++i)

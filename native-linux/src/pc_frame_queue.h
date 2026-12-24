@@ -102,6 +102,12 @@ void pc_frame_worker_start(const char *image, uint32_t generation, uint32_t leg,
                            uint64_t start_ns);
 void pc_frame_worker_finish(uint64_t shutdown_ns, uint64_t vk_done_ns, uint64_t endpoints[2]);
 void pc_frame_visible(int visible);
+/* Repeat the last image instead of the one that update draws. The guest update
+ * thread asks before the title requests that swap. The render owner takes the
+ * answer once, when the image is complete, and tells if it could. */
+void pc_frame_hold(uint32_t update);
+int pc_frame_take_hold(void);
+void pc_frame_held(void);
 #endif
 
 int topspin_frame_queue_init(int verified);

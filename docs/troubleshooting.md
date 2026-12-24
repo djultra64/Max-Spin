@@ -240,6 +240,22 @@ late. It measures the game's updates, not the images on your display. For
 those, find the `phase=replay requested_ms=33.33` summary and check `n`, `p50`,
 `p95` and `late`.
 
+At some camera changes the original game moves or hides the players one or two
+frames before it moves the camera. Max Spin leaves the previous image on for
+that moment, so the players do not blink. This happens only in scenes between
+points and in the first half second after a scene or replay. Each one gets a
+line, and the end of the match another with the totals:
+
+```text
+[SCENE-HOLD] <replay|scene> seq=<n> mode=<on|count> images=<n> held=<n> after=<n> after_held=<n> ...
+[SCENE-HOLD] total gen=<n> asked=<n> repeated=<n>
+```
+
+`held` counts the images left out inside a scene and `after_held` those after
+its end. In the last line both numbers should be the same. To compare with the
+original images, start Max Spin with `TOPSPIN_SCENE_HOLD=0`. The lines then say
+`mode=count`, and nothing is left out.
+
 ## Reporting a problem
 
 Use the [bug report form](https://github.com/djultra64/Max-Spin/issues/new/choose).

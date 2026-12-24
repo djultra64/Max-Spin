@@ -419,9 +419,22 @@ static void set_texture_shader_control(uint32_t dotmapping,uint32_t otherstagein
 static void set_texture_control(unsigned stage,uint32_t control,uint32_t key,int key_known) {
     d3d8_combiners_set_texture_control(stage,control,key,key_known);
 }
+/* The title draws into surfaces of its own and each finished one is copied to
+ * the canvas, which keeps the last of them. An image to be left out is not
+ * copied, so that one is presented again at the same time and in its place. */
+static int canvas_kept, repeating;
+static void stage_present_surface(uint32_t color) {
+    repeating=pc_frame_take_hold() && canvas_kept;
+    pc_vk_stage_display(repeating ? 0 : color);
+}
 static void select_present_surface(uint32_t color) {
     static unsigned misses;
+    if(repeating) {
+        repeating=0;
+        if(pc_vk_select_display(0)>0) { pc_frame_held(); return; }
+    }
     int selected=pc_vk_select_display(color);
+    canvas_kept=selected>0 && color;
     if(selected<=0) {
         if(++misses<=4 || misses%300==0)
             fprintf(stderr,"[PRESENT] display allocation %08x unavailable (result=%d count=%u), using main canvas\n",
@@ -1032,7 +1045,7 @@ int main(int argc,char **argv) {
     pgraph_d3d11_set_shadow_func_callback(set_shadow_func);
     pgraph_d3d11_set_texture_shader_control_callback(set_texture_shader_control);
     pgraph_d3d11_set_texture_control_callback(set_texture_control);
-    pgraph_d3d11_set_stage_surface_callback(pc_vk_stage_display);
+    pgraph_d3d11_set_stage_surface_callback(stage_present_surface);
     pgraph_d3d11_set_present_surface_callback(select_present_surface);
     pgraph_d3d11_set_diagnostic_readback_callback(d3d8_vk_rt_readback);
     if(sxui_available()&&!topspin_sprite_ui_register_backend()){host_fatal("Cannot configure executor-owned sprite filtering");return 2;}
