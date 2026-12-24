@@ -22,7 +22,8 @@ void topspin_rui_font_aspect_tilted(const TopspinRuiFontProfile*,TopspinFontVide
 enum { FONT_FLAT,FONT_TILTED,FONT_VIDEO,FONT_RECEIVER,FONT_CANVAS,FONT_ALIAS,FONT_BASIS,FONT_PROJECTION,FONT_OUTCOMES };
 /* Rows of a model turned about X by less than a right angle, as the Career
  * world map does. X stays aligned, Y and Z stay orthogonal and right handed,
- * and the row lengths keep the 4/3 of the wide canvas. With the depth of that
+ * and the row lengths keep the 4/3 of the wide canvas, within a thousandth: the
+ * region title has an authored width of 1.0001. With the depth of that
  * scene unscaled Y and Z are not orthogonal, so its text stays untouched. */
 static int tilted_basis(const float v[16],double*ratio,double*cosine)
 {
@@ -31,7 +32,7 @@ static int tilted_basis(const float v[16],double*ratio,double*cosine)
  if(v[0]<=0.f||v[5]<=0.f||v[10]<=0.f||!(y>0.)||!(z>0.))return 0;
  *ratio=v[0]/y;*cosine=((double)v[5]*v[9]+(double)v[6]*v[10])/(y*z);
  return (double)v[5]*v[10]-(double)v[6]*v[9]>0.
-    &&fabs(*cosine)<=0.0001&&fabs(*ratio-4./3.)<=0.0001;
+    &&fabs(*cosine)<=0.0001&&fabs(*ratio-4./3.)<=0.001;
 }
 static int selected_model(const TopspinRuiFontProfile*p,TopspinFontVideoSelectedSize selected,int tilt,uint32_t *matrix,float value[16])
 {

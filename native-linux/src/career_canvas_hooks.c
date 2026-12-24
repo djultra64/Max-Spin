@@ -28,15 +28,25 @@ extern _Thread_local uint32_t g_ecx,g_esp;
 extern ptrdiff_t g_xbox_mem_offset;
 extern void __real_sub_0012A608(void);
 extern void __real_sub_000CB2E0(void);
+extern void __real_sub_000C0F20(void);
 
 /* Return addresses of the scene root scaling and of the scene camera. */
 #define ROOT_SCALE_RETURN 0x0009d072u
 #define CAMERA_RETURN     0x000c4739u
 
+/* The map fades in from a black sheet drawn in its own tilted plane. The sheet
+ * is exactly as large as the authored view, and the map camera looks a little
+ * above its centre, so about one line of 720 (three of 2160) stays bright at
+ * the top. A television hid it. Draw that sheet slightly larger. */
+#define NODE_DRAW_RETURN  0x000a14bau
+#define UNTEXTURED_NODE   0x001da508u
+#define SHEET_GROWTH      1.02f
+static const char sheet_name[]="IntroAlpha";
+
 /* Same renderer and manager as the text of this image. */
 static const TopspinRuiFontProfile ui=TOPSPIN_RUI_FONT_CAREER_PROFILE;
 
-enum { MAP_SCALE, MAP_FOV, MAP_HOOKS };
+enum { MAP_SCALE, MAP_FOV, MAP_SHEET, MAP_HOOKS };
 enum {
     MAP_HIT,
     MAP_OTHER,          /* another caller: never touched, not a reject */
@@ -48,12 +58,13 @@ enum {
     MAP_RENDERER,       /* receiver or its class */
     MAP_CLIP,           /* near and far clip distances */
     MAP_ANGLE,          /* vertical angle outside (0, pi) */
-    MAP_UNPAIRED,       /* the scene root of this camera was not corrected */
+    MAP_UNPAIRED,       /* the scene root of this call was not corrected */
+    MAP_ALIAS,          /* matrix shared with an object the draw can change */
     MAP_OUTCOMES
 };
-static const char *const hook_names[MAP_HOOKS]={"scale","fov"};
+static const char *const hook_names[MAP_HOOKS]={"scale","fov","sheet"};
 static const char *const outcome_names[MAP_OUTCOMES]={
-    "hit","other","off","stack","video","canvas","values","renderer","clip","angle","unpaired"};
+    "hit","other","off","stack","video","canvas","values","renderer","clip","angle","unpaired","alias"};
 static atomic_uint calls[MAP_HOOKS],counts[MAP_HOOKS][MAP_OUTCOMES];
 
 /* The title draws the camera inside the draw of its scene root. */
@@ -104,10 +115,10 @@ static void map_count(int hook,int outcome)
     }
     const int first_reject=!before && outcome!=MAP_HIT;
     if(!first_reject && (site<64u || (site&(site-1u))))return;
-    fprintf(stderr,"[CAREER-MAP] hook=%s calls=%u hits=%u rejects=%u off=%u stack=%u video=%u canvas=%u values=%u renderer=%u clip=%u angle=%u unpaired=%u other_callers=%u first_reject=%s\n",
+    fprintf(stderr,"[CAREER-MAP] hook=%s calls=%u hits=%u rejects=%u off=%u stack=%u video=%u canvas=%u values=%u renderer=%u clip=%u angle=%u unpaired=%u alias=%u other_callers=%u first_reject=%s\n",
             hook_names[hook],site,n[MAP_HIT],site-n[MAP_HIT],n[MAP_OFF],n[MAP_STACK],n[MAP_VIDEO],
             n[MAP_CANVAS],n[MAP_VALUES],n[MAP_RENDERER],n[MAP_CLIP],n[MAP_ANGLE],n[MAP_UNPAIRED],
-            n[MAP_OTHER],first_reject?outcome_names[outcome]:"-");
+            n[MAP_ALIAS],n[MAP_OTHER],first_reject?outcome_names[outcome]:"-");
 }
 
 static int near_to(float value,float expected)
@@ -168,6 +179,47 @@ static int camera_angle(void)
     return MAP_HIT;
 }
 
+static int overlaps(uint32_t a,uint32_t a_size,uint32_t b,uint32_t b_size)
+{
+    return (uint64_t)a+a_size>b && (uint64_t)b+b_size>a;
+}
+
+static int is_sheet(uint32_t node)
+{
+    uint32_t name;
+    if(!guest_words(node+8u,&name,1) || name<0x10000u
+       || (uint64_t)name+sizeof sheet_name>0x4000000u)return 0;
+    return !memcmp((const void*)((uintptr_t)g_xbox_mem_offset+name),sheet_name,sizeof sheet_name);
+}
+
+/* Entry: node in ECX; stack: return, model matrix. */
+static int grow_sheet(uint32_t *matrix,float model[16])
+{
+    uint32_t args[2],node_class,renderer,renderer_class;
+    const uint32_t entry=g_esp,node=g_ecx;
+    if(!guest_words(entry,args,2))return MAP_STACK;
+    if(args[0]!=NODE_DRAW_RETURN || !guest_words(node,&node_class,1)
+       || node_class!=UNTEXTURED_NODE || !is_sheet(node))return MAP_OTHER;
+    if(!map_enabled())return MAP_OFF;
+    if(!guest_words(args[1],model,16))return MAP_STACK;
+    const int canvas=map_canvas();
+    if(canvas!=MAP_HIT)return canvas;
+    if(!root_scaled)return MAP_UNPAIRED;
+    if(!guest_words(ui.renderer_global,&renderer,1) || !guest_words(renderer,&renderer_class,1)
+       || renderer_class!=ui.renderer_class)return MAP_RENDERER;
+    if(overlaps(args[1],64u,renderer,0xf64u) || overlaps(args[1],64u,node,0x20u)
+       || overlaps(args[1],64u,entry,8u))return MAP_ALIAS;
+    for(int i=0;i<16;i++)if(!isfinite(model[i]))return MAP_VALUES;
+    *matrix=args[1];
+    static atomic_flag shown=ATOMIC_FLAG_INIT;
+    if(!atomic_flag_test_and_set_explicit(&shown,memory_order_relaxed))
+        fprintf(stderr,"[CAREER-MAP] hook=sheet first_hit growth=%.2f x_row=%g/%g/%g y_row=%g/%g/%g origin=%g/%g/%g\n",
+                (double)SHEET_GROWTH,(double)model[0],(double)model[1],(double)model[2],
+                (double)model[4],(double)model[5],(double)model[6],
+                (double)model[12],(double)model[13],(double)model[14]);
+    return MAP_HIT;
+}
+
 void __wrap_sub_0012A608(void)
 {
     const int outcome=scale_root();
@@ -180,5 +232,24 @@ void __wrap_sub_000CB2E0(void)
 {
     map_count(MAP_FOV,camera_angle());
     __real_sub_000CB2E0();
+}
+
+/* The matrix may belong to the parent node: the renderer copies it during the
+ * call, so the original values go back afterwards. */
+void __wrap_sub_000C0F20(void)
+{
+    uint32_t matrix=0;
+    float model[16];
+    const int outcome=grow_sheet(&matrix,model);
+    map_count(MAP_SHEET,outcome);
+    if(outcome!=MAP_HIT) {
+        __real_sub_000C0F20();
+        return;
+    }
+    for(uint32_t i=0;i<7u;i++)
+        if(i!=3u)put_float(matrix+i*4u,model[i]*SHEET_GROWTH);
+    __real_sub_000C0F20();
+    for(uint32_t i=0;i<7u;i++)
+        if(i!=3u)put_float(matrix+i*4u,model[i]);
 }
 #endif
