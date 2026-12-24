@@ -1503,6 +1503,10 @@ static DWORD WINAPI nv2a_ack_thread(LPVOID param)
 {
     volatile uint32_t *regs = (volatile uint32_t *)param;
     s_put_reg = (volatile uint32_t *)((char *)regs + NV2A_USER_DMA_PUT);
+    {
+        extern void nv2a_pb_publish_get(volatile uint32_t *reg);
+        nv2a_pb_publish_get((volatile uint32_t *)((char *)regs + NV2A_USER_DMA_GET));
+    }
     nv2a_executor_jobs_start();
     nv2a_visual_start();
     nv2a_pb_cost_state(PC_EXEC_IDLE);
@@ -1730,8 +1734,10 @@ static DWORD WINAPI nv2a_ack_thread(LPVOID param)
             if (s_run_pos == p)
                 xbox_Nv2aReleasePump(1);
             uint32_t published_get=s_run_pos ? s_run_pos : pc_commands_position(put);
-            int get_changed=*get!=published_get;
-            if (get_changed)*get=published_get;
+            /* The walk has already moved GET most of the way (show_position in
+             * nv2a_pb_scan.c). Progress is measured against the last pass. */
+            int get_changed=*get!=published_get || s_get_written!=(published_get&0x0FFFFFFFu);
+            if (get_changed)InterlockedExchange((volatile LONG *)get,(LONG)published_get);
             s_get_written = *get & 0x0FFFFFFFu;
             if(get_changed)xbox_Nv2aProgressNotify();
 

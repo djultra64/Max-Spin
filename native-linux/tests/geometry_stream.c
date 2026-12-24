@@ -35,9 +35,21 @@ static void append_one(uint32_t *buffer,uint32_t *n,uint32_t method,uint32_t wor
     } else buffer[(*n)++]=word;
 }
 
+/* The title's GET, sampled where a fence release would take effect. */
+static volatile uint32_t shown;
+static uint32_t in_ring;
+static unsigned samples;
+static void check_position(void)
+{
+    uint32_t at=s_sub_active?in_ring:g_pb_live_va;
+    assert(shown<=at && at-shown<PB_GET_STEP);
+    ++samples;
+}
+
 void nv2a_pb_exec_method(uint32_t subch,uint32_t method,uint32_t word)
 {
     ++individual;
+    if (s_get_reg) check_position();
     if (method==0x100 && word) nv2a_pb_stall();
     append_one(actual,&used,method,word);
     (void)subch;
@@ -151,6 +163,39 @@ static void control_flow(void)
     run(0x1c00,0x1c08,0,0x1c08);
     assert(!s_pend.count && used==14 && actual[13]==13);
 }
+/* One run longer than the distance at which Direct3D sleeps, with a call and
+ * a jump back. GET must follow the walk through all of it, never pass it, and
+ * stay in the ring while a subroutine runs. */
+static void read_position(void)
+{
+    const uint32_t start=0x2000,call=0x5000,sub=0x9000,wrap=0x7000,stop=0x1800;
+    uint32_t at;
+    for(at=start;at<wrap;at+=8) {
+        memory[at/4]=header(0x120,1);
+        memory[at/4+1]=0;
+    }
+    memory[call/4]=sub|2u;
+    memory[call/4+1]=0;                 /* an empty packet after the return */
+    for(at=sub;at<sub+0x2800;at+=8) {
+        memory[at/4]=header(0x120,1);
+        memory[at/4+1]=0;
+    }
+    memory[at/4]=0x20000;
+    memory[wrap/4]=0x1001;
+    for(at=0x1000;at<stop;at+=8) {
+        memory[at/4]=header(0x120,1);
+        memory[at/4+1]=0;
+    }
+    shown=start;in_ring=call;used=samples=0;
+    nv2a_pb_publish_get(&shown);
+    run(start,stop,0,stop);
+    assert(samples==(wrap-start)/8-1+0x2800/8+(stop-0x1000)/8);
+    assert(shown<stop && stop-shown<=PB_GET_STEP+8);
+    nv2a_pb_publish_get(NULL);
+    shown=77;
+    run(start,start+0x1000,0,start+0x1000);
+    assert(shown==77);
+}
 int main(void)
 {
     assert(!pc_geometry_install(NULL));
@@ -159,6 +204,7 @@ int main(void)
     bounds();
     partitions();
     control_flow();
-    puts("PASS 8192 split packets, wrap, call, return, stall, cursor reset, accounting and bounds");
+    read_position();
+    puts("PASS 8192 split packets, wrap, call, return, stall, read position, cursor reset, accounting and bounds");
     return 0;
 }

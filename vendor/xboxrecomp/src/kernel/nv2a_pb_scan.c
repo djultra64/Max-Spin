@@ -445,6 +445,39 @@ volatile uint32_t g_pb_live_va;
  * read, for the prefetch model (xbox_Nv2aReleasePump). */
 volatile uint32_t g_pb_words;
 
+/* The title's own view of the read position: the DMA_GET register, once the
+ * executor has handed it over. Direct3D decides from it whether to sleep. To
+ * wait for a fence it writes a software method into the spare slots behind the
+ * fence, reads GET again, and if GET is still 0x2000 bytes or more before the
+ * fence it sleeps, with no timeout, until that method raises an interrupt. GET
+ * used to move only when a whole run had ended, after the run's releases had
+ * already completed the fence. The title could then see a finished fence next
+ * to a GET from before the run, take slots the walk had long passed for
+ * commands still ahead, and sleep for ever.
+ *
+ * So GET follows the walk, at most PB_GET_STEP behind the header being read.
+ * The exchange is a full barrier and comes before that header is read: a title
+ * that still reads a GET 0x2000 bytes back wrote its method before the walk
+ * reads the slot. It never passes the header about to be read, so commands not
+ * yet read stay protected. In a subroutine it does not move, so it stays
+ * in the ring.
+ * The executor's thread writes the exact position when the run ends. */
+#define PB_GET_STEP 0x400u
+static volatile uint32_t *s_get_reg;
+
+void nv2a_pb_publish_get(volatile uint32_t *reg)
+{
+    s_get_reg = reg;
+}
+
+static inline void show_position(uint32_t va)
+{
+    uint32_t at = va & 0x0FFFFFFFu;
+    /* Behind the register (a jump back) wraps to a large distance too. */
+    if (s_get_reg && at - *s_get_reg >= PB_GET_STEP)
+        atomic_exchange((volatile _Atomic uint32_t *)s_get_reg, at);
+}
+
 /* One original parser body, two compile-time observation policies. */
 #define PB_SEGMENT_NAME pb_segment_plain
 #define PB_BLOCK consume_block
