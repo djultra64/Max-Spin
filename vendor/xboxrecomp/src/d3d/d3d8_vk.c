@@ -2360,6 +2360,7 @@ static VkStencilOp stencil_op(DWORD op)
  * pipeline creation and snapshot time. No worker calls Vulkan. */
 static pthread_mutex_t cache_lock = PTHREAD_MUTEX_INITIALIZER;
 static int cache_online, cache_closed;
+static unsigned cache_failures;
 
 static VkResult create_cached_pipeline(const VkGraphicsPipelineCreateInfo *ci, VkPipeline *pipe)
 {
@@ -2367,6 +2368,7 @@ static VkResult create_cached_pipeline(const VkGraphicsPipelineCreateInfo *ci, V
     VkPipelineCache cache = cache_closed ? VK_NULL_HANDLE : vk.pcache;
     VkResult result = vkCreateGraphicsPipelines(vk.dev, cache, 1, ci, NULL, pipe);
     if (cache && result == VK_SUCCESS) {
+        cache_failures = 0;
         vk.pcache_new++;
         vk.pcache_last_new = GetTickCount64();
     }
@@ -2583,16 +2585,26 @@ static void *cache_write_file(void *arg)
     return NULL;
 }
 
-/* All callers hold cache_lock. An unsuccessful write leaves the last
- * installed hash intact and schedules a retry, including at clean exit. */
-static void cache_reap(int wait)
+/* A zero deadline is a nonblocking poll on the executor. On shutdown the
+ * worker may outlive this call. Its static job cannot be reused until joined. */
+static int cache_reap(ULONGLONG deadline)
 {
-    if (!cache_writing || (!wait && !atomic_load_explicit(&cache_written, memory_order_acquire)))
-        return;
-    pthread_join(cache_writer, NULL);
+    if (!cache_writing) return 1;
+    while (!atomic_load_explicit(&cache_written, memory_order_acquire)) {
+        if (!deadline || GetTickCount64() >= deadline) return 0;
+        Sleep(1);
+    }
+    if (pthread_join(cache_writer, NULL)) return 0;
     cache_writing = 0;
-    if (cache_write.ok) vk.pcache_hash = cache_write.hash;
-    else vk.pcache_new = 1;
+    if (cache_write.ok) {
+        vk.pcache_hash = cache_write.hash;
+        cache_failures = 0;
+    } else if (!vk.pcache_new) {
+        /* A newer pipeline already started a fresh retry budget. */
+        ++cache_failures;
+        vk.pcache_new = 1;
+    }
+    return 1;
 }
 
 static void cache_snapshot(int final)
@@ -2603,35 +2615,38 @@ static void cache_snapshot(int final)
     job->size = 0;
     if (!vkc_pipeline_path(job->path, sizeof job->path) ||
         vkGetPipelineCacheData(vk.dev, vk.pcache, &job->size, NULL) != VK_SUCCESS || !job->size)
-        return;
+        goto failed;
     job->bytes = malloc(job->size);
-    if (!job->bytes) return;
+    if (!job->bytes) goto failed;
     if (vkGetPipelineCacheData(vk.dev, vk.pcache, &job->size, job->bytes) != VK_SUCCESS) {
         free(job->bytes);
-        return;
+        goto failed;
     }
     job->device = vk.pcache_dev;
     job->previous = vk.pcache_hash;
     job->final = final;
     atomic_store_explicit(&cache_written, 0, memory_order_relaxed);
-    if (!pthread_create(&cache_writer, NULL, cache_write_file, job)) {
-        cache_writing = 1;
-        vk.pcache_new = 0;
-    } else if (final) {
-        /* A clean exit must still flush if no thread can be started. */
-        cache_write_file(job);
-    } else {
+    if (pthread_create(&cache_writer, NULL, cache_write_file, job)) {
         free(job->bytes);
+        goto failed;
     }
+    cache_writing = 1;
+    vk.pcache_new = 0;
+    return;
+failed:
+    /* Snapshot and launch failures also stop recurring work on the executor. */
+    ++cache_failures;
 }
 
 static void cache_shutdown(void)
 {
-    pthread_mutex_lock(&cache_lock);
-    if (!cache_closed && cache_online) {
-        cache_reap(1);
-        cache_snapshot(1);
-        cache_reap(1);
+    /* Share one budget across the lock, any idle write and the final save.
+     * A stalled disk must not hold the supervisor open at process exit. */
+    const ULONGLONG deadline = GetTickCount64() + 2000;
+    if (!shutdown_lock_until(&cache_lock, deadline)) return;
+    if (!cache_closed && cache_online && cache_reap(deadline) && GetTickCount64() < deadline) {
+        cache_snapshot(1); /* one last attempt even after three idle failures */
+        cache_reap(deadline);
     }
     cache_closed = 1;
     pthread_mutex_unlock(&cache_lock);
@@ -2640,11 +2655,9 @@ static void cache_shutdown(void)
 static void cache_tick(ULONGLONG now)
 {
     pthread_mutex_lock(&cache_lock);
-    if (cache_online && !cache_closed) {
-        cache_reap(0);
-        if (now - vk.pcache_last_new >= 3000)
-            cache_snapshot(0);
-    }
+    if (cache_online && !cache_closed && !pc_vk_stopping() && cache_reap(0) &&
+        cache_failures < 3 && now - vk.pcache_last_new >= 3000)
+        cache_snapshot(0);
     pthread_mutex_unlock(&cache_lock);
 }
 

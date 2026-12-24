@@ -196,10 +196,15 @@ static int write_file(const char *path, const void *head, size_t hn, const void 
     FILE *f;
     int ok;
 
-    snprintf(tmp, sizeof tmp, "%s.%d.tmp", path, (int)vkc_getpid());
+    int n = snprintf(tmp, sizeof tmp, "%s.%d.tmp", path, (int)vkc_getpid());
+    if (n < 0 || (size_t)n >= sizeof tmp) return 0;
     f = vkc_file(tmp,1);
-    if (!f)
-        return 0;
+    if (!f) {
+        /* A killed writer can leave this PID's exclusive temporary file. */
+        vkc_commit(0, tmp, path);
+        f = vkc_file(tmp,1);
+        if (!f) return 0;
+    }
     ok = fwrite(head, 1, hn, f) == hn && fwrite(body, 1, bn, f) == bn;
     ok = (fclose(f) == 0) && ok;
     return vkc_commit(ok,tmp,path);
