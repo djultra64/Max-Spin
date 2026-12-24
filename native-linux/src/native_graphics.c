@@ -32,12 +32,21 @@ int topspin_native_graphics_configure(TopspinNativeGraphics*m,const char*path,To
 void topspin_native_graphics_begin(TopspinNativeGraphics*m){
  if(!m||!m->configured)return;
  m->requested=m->saved;
- int pending=!same(&m->saved,&m->running);
- const char*state=pending?"NOW":"RUNNING";
- if(!available(m,&m->saved)){
-  m->requested=m->running;m->requested.cinematic_fps=m->saved.cinematic_fps;
-  state="FALLBACK";pending=0;
+ int fallback=!available(m,&m->saved);
+ if(fallback){
+  /* Keep pending preferences, including the unforced Gamescope window mode.
+   * Check the pair independently of the optional sprite filter. */
+  m->requested.frame_cap=m->running.frame_cap;
+  m->requested.filter2d=TOPSPIN_FILTER_ORIGINAL;
+  if(!available(m,&m->requested)){
+   m->requested.resolution_height=m->running.resolution_height;
+   m->requested.aa=m->running.aa;
+  }
+  m->requested.filter2d=m->saved.filter2d;
+  if(!available(m,&m->requested))m->requested.filter2d=m->running.filter2d;
  }
+ int pending=!same(&m->requested,&m->running);
+ const char*state=fallback?"FALLBACK":pending?"NOW":"RUNNING";
  unsigned factor=m->running.aa==TOPSPIN_AA_SSAA2X2?2u:1u;
  unsigned height=m->running.resolution_height;
  snprintf(m->status,sizeof m->status,"%s %s %uX%u%s",state,aa_labels[m->running.aa],
