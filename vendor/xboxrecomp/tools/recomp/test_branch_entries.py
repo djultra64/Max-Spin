@@ -32,6 +32,17 @@ PIECE = BASE + 0x10       # false start: the routine's own out-of-line tail
 EXIT = BASE + 0x18        # the shared epilogue, inside PIECE
 OTHER = BASE + 0x40
 
+_SAVED = {}
+
+
+def setup_function():
+    _SAVED.update(vars(config))
+
+
+def teardown_function():
+    # The layout is shared with every other test of the same run.
+    vars(config).update(_SAVED)
+
 
 def _entry(start, end, method="call_target"):
     return {"start": f"0x{start:08X}", "end": end, "_addr": start,
