@@ -98,15 +98,16 @@ static inline uint64_t pc_scanout_grid(PcScanoutLock *lock, uint64_t flip, uint6
         if (!*wrong) lock->grid = flip;
         return flip;
     }
-    const int64_t near = lock->refresh / 16, off = pc_scanout_off(lock->grid, flip, lock->refresh);
-    const int away = off > near || off < -near;
-    lock->off_grid = lock->off_grid << 1 | (uint32_t)away;
+    const int64_t inside = lock->refresh / 16, off = pc_scanout_off(lock->grid, flip, lock->refresh);
+    const int away = off > inside || off < -inside;
+    /* A time that cannot be true says nothing about the display. */
+    if (!*wrong) lock->off_grid = lock->off_grid << 1 | (uint32_t)away;
     if (!away) {
         if (flip > lock->grid) lock->grid = flip;
         lock->agree = 0;
     } else if (!*wrong) {           /* a new grid, after a change of the display mode */
         const int64_t apart = lock->agree ? pc_scanout_off(lock->other, flip, lock->refresh) : 0;
-        lock->agree = apart <= near && apart >= -near ? lock->agree + 1 : 1;
+        lock->agree = apart <= inside && apart >= -inside ? lock->agree + 1 : 1;
         lock->other = flip;
         if (lock->agree == 12) {
             lock->grid = flip;
