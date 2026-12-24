@@ -1017,15 +1017,18 @@ int main(int argc,char **argv) {
         if(error) host_stop(error);
 #ifdef _WIN32
         if(topspin_windows_poll_input())host_quit();
-        if(parent_hwnd) {
-            host.drawable_size(&window_w,&window_h,NULL);
-            display_info(window_w,window_h,parent_hwnd,SDL_GetTicks()-last>=2000);
-        }
+        int mode_changed=0;
 #else
         if(foreign_window&&parent_quit_requested) host_quit();
 #endif
         SDL_Event event;
         while(SDL_PollEvent(&event)) {
+#ifdef _WIN32
+            if(event.type==SDL_EVENT_DISPLAY_CURRENT_MODE_CHANGED ||
+               event.type==SDL_EVENT_DISPLAY_DESKTOP_MODE_CHANGED ||
+               event.type==SDL_EVENT_DISPLAY_ADDED || event.type==SDL_EVENT_DISPLAY_REMOVED)
+                mode_changed=1;
+#endif
             if(event.type==SDL_EVENT_QUIT) {
                 host_quit();
             }
@@ -1051,6 +1054,14 @@ int main(int argc,char **argv) {
                 display_info(window_w,window_h,0,1);
             }
         }
+#ifdef _WIN32
+        /* Coalesce mode notifications. A stable parent needs no periodic
+         * driver query on the thread that services controller input. */
+        if(parent_hwnd) {
+            host.drawable_size(&window_w,&window_h,NULL);
+            display_info(window_w,window_h,parent_hwnd,mode_changed);
+        }
+#endif
         topspin_controls_finish_events();
 #ifdef TOPSPIN_MENU_HOST
         if(menu_pc_enabled) {
