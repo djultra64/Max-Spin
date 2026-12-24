@@ -17,6 +17,7 @@
 #elif defined(__linux__)
 #include <errno.h>
 #include <linux/futex.h>
+#include <sched.h>
 #include <sys/syscall.h>
 #include <time.h>
 #include <unistd.h>
@@ -200,7 +201,19 @@ static uintptr_t owner;
 
 static void lock_tags(void)
 {
-    while (atomic_flag_test_and_set_explicit(&tag_lock, memory_order_acquire)) {}
+    unsigned spins = 0;
+    while (atomic_flag_test_and_set_explicit(&tag_lock, memory_order_acquire)) {
+        if (spins < 64) {
+            ++spins;
+            continue;
+        }
+        /* A preempted holder may be pinned to this CPU. */
+#if defined(_WIN32)
+        SwitchToThread();
+#elif defined(__linux__)
+        sched_yield();
+#endif
+    }
 }
 
 static void unlock_tags(void)
