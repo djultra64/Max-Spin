@@ -436,6 +436,7 @@ static uint64_t flip_exec_ns;
 static PcFrameTag packet, batch_tag, drawing, staged;
 static uint64_t next_present;
 static int have_draws, completed, requested;
+static int packet_indirect, batch_indirect, have_indirect_draws;
 /* One state clock, independent of the periodic legacy stall counters.
  * Exclude the synchronous host presentation itself. Only the portion of a
  * command wait beyond its one-millisecond bound moves from idle to late. */
@@ -687,6 +688,8 @@ static void print_cost(const char *kind, const CostGroup *g)
         [PB_STALL_NS]="stall_ns",
         [PB_SOFTWARE_NS]="software_ns",
         [PB_WAKE_LATE_NS]="wake_late_ns",
+        [PB_INDIRECT_PACKETS]="indirect_packets",
+        [PB_INDIRECT_DRAWS]="indirect_draws",
     };
     uint64_t goal = ((g->n - g->sum[PB_UNKNOWN_CLOCK]) * 95 + 99) / 100;
     unsigned bin = 0;
@@ -840,6 +843,7 @@ static void deliver_frame(const PcFrameTag *tag)
 void nv2a_pb_tag_reset(void)
 {
     pc_frame_tag_init(&packet);
+    packet_indirect = batch_indirect = 0;
     batch_tag = packet;
     /* A skipped partial batch must not lend its actor or phase to later
      * commands. Keep the identity of an already completed image intact. */
@@ -896,7 +900,12 @@ void nv2a_pb_tag_packet(uint32_t at, uint32_t end, int continuation, int indirec
     PcFrameTag t;
     /* A CALL target has no in-ring publication. Leave the return cursor
      * untouched. Never use whatever scene happened to issue that CALL. */
-    pc_commands_packet(at, indirect ? at : end, &t);
+    packet_indirect = indirect;
+    if (s_gpu.prim && !indirect) batch_indirect = 0;
+    if (indirect) {
+        if (!continuation) ++pgraph_replay_counters()->count[PB_INDIRECT_PACKETS];
+        pc_frame_tag_init(&t);
+    } else pc_commands_packet(at, end, &t);
     if (continuation) {
         PcFrameTag header = packet;
         intersect_tag(&header, &t);
@@ -922,6 +931,13 @@ static PcFrameTag frame_identity(void)
 
 static void tag_draw(void)
 {
+    /* Only wholly indirect batches lack a publication by construction.
+     * A primitive crossing CALL/RETURN still participates in intersection. */
+    if (s_gpu.prim ? batch_indirect : packet_indirect) {
+        ++pgraph_replay_counters()->count[PB_INDIRECT_DRAWS];
+        have_indirect_draws = 1;
+        return;
+    }
     PcFrameTag tag = frame_identity();
     if (have_draws) intersect_tag(&drawing, &tag);
     else drawing = tag;
@@ -932,7 +948,8 @@ static void frame_stage(uint32_t stage, uint32_t detail)
 {
     const PcFrameCallbacks *cb = pc_frame_callbacks();
     if (!staged.present_id) {
-        staged = have_draws ? drawing : frame_identity();
+        if (have_indirect_draws && !have_draws) pc_frame_tag_init(&staged);
+        else staged = have_draws ? drawing : frame_identity();
         staged.present_id = ++next_present;
         staged.valid |= PC_TAG_HAS_PRESENT;
     }
@@ -948,7 +965,9 @@ static void frame_stage(uint32_t stage, uint32_t detail)
         else staged.valid &= ~PC_TAG_HAS_INTERVAL;
     }
     if (stage == PC_FRAME_STAGE_COMPLETED || (!completed && stage == PC_FRAME_STAGE_STALLED)) {
-        if (have_draws) {
+        if (have_draws || have_indirect_draws) {
+            /* An indirect-only frame cannot borrow the flip packet's tag. */
+            if (!have_draws) pc_frame_tag_init(&drawing);
             drawing.present_id = staged.present_id;
             drawing.interval = staged.interval;
             drawing.valid |= staged.valid & (PC_TAG_HAS_PRESENT | PC_TAG_HAS_INTERVAL);
@@ -959,7 +978,7 @@ static void frame_stage(uint32_t stage, uint32_t detail)
         staged.flip = s_gpu.flips;
         staged.valid |= PC_TAG_HAS_FLIP;
         completed = 1;
-        have_draws = 0;
+        have_draws = have_indirect_draws = 0;
     }
     if (stage == PC_FRAME_STAGE_STALLED) nv2a_pb_cost_state(PC_EXEC_DISPLAY);
     if (stage == PC_FRAME_STAGE_RELEASED) nv2a_pb_cost_state(PC_EXEC_BUSY);
@@ -4014,6 +4033,7 @@ void nv2a_pb_exec_method(uint32_t subch, uint32_t method, uint32_t param)
     case NV097_SET_BEGIN_END:
         if (param) {
             batch_tag = packet;
+            batch_indirect = packet_indirect;
             s_gpu.prim = param;
             s_draw_arrays = 0;
             s_gpu.idx_count = 0;

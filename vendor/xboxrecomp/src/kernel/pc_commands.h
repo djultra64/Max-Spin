@@ -80,6 +80,8 @@ enum {
     PB_STALL_NS,
     PB_SOFTWARE_NS,
     PB_WAKE_LATE_NS,
+    PB_INDIRECT_PACKETS,
+    PB_INDIRECT_DRAWS,
     PB_COUNTERS
 };
 typedef struct {
