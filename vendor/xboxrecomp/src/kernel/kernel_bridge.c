@@ -1642,8 +1642,8 @@ static void bridge_MmQueryStatistics(void)
     g_eax = (uint32_t)xbox_MmQueryStatistics(XBOX_TO_NATIVE(stats_ptr));
 }
 
-/* ── NtCreateEvent (ordinal 189) ─────────────────────────── */
-static void bridge_NtCreateEvent(void)
+/* ── NtCreateEvent without a name ─────────────────────────── */
+static void bridge_create_unnamed_event(void)
 {
     uint32_t handle_ptr = STACK_ARG(0);
     uint32_t obj_attr_ptr = STACK_ARG(1);
@@ -3577,7 +3577,7 @@ static void bridge_write_iostatus(uint32_t ios_va, NTSTATUS status, uint32_t inf
 #define BRIDGE_HANDLE_MAX  16384
 static HANDLE s_handle_table[BRIDGE_HANDLE_MAX];
 
-/* Named events: see bridge_NtCreateNamedEvent. s_handle_event holds the entry
+/* Named events: see bridge_NtCreateEvent. s_handle_event holds the entry
  * of a handle slot plus one. */
 #define BRIDGE_NAMED_EVENTS  64
 static struct {
@@ -3717,8 +3717,8 @@ static void bridge_named_event_closed(uint32_t slot)
     }
 }
 
-/* NtCreateEvent (ordinal 189) with a name in its OBJECT_ATTRIBUTES. */
-static void bridge_NtCreateNamedEvent(void)
+/* NtCreateEvent (ordinal 189). OBJECT_ATTRIBUTES may carry a name. */
+static void bridge_NtCreateEvent(void)
 {
     uint32_t handle_ptr = STACK_ARG(0);
     uint32_t attributes = STACK_ARG(1);
@@ -3727,7 +3727,7 @@ static void bridge_NtCreateNamedEvent(void)
     int e;
 
     if (!name || !*name) {
-        bridge_NtCreateEvent();
+        bridge_create_unnamed_event();
         return;
     }
     root = BRIDGE_MEM32(attributes);
@@ -10081,7 +10081,7 @@ static bridge_func_t bridge_for_ordinal(ULONG ordinal)
     case 168: return bridge_MmClaimGpuInstanceMemory;
 
     /* Synchronization */
-    case 189: return bridge_NtCreateNamedEvent;
+    case 189: return bridge_NtCreateEvent;
     case 145: return bridge_KeSetEvent;
     case 159: return bridge_KeWaitForSingleObject;
     case  99: return bridge_KeDelayExecutionThread;

@@ -29,7 +29,7 @@ def test_open_by_name_reaches_the_created_event(tmp_path):
     table = source[source.index('#define BRIDGE_HANDLE_TAG'):
                    source.index('/* Build a native OBJECT_ATTRIBUTES')]
     opened = function('static void bridge_ObOpenObjectByName(void)\n{')
-    assert 'case 189: return bridge_NtCreateNamedEvent;' in source
+    assert 'case 189: return bridge_NtCreateEvent;' in source
     assert 'case 243: return bridge_ObOpenObjectByName;' in source
 
     unit = tmp_path / 'named_events.c'
@@ -69,7 +69,7 @@ static NTSTATUS xbox_NtCreateEvent(HANDLE *out, void *oa, uint32_t type, BOOLEAN
     if (oa || type != 1 || init) abort();
     objects[made] = 1; *out = &objects[made++]; return 0;
 }
-static void bridge_NtCreateEvent(void) { ++unnamed; g_eax = 0; }
+static void bridge_create_unnamed_event(void) { ++unnamed; g_eax = 0; }
 ''' + path + table + opened + r'''
 enum { OA = 64, NAME = 96, TEXT = 128, SLOT = 512 };
 static void attributes(const char *name, uint32_t flags) {
@@ -83,7 +83,7 @@ static void attributes(const char *name, uint32_t flags) {
 static uint32_t create(const char *name, uint32_t flags) {
     attributes(name, flags);
     args[0] = SLOT; args[1] = OA; args[2] = 1; args[3] = 0;
-    bridge_NtCreateNamedEvent();
+    bridge_NtCreateEvent();
     return BRIDGE_MEM32(SLOT);
 }
 static uint32_t open_type(const char *name, uint32_t type) {
@@ -117,7 +117,7 @@ int main(void) {
     CHECK(objects[0] == 0 && open_event("Ready") == 0);
     CHECK(create("Ready", 0x80) && made == 2);
     /* Unnamed events keep their own path. */
-    args[0] = SLOT; args[1] = 0; bridge_NtCreateNamedEvent();
+    args[0] = SLOT; args[1] = 0; bridge_NtCreateEvent();
     CHECK(unnamed == 1);
     bridge_write_handle(SLOT, &objects[1]);
     CHECK(bridge_read_handle(SLOT) == &objects[1]);
