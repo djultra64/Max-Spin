@@ -176,7 +176,7 @@ typedef struct {
         VkViewport viewport;
         VkRect2D scissor;
         HeldPipeline pipeline;
-        struct { VkPipelineLayout layout; VkDescriptorSet set; uint32_t count, offsets[3], id, use; } set;
+        struct { VkPipelineLayout layout; VkDescriptorSet set; uint32_t count, offsets[3], id, use, state; } set;
         struct { float constant, slope; } bias;
         float blend[4];
         uint32_t stencil[3];            /* reference, compare mask, write mask */
@@ -207,50 +207,25 @@ typedef struct {
     VkSampler sampler[STAGES];
 } KeptUse;
 
+/* What a draw does with its target. KEPT_WHOLE: it writes the color of every
+ * pixel, whatever that was before. */
+enum { KEPT_COLOR = 1, KEPT_ZTEST = 2, KEPT_ZWRITE = 4, KEPT_STENCIL = 8, KEPT_WHOLE = 16 };
+
 /* The commands of the current picture, kept for a second picture halfway to
  * the previous one (d3d8_vk_between.inc). Off unless the host asks for it. */
 static struct {
     HeldCommand *list;
     KeptUse *uses;
-    uint32_t uses_n, uses_cap, use;     /* use: of the draw being recorded, from 1; 0: none */
-    size_t count, cap, end;             /* end: where the title's picture was finished */
-    int wanted, begun, on;
+    uint32_t uses_n, uses_cap;
+    uint32_t use, state;                /* of the draw being recorded; use counts from 1, 0: none */
+    int whole;                          /* it is a rectangle over all of the target */
+    size_t count, cap;
+    size_t end, staged;                 /* where the title's picture was finished and staged; 0: not yet */
+    int wanted, begun, first, on;       /* first: nothing of this picture was submitted yet */
+    uint32_t passes;                    /* gpu_work.passes when the recording began */
     const char *broken;                 /* why the list cannot be used, or NULL */
-    int canvas;                         /* the canvas holds the second picture */
     uint32_t id;                        /* PcVkMesh.replay_id of the draw being recorded */
 } kept;
-
-/* For the log: runs of draws into a surface (into), and of draws that sample
- * one, in the displayed surface or in another. In order. */
-enum { SEEN_INTO, SEEN_DISPLAYED, SEEN_OTHER, SEEN_RUNS = 4096 };
-static struct {
-    struct { VkImage img; uint32_t addr, w, h, count; uint8_t what, depth; } run[SEEN_RUNS];
-    unsigned n;
-    int wanted, lost;
-} seen;
-
-static void seen_add(VkImage img, uint32_t addr, uint32_t w, uint32_t h, int depth, unsigned what)
-{
-    if (!img) return;
-    /* A draw alternates between its own surface and those it samples. */
-    for (unsigned i = seen.n; i-- > 0 && seen.n - i <= 16; )
-        if (seen.run[i].img == img) {
-            if (seen.run[i].what != what) break;
-            ++seen.run[i].count;
-            return;
-        }
-    if (seen.n == SEEN_RUNS) {
-        seen.lost = 1;
-        return;
-    }
-    seen.run[seen.n].img = img;
-    seen.run[seen.n].addr = addr;
-    seen.run[seen.n].w = w;
-    seen.run[seen.n].h = h;
-    seen.run[seen.n].depth = (uint8_t)depth;
-    seen.run[seen.n].what = (uint8_t)what;
-    seen.run[seen.n++].count = 1;
-}
 
 static void kept_add(const HeldCommand *c)
 {
@@ -265,14 +240,20 @@ static void kept_add(const HeldCommand *c)
         kept.list = grown;
         kept.cap = cap;
     }
-    kept.list[kept.count++] = *c;
+    kept.list[kept.count] = *c;
+    if (c->kind == HELD_SET) {
+        kept.list[kept.count].u.set.use = kept.use;
+        kept.list[kept.count].u.set.state = kept.state;
+        kept.use = kept.state = 0;
+    }
+    ++kept.count;
 }
 
+/* Which surfaces the draw samples, for its set command. */
 static void kept_sampled(const VkImageView views[STAGES], const VkSampler samplers[STAGES])
 {
     KeptUse now = {0};
     int any = 0;
-    kept.use = 0;
     for (unsigned i = 0; i < STAGES; ++i) {
         const VkTex *t = vk.tex[i];
         now.view[i] = views[i];
@@ -311,16 +292,22 @@ static void kept_copy(uint64_t *recording)
 }
 
 /* A picture has to fit in one recording to be drawn again from it. */
+static void kept_start(void)
+{
+    kept.on = 1;
+    kept.count = kept.end = kept.staged = 0;
+    kept.uses_n = kept.use = kept.state = 0;
+    kept.whole = 0;
+    kept.broken = NULL;
+}
+
 static void kept_recording(void)
 {
-    kept.on = kept.wanted && !kept.begun;
-    if (kept.on) {
-        kept.count = kept.end = 0;
-        kept.uses_n = kept.use = 0;
-        kept.broken = NULL;
-        seen.n = 0;
-        seen.lost = 0;
-    } else kept.broken = kept.wanted ? "picture divided" : "not kept";
+    kept.on = 0;
+    kept.broken = kept.wanted ? "picture divided" : "not kept";
+    kept.first = !kept.begun;
+    kept.passes = gpu_work.passes;
+    if (kept.wanted && kept.first) kept_start();
     kept.begun = 1;
 }
 
@@ -445,7 +432,6 @@ static void put_pipeline(VkPipeline p) { put_draw_pipeline(&(HeldPipeline){ .pip
 static void put_set(VkPipelineLayout layout, VkDescriptorSet set, uint32_t count, const uint32_t *offsets)
 {
     DRAW_PUT(HELD_SET, c_->u.set.layout = layout; c_->u.set.set = set; c_->u.set.count = count; c_->u.set.id = kept.id;
-             c_->u.set.use = kept.use;
              for (uint32_t i = 0; i < count; ++i) c_->u.set.offsets[i] = offsets[i];);
 }
 static void put_bias(float constant, float slope)

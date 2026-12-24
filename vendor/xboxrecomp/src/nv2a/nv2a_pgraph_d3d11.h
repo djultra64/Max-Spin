@@ -201,11 +201,14 @@ void pgraph_d3d11_set_chyron_scroll(uint32_t frame);
 void pgraph_d3d11_set_frame_end_callback(void (*callback)(void));
 /* A picture between two of the title's. Called on the executor while the
  * newer one waits for its display slot: with 0 to ask whether one may be
- * drawn, with 1 to present the canvas. Returns 0 if not. */
+ * drawn, with 1 to present it. Returns 1, 0 if not, or -1 if the host is busy
+ * with something that this would have to wait for. */
 void pgraph_d3d11_set_between_callback(int (*callback)(int present));
 int pgraph_d3d11_between_available(void);
 int pgraph_d3d11_between(int present);
 void pgraph_d3d11_replay_id(uint32_t id);   /* PcVkMesh.replay_id of the next program draw */
+/* The same for PcVkMesh.screen, with depth in the title's units. */
+void pgraph_d3d11_replay_screen(const float corner[6][4]);
 void pgraph_d3d11_frame_end(void);
 void pgraph_d3d11_set_combiner_state(const Nv2aCombiner *state);
 

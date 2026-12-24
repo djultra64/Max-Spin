@@ -1114,6 +1114,7 @@ void nv2a_pb_tag_packet(uint32_t at, uint32_t end, int continuation, int indirec
     if (!memcmp(&packet, &t, sizeof t)) return;
     packet = t;
     if (s_gpu.prim) intersect_tag(&batch_tag, &packet);
+    if (between_use) between_tag(&t);
 #ifdef XBOXRECOMP_VISUAL_EXPORT
     pc_vk_tag_draws(s_gpu.prim ? &batch_tag : &packet);
 #endif
@@ -3414,7 +3415,7 @@ prepare_screen_vertices:
                 if (n >= minimum) rejected_reason = PB_BACKEND;
                 if (n >= minimum && gpu) {
                     if (probe.open) probe_take_mesh(gv, gnv, used, gtri, gnt);
-                    if (between_on) between_draw(gv, gnv, used, gnt);
+                    if (between_on) between_draw(gv, gnv, used, primitive, gtri, gnt);
                     /* Uniform pre-RCP homogeneous rebasing only on the
                      * owned packed copy. Capture that same GPU input truth. */
                     int rhw_rebase_exponent = 0;
@@ -4531,6 +4532,7 @@ void nv2a_pb_exec_method(uint32_t subch, uint32_t method, uint32_t param)
             history_record(PB_HISTORY_PRESENT,NV097_FLIP_STALL,completed_color,1);
             extern void pgraph_d3d11_frame_end_tagged(void (*before_present)(void));
             pgraph_d3d11_frame_end_tagged(before_host_present);
+            if (mid.slot) between_presented();
             nv2a_pb_cost_state(PC_EXEC_BUSY);
             staged = (PcFrameTag){0};
             completed = requested = 0;

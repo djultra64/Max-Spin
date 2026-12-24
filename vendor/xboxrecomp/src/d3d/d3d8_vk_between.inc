@@ -2,11 +2,13 @@
  * Own work: djultra64.
  *
  * The commands that drew into the displayed target are recorded once more,
- * into a color and a depth image that belong only to this file. They are a
- * submission of their own, after the title's picture and before its slot is
- * used again: pipelines, vertices, textures and descriptor sets are still
- * alive. Only the offset of the vertex constants changes. Nothing the title
- * can read back is written.
+ * into images that belong only to this file. They are a submission of their
+ * own, after the title's picture and before its slot is used again: pipelines,
+ * vertices, textures and descriptor sets are still alive. Only the offset of
+ * the vertex constants changes. Nothing of the title's is written: not its
+ * surfaces, not the canvas with its next picture, not the state that the
+ * renderer tracks for them. The window gets the second picture straight from
+ * its own image.
  *
  * Some other surfaces are drawn again too, each into a twin of its own and in
  * the same order. Those that show the picture itself, as a blur of it does:
@@ -19,86 +21,198 @@
  * A draw can sample the surface it draws into, by a copy of its color or of its
  * depth. Where the title's picture makes such a copy, the second one makes its
  * own, of the twin. A blur that spares the players by their depth would
- * otherwise spare them where they stand in the title's picture. */
+ * otherwise spare them where they stand in the title's picture.
+ *
+ * A twin holds nothing at first. So everything that a repeated draw reads, be
+ * it color, depth or stencil, must have been written completely before it in
+ * this same picture: by a clear of all of it, or by an opaque rectangle over
+ * all of it. Where that is not certain there is no second picture. */
 
-/* TWIN_COLOR and TWIN_DEPTH stand for the displayed target, the others for
- * whatever the picture asks. */
-enum { TWIN_COLOR, TWIN_DEPTH, TWIN_OTHERS, TWINS = 96, TWIN_FRAMES = 96, TWIN_SETS = 1024 };
+enum { TWINS = 64, TWIN_FRAMES = 96, TWIN_SETS = 1024,
+       TWIN_REST = 120,                 /* pictures without twins after the title's targets took their memory */
+       TWIN_IDLE = 3600 };              /* pictures that they stay without being used */
 typedef struct {
     VkImage title;                      /* the image it stands for in this picture */
     VkImage img;
     VkDeviceMemory mem;
     VkImageView view, sample, stencil;  /* sample: of the depth alone, or `view` */
-    int copy;                           /* made anew in the picture, so it needs no beginning */
     VkImageLayout layout;
     VkFormat format;
     VkImageAspectFlags aspect;
     uint32_t w, h;
+    uint64_t used;                      /* rt_presents of its last picture */
     VkDeviceSize charge;                /* counted with the render targets */
 } Twin;
+/* A surface of the title that a kept draw names, by one of its images. */
+typedef struct { RtAgain *again; RtColor *color; RtDepth *depth; const char *what; } BetweenOwner;
 static struct {
     Twin twin[TWINS];
     struct { VkRenderPass pass; VkImageView color, depth; uint32_t w, h; VkFramebuffer fb; } frame[TWIN_FRAMES];
     unsigned twins, frames, look;       /* look: through the commands, for RtAgain */
-    int full;                           /* the tables above: they begin again */
+    VkDeviceSize bytes;                 /* of all twins */
     unsigned redone;                    /* surfaces drawn again beside the displayed one */
-    VkDescriptorPool sets;
+    BetweenOwner (*owner)[STAGES];      /* of the images in each of kept.uses */
     VkDescriptorSet *set;               /* for each of kept.uses, or none yet */
     uint32_t set_cap;
+    VkDescriptorPool sets;
     VkCommandPool pool;
     VkCommandBuffer cmd;
-    VkFence fence;                      /* never pending outside pc_vk_draw_between */
+    VkFence fence;
+    VkSemaphore acquired;
+    const Twin *shown;                  /* finished and not presented yet, or NULL */
+    unsigned delayed;                   /* times that the title's work had to wait for this file's */
     uint32_t share;                     /* GPU time expected for 256 of the title's picture */
     unsigned idle;                      /* pictures since the draws were last kept */
-    int failed;
+    uint64_t rest;                      /* rt_presents from when twins may be made again */
+    int refused_room;                   /* said once, until there is room again */
+    const char *off;                    /* what about the window or device rules it out, as last logged */
+    uint64_t generation;                /* see between_unshown */
+    int unshown;
+    int log;
+    char detail[200];                   /* for the log: the draw that spoke against it */
     const char *refusal;
 } between = { .share = 256 };
 
 const char *pc_vk_between_refusal(void) { return between.refusal ? between.refusal : "none"; }
+unsigned pc_vk_between_redone(void) { return between.redone; }
+unsigned pc_vk_between_delayed(void) { return between.delayed; }
+uint64_t pc_vk_between_generation(void) { return between.generation; }
 
+/* For whoever keeps the image that the window last showed, to show it again:
+ * 1 if this image holds a second picture that the window never got. Of the
+ * title's own, vk.color and vk.final never do. reduce.image does from the
+ * present of a second picture that failed until the title's next one.
+ * pc_vk_between_generation changes whenever an image that a second picture
+ * can have been shown from is written again or destroyed. */
+__attribute__((unused)) static int between_unshown(VkImage image)
+{
+    if (!image) return 0;
+    if (image == reduce.image) return reduce_between;
+    for (unsigned i = 0; i < between.twins; ++i)
+        if (between.twin[i].img == image) return between.unshown != 0;
+    return 0;
+}
+
+/* ── Memory ────────────────────────────────────────────────────────────── */
+
+static void between_frames_drop(void)
+{
+    for (unsigned i = 0; i < between.frames; ++i) vkDestroyFramebuffer(vk.dev, between.frame[i].fb, NULL);
+    between.frames = 0;
+}
+
+/* Its framebuffers are gone already. */
 static void twin_drop(Twin *t)
 {
+    if (display_effect && display_effect == t->img) display_effect = VK_NULL_HANDLE;
+    for (unsigned i = 0; i < FRAME_SLOTS; ++i)
+        if (reduce.slot[i].source == t->view) reduce.slot[i].source = VK_NULL_HANDLE;
     if (t->sample && t->sample != t->view) vkDestroyImageView(vk.dev, t->sample, NULL);
     if (t->stencil) vkDestroyImageView(vk.dev, t->stencil, NULL);
     if (t->img) rt_image_destroy(t->img, t->mem, t->view);
     rt_gpu_bytes -= t->charge;
-    memset(t, 0, sizeof *t);
+    between.bytes -= t->charge;
+    ++between.generation;
+    *t = between.twin[--between.twins];
+    memset(&between.twin[between.twins], 0, sizeof *t);
 }
 
 /* Nothing of the second picture may be in flight. */
 static void between_drop(void)
 {
-    for (unsigned i = 0; i < between.frames; ++i) vkDestroyFramebuffer(vk.dev, between.frame[i].fb, NULL);
-    for (unsigned i = 0; i < between.twins; ++i) twin_drop(&between.twin[i]);
-    between.frames = between.twins = 0;
-    between.full = 0;
+    between.shown = NULL;
+    between_frames_drop();
+    while (between.twins) twin_drop(&between.twin[between.twins - 1]);
 }
 
-/* The images are as large as the canvas. They stay between one scene and the
- * next, and go when the title's own surfaces need the memory or a minute after
- * the last picture that used them. */
+/* Its own draws are still in flight, and the title's work needs what they use:
+ * the slot, or an image. It has to wait for them, which counts as a delay. */
+static void between_settle(void)
+{
+    if (!between_slot) return;
+    if (vkGetFenceStatus(vk.dev, between.fence) != VK_SUCCESS) {
+        ++between.delayed;
+        if (!device_ok(vkWaitForFences(vk.dev, 1, &between.fence, VK_TRUE, MAXSPIN_FENCE_TIMEOUT_NS),
+                       "wait for the second picture")) return;
+    }
+    pthread_mutex_lock(&submit_lock);
+    submit_fences[FRAME_SLOTS] = VK_NULL_HANDLE;
+    pthread_mutex_unlock(&submit_lock);
+    between_slot = NULL;
+}
+
+/* The slot of the second picture's own blit to the window is needed again. */
+static void between_shown_wait(const FrameSlot *slot)
+{
+    if (vkGetFenceStatus(vk.dev, slot->fence) == VK_NOT_READY) ++between.delayed;
+    between_blit = 0;
+}
+
+/* 1 once the GPU has finished everything that names a twin. Only that is
+ * waited for, if at all, and nothing of the title's frames is retired. */
+static int between_done(int wait)
+{
+    if (between_slot && !wait && vkGetFenceStatus(vk.dev, between.fence) != VK_SUCCESS) return 0;
+    between_settle();
+    if (vk.device_failed) return 0;
+    for (unsigned i = 0; i < vk.slot_count; ++i) {
+        const FrameSlot *slot = &vk.slots[i];
+        if (!slot->serial || slot->serial != between_blit) continue;
+        const VkResult r = wait ? vkWaitForFences(vk.dev, 1, &slot->fence, VK_TRUE, MAXSPIN_FENCE_TIMEOUT_NS)
+                                : vkGetFenceStatus(vk.dev, slot->fence);
+        if (r != VK_SUCCESS) return 0;
+    }
+    return 1;
+}
+
+/* The title's own surfaces need memory: the twins go first, all of them and
+ * whatever the setting says at this moment. */
 static int between_reclaim(void)
 {
-    if (!between.twins || !between.idle || !frame_flush(FLUSH_EVICT)) return 0;
+    if (!between.twins || !between_done(1)) return 0;
     between_drop();
+    between.rest = rt_presents + TWIN_REST;
     return 1;
+}
+
+void pc_vk_between_rest(void)
+{
+    if (!between.twins || ++between.idle < TWIN_IDLE || !between_done(0)) return;
+    /* A little in each picture. */
+    between.shown = NULL;
+    if (between.frames) between_frames_drop();
+    else twin_drop(&between.twin[between.twins - 1]);
 }
 
 void pc_vk_keep_draws(int keep)
 {
     kept.wanted = keep != 0;
-    if (keep) between.idle = 0;
-    else if (between.twins && ++between.idle == 3600) {
-        frame_drain();
-        if (!vk.device_failed) between_drop();
+    if (keep) {
+        between.idle = 0;
+        /* Also if the recording has begun but nothing was drawn in it yet. */
+        if (vk.frame_open && kept.first && !kept.on && !vk.in_pass && !held.active &&
+            kept.passes == gpu_work.passes) kept_start();
+    } else if (kept.on) {
+        kept.on = 0;
+        kept.broken = "not kept";
     }
 }
 
-static int twin_make(Twin *t, uint32_t w, uint32_t h, VkFormat format, VkImageAspectFlags aspect)
+/* All that the twins may take: the displayed color and depth, a copy of each,
+ * and the smaller surfaces. The formula is in docs/graphics.md. */
+static VkDeviceSize between_limit(const RtColor *shown)
 {
+    return (VkDeviceSize)shown->raster_width * shown->raster_height * 20u + (VkDeviceSize)(32u << 20);
+}
+
+/* 1 made, 0 no room, -1 the driver refused. */
+static int twin_make(Twin *t, uint32_t w, uint32_t h, VkFormat format, VkImageAspectFlags aspect, VkDeviceSize limit)
+{
+    const VkDeviceSize left = limit > between.bytes ? limit - between.bytes : 0, free_bytes = rt_available();
     memset(t, 0, sizeof *t);
     if (!image_make_layers_budget(w, h, 1, 1, 0, format, aspect == VK_IMAGE_ASPECT_COLOR_BIT ? RT_COLOR_USAGE :
-                                  RT_DEPTH_USAGE, aspect, &t->img, &t->mem, &t->view, rt_available(), &t->charge)) {
+                                  RT_DEPTH_USAGE, aspect, &t->img, &t->mem, &t->view,
+                                  left < free_bytes ? left : free_bytes, &t->charge)) {
         memset(t, 0, sizeof *t);
         return 0;
     }
@@ -118,6 +232,7 @@ static int twin_make(Twin *t, uint32_t w, uint32_t h, VkFormat format, VkImageAs
     t->format = format;
     t->aspect = aspect;
     rt_gpu_bytes += t->charge;
+    between.bytes += t->charge;
     rt_note_peak();
     return 1;
 }
@@ -130,87 +245,45 @@ static Twin *twin_of(VkImage title)
     return NULL;
 }
 
-/* One that is free and fits, or a new one. */
-static Twin *twin_take(VkImage title, uint32_t w, uint32_t h, VkFormat format, VkImageAspectFlags aspect)
-{
-    Twin *t = twin_of(title);
-    if (t) return t;
-    for (unsigned i = TWIN_OTHERS; i < between.twins && !t; ++i) {
-        Twin *x = &between.twin[i];
-        if (!x->title && x->w == w && x->h == h && x->format == format && x->aspect == aspect) t = x;
-    }
-    if (!t) {
-        between.full |= between.twins == TWINS;
-        if (between.full || !twin_make(&between.twin[between.twins], w, h, format, aspect)) return NULL;
-        t = &between.twin[between.twins++];
-    }
-    t->title = title;
-    t->copy = 0;
-    t->layout = VK_IMAGE_LAYOUT_UNDEFINED;
-    return t;
-}
-
-/* A framebuffer of twins. */
-static VkFramebuffer twin_frame(VkRenderPass pass, uint32_t w, uint32_t h, VkImageView color, VkImageView depth)
-{
-    const VkImageView views[2] = { color ? color : depth, depth };
-    VkFramebufferCreateInfo fi = { .sType = VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO };
-    for (unsigned i = 0; i < between.frames; ++i)
-        if (between.frame[i].pass == pass && between.frame[i].color == color && between.frame[i].depth == depth &&
-            between.frame[i].w == w && between.frame[i].h == h) return between.frame[i].fb;
-    if (between.frames == TWIN_FRAMES) {
-        between.full = 1;
-        return VK_NULL_HANDLE;
-    }
-    fi.renderPass = pass;
-    fi.attachmentCount = color && depth ? 2 : 1;
-    fi.pAttachments = views;
-    fi.width = w;
-    fi.height = h;
-    fi.layers = 1;
-    VkFramebuffer fb;
-    if (vkCreateFramebuffer(vk.dev, &fi, NULL, &fb) != VK_SUCCESS) return VK_NULL_HANDLE;
-    between.frame[between.frames].pass = pass;
-    between.frame[between.frames].color = color;
-    between.frame[between.frames].depth = depth;
-    between.frame[between.frames].w = w;
-    between.frame[between.frames].h = h;
-    return between.frame[between.frames++].fb = fb;
-}
-
-static int between_images(const RtColor *c)
-{
-    const VkImageAspectFlags za = VK_IMAGE_ASPECT_DEPTH_BIT | VK_IMAGE_ASPECT_STENCIL_BIT;
-    const uint32_t w = c->raster_width, h = c->raster_height;
-    const Twin *main = &between.twin[TWIN_COLOR];
-    if (between.failed) return 0;
-    if (between.twins && (main->w != w || main->h != h || main->format != c->color_format || between.full)) {
-        /* Its last use may still be in flight. */
-        frame_drain();
-        if (vk.device_failed) return 0;
-        between_drop();
-    }
-    if (!between.twins) {
-        if (!twin_make(&between.twin[TWIN_COLOR], w, h, c->color_format, VK_IMAGE_ASPECT_COLOR_BIT) ||
-            !twin_make(&between.twin[TWIN_DEPTH], w, h, vk.depth_fmt, za)) {
-            twin_drop(&between.twin[TWIN_COLOR]);
-            between.failed = 1;
-            LOG("[BETWEEN] no room for %ux%u, only the title's pictures are shown", w, h);
-            return 0;
-        }
-        between.twins = TWIN_OTHERS;
-    }
-    for (unsigned i = 0; i < between.twins; ++i) between.twin[i].title = VK_NULL_HANDLE;
-    between.twin[TWIN_COLOR].title = c->tex.img;
-    between.twin[TWIN_DEPTH].title = c->depth->img;
-    between.twin[TWIN_COLOR].layout = between.twin[TWIN_DEPTH].layout = VK_IMAGE_LAYOUT_UNDEFINED;
-    return 1;
-}
-
 static PcVkBetweenResult between_refuse(const char *why)
 {
     between.refusal = why;
     return PC_VK_BETWEEN_REFUSED;
+}
+
+/* ── What the title's picture allows ───────────────────────────────────── */
+
+/* What rules a second picture out whatever is drawn. The window must take the
+ * newest image at each refresh: where it shows every image in turn, a late one
+ * would push the title's to the next refresh. */
+static const char *between_config(void)
+{
+    if (!vk.ready || vk.device_failed) return "no device";
+    if (sn_enabled || vsj_backend_enabled() || scene_source_active()) return "observers";
+    if (s_gamma_on) return "display curve in use";
+    if (video.visible) return "video in the picture";
+    if (s_have_overlay || s_shot_pending) return "overlay or window capture";
+    if (!vk.window_requested) return NULL;
+    if (!vk.swap || vk.surface_lost || vk.must_replace_swap) return "window not ready";
+    if (vk.present_mode != VK_PRESENT_MODE_MAILBOX_KHR && vk.present_mode != VK_PRESENT_MODE_IMMEDIATE_KHR)
+        return "window shows every image in turn";
+    if (vk.swap_n < 3) return "too few window images";
+    if (!vk.swap_ready[0]) return "window without signals";
+    const VkExtent2D pixels = wsi_drawable();
+    if (!pixels.width || !pixels.height || pixels.width != vk.swap_drawable.width ||
+        pixels.height != vk.swap_drawable.height) return "window size";
+    return NULL;
+}
+
+const char *pc_vk_between_off(void)
+{
+    const char *off = between_config();
+    if (off != between.off) {
+        if (off) LOG("[BETWEEN] only the title's pictures: %s", off);
+        else LOG("[BETWEEN] possible again");
+        between.off = off;
+    }
+    return off;
 }
 
 static RtColor *between_target(VkFramebuffer fb)
@@ -219,17 +292,19 @@ static RtColor *between_target(VkFramebuffer fb)
     return NULL;
 }
 
-static RtAgain *between_owner(VkImage img)
+static BetweenOwner between_owner(VkImage img)
 {
-    for (unsigned i = 0; i < rt_color_n; ++i) {
-        if (rt_colors[i]->tex.img == img) return &rt_colors[i]->again;
-        if (rt_colors[i]->feedback.img == img) return &rt_colors[i]->feedback_again;
+    for (unsigned i = 0; img && i < rt_color_n; ++i) {
+        RtColor *c = rt_colors[i];
+        if (!c->depth_only && c->tex.img == img) return (BetweenOwner){ &c->again, c, NULL, "color" };
+        if (c->feedback.img == img) return (BetweenOwner){ &c->feedback_again, c, NULL, "color copy" };
     }
-    for (unsigned i = 0; i < rt_depth_n; ++i) {
-        if (rt_depths[i]->img == img) return &rt_depths[i]->again;
-        if (rt_depths[i]->packed && rt_depths[i]->packed->tex.img == img) return &rt_depths[i]->packed->again;
+    for (unsigned i = 0; img && i < rt_depth_n; ++i) {
+        RtDepth *z = rt_depths[i];
+        if (z->img == img) return (BetweenOwner){ &z->again, NULL, z, "depth" };
+        if (z->packed && z->packed->tex.img == img) return (BetweenOwner){ &z->packed->again, NULL, z, "depth copy" };
     }
-    return NULL;
+    return (BetweenOwner){0};
 }
 
 /* Whether this command begins the copy of a surface that draws sample: its
@@ -249,22 +324,43 @@ static int between_copied(const HeldCommand *k, RtColor **color, RtDepth **depth
     return *color || *depth;
 }
 
-/* A clear of all of the target. */
-static VkImageAspectFlags between_cleared(const RtColor *c, const HeldCommand *k)
+/* What a clear covers, and with `all` what it covers completely. */
+static VkImageAspectFlags between_cleared(const RtColor *c, const HeldCommand *k, int all)
 {
     const VkRect2D *r = &k->u.clear.rect.rect;
-    VkImageAspectFlags all = 0;
-    if (r->offset.x > 0 || r->offset.y > 0 || r->extent.width < c->raster_width ||
-        r->extent.height < c->raster_height) return 0;
-    for (uint32_t a = 0; a < k->u.clear.count; ++a) all |= k->u.clear.att[a].aspectMask;
-    return all;
+    VkImageAspectFlags aspects = 0;
+    if (all && (r->offset.x > 0 || r->offset.y > 0 || r->extent.width < c->raster_width ||
+                r->extent.height < c->raster_height)) return 0;
+    for (uint32_t a = 0; a < k->u.clear.count; ++a) aspects |= k->u.clear.att[a].aspectMask;
+    return aspects;
 }
+
+static int between_again(const RtAgain *a) { return a->recording == vk.frame; }
+
+/* For the log: which draw into which surface, and what it lacked. */
+static const char *between_against_draw(const char *why, const RtColor *c, unsigned draw, uint32_t state,
+                                        const char *what, const BetweenOwner *from)
+{
+    if (between.log) {
+        const uint32_t addr = !from ? 0 : from->color ? from->color->desc.color : from->depth->addr;
+        snprintf(between.detail, sizeof between.detail,
+                 "%s in draw %u into %08x/%08x %ux%u%s state=%x%s%s%s %08x", what, draw, c->desc.color,
+                 c->depth ? c->depth->addr : 0, c->raster_width, c->raster_height,
+                 c->displayed ? " displayed" : "", state, from ? " of the " : "", from ? from->what : "",
+                 from ? "" : "", addr);
+    }
+    return why;
+}
+
+#define BETWEEN_DEPTH (VK_IMAGE_ASPECT_DEPTH_BIT | VK_IMAGE_ASPECT_STENCIL_BIT)
 
 /* Marks every other surface that has to be drawn again (RtAgain.recording).
  * Each mark can ask for more, so this looks until nothing is added. */
 static const char *between_mark(RtColor *shown)
 {
     int added;
+#define AGAIN(surface) do { (surface)->again.recording = vk.frame; ++between.redone; added = 1;                  \
+        if ((surface)->depth) (surface)->depth->again.recording = vk.frame; } while (0)
     between.redone = 0;
     for (unsigned i = 0; i < rt_color_n; ++i)
         rt_colors[i]->again.recording = rt_colors[i]->feedback_again.recording = 0;
@@ -276,6 +372,8 @@ static const char *between_mark(RtColor *shown)
     do {
         const uint32_t look = ++between.look;
         RtColor *c = NULL;
+        uint32_t state = 0;
+        unsigned draws = 0;
         added = 0;
         for (size_t i = 0; i < kept.end; ++i) {
             const HeldCommand *k = &kept.list[i];
@@ -284,142 +382,268 @@ static const char *between_mark(RtColor *shown)
             if (between_copied(k, &color, &depth)) {
                 RtAgain *from = color ? &color->again : &depth->again;
                 RtAgain *to = color ? &color->feedback_again : &depth->packed->again;
-                if (from->recording == vk.frame) {
-                    /* What either held before this picture is gone. */
-                    if (to->sampled == look) return "surface reused";
+                if (between_again(from)) {
                     from->sampled = look;
-                    if (from->drawn != look) from->early = look;
-                    if (to->recording != vk.frame) to->recording = vk.frame, added = 1;
+                    if (!between_again(to)) to->recording = vk.frame, added = 1;
                 }
                 to->drawn = look;
                 c = NULL;
-            } else if (k->kind == HELD_PASS) {
-                c = between_target(k->u.pass.fb);
-                /* A second color surface over a depth that is drawn again. */
-                if (c && c->again.recording != vk.frame && c->depth && c->depth != shown->depth &&
-                    c->depth->again.recording == vk.frame) c->again.recording = vk.frame, ++between.redone;
-            } else if (k->kind == HELD_PASS_END) c = NULL;
-            else if (!c) continue;
-            else if (k->kind == HELD_SET && !k->u.set.use) {
-                if (k->u.set.id && c->depth_only && c->depth) c->depth->again.light = look;
-            } else if (k->kind == HELD_SET) {
-                if (k->u.set.id && c->depth_only && c->depth) c->depth->again.light = look;
-                const KeptUse *use = &kept.uses[k->u.set.use - 1];
-                for (unsigned st = 0; st < STAGES; ++st) {
-                    RtAgain *a = use->img[st] ? between_owner(use->img[st]) : NULL;
-                    if (!a) continue;
-                    if (c->again.recording != vk.frame) {
-                        if (a->recording != vk.frame || a->drawn != look) continue;
-                        c->again.recording = vk.frame;
-                        ++between.redone;
-                        added = 1;
-                    }
-                    a->sampled = look;
-                    if (a->drawn != look) a->early = look;
-                    else if (a->light == look && a->recording != vk.frame) a->recording = vk.frame, added = 1;
-                }
-            } else if (k->kind == HELD_DRAW || k->kind == HELD_DRAW_INDEXED || k->kind == HELD_CLEAR) {
-                RtAgain *own[2] = { c->depth_only ? NULL : &c->again, c->depth ? &c->depth->again : NULL };
-                for (unsigned j = 0; j < 2; ++j) {
-                    if (!own[j]) continue;
-                    if (own[j]->sampled == look) {
-                        /* What it held before this picture is gone. */
-                        if (own[j]->early == look) return "surface reused";
-                        if (c->again.recording != vk.frame) {
-                            c->again.recording = vk.frame;
-                            ++between.redone;
-                            added = 1;
-                        }
-                    }
-                    own[j]->drawn = look;
-                }
+                continue;
             }
-            if (c && c->again.recording == vk.frame && c->depth && c->depth->again.recording != vk.frame) {
-                c->depth->again.recording = vk.frame;
-                added = 1;
+            switch (k->kind) {
+            case HELD_PASS:
+                c = between_target(k->u.pass.fb);
+                if (!c && k->u.pass.fb != vk.fb) return "surface replaced";
+                draws = 0;
+                /* The other passes into a shadow map that is drawn again. */
+                if (c && c->depth_only && c->depth && between_again(&c->depth->again) && !between_again(&c->again))
+                    AGAIN(c);
+                break;
+            case HELD_PASS_END: c = NULL; break;
+            case HELD_SET:
+                state = k->u.set.state;
+                if (!c) break;
+                if (k->u.set.id && c->depth_only && c->depth) c->depth->again.light = look;
+                for (unsigned st = 0; k->u.set.use && st < STAGES; ++st) {
+                    const BetweenOwner *o = &between.owner[k->u.set.use - 1][st];
+                    if (!o->again) continue;
+                    if (between_again(&c->again)) {
+                        o->again->sampled = look;
+                        if (o->again->drawn == look && o->again->light == look && !between_again(o->again))
+                            o->again->recording = vk.frame, added = 1;
+                    } else if (between_again(o->again) && o->again->drawn == look) {
+                        AGAIN(c);
+                        o->again->sampled = look;
+                    }
+                }
+                break;
+            case HELD_DRAW: case HELD_DRAW_INDEXED: case HELD_CLEAR: {
+                if (!c) break;
+                ++draws;
+                const VkImageAspectFlags clear = k->kind == HELD_CLEAR ? between_cleared(c, k, 0) : 0;
+                const int into_color = !c->depth_only &&
+                    (k->kind == HELD_CLEAR ? clear & VK_IMAGE_ASPECT_COLOR_BIT : state & KEPT_COLOR);
+                const int into_depth = c->depth &&
+                    (k->kind == HELD_CLEAR ? clear & BETWEEN_DEPTH : state & (KEPT_ZWRITE | KEPT_STENCIL));
+                /* What a draw that is drawn again has sampled is lost. */
+                if (!between_again(&c->again) && ((into_color && c->again.sampled == look) ||
+                                                  (into_depth && c->depth->again.sampled == look))) AGAIN(c);
+                if (!between_again(&c->again) && c->depth && between_again(&c->depth->again) &&
+                    (into_depth || (k->kind != HELD_CLEAR && state & (KEPT_ZTEST | KEPT_STENCIL))))
+                    return between_against_draw("shared depth", c, draws, state, "depth", NULL);
+                if (into_color) c->again.drawn = look;
+                if (into_depth) c->depth->again.drawn = look;
+                break;
+            }
+            case HELD_CLEAR_COLOR: case HELD_CLEAR_DEPTH: case HELD_COPY: case HELD_BLIT: {
+                /* A surface that is new, grew or moved. */
+                const BetweenOwner o = between_owner(k->kind == HELD_CLEAR_COLOR ? k->u.color.image :
+                    k->kind == HELD_CLEAR_DEPTH ? k->u.depth.image : k->kind == HELD_COPY ? k->u.copy.to : k->u.blit.to);
+                if (!o.again) break;
+                if (between_again(o.again) || o.again->sampled == look) return "new surface";
+                o.again->drawn = look;
+                break;
+            }
+            default: break;
             }
         }
     } while (added);
-    return between.redone > (TWINS - TWIN_OTHERS) / 2 ? "too many surfaces" : NULL;
+#undef AGAIN
+    return between.redone > TWINS / 4 ? "too many surfaces" : NULL;
 }
 
-/* Every pass into the target, and whether the first one starts empty: the
- * whole depth is cleared before the first draw, or -1. `empty`: the color as
- * well. */
-static int between_usable(const RtColor *c, unsigned *sets, int *empty)
+/* Whether every repeated draw finds complete what it reads. Each aspect by
+ * itself: a clear of the depth says nothing about the color or the stencil. */
+static const char *between_prove(const RtColor *shown, unsigned *sets)
 {
-    int inside = 0, light = 0, passes = 0, drawn = 0;
-    VkImageAspectFlags cleared = 0;
+    const RtColor *c = NULL;
+    uint32_t state = 0;
+    unsigned draws = 0, passes = 0;
     *sets = 0;
-    *empty = 0;
+    for (unsigned i = 0; i < rt_color_n; ++i) rt_colors[i]->again.ready = rt_colors[i]->feedback_again.ready = 0;
+    for (unsigned i = 0; i < rt_depth_n; ++i) {
+        rt_depths[i]->again.ready = 0;
+        if (rt_depths[i]->packed) rt_depths[i]->packed->again.ready = 0;
+    }
     for (size_t i = 0; i < kept.end; ++i) {
         const HeldCommand *k = &kept.list[i];
+        RtColor *color;
+        RtDepth *depth;
+        if (between_copied(k, &color, &depth)) {
+            RtAgain *from = color ? &color->again : &depth->again;
+            RtAgain *to = color ? &color->feedback_again : &depth->packed->again;
+            const VkImageAspectFlags all = color ? VK_IMAGE_ASPECT_COLOR_BIT : BETWEEN_DEPTH;
+            c = NULL;
+            if (!between_again(to)) continue;
+            if ((from->ready & all) != all)
+                return between_against_draw("copy of an unfinished surface", color ? color : shown, draws, 0,
+                                            color ? "color" : "depth or stencil", NULL);
+            to->ready = VK_IMAGE_ASPECT_COLOR_BIT;
+            continue;
+        }
         if (k->kind == HELD_PASS) {
-            inside = k->u.pass.fb == c->fb;
-            passes += inside;
-            const RtColor *other = inside ? NULL : between_target(k->u.pass.fb);
-            light = other && other->depth_only;
-        } else if (k->kind == HELD_PASS_END) inside = light = 0;
-        else if (light) *sets += k->kind == HELD_SET && k->u.set.id;
-        else if (!inside) continue;
-        else if (k->kind == HELD_CLEAR) cleared |= between_cleared(c, k);
-        else if (k->kind == HELD_SET) *sets += k->u.set.id != 0;
-        else if (k->kind == HELD_DRAW || k->kind == HELD_DRAW_INDEXED) {
-            if (!(cleared & VK_IMAGE_ASPECT_DEPTH_BIT)) return -1;
-            if (!drawn++) *empty = (cleared & VK_IMAGE_ASPECT_COLOR_BIT) != 0;
+            c = between_target(k->u.pass.fb);
+            if (c && !between_again(&c->again)) c = NULL;
+            passes += c == shown;
+            draws = 0;
+            continue;
+        }
+        if (k->kind == HELD_PASS_END) c = NULL;
+        if (!c) continue;
+        if (k->kind == HELD_SET) {
+            state = k->u.set.state;
+            *sets += k->u.set.id && (c == shown || c->depth_only);
+            for (unsigned st = 0; k->u.set.use && st < STAGES; ++st) {
+                const BetweenOwner *o = &between.owner[k->u.set.use - 1][st];
+                if (!o->again || !between_again(o->again)) continue;
+                if (o->again == &c->again || (c->depth && o->again == &c->depth->again))
+                    return between_against_draw("sampled while drawn", c, draws + 1, state, "surface", o);
+                const VkImageAspectFlags need = o->depth && o->again == &o->depth->again ? VK_IMAGE_ASPECT_DEPTH_BIT :
+                                                                                           VK_IMAGE_ASPECT_COLOR_BIT;
+                if (!(o->again->ready & need))
+                    return between_against_draw("sampled before written", c, draws + 1, state, "content", o);
+            }
+        } else if (k->kind == HELD_CLEAR) {
+            const VkImageAspectFlags all = between_cleared(c, k, 1);
+            ++draws;
+            if (!c->depth_only) ((RtColor *)c)->again.ready |= all & VK_IMAGE_ASPECT_COLOR_BIT;
+            if (c->depth) c->depth->again.ready |= all & BETWEEN_DEPTH;
+        } else if (k->kind == HELD_DRAW || k->kind == HELD_DRAW_INDEXED) {
+            ++draws;
+            if (state & KEPT_ZTEST && !(c->depth && c->depth->again.ready & VK_IMAGE_ASPECT_DEPTH_BIT))
+                return between_against_draw("depth not cleared", c, draws, state, "depth", NULL);
+            if (state & KEPT_STENCIL && !(c->depth && c->depth->again.ready & VK_IMAGE_ASPECT_STENCIL_BIT))
+                return between_against_draw("stencil not cleared", c, draws, state, "stencil", NULL);
+            if (state & KEPT_WHOLE) ((RtColor *)c)->again.ready |= VK_IMAGE_ASPECT_COLOR_BIT;
+            else if (state & KEPT_COLOR && !(c->again.ready & VK_IMAGE_ASPECT_COLOR_BIT))
+                return between_against_draw("color not cleared", c, draws, state, "color", NULL);
         }
     }
-    return passes && *sets;
+    if (!passes || !*sets) return "no draws";
+    return shown->again.ready & VK_IMAGE_ASPECT_COLOR_BIT ? NULL : "color not cleared";
 }
 
-/* What of the title's picture stops a second one, or NULL. */
-static const char *between_against(RtColor *c, unsigned *sets, int *empty)
+/* Everything the title did after it had finished the picture. What it only
+ * read does not matter. */
+static const char *between_later(void)
 {
+    if (!kept.staged) return "not staged";
+    for (size_t i = kept.staged; i < kept.count; ++i)
+        switch (kept.list[i].kind) {
+        case HELD_DRAW: case HELD_DRAW_INDEXED: case HELD_CLEAR: case HELD_CLEAR_COLOR: case HELD_CLEAR_DEPTH:
+        case HELD_COPY: case HELD_BLIT: return "changed after it was finished";
+        default: break;
+        }
+    return NULL;
+}
+
+/* The tables for each of kept.uses. */
+static int between_uses(void)
+{
+    if (between.set_cap < kept.uses_n) {
+        VkDescriptorSet *set = realloc(between.set, kept.uses_cap * sizeof *set);
+        if (set) between.set = set;
+        BetweenOwner (*owner)[STAGES] = realloc(between.owner, kept.uses_cap * sizeof *owner);
+        if (owner) between.owner = owner;
+        if (!set || !owner) return 0;
+        between.set_cap = kept.uses_cap;
+    }
+    for (uint32_t i = 0; i < kept.uses_n; ++i)
+        for (unsigned st = 0; st < STAGES; ++st) between.owner[i][st] = between_owner(kept.uses[i].img[st]);
+    return 1;
+}
+
+/* What of the title's picture stops a second one, or NULL. Changes nothing. */
+static const char *between_against(RtColor *c, unsigned *sets)
+{
+    between.detail[0] = 0;
     if (!vk.ready || vk.device_failed || !vk.frame_open || !rt_display_resolved || !c || !c->depth || c->depth_only)
         return "no picture";
     if (sn_enabled || vsj_backend_enabled()) return "observers";
     if (kept.broken) return kept.broken;
     if (!kept.on || held.active) return "incomplete list";
-    const int usable = between_usable(c, sets, empty);
-    if (usable <= 0) return usable ? "depth not cleared" : "no draws";
+    const char *why = between_later();
+    if (why) return why;
+    if (rt_color_reused(c)) return "surface replaced";
+    if (!between_uses()) return "no memory";
+    for (uint32_t i = 0; i < kept.uses_n; ++i)
+        for (unsigned st = 0; st < STAGES; ++st)
+            if (kept.uses[i].img[st] && !between.owner[i][st].again) return "surface replaced";
+    if ((why = between_mark(c)) || (why = between_prove(c, sets))) return why;
     if (vk.work->ubo.at + (VkDeviceSize)*sets * (192 * 16 + vk.ubo_align) > vk.work->ubo.size)
         return "no constant space";
-    return between_mark(c);
+    return NULL;
 }
 
-void pc_vk_between_log(int on) { seen.wanted = on; }
-unsigned pc_vk_between_redone(void) { return between.redone; }
+void pc_vk_between_log(int on) { between.log = on; }
 
-/* Each surface that was drawn into after a draw had sampled it, with its runs:
- * d draws into it, s and o draws that sample it in the displayed surface and in
+/* Each surface that was sampled and then drawn into, with its runs: d draws
+ * into it, s and o draws that sample it in the displayed surface and in
  * another one. Kind: c color, z depth, f copy of the drawn surface, p packed
  * depth. */
+static void between_runs(char *out, uint32_t size)
+{
+    enum { SURFACES = 24, TEXT = 72 };
+    static struct { const RtAgain *a; char text[TEXT]; unsigned at, n, uses, again; char last; } seen[SURFACES];
+    unsigned n = 0, used = 0;
+    const RtColor *c = NULL;
+#define RUN(owner_, what_) do {                                                                                 \
+        const BetweenOwner w_ = (owner_);                                                                       \
+        unsigned j_ = 0;                                                                                        \
+        if (!w_.again) break;                                                                                   \
+        while (j_ < n && seen[j_].a != w_.again) ++j_;                                                          \
+        if (j_ == SURFACES) break;                                                                              \
+        if (j_ == n) {                                                                                          \
+            memset(&seen[n++], 0, sizeof seen[0]);                                                              \
+            seen[j_].a = w_.again;                                                                              \
+            seen[j_].at = (unsigned)snprintf(seen[j_].text, TEXT, "%c%08x:%ux%u:",                              \
+                !strcmp(w_.what, "color") ? 'c' : !strcmp(w_.what, "depth") ? 'z' : w_.color ? 'f' : 'p',       \
+                w_.color ? w_.color->desc.color : w_.depth->addr,                                               \
+                w_.color ? w_.color->raster_width : w_.depth->raster_width,                                     \
+                w_.color ? w_.color->raster_height : w_.depth->raster_height);                                  \
+        }                                                                                                       \
+        if (seen[j_].last != (what_)) {                                                                         \
+            if (seen[j_].last && seen[j_].at + 8 < TEXT)                                                        \
+                seen[j_].at += (unsigned)snprintf(seen[j_].text + seen[j_].at, TEXT - seen[j_].at, "%c%u",      \
+                                                  seen[j_].last, seen[j_].n);                                   \
+            seen[j_].again += (what_) == 'd' && seen[j_].uses;                                                  \
+            seen[j_].last = (what_);                                                                            \
+            seen[j_].n = 0;                                                                                     \
+        }                                                                                                       \
+        seen[j_].uses += (what_) != 'd';                                                                        \
+        ++seen[j_].n;                                                                                           \
+    } while (0)
+    for (size_t i = 0; i < kept.end; ++i) {
+        const HeldCommand *k = &kept.list[i];
+        if (k->kind == HELD_PASS) c = between_target(k->u.pass.fb);
+        else if (k->kind == HELD_PASS_END) c = NULL;
+        else if (!c) continue;
+        else if (k->kind == HELD_SET && k->u.set.use)
+            for (unsigned st = 0; st < STAGES; ++st)
+                RUN(between.owner[k->u.set.use - 1][st], c->displayed ? 's' : 'o');
+        else if (k->kind == HELD_DRAW || k->kind == HELD_DRAW_INDEXED || k->kind == HELD_CLEAR) {
+            if (!c->depth_only) RUN(between_owner(c->tex.img), 'd');
+            if (c->depth) RUN(between_owner(c->depth->img), 'd');
+        }
+    }
+#undef RUN
+    for (unsigned j = 0; j < n && used + TEXT + 16 < size; ++j)
+        if (seen[j].again) used += (unsigned)snprintf(out + used, size - used, "%s%s%c%u", used ? "," : "",
+                                                      seen[j].text, seen[j].last, seen[j].n);
+}
+
 const char *pc_vk_between_check(char *surfaces, uint32_t size)
 {
-    unsigned sets, used = 0;
-    int empty;
+    unsigned sets;
     if (!size) return "no space";
     *surfaces = 0;
-    for (unsigned i = 0; i < seen.n && used + 80 < size; ++i) {
-        unsigned first = 0, uses = 0, again = 0;
-        while (seen.run[first].img != seen.run[i].img) ++first;
-        if (first != i) continue;
-        for (unsigned j = i; j < seen.n; ++j) {
-            if (seen.run[j].img != seen.run[i].img) continue;
-            again += uses && seen.run[j].what == SEEN_INTO;
-            uses += seen.run[j].what != SEEN_INTO;
-        }
-        if (!again && !(uses > 1 && seen.run[i].depth > 1)) continue;
-        used += (unsigned)snprintf(surfaces + used, size - used, "%s%c%08x:%ux%u:", used ? "," : "",
-                                   "czfp"[seen.run[i].depth & 3], seen.run[i].addr, seen.run[i].w, seen.run[i].h);
-        for (unsigned j = i; j < seen.n && used + 16 < size; ++j)
-            if (seen.run[j].img == seen.run[i].img)
-                used += (unsigned)snprintf(surfaces + used, size - used, "%c%u", "dso"[seen.run[j].what],
-                                           seen.run[j].count);
-    }
-    const char *why = between_against(rt_presented, &sets, &empty);
+    const char *why = between_against(rt_presented, &sets);
+    if (kept.on && between_uses()) between_runs(surfaces, size);
     return why ? why : "ok";
 }
+const char *pc_vk_between_detail(void) { return between.detail; }
+
+/* ── Drawing it ────────────────────────────────────────────────────────── */
 
 /* Its commands, sets, and a fence of its own. */
 static int between_commands(void)
@@ -427,17 +651,12 @@ static int between_commands(void)
     const VkCommandPoolCreateInfo pi = { .sType = VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO,
                                          .queueFamilyIndex = vk.qfam };
     const VkFenceCreateInfo fi = { .sType = VK_STRUCTURE_TYPE_FENCE_CREATE_INFO };
+    const VkSemaphoreCreateInfo si = { .sType = VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO };
     const VkDescriptorPoolSize size[3] = { { VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC, 3 * TWIN_SETS },
                                            { VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, STAGES * TWIN_SETS },
                                            { VK_DESCRIPTOR_TYPE_SAMPLER, STAGES * TWIN_SETS } };
     const VkDescriptorPoolCreateInfo di = { .sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO,
                                             .maxSets = TWIN_SETS, .poolSizeCount = 3, .pPoolSizes = size };
-    if (between.set_cap < kept.uses_n) {
-        VkDescriptorSet *grown = realloc(between.set, kept.uses_cap * sizeof *grown);
-        if (!grown) return 0;
-        between.set = grown;
-        between.set_cap = kept.uses_cap;
-    }
     if (between.fence) return 1;
     if (!between.sets && vkCreateDescriptorPool(vk.dev, &di, NULL, &between.sets) != VK_SUCCESS) {
         between.sets = VK_NULL_HANDLE;
@@ -453,8 +672,127 @@ static int between_commands(void)
         between.cmd = VK_NULL_HANDLE;
         return 0;
     }
+    if (!between.acquired && vkCreateSemaphore(vk.dev, &si, NULL, &between.acquired) != VK_SUCCESS) {
+        between.acquired = VK_NULL_HANDLE;
+        return 0;
+    }
     if (vkCreateFence(vk.dev, &fi, NULL, &between.fence) != VK_SUCCESS) between.fence = VK_NULL_HANDLE;
     return between.fence != VK_NULL_HANDLE;
+}
+
+/* A framebuffer of twins. */
+static VkFramebuffer twin_frame(VkRenderPass pass, uint32_t w, uint32_t h, VkImageView color, VkImageView depth)
+{
+    const VkImageView views[2] = { color ? color : depth, depth };
+    VkFramebufferCreateInfo fi = { .sType = VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO };
+    for (unsigned i = 0; i < between.frames; ++i)
+        if (between.frame[i].pass == pass && between.frame[i].color == color && between.frame[i].depth == depth &&
+            between.frame[i].w == w && between.frame[i].h == h) return between.frame[i].fb;
+    if (between.frames == TWIN_FRAMES) return VK_NULL_HANDLE;
+    fi.renderPass = pass;
+    fi.attachmentCount = color && depth ? 2 : 1;
+    fi.pAttachments = views;
+    fi.width = w;
+    fi.height = h;
+    fi.layers = 1;
+    VkFramebuffer fb;
+    if (vkCreateFramebuffer(vk.dev, &fi, NULL, &fb) != VK_SUCCESS) return VK_NULL_HANDLE;
+    between.frame[between.frames].pass = pass;
+    between.frame[between.frames].color = color;
+    between.frame[between.frames].depth = depth;
+    between.frame[between.frames].w = w;
+    between.frame[between.frames].h = h;
+    return between.frame[between.frames++].fb = fb;
+}
+
+typedef struct { VkImage title; uint32_t w, h; VkFormat format; VkImageAspectFlags aspect; } TwinNeed;
+
+static unsigned need_add(TwinNeed *need, unsigned n, VkImage title, uint32_t w, uint32_t h, VkFormat format,
+                         VkImageAspectFlags aspect)
+{
+    for (unsigned i = 0; i < n; ++i) if (need[i].title == title) return n;
+    if (n < TWINS) need[n] = (TwinNeed){ title, w, h, format, aspect };
+    return n + 1;
+}
+
+/* The twins of every surface that is drawn again and of the copies of them.
+ * NULL if they are there. All or nothing: what an attempt made goes again when
+ * the rest has no room. Nothing waits here, neither for the GPU nor, near the
+ * end of the time, for the driver. */
+static const char *between_twins(const RtColor *shown, uint64_t latest_ns)
+{
+    static TwinNeed need[TWINS];
+    unsigned n = 0, had;
+    if (rt_presents < between.rest) return "graphics memory needed elsewhere";
+    for (unsigned i = 0; i < rt_color_n; ++i) {
+        const RtColor *c = rt_colors[i];
+        if (between_again(&c->again)) {
+            if (!c->depth_only) n = need_add(need, n, c->tex.img, c->raster_width, c->raster_height, c->color_format,
+                                             VK_IMAGE_ASPECT_COLOR_BIT);
+            if (c->depth) n = need_add(need, n, c->depth->img, c->depth->raster_width, c->depth->raster_height,
+                                       vk.depth_fmt, BETWEEN_DEPTH);
+        }
+        if (between_again(&c->feedback_again)) n = need_add(need, n, c->feedback.img, c->raster_width,
+                                                            c->raster_height, c->color_format, VK_IMAGE_ASPECT_COLOR_BIT);
+    }
+    for (unsigned i = 0; i < rt_depth_n; ++i) {
+        const RtDepth *z = rt_depths[i];
+        if (between_again(&z->again)) n = need_add(need, n, z->img, z->raster_width, z->raster_height, vk.depth_fmt,
+                                                   BETWEEN_DEPTH);
+        if (z->packed && between_again(&z->packed->again))
+            n = need_add(need, n, z->packed->tex.img, z->raster_width, z->raster_height, VK_FORMAT_R8G8B8A8_UNORM,
+                         VK_IMAGE_ASPECT_COLOR_BIT);
+    }
+    /* The window reads an image of the canvas's size. */
+    if (shown->raster_width != vk.tw || shown->raster_height != vk.th || shown->color_format != VK_FORMAT_R8G8B8A8_UNORM)
+        n = need_add(need, n, vk.color, vk.tw, vk.th, VK_FORMAT_R8G8B8A8_UNORM, VK_IMAGE_ASPECT_COLOR_BIT);
+    if (n > TWINS) return "too many surfaces";
+
+    for (unsigned i = 0; i < between.twins; ++i) between.twin[i].title = VK_NULL_HANDLE;
+    unsigned missing = 0;
+    for (unsigned j = 0; j < n; ++j) {
+        Twin *t = NULL;
+        for (unsigned i = 0; i < between.twins && !t; ++i) {
+            Twin *x = &between.twin[i];
+            if (!x->title && x->w == need[j].w && x->h == need[j].h && x->format == need[j].format &&
+                x->aspect == need[j].aspect) t = x;
+        }
+        if (t) {
+            t->title = need[j].title;
+            need[j].title = VK_NULL_HANDLE;
+        } else ++missing;
+    }
+    if (missing || between.frames == TWIN_FRAMES) {
+        /* New images are for a picture with time to spare. */
+        if (latest_ns && clock_ns() + 8000000u > latest_ns) return "no time for new surfaces";
+        if (!between_done(0)) return "surfaces still in use";
+        between_frames_drop();
+    }
+    for (unsigned i = between.twins; missing && i-- > 0; )      /* of other sizes, not used for a while */
+        if (!between.twin[i].title && between.twin[i].used + TWIN_REST < rt_presents) twin_drop(&between.twin[i]);
+    had = between.twins;
+    for (unsigned j = 0; j < n; ++j) {
+        if (!need[j].title) continue;
+        if (between.twins == TWINS || !twin_make(&between.twin[between.twins], need[j].w, need[j].h, need[j].format,
+                                                 need[j].aspect, between_limit(shown))) {
+            const uint64_t left = rt_available();
+            while (between.twins > had) twin_drop(&between.twin[between.twins - 1]);
+            between.rest = rt_presents + TWIN_REST;
+            if (!between.refused_room) LOG("[BETWEEN] no room for %ux%u beside %llu MiB of at most %llu MiB and with "
+                "%llu MiB left of %llu MiB for surfaces: only the title's pictures are shown", need[j].w, need[j].h,
+                (unsigned long long)(between.bytes >> 20), (unsigned long long)(between_limit(shown) >> 20),
+                (unsigned long long)(left >> 20), (unsigned long long)(rt_budget >> 20));
+            between.refused_room = 1;
+            return "no room for its surfaces";
+        }
+        between.twin[between.twins++].title = need[j].title;
+    }
+    between.refused_room = 0;
+    for (unsigned i = 0; i < between.twins; ++i) {
+        between.twin[i].layout = VK_IMAGE_LAYOUT_UNDEFINED;
+        if (between.twin[i].title) between.twin[i].used = rt_presents;
+    }
+    return NULL;
 }
 
 static void twin_layout(Twin *t, VkImageLayout to)
@@ -464,36 +802,26 @@ static void twin_layout(Twin *t, VkImageLayout to)
     t->layout = to;
 }
 
-/* The twins of every surface that is drawn again. */
-static int between_twins(const RtColor *shown)
+/* The title's own surfaces that repeated draws sample, ready for that, and
+ * with `back` as they were. The layouts that the renderer tracks do not
+ * change: they stay true with this picture and without it. */
+static void between_borrow(int back)
 {
-    const VkImageAspectFlags za = VK_IMAGE_ASPECT_DEPTH_BIT | VK_IMAGE_ASPECT_STENCIL_BIT;
+#define BORROW(image, aspects, layout) do {                                                                      \
+        if ((layout) != VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL)                                                \
+            image_layout(vk.cmd, image, aspects, back ? VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL : (layout),     \
+                         back ? (layout) : VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);                            \
+    } while (0)
     for (unsigned i = 0; i < rt_color_n; ++i) {
         const RtColor *c = rt_colors[i];
-        const RtDepth *z = c->depth;
-        if (c == shown || c->again.recording != vk.frame) continue;
-        if ((!c->depth_only && !twin_take(c->tex.img, c->raster_width, c->raster_height, c->color_format,
-                                          VK_IMAGE_ASPECT_COLOR_BIT)) ||
-            (z && !twin_take(z->img, z->raster_width, z->raster_height, vk.depth_fmt, za))) return 0;
-    }
-    /* And of the copies of them. */
-    for (unsigned i = 0; i < rt_color_n; ++i) {
-        const RtColor *c = rt_colors[i];
-        if (c->feedback_again.recording != vk.frame) continue;
-        Twin *t = twin_take(c->feedback.img, c->raster_width, c->raster_height, c->color_format,
-                            VK_IMAGE_ASPECT_COLOR_BIT);
-        if (!t) return 0;
-        t->copy = 1;
+        if (c->again.sampled == between.look && !between_again(&c->again) && !c->depth_only)
+            BORROW(c->tex.img, VK_IMAGE_ASPECT_COLOR_BIT, c->layout);
     }
     for (unsigned i = 0; i < rt_depth_n; ++i) {
         const RtDepth *z = rt_depths[i];
-        if (!z->packed || z->packed->again.recording != vk.frame) continue;
-        Twin *t = twin_take(z->packed->tex.img, z->raster_width, z->raster_height, VK_FORMAT_R8G8B8A8_UNORM,
-                            VK_IMAGE_ASPECT_COLOR_BIT);
-        if (!t) return 0;
-        t->copy = 1;
+        if (z->again.sampled == between.look && !between_again(&z->again)) BORROW(z->img, BETWEEN_DEPTH, z->layout);
     }
-    return 1;
+#undef BORROW
 }
 
 /* The same copy, of the twin. 0 if it cannot be made. */
@@ -554,40 +882,29 @@ static VkFramebuffer between_pass(size_t i, const RtColor *c)
         const KeptUse *u = &kept.uses[kept.list[i].u.set.use - 1];
         for (unsigned st = 0; st < STAGES; ++st) {
             Twin *t = twin_of(u->img[st]);
-            if (t && t != color && t != depth) twin_layout(t, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+            if (t) twin_layout(t, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
         }
     }
     if (color) twin_layout(color, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
     if (depth) twin_layout(depth, VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL);
-    return twin_frame(c->pass, c->raster_width, c->raster_height, color ? color->view : VK_NULL_HANDLE, depth ? depth->view : VK_NULL_HANDLE);
-}
-
-/* A twin begins with what the title's surface holds at the end: draws need
- * not cover all of it. */
-static void twin_begin(Twin *t)
-{
-    twin_layout(t, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
-    rt_copy(t->title, t->img, t->aspect, t->w, t->h);
+    return twin_frame(c->pass, c->raster_width, c->raster_height, color ? color->view : VK_NULL_HANDLE,
+                      depth ? depth->view : VK_NULL_HANDLE);
 }
 
 /* The draws once more, into vk.cmd. How many got another bank, or -1. */
-static int between_record(const RtColor *c, int empty, PcVkBetweenBank bank)
+static int between_record(const RtColor *c, PcVkBetweenBank bank, const Twin **shown)
 {
-    Twin *color = &between.twin[TWIN_COLOR];
+    Twin *color = twin_of(c->tex.img), *canvas = twin_of(vk.color);
     int moved = 0;
     /* After everything of the title's picture, which is another submission. */
     const VkMemoryBarrier after = { .sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER,
         .srcAccessMask = VK_ACCESS_MEMORY_WRITE_BIT,
         .dstAccessMask = VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT };
+    if (!color || vkResetDescriptorPool(vk.dev, between.sets, 0) != VK_SUCCESS) return -1;
+    if (kept.uses_n) memset(between.set, 0, kept.uses_n * sizeof *between.set);
     vkCmdPipelineBarrier(vk.cmd, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
                          0, 1, &after, 0, NULL, 0, NULL);
-    /* What the draws leave uncovered shows the title's picture, not the
-     * remains of an older one. */
-    if (!empty) twin_begin(color);
-    for (unsigned i = TWIN_OTHERS; i < between.twins; ++i)
-        if (between.twin[i].title && !between.twin[i].copy) twin_begin(&between.twin[i]);
-    memset(between.set, 0, kept.uses_n * sizeof *between.set);
-    if (kept.uses_n && vkResetDescriptorPool(vk.dev, between.sets, 0) != VK_SUCCESS) return -1;
+    between_borrow(0);
     const RtColor *target = NULL;
     int inside = 0, again = 0;           /* inside: the displayed target */
     uint32_t place = 0;
@@ -605,7 +922,7 @@ static int between_record(const RtColor *c, int empty, PcVkBetweenBank bank)
         switch (k.kind) {
         case HELD_PASS:
             target = between_target(k.u.pass.fb);
-            if (target && target->again.recording != vk.frame) target = NULL;
+            if (target && !between_again(&target->again)) target = NULL;
             if (!target) continue;
             inside = target == c;
             if (again++) {
@@ -652,22 +969,22 @@ static int between_record(const RtColor *c, int empty, PcVkBetweenBank bank)
         if (k.kind == HELD_PASS_END) target = NULL, inside = 0;
     }
 
-    /* The way of rt_present_copy, from the second picture. */
+    /* As the title's picture reaches the canvas, if they differ. */
     twin_layout(color, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
-    image_layout(vk.cmd, vk.color, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
-                 VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
-    if (color->w == vk.tw && color->h == vk.th && color->format == VK_FORMAT_R8G8B8A8_UNORM) {
-        rt_copy(color->img, vk.color, VK_IMAGE_ASPECT_COLOR_BIT, vk.tw, vk.th);
-    } else {
+    if (canvas) {
         VkImageBlit b = {0};
         b.srcSubresource.aspectMask = b.dstSubresource.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
         b.srcSubresource.layerCount = b.dstSubresource.layerCount = 1;
         b.srcOffsets[1] = (VkOffset3D){ (int32_t)color->w, (int32_t)color->h, 1 };
         b.dstOffsets[1] = (VkOffset3D){ (int32_t)vk.tw, (int32_t)vk.th, 1 };
-        put_blit(color->img, vk.color, &b);
+        twin_layout(canvas, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
+        put_blit(color->img, canvas->img, &b);
+        twin_layout(canvas, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
     }
-    image_layout(vk.cmd, vk.color, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
-                 VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
+    between_borrow(1);
+    vkCmdPipelineBarrier(vk.cmd, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
+                         0, 1, &after, 0, NULL, 0, NULL);
+    *shown = canvas ? canvas : color;
     return moved;
 }
 
@@ -701,6 +1018,19 @@ static int between_submit(void)
     return device_ok(result, "submit the second picture");
 }
 
+/* 1 when it has signaled, 0 when it has not by then, -1 on an error. */
+static int between_wait(VkFence fence, uint64_t latest_ns)
+{
+    uint64_t left = MAXSPIN_FENCE_TIMEOUT_NS;
+    if (latest_ns) {
+        const uint64_t now = clock_ns();
+        left = latest_ns > now ? latest_ns - now : 0;
+    }
+    const VkResult r = vkWaitForFences(vk.dev, 1, &fence, VK_TRUE, left);
+    if (r == VK_TIMEOUT && latest_ns) return 0;
+    return device_ok(r, "wait for the second picture") ? 1 : -1;
+}
+
 /* The title's picture is submitted first, on its own. While the GPU draws it,
  * the second one is recorded. Then the time that the first one really took
  * tells whether the second can be ready in time. If not, it is not submitted
@@ -709,30 +1039,15 @@ PcVkBetweenResult pc_vk_draw_between(PcVkBetweenBank bank, uint64_t latest_ns, P
 {
     RtColor *c = rt_presented;
     unsigned sets;
-    int moved;
-    int empty;
     *cost = (PcVkBetweenCost){ PC_VK_NS_UNKNOWN, PC_VK_NS_UNKNOWN };
-    const char *against = between_against(c, &sets, &empty);
-    if (against) return between_refuse(against);
-    if (!between_images(c) || !between_commands() || !between_twins(c)) return between_refuse("no memory");
+    between.shown = NULL;
+    const char *against = pc_vk_between_off();
+    if (against || (against = between_against(c, &sets))) return between_refuse(against);
+    /* What an earlier one left in flight. */
+    if (between_slot && !between_done(0)) return between_refuse("the last one is not finished");
+    if (!between_commands()) return between_refuse("no memory");
+    if ((against = between_twins(c, latest_ns))) return between_refuse(against);
     kept.on = 0;
-    pass_end();
-    /* Part of the title's submission: the layouts hold with and without a
-     * second picture. */
-    for (unsigned i = 0; i < rt_color_n; ++i)
-        if (rt_colors[i]->sampled == vk.frame && rt_colors[i] != c)
-            rt_layout(rt_colors[i], VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
-    for (unsigned i = 0; i < rt_depth_n; ++i)
-        if (rt_depths[i]->sampled == vk.frame && rt_depths[i] != c->depth)
-            rt_depth_layout(rt_depths[i], VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
-    /* Of these, only the twins are sampled again. */
-    if (!empty) rt_layout(c, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
-    for (unsigned i = 0; i < rt_color_n; ++i) {
-        RtColor *o = rt_colors[i];
-        if (o == c || o->again.recording != vk.frame) continue;
-        if (!o->depth_only) rt_layout(o, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
-        if (o->depth && o->depth != c->depth) rt_depth_layout(o->depth, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
-    }
 
     FrameSlot *slot = vk.work;
     frame_enqueue(VK_NULL_HANDLE, VK_NULL_HANDLE);
@@ -743,39 +1058,52 @@ PcVkBetweenResult pc_vk_draw_between(PcVkBetweenBank bank, uint64_t latest_ns, P
         !device_ok(vkBeginCommandBuffer(between.cmd, &bi), "begin second picture"))
         return between_refuse("commands");
     const VkCommandBuffer title = vk.cmd;
+    const Twin *shown = NULL;
     vk.cmd = between.cmd;
-    moved = between_record(c, empty, bank);
+    const int moved = between_record(c, bank, &shown);
     vk.cmd = title;
     vk.bound_pipe = VK_NULL_HANDLE;
     vk.bound_set = VK_NULL_HANDLE;
-    if (!device_ok(vkEndCommandBuffer(between.cmd), "end second picture") ||
-        !device_ok(vkWaitForFences(vk.dev, 1, &slot->fence, VK_TRUE, MAXSPIN_FENCE_TIMEOUT_NS),
-                   "wait for the title's picture")) return between_refuse("commands");
-    cost->title_ns = between_title_ns(slot);
     if (moved < 0) return between_refuse("no memory");
+    if (!device_ok(vkEndCommandBuffer(between.cmd), "end second picture")) return between_refuse("commands");
     if (!moved) return between_refuse("nothing moved");
+    const int ended = between_wait(slot->fence, latest_ns);
+    if (ended < 0) return between_refuse("commands");
+    if (!ended) {
+        between_refuse("title's picture took too long");
+        return PC_VK_BETWEEN_NO_TIME;
+    }
+    cost->title_ns = between_title_ns(slot);
 
     /* Half a millisecond for the submission and the wake-up. */
     const uint64_t begun = clock_ns();
     if (latest_ns && begun + cost->title_ns * between.share / 256u + 500000u > latest_ns) {
+        /* Forgotten a little each time, or one long one would stop them all. */
+        between.share = (between.share * 7u + 64u) / 8u;
         between_refuse("no time left");
         return PC_VK_BETWEEN_NO_TIME;
     }
+    ++between.generation;
+    between.unshown = 1;
     if (!between_submit()) return between_refuse("commands");
-    const int finished = device_ok(vkWaitForFences(vk.dev, 1, &between.fence, VK_TRUE, MAXSPIN_FENCE_TIMEOUT_NS),
-                                   "wait for the second picture");
-    pthread_mutex_lock(&submit_lock);
-    submit_fences[FRAME_SLOTS] = VK_NULL_HANDLE;
-    pthread_mutex_unlock(&submit_lock);
-    if (!finished) return between_refuse("commands");
+    between_slot = slot;
+    const int finished = between_wait(between.fence, latest_ns);
+    if (finished < 0) return between_refuse("commands");
     const uint64_t done = clock_ns();
     cost->second_ns = done - begun;
     /* Its time for 256 of the title's. Rises at once, falls slowly. */
     const uint64_t share = cost->second_ns * 256u / (cost->title_ns ? cost->title_ns : 1u);
     const uint32_t bounded = share < 64u ? 64u : share > 1024u ? 1024u : (uint32_t)share;
     between.share = bounded > between.share ? bounded : (between.share * 7u + bounded) / 8u;
-    kept.canvas = 1;
+    if (!finished) {
+        /* Left to the GPU. Nobody waits for it before the slot is used again. */
+        between_refuse("not finished in time");
+        return PC_VK_BETWEEN_LATE;
+    }
+    between_settle();
+    between.shown = shown;
     if (latest_ns && done > latest_ns) {
+        between.shown = NULL;
         between_refuse("finished late");
         return PC_VK_BETWEEN_LATE;
     }
@@ -783,3 +1111,89 @@ PcVkBetweenResult pc_vk_draw_between(PcVkBetweenBank bank, uint64_t latest_ns, P
 }
 
 uint64_t pc_vk_recent_gpu_ns(void) { return atomic_load_explicit(&gpu_recent_ns, memory_order_relaxed); }
+
+/* ── Showing it ────────────────────────────────────────────────────────── */
+
+static PcVkResult between_skip(const char *why)
+{
+    between.shown = NULL;
+    between.refusal = why;
+    return vk.device_failed ? PC_VK_FAILED : PC_VK_SKIPPED;
+}
+
+/* The window gets it if it can have it at once. This waits for nothing: not
+ * for a slot, not for an image of the window, and a window that needs another
+ * swap chain gets it with the title's picture. */
+PcVkResult pc_vk_present_between(PcVkFrame *frame)
+{
+    const Twin *t = between.shown;
+    uint32_t image = 0;
+    if (frame) *frame = (PcVkFrame){ .result = PC_VK_SKIPPED };
+    if (!t || vk.device_failed) return between_skip("nothing to show");
+    if (vk.frame_open || between_slot) return between_skip("surfaces still in use");
+    if (!vk.window_requested) {
+        between.shown = NULL;
+        between.unshown = 0;
+        display_effect = t->img;
+        vk.canvas_present_submission = vk.frame;
+        if (frame) *frame = (PcVkFrame){ rt_presents, vk.tw, vk.th, PC_VK_OFFSCREEN };
+        return PC_VK_OFFSCREEN;
+    }
+    const char *off = pc_vk_between_off();
+    if (off) return between_skip(off);
+    /* As frame_begin will choose it. */
+    const FrameSlot *slot = vk.slot_count == 2 && vk.work->serial ? &vk.slots[vk.work == vk.slots] : vk.work;
+    if (slot->serial && vkGetFenceStatus(vk.dev, slot->fence) != VK_SUCCESS) return between_skip("slot in use");
+    if (!between_done(0)) return between_skip("the last one is not finished");
+    VkOffset3D to[2];
+    present_rect(vk.swap_ext.width, vk.swap_ext.height, to);
+    const uint32_t width = (uint32_t)(to[1].x - to[0].x), height = (uint32_t)(to[1].y - to[0].y);
+    if (output_choose(width, height) == OUTPUT_AREA &&
+        (!reduce.ready || reduce.width != width || reduce.height != height))
+        return between_skip("window size");
+    VkResult r = vkAcquireNextImageKHR(vk.dev, vk.swap, 0, between.acquired, VK_NULL_HANDLE, &image);
+    if (r != VK_SUCCESS && r != VK_SUBOPTIMAL_KHR) {
+        if (r == VK_ERROR_OUT_OF_DATE_KHR) vk.must_replace_swap = 1;
+        else if (r != VK_TIMEOUT && r != VK_NOT_READY) wsi_error("acquire", r);
+        return between_skip("no image of the window free");
+    }
+    if (image >= vk.swap_n) {
+        device_ok(VK_ERROR_INITIALIZATION_FAILED, "acquired image index outside chain");
+        return between_skip("window image");
+    }
+    frame_begin();
+    if (!vk.frame_open) return between_skip("commands");
+    image_layout(draw_cmd(), vk.swap_img[image], VK_IMAGE_ASPECT_COLOR_BIT,
+                 VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
+    gpu_span_begin(PC_VK_GPU_OUTPUT);
+    const OutputKind kind = output_kind;
+    if (!window_blit(t->img, t->view, image)) return between_skip("commands");
+    if (output_kind == OUTPUT_AREA) ++between.generation, reduce_between = 1;
+    output_kind = kind;
+    image_layout(draw_cmd(), vk.swap_img[image], VK_IMAGE_ASPECT_COLOR_BIT,
+                 VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_PRESENT_SRC_KHR);
+    gpu_span_end();
+    const VkSemaphore ready = vk.swap_ready[image];
+    frame_enqueue(between.acquired, ready);
+    if (vk.device_failed || !vk.work->serial) return between_skip("commands");
+    between_blit = vk.work->serial;
+    const VkPresentInfoKHR pi = { .sType = VK_STRUCTURE_TYPE_PRESENT_INFO_KHR,
+        .waitSemaphoreCount = 1, .pWaitSemaphores = &ready,
+        .swapchainCount = 1, .pSwapchains = &vk.swap, .pImageIndices = &image };
+    r = vkQueuePresentKHR(vk.queue, &pi);
+    LARGE_INTEGER q;
+    const int timed = QueryPerformanceCounter(&q);
+    const int queued = r == VK_SUCCESS || r == VK_SUBOPTIMAL_KHR;
+    if (r == VK_ERROR_DEVICE_LOST) device_ok(r, "present");
+    pc_present_observe(&g_queue_stats, queued, timed ? q.QuadPart : 0);
+    if (!queued) {
+        /* As in canvas_present, but the title's next present replaces the chain. */
+        vk.must_replace_swap = 1;
+        if (r != VK_ERROR_OUT_OF_DATE_KHR) wsi_error("present", r);
+        return between_skip("window refused it");
+    }
+    between.shown = NULL;
+    between.unshown = reduce_between = 0;
+    if (frame) *frame = (PcVkFrame){ rt_presents, vk.tw, vk.th, PC_VK_QUEUED };
+    return PC_VK_QUEUED;
+}

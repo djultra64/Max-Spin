@@ -2325,6 +2325,13 @@ int pgraph_d3d11_program_usable(uint32_t used,int points)
 
 static uint32_t s_replay_id;
 void pgraph_d3d11_replay_id(uint32_t id) { s_replay_id = id; }
+static float s_replay_screen[6][4];
+static int s_replay_covers;
+void pgraph_d3d11_replay_screen(const float corner[6][4])
+{
+    memcpy(s_replay_screen, corner, sizeof s_replay_screen);
+    s_replay_covers = 1;
+}
 
 int pgraph_d3d11_draw_program(uint32_t primitive,const float *verts, uint32_t nverts, uint32_t used,
                               const uint16_t *idx, uint32_t nidx,
@@ -2336,7 +2343,9 @@ int pgraph_d3d11_draw_program(uint32_t primitive,const float *verts, uint32_t nv
     int r;
     /* For this draw only, also when it is not recorded. */
     const uint32_t replay_id = s_replay_id;
+    const int replay_covers = s_replay_covers;
     s_replay_id = 0;
+    s_replay_covers = 0;
 
 #if defined(XBOXRECOMP_HAVE_VULKAN)
     if (!g_pg.initialized || !pc_vk_ready())
@@ -2356,11 +2365,15 @@ int pgraph_d3d11_draw_program(uint32_t primitive,const float *verts, uint32_t nv
     ts[1] = tex_v_scale;
 #if defined(XBOXRECOMP_HAVE_VULKAN)
     PcVkMesh mesh={pc_modes[primitive-1],
-        hash,used,NULL,consts,version,zscale,{ts[0],ts[1]},verts,nverts,idx,nidx,replay_id};
+        hash,used,NULL,consts,version,zscale,{ts[0],ts[1]},verts,nverts,idx,nidx,replay_id,NULL};
+    if (replay_covers) {
+        for (unsigned i = 0; i < 6; ++i) s_replay_screen[i][2] *= zscale;
+        mesh.screen = (const float (*)[4])s_replay_screen;
+    }
     r=pc_vk_draw_mesh(&mesh);
     if(r<=0 && !pc_vk_ready()) return 0;
 #else
-    (void)replay_id;
+    (void)replay_id; (void)replay_covers;
     dev->lpVtbl->BeginScene(dev);
     r = d3d8_Nv2aProgramDraw(hash, NULL, used, consts, version, zscale, ts,
                              verts, nverts, idx, nidx);
