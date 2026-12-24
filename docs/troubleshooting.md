@@ -276,6 +276,38 @@ part started, so the last one is the most complete. A separate
 | `fence_p95` | Time spent waiting for the GPU. 95% of frames took this long or less. |
 | `shaders`, `pipelines` | Graphics programs that had to be prepared while playing. High numbers can explain stutter on a first run. |
 
+### What the display showed
+
+The times above end when an image is handed to the graphics driver. If the
+driver can tell when each image reached the display, two more places in the log
+say so. The first is a line every two seconds:
+
+```text
+[FRAME-PACING] queued=<n> ... screen=<x>/s shown=<n> unseen=<n> screen_interval_ms p50=<ms> p95=<ms> max=<ms> delay_ms mean=<ms> max=<ms> held=<n> unasked=<n> clock=<state> shift_ms=<ms> corrections=<n>
+```
+
+| Field | Meaning |
+| --- | --- |
+| `screen` | Different images per second that reached the display. `unknown` means the driver cannot tell. |
+| `shown`, `unseen` | Images that reached the display, and images that a later one replaced before that. |
+| `screen_interval_ms` | Time between two images on the display. |
+| `delay_ms` | From handing over an image to the refresh that shows it. Late images make the game feel slow to react even at 60 FPS. |
+| `held` | Images that were ready in time for one refresh and were shown at a later one. |
+| `unasked` | Images without a request for their time, because too many results were pending. |
+| `clock` | `steering` means that Max Spin keeps its 60 Hz clock in step with the display, so that no image waits longer than it has to. `rate` means the display does not run at a multiple of 60 Hz, `variable` that it has no fixed refresh, and `no_effect` that moving the clock did not help. In these cases the clock runs on its own. `waiting` and `paused` are short, and `off` means that it was not asked for. |
+| `shift_ms`, `corrections` | How far the clock was moved since the start, and how often it took back a whole refresh. |
+
+The second is at the end of each long `[FRAME-PACING] mode=...` line: `displayed`
+and `unseen` count images as above, `between` those with extra pictures drawn
+between two of the game, `display_*` is the time between images on the display,
+`delay_*` the time from handing over to the display and `waited_*` the part of it
+after the graphics card had finished the image. `scanout=unknown` means that
+nothing could be measured.
+
+`RECOMP_SCANOUT=0` turns the measurement off and `RECOMP_SCANOUT_CLOCK=0` only the
+steering. On Linux the steering is off unless `RECOMP_SCANOUT_CLOCK=1` is set.
+`RECOMP_SCANOUT_TRACE=<file>` writes one row for each image.
+
 ### Replays and scenes
 
 A match writes one line at the start of each replay or scene between points, and

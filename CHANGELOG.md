@@ -28,11 +28,17 @@ Notable changes to Max Spin. Dates are GitHub publication dates (UTC).
   either value.
 - `MaxSpin.log` has separate frame summaries for live play, scenes between
   points and replays, GPU times, and a line for each scene and replay.
+- `MaxSpin.log` tells how many images per second reached the display and how long
+  each one waited, on graphics drivers that can report it.
 - The release version appears in the setup window and in `MaxSpin.log`.
 - Bug report form on GitHub.
 
 ### Changed
 
+- On Windows, the 60 Hz clock of the game follows the display on graphics drivers
+  that report when an image was shown. After a scene, a replay or a pause, one
+  image too many could stay in the driver until the next hitch. Every image then
+  appeared one refresh later, and the game reacted 17 to 33 ms later.
 - The renderer does less repeated texture and material work per frame and
   saves pipeline cache snapshots in the background.
 - In automated play sessions, live play stayed at 60 images per second. On
