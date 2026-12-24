@@ -7,6 +7,7 @@
 /* Internal executor handoff. The allocation query is installed before the
  * first owner starts. Standalone command-wake clients need no memory map. */
 typedef int (*PcAllocationQuery)(uint32_t, uint32_t, uint32_t *, uint32_t *, uint64_t *);
+int pc_commands_tagging(void);
 void pc_commands_track(PcAllocationQuery query);
 uint32_t pc_commands_snapshot(const volatile uint32_t *put, uint32_t get);
 void pc_commands_skip(void);

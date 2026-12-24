@@ -85,14 +85,17 @@ void pc_commands_publish(volatile uint32_t *word, uint32_t address, uint32_t val
         *word = value;  /* dummy channel, unrecognised device or diagnostic fallback */
         return;
     }
-    lock_tags();
-    attach_marks(pc_commands_position(word), value);
+    int tagged = pc_commands_tagging();
+    if (tagged) {
+        lock_tags();
+        attach_marks(pc_commands_position(word), value);
+    }
 #if defined(_MSC_VER) && !defined(__clang__)
     InterlockedExchange((volatile LONG *)word, (LONG)value);
 #else
     __atomic_store_n(word, value, __ATOMIC_RELEASE);
 #endif
-    unlock_tags();
+    if (tagged) unlock_tags();
     if (!atomic_load_explicit(&published, memory_order_relaxed))
         atomic_store(&published, 1);
     pc_commands_notify();
@@ -156,18 +159,21 @@ int pc_frame_tag_register(const PcFrameCallbacks *callbacks, const PcFrameWorker
     return 1;
 }
 
+int pc_commands_tagging(void)
+{
+    return atomic_load_explicit(&tag_state, memory_order_acquire) == TAG_READY;
+}
+
 const PcFrameCallbacks *pc_frame_callbacks(void)
 {
     static const PcFrameCallbacks none = {.version = PC_FRAME_TAG_VERSION};
-    return atomic_load_explicit(&tag_state, memory_order_acquire) == TAG_READY ?
-           &tag_callbacks : &none;
+    return pc_commands_tagging() ? &tag_callbacks : &none;
 }
 
 void pc_frame_tag_init(PcFrameTag *tag)
 {
     *tag = (PcFrameTag){.version = PC_FRAME_TAG_VERSION};
-    if (atomic_load_explicit(&tag_state, memory_order_acquire) != TAG_READY ||
-        !tag_worker.generation || !tag_worker.image) return;
+    if (!pc_commands_tagging() || !tag_worker.generation || !tag_worker.image) return;
     tag->generation = tag_worker.generation;
     tag->image = tag_worker.image;
     tag->leg = tag_worker.leg;
@@ -258,6 +264,7 @@ static TagMark *reserve_mark(void)
 
 int pc_frame_tag_mark(uint32_t at, const PcFrameTag *tag)
 {
+    if (!pc_commands_tagging()) return 0;
     lock_tags();
     if (!tag || tag->version != PC_FRAME_TAG_VERSION || !canonical(at) ||
         (at && !(at & 0x0fffffffu))) broken = 1;
@@ -291,6 +298,7 @@ int pc_frame_tag_mark(uint32_t at, const PcFrameTag *tag)
 
 void pc_frame_tag_wrap(uint32_t at, uint32_t reset)
 {
+    if (!pc_commands_tagging()) return;
     lock_tags();
     at = canonical(at) ? at & 0x0fffffffu : 0;
     reset = canonical(reset) ? reset & 0x0fffffffu : 0;
@@ -385,7 +393,7 @@ void pc_commands_skip(void)
 uint32_t pc_commands_snapshot(const volatile uint32_t *put, uint32_t get)
 {
     uint32_t p = pc_commands_position(put) & 0x0fffffffu;
-    if (p == get) return p;
+    if (p == get || !pc_commands_tagging()) return p;
     lock_tags();
     p = pc_commands_position(put) & 0x0fffffffu;
     snapshot_end = written;
@@ -402,6 +410,10 @@ uint32_t pc_commands_snapshot(const volatile uint32_t *put, uint32_t get)
 
 int pc_commands_packet(uint32_t at, uint32_t end, PcFrameTag *out)
 {
+    if (!pc_commands_tagging()) {
+        pc_frame_tag_init(out);
+        return 0;
+    }
     uint64_t i = atomic_load_explicit(&tag_consumed, memory_order_relaxed);
     int found = 0, lost = 0;
     at &= 0x0fffffffu;
@@ -460,6 +472,7 @@ int pc_commands_packet(uint32_t at, uint32_t end, PcFrameTag *out)
 
 void pc_commands_presented(const PcFrameTag *tag)
 {
+    if (!pc_commands_tagging()) return;
     if (!(tag->valid & (PC_TAG_HAS_PHASE | PC_TAG_HAS_UPDATE | PC_TAG_HAS_SEQUENCE))) ++unknown;
     if (tag->flags & PC_TAG_MIXED) ++mixed;
 }

@@ -58,6 +58,9 @@ extern void nv2a_pb_exec_method(uint32_t subch, uint32_t method, uint32_t param)
 extern void nv2a_pb_exec_report(void);
 extern void nv2a_pb_texture_boundary(void);
 static int s_exec_enabled = -1;
+#ifdef XBOXRECOMP_VISUAL_EXPORT
+static int s_tag_enabled;
+#endif
 static int s_scan_enabled = -1;
 
 static void note_many(uint32_t subch, uint32_t method, uint32_t amount)
@@ -465,8 +468,13 @@ static uint32_t pb_segment(uint32_t va,uint32_t end_va,uint32_t *jump_va){
 
 static int pb_enabled(void)
 {
-    if (s_exec_enabled < 0)
+    if (s_exec_enabled < 0) {
         s_exec_enabled = getenv("RECOMP_PB_EXEC") != NULL;
+#ifdef XBOXRECOMP_VISUAL_EXPORT
+        /* Registration is final before the first guest command. */
+        s_tag_enabled = s_exec_enabled && pc_commands_tagging();
+#endif
+    }
     if (s_scan_enabled < 0)
         s_scan_enabled = getenv("RECOMP_PB_SCAN") != NULL;
     return s_scan_enabled || s_exec_enabled;
