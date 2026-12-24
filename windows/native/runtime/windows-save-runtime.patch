@@ -99,7 +99,7 @@
 +    return xbox_translate_path(xbox_path, win_path, buf_size) && xbox_save_path_transaction_windows(win_path,buf_size);
  }
  
- NTSTATUS __stdcall xbox_NtCreateFile(
+ static NTSTATUS create_file_impl(
 @@ -193,7 +259,8 @@
      PLARGE_INTEGER AllocationSize, ULONG FileAttributes, ULONG ShareAccess,
      ULONG CreateDisposition, ULONG CreateOptions)
