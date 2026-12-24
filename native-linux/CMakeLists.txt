@@ -403,12 +403,14 @@ function(topspin_add_image image target_name)
     topspin_port_adapter(${target_name} "${image}" "${image_digest}")
     if(image STREQUAL "game")
         target_sources(${target_name} PRIVATE src/game_loading_hooks.c src/loading_layout.c)
-        target_sources(${target_name} PRIVATE src/scene_rate_hooks.c)
+        target_sources(${target_name} PRIVATE src/scene_rate_hooks.c src/scene_rate_adapter.c)
         target_compile_definitions(${target_name} PRIVATE TOPSPIN_SCENE_RATE=1)
         # The director is a same-file call and uses the pipeline's manual route.
-        foreach(hook IN ITEMS 001006C0 000632F0 0005DE40 00162830 00145FA0 0015AA70 000F6E60
-                              000ED020 00016437 0001563A 00143EB0 0014C6D0 0013E4F0
-                              00101180 001311F0)
+        # The first two lines only observe. The third serves the opt-in loading path,
+        # and 143EB0 also tells which camera the match hands to the renderer.
+        foreach(hook IN ITEMS 001006C0 000F5C60 00143DE0 000853C0
+                              001462C0 00079C40 001B4CD0 00143C30 00162830
+                              0015AA70 000ED020 00016437 0001563A 00143EB0 0014C6D0 0013E4F0)
             target_link_options(${target_name} PRIVATE "-Wl,--wrap=sub_${hook}")
         endforeach()
         target_link_options(${target_name} PRIVATE "-Wl,--wrap=sub_00138340" "-Wl,--wrap=sub_001AE760" "-Wl,--wrap=sub_001B4C30")
@@ -459,12 +461,15 @@ function(topspin_add_image image target_name)
         elseif(image STREQUAL "career")
             set(video_profile 3)
             set(video_wraps sub_00153890 sub_001472C0 sub_000E4A70)
-            # World map projection. Route both calls only once their adapters
-            # exist: a wrap option without its wrapper cannot link.
+            # World map projection. A wrap option without its wrapper cannot
+            # link, so both calls are routed together and only when the file has
+            # the two definitions (not a prototype) behind their common switch.
             set(map_source "${CMAKE_CURRENT_SOURCE_DIR}/src/career_canvas_hooks.c")
             set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${map_source}")
             file(READ "${map_source}" map_hooks)
-            if(map_hooks MATCHES "void __wrap_sub_0012A608" AND map_hooks MATCHES "void __wrap_sub_000CB2E0")
+            if(map_hooks MATCHES "\n#if TOPSPIN_CAREER_MAP_ROUTES[ \t\r]*\n" AND
+               map_hooks MATCHES "\nvoid __wrap_sub_0012A608\\(void\\)[ \t\r\n]*{" AND
+               map_hooks MATCHES "\nvoid __wrap_sub_000CB2E0\\(void\\)[ \t\r\n]*{")
                 target_compile_definitions(${target_name} PRIVATE TOPSPIN_CAREER_MAP_ROUTES=1)
                 target_link_options(${target_name} PRIVATE "-Wl,--wrap=sub_0012A608" "-Wl,--wrap=sub_000CB2E0")
             else()

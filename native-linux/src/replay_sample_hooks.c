@@ -1,5 +1,6 @@
 /* Observe generated originals exactly once; no pacing/state changes. djultra64. */
 #include "replay_sample_capture.h"
+#include "scene_rate_hooks.h"
 #include <stdint.h>
 #include <stddef.h>
 #include <string.h>
@@ -21,9 +22,16 @@ static void snapshot_cpu(void)
   state.fp_control=g_fp_control_word;state.fp_cc=g_fp_cc;state.fp_cmp=g_fp_cmp;state.host_round=fegetround();state.direction_flag=g_df;
   topspin_replay_sample_capture_cpu(&state);
 }
+/* No record has the last index, so a word that cannot be read selects none. */
+static uint32_t word(uint32_t va)
+{
+ uint32_t n=0;
+ return topspin_motion_read(va,&n)?n:UINT32_MAX;
+}
 void sub_000FFBC0(void)
 {
  int selected=0;
+ const uint32_t replay=g_ecx,first=word(g_esp+4),second=word(g_esp+8);
  if(!observing&&topspin_replay_sample_capture_enabled()) {
   uint64_t now=SDL_GetTicksNS();
   if(topspin_replay_sample_capture_wants(now))
@@ -37,10 +45,13 @@ void sub_000FFBC0(void)
  sub_000FFBC0_gen();
  if(selected)topspin_replay_sample_capture_leave();
  observing=previous;
+ topspin_motion_sample(replay,first,second);
 }
 void sub_000FF0B0(void)
 {
  int selected=0;
+ /* 100554 is the record applied as is. The sampler reports its own pair. */
+ const uint32_t replay=g_ecx,recorded=word(g_esp)==0x100554u;
  if(!observing&&topspin_replay_sample_capture_enabled()){
   uint64_t now=SDL_GetTicksNS();
   if(topspin_replay_sample_capture_wants(now))
@@ -53,4 +64,8 @@ void sub_000FF0B0(void)
  sub_000FF0B0_gen();
  if(capture)topspin_replay_sample_capture_apply_after();
  if(selected){topspin_replay_sample_capture_leave();observing=0;}
+ if(recorded){
+  uint32_t index=word(replay+0xa9c);
+  topspin_motion_sample(replay,index,index);
+ }
 }

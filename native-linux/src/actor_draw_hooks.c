@@ -1,10 +1,11 @@
 /* Full represented guest CPU/fenv preserved around observations. djultra64. */
 #include "actor_draw_hooks.h"
 #include "visual_pb_hooks.h"
+#include "scene_rate_hooks.h"
 #ifndef RECOMP_GENERATED_CODE
 #define RECOMP_GENERATED_CODE
 #endif
-#include "actor_binding_cpu_guard.h"
+#include "guest_thread_cpu.h"
 #include <string.h>
 static VadbCollector*collector;
 int vadb_hooks_install(VadbCollector*c){if(collector||!c||!c->initialized||!c->config.enabled)return 0;collector=c;return 1;}
@@ -26,7 +27,7 @@ static void call_original(unsigned va,void(*original)(void)){
   }
   topspin_pb_observe_scope_leave();
  }
- vab_cpu_restore(&before);original();VabGuestCpu after;vab_cpu_save(&after);scoped=topspin_pb_observe_scope_enter();
+ guest_thread_restore(&before);original();VabGuestCpu after;vab_cpu_save(&after);scoped=topspin_pb_observe_scope_enter();
  if(scoped){switch(va){
   case 0x862b0:if(entered)vadb_mesh_ctor_end(collector,object,ticket,after.gpr[0]);break;
   case 0x74b90:if(collector->scope==1&&caller==0xf1a6c)vadb_owner_count(collector,caller,after.gpr[0]);break;
@@ -35,14 +36,19 @@ static void call_original(unsigned va,void(*original)(void)){
   case 0x857c0:if(entered)vadb_model_end(collector);break;
   case 0x86a00:if(entered)vadb_mesh_end(collector);break;
   case 0x74520:if(entered)vadb_upload_end(collector);break;
- }topspin_pb_observe_scope_leave();}vab_cpu_restore(&after);
+ }topspin_pb_observe_scope_leave();}guest_thread_restore(&after);
 }
 #define WRAP(name,address) extern void name##_vadb_original(void);void name(void){call_original(address,name##_vadb_original);}
 WRAP(sub_000862B0,0x862b0)
 WRAP(sub_00086430,0x86430)
-WRAP(sub_000F1A30,0xf1a30)
+/* Counted on every traversal, with or without a collector. */
+extern void sub_000F1A30_vadb_original(void);
+void sub_000F1A30(void){uint32_t owner=g_ecx;topspin_motion_actors(owner,g_esp,1);call_original(0xf1a30,sub_000F1A30_vadb_original);topspin_motion_actors(owner,0,0);}
 WRAP(sub_00074B90,0x74b90)
-WRAP(sub_00146320,0x146320)
+extern void sub_00146320_vadb_original(void);
+void sub_00146320(void){int token=topspin_motion_body(g_ecx,g_esp);call_original(0x146320,sub_00146320_vadb_original);topspin_motion_body_end(token);}
 WRAP(sub_000857C0,0x857c0)
 WRAP(sub_00086A00,0x86a00)
-WRAP(sub_00074520,0x74520)
+/* The bones of one mesh. */
+extern void sub_00074520_vadb_original(void);
+void sub_00074520(void){topspin_motion_palette(g_esp);call_original(0x74520,sub_00074520_vadb_original);}

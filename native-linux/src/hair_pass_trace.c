@@ -3,7 +3,8 @@
 #define RECOMP_GENERATED_CODE
 #endif
 #include "hair_pass_trace.h"
-#include "actor_binding_cpu_guard.h"
+#include "scene_rate_hooks.h"
+#include "guest_thread_cpu.h"
 #include <stdatomic.h>
 #include <stdarg.h>
 #include <stdio.h>
@@ -221,20 +222,29 @@ static void material_before(const VabGuestCpu*cpu){
  }
 }
 
-/* Every host observation, including getenv, stdio and TLS bookkeeping, is
- * between full CPU/fenv guards. Originals run once outside those guards. */
-#define HPT_START() VabGuestCpu cpu;vab_cpu_save(&cpu);int on=enabled()
-#define HPT_ORIGINAL(original) vab_cpu_restore(&cpu);original();vab_cpu_save(&cpu)
+/* Every observation of this trace, including stdio and TLS bookkeeping, is
+ * between CPU/fenv guards of its own thread. Originals run once outside them.
+ * The switch is read first: without it no call, not even the first one, saves
+ * or restores anything. */
+#define HPT_START() VabGuestCpu cpu;vab_cpu_save(&cpu)
+#define HPT_ORIGINAL(original) guest_thread_restore(&cpu);original();vab_cpu_save(&cpu)
 extern void __real_sub_00079AE0(void),__real_sub_00085450(void),__real_sub_0006BCA0(void),__real_sub_00086810(void),sub_00068AE0_hair_trace_original(void);
-#define HPT_OFF(original) if(atomic_load_explicit(&configured,memory_order_acquire)==2){original();return;}
-void __wrap_sub_00079AE0(void){HPT_OFF(__real_sub_00079AE0);HPT_START();if(!on){vab_cpu_restore(&cpu);__real_sub_00079AE0();return;}HptManager m={0};manager_before(&m,&cpu);HPT_ORIGINAL(__real_sub_00079AE0);manager_after(&m);vab_cpu_restore(&cpu);}
-void __wrap_sub_00085450(void){HPT_OFF(__real_sub_00085450);HPT_START();if(!on){vab_cpu_restore(&cpu);__real_sub_00085450();return;}HptModel m={0};model_before(&m,&cpu);HPT_ORIGINAL(__real_sub_00085450);model_after(&m);vab_cpu_restore(&cpu);}
-void __wrap_sub_0006BCA0(void){HPT_OFF(__real_sub_0006BCA0);HPT_START();if(!on){vab_cpu_restore(&cpu);__real_sub_0006BCA0();return;}HptRigid r={0};rigid_before(&r,&cpu);HPT_ORIGINAL(__real_sub_0006BCA0);rigid_after(&r);vab_cpu_restore(&cpu);}
-void sub_00068AE0(void){HPT_OFF(sub_00068AE0_hair_trace_original);HPT_START();if(on)material_before(&cpu);HPT_ORIGINAL(sub_00068AE0_hair_trace_original);vab_cpu_restore(&cpu);}
+/* The observer hears the start and the end of every call, whatever this trace
+ * does. It reads what it needs itself and changes no register. */
+void (*topspin_draw_observer)(TopspinDrawEvent,uint32_t,uint32_t);
+#define TELL(event,a,b) do{if(topspin_draw_observer)topspin_draw_observer(event,a,b);}while(0)
+static void select_tier(void){TELL(TOPSPIN_DRAW_TIER,g_esp,0);__real_sub_00086810();TELL(TOPSPIN_DRAW_TIER_END,g_eax,0);}
+static void draw_manager(void){TELL(TOPSPIN_DRAW_MODEL,g_ecx,0);__real_sub_00079AE0();TELL(TOPSPIN_DRAW_MODEL_END,0,0);}
+static void draw_mesh(void){TELL(TOPSPIN_DRAW_MESH,g_ecx,0);sub_00068AE0_hair_trace_original();TELL(TOPSPIN_DRAW_MESH_END,0,0);}
+#define HPT_OFF(original) if(!enabled()){original();return;}
+void __wrap_sub_00079AE0(void){HPT_OFF(draw_manager);HPT_START();HptManager m={0};manager_before(&m,&cpu);HPT_ORIGINAL(draw_manager);manager_after(&m);guest_thread_restore(&cpu);}
+void __wrap_sub_00085450(void){HPT_OFF(__real_sub_00085450);HPT_START();HptModel m={0};model_before(&m,&cpu);HPT_ORIGINAL(__real_sub_00085450);model_after(&m);guest_thread_restore(&cpu);}
+void __wrap_sub_0006BCA0(void){HPT_OFF(__real_sub_0006BCA0);HPT_START();HptRigid r={0};rigid_before(&r,&cpu);HPT_ORIGINAL(__real_sub_0006BCA0);rigid_after(&r);guest_thread_restore(&cpu);}
+void sub_00068AE0(void){HPT_OFF(draw_mesh);HPT_START();material_before(&cpu);HPT_ORIGINAL(draw_mesh);guest_thread_restore(&cpu);}
 void __wrap_sub_00086810(void){
- HPT_OFF(__real_sub_00086810);HPT_START();HptManager*m=on?manager_scope:NULL;uint32_t caller=0;int matching=0;
+ HPT_OFF(select_tier);HPT_START();HptManager*m=manager_scope;uint32_t caller=0;int matching=0;
  if(m&&m->admitted&&argument(&cpu,1)==m->manager+0x10&&argument(&cpu,2)==m->thresholds&&argument(&cpu,3)==m->threshold_count){matching=1;caller=argument(&cpu,0);}
- HPT_ORIGINAL(__real_sub_00086810);
+ HPT_ORIGINAL(select_tier);
  if(matching){uint32_t value=cpu.gpr[0];unsigned index=m->selector_count++;if(!index)m->selector_first=value;m->selector_last=value;if(index<4){m->selector_values[index]=value;m->selector_callers[index]=caller;}}
- vab_cpu_restore(&cpu);
+ guest_thread_restore(&cpu);
 }

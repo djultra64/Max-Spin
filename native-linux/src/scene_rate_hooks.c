@@ -1,6 +1,8 @@
-/* Match timing for the verified USA Game worker. Own work: djultra64. */
+/* The match keeps the pace of the title. Its update is observed here and never
+ * split, skipped or repeated. Verified USA Game worker. Own work: djultra64. */
 #include "scene_rate_hooks.h"
 #include "pc_frame_queue.h"
+#include "kernel/pc_frame_tag.h"
 
 #include <stddef.h>
 #include <stdint.h>
@@ -12,56 +14,52 @@ extern _Thread_local uint32_t g_eax, g_ecx, g_esp;
 extern ptrdiff_t g_xbox_mem_offset;
 extern size_t xbox_GetMappedSize(void);
 extern size_t g_xbox_total_ram;
+extern uint64_t SDL_GetTicksNS(void);
 extern void __real_sub_000EC950(void);
 extern void __real_sub_000ED720(void);
+extern void __real_sub_000EB620(void);
 extern void __real_sub_001006C0(void);
-extern void __real_sub_000632F0(void);
-extern void __real_sub_0005DE40(void);
-extern void sub_000EFF40_gen(void);
-extern void __real_sub_00145FA0(void);
-extern void __real_sub_0015AA70(void);
-extern void __real_sub_000F6E60(void);
+extern void __real_sub_000F5C60(void);
+extern void __real_sub_00143DE0(void);
+extern void __real_sub_00143C30(void);
 extern void __real_sub_00162830(void);
+extern void __real_sub_000853C0(void);
+extern void __real_sub_001462C0(void);
+extern void __real_sub_00079C40(void);
+extern void __real_sub_001B4CD0(void);
+extern void sub_000EFF40_gen(void);
+extern void __real_sub_0015AA70(void);
 extern void __real_sub_000ED020(void);
 extern void __real_sub_00016437(void);
 extern void __real_sub_0001563A(void);
 extern void __real_sub_00143EB0(void);
 extern void __real_sub_0014C6D0(void);
 extern void __real_sub_0013E4F0(void);
-extern void __real_sub_00101180(void);
-extern void __real_sub_001311F0(void);
 
 #define INTERVAL 0x1b939cu
 #define DIRTY    0x1bbd36u
 #define EVERY_VBLANK 0x80000001u
-enum { ORIGINAL, ADAPTIVE, FORCED };
-static int ready, policy, allow_intro;
+static int ready, requested, allow_intro;
+static double refresh = 60;             /* vertical blanks in a second */
 
-typedef struct {
-    int previous_fast, clean_needed;
-} Governor;
-
-typedef struct {
-    PcFramePhase phase;
-    uint32_t app;
-    uint64_t begin;
-    int fast, half, emergency, downshifted;
-} MatchPhase;
+/* What an update did. A step advanced the replay or the clock of the scene, as
+ * the title itself counts them. Without a clock to watch it is unseen. */
+enum { STEP, PAUSED, HELD, UNSEEN, KINDS };
 
 /* Only the guest update thread owns these objects. The loader thread must
- * never inherit its caller's animation or intro scope. */
-static _Thread_local MatchPhase match;
-static _Thread_local Governor governors[PC_FRAME_SCENE+1];
-static _Thread_local uint32_t animating;
-
-enum { MAX_ACTORS = 64, MAX_CHILDREN = 32, MAX_DEPTH = 8 };
-typedef struct {
-    unsigned count;
-    uint32_t actor[MAX_ACTORS];
-    float rate[MAX_ACTORS];
-} ActorRates;
-static _Thread_local ActorRates scaled;
-static void restore_rates(void);
+ * never inherit its caller's match or intro scope. */
+static _Thread_local struct {
+    PcFramePhase phase;
+    uint32_t app, sequence;
+    uint32_t updates, count[KINDS];
+    uint32_t closed;                    /* steps with another update after them */
+    uint32_t late, director, seeks, stops, indices;
+    int64_t first, last, lost;          /* starts of updates, ns of this process */
+    int64_t rest[KINDS];                /* time in which nothing was due */
+    int kind;                           /* of the last update */
+    int stepped, clock, seen;
+    float from, to, step;               /* replay cursor */
+} match;
 static _Thread_local struct {
     uint32_t app;
     int fast, half, started;
@@ -71,12 +69,16 @@ void topspin_scene_rate_init(int verified, TopspinCinematicFps preference)
 {
     ready = verified;
     if (!ready) return;
+    topspin_motion_connect();
     const char *rate = getenv("TOPSPIN_SCENE_RATE");
     const char *loading = getenv("TOPSPIN_SCENE_RATE_INTRO");
-    policy = preference == TOPSPIN_CINEMATIC_60 ? ADAPTIVE : ORIGINAL;
-    if (rate && *rate)
-        policy = !strcmp(rate,"60") ? ADAPTIVE : !strcmp(rate,"force60") ? FORCED : ORIGINAL;
-    allow_intro = policy != ORIGINAL && loading && !strcmp(loading,"1");
+    requested = preference == TOPSPIN_CINEMATIC_60;
+    if (rate && *rate) requested = !strcmp(rate,"60") || !strcmp(rate,"force60");
+    /* Same limits as the clock that paces the display. */
+    const char *vblank = getenv("RECOMP_VBLANK_HZ");
+    const double hz = vblank ? strtod(vblank,NULL) : 0;
+    if (hz >= 1 && hz <= 1000) refresh = hz;
+    allow_intro = requested && loading && !strcmp(loading,"1");
 }
 
 static int ram(uint32_t p, uint32_t n)
@@ -109,11 +111,6 @@ static float scalar(uint32_t p)
     return v;
 }
 
-static void put_float(uint32_t p, float v)
-{
-    memcpy(address(p), &v, sizeof v);
-}
-
 static int object(uint32_t p, uint32_t n, uint32_t table)
 {
     return ram(p,n) && word(p) == table;
@@ -130,128 +127,104 @@ static int application(uint32_t app)
            ram(0x413530,4) && word(0x413530) == app;
 }
 
-static int active(void)
-{
-    return match.fast && application(match.app) && word(INTERVAL) == EVERY_VBLANK &&
-           !*address(match.app+0x11c);
-}
-
 static int intro_active(void)
 {
     return intro.fast && application(intro.app) && word(INTERVAL) == EVERY_VBLANK;
 }
 
+/* Only the opt-in loading path below writes to the title. */
 static void set_interval(uint32_t value)
 {
     put(INTERVAL,value);
     *address(DIRTY) = 1;
 }
 
-static void set_match_rate(int fast)
+/* ---- The pace of a replay or scene -------------------------------------- */
+
+/* The title asks for two blanks for each of these steps. */
+static double step_ns(void) { return 2e9/refresh; }
+
+static const char *name(void) { return match.phase == PC_FRAME_REPLAY ? "replay" : "scene"; }
+
+static void begin_phase(PcFramePhase phase, uint32_t app)
 {
-    set_interval(fast ? EVERY_VBLANK : 2);
-    *address(match.app+0x11c) = !fast;
-    match.fast = fast;
+    const uint32_t sequence = topspin_motion_begin(phase == PC_FRAME_REPLAY ? PC_TAG_PHASE_REPLAY :
+                                                   PC_TAG_PHASE_REACTION,app);
+    if (!sequence) return;
+    match.phase = phase;
+    match.app = app;
+    match.sequence = sequence;
+    pc_frame_stats_set_phase(phase);
+    if (!topspin_motion_line()) return;
+    /* hold: 60 was asked for and each image stays on screen for two blanks. */
+    fprintf(stderr,"[SCENE-RATE] %s 30 reason=%s seq=%u interval=%u\n",
+            name(),requested ? "hold" : "original",match.sequence,word(INTERVAL) & 7u);
 }
 
-static int compare_ns(const void *a, const void *b)
-{
-    uint64_t x = *(const uint64_t *)a, y = *(const uint64_t *)b;
-    return (x > y) - (x < y);
-}
-
-static uint64_t p95(PcExecHistory *h)
-{
-    if (!h->count) return 0;
-    qsort(h->ns,h->count,sizeof h->ns[0],compare_ns);
-    return h->ns[(h->count*95-1)/100];
-}
-
-static unsigned over(const PcExecHistory *h, uint64_t budget)
-{
-    unsigned n = 0;
-    for (unsigned i=0; i<h->count; ++i) n += h->ns[i] > budget;
-    return n;
-}
-
-static int within_budget(const PcExecHistory *h, uint64_t cost, uint64_t limit)
-{
-    return cost <= limit && 100*over(h,16000000) <= h->count;
-}
-
-static void decision(const char *reason, uint64_t cost)
-{
-    fprintf(stderr,"[SCENE-RATE] %s %d reason=%s exec_p95=%.2f\n",
-            match.phase == PC_FRAME_REPLAY ? "replay" : "scene",
-            match.fast ? 60 : 30, reason, cost/1e6);
-}
-
+/* All of it is measured between starts of updates on the clock of this process.
+ * It tells how the match was asked to move and not what reached the display. */
 static void end_phase(void)
 {
     if (!match.phase) return;
-    Governor *g = &governors[match.phase];
-    g->previous_fast = match.fast;
-    if (g->clean_needed && !match.downshifted) {
-        PcExecHistory h;
-        pc_frame_stats_history(match.phase,PC_EXEC_HISTORY,&h);
-        uint64_t elapsed = h.total - match.begin;
-        if (elapsed < h.count) h.count = (unsigned)elapsed;
-        if (h.count < 30) { /* too short to judge */ }
-        else if (within_budget(&h,p95(&h),13000000)) --g->clean_needed;
-        else g->clean_needed = 2;
-    }
-    match = (MatchPhase){0};
+    topspin_motion_end();
+    const double due = match.closed*step_ns(), elapsed = (double)(match.last-match.first);
+    const double played = elapsed-(double)(match.rest[PAUSED]+match.rest[HELD]+match.rest[UNSEEN]);
+    char speed[24] = "unknown", cursor[64] = "none";
+    if (match.count[STEP] > 1 && due > 0 && played > 0) snprintf(speed,sizeof speed,"%.3f",due/played);
+    if (match.seen)
+        snprintf(cursor,sizeof cursor,"%.3f..%.3f/%.3f",match.from,match.to,match.step);
+    if (topspin_motion_line())
+        fprintf(stderr,"[MOTION] end %s seq=%u basis=update-start updates=%u steps=%u due_ms=%.0f"
+                " elapsed_ms=%.0f paused_ms=%.0f held_ms=%.0f unseen_ms=%.0f speed=%s late=%u"
+                " lost_ms=%.1f held=%u paused=%u unseen=%u director=%u indices=%u seeks=%u"
+                " stops=%u cursor=%s\n",
+                name(),match.sequence,match.updates,match.count[STEP],due/1e6,elapsed/1e6,
+                match.rest[PAUSED]/1e6,match.rest[HELD]/1e6,match.rest[UNSEEN]/1e6,speed,
+                match.late,match.lost/1e6,match.count[HELD],match.count[PAUSED],
+                match.count[UNSEEN],match.director,match.indices,match.seeks,match.stops,cursor);
+    memset(&match,0,sizeof match);
     pc_frame_stats_set_phase(PC_FRAME_LIVE);
 }
 
-static void begin_phase(PcFramePhase phase, uint32_t app, int supported)
+/* Both tracing paths enter here. The title commits its own interval and update
+ * flag first. They stay as it leaves them. */
+void topspin_scene_event(void)
 {
-    if (phase == match.phase && app == match.app) {
-        /* A repeated start can reassert the original interval. Keep the latch. */
-        if (match.fast && !supported) {
-            /* The title already restored two vblanks. Leave it there. */
-            match.fast = 0;
-            PcExecHistory h;
-            pc_frame_stats_history(phase,30,&h);
-            decision("guard",p95(&h));
-        } else if (match.fast) set_match_rate(1);
+    uint32_t ctx = g_ecx, sp = g_esp;
+    if (!ready || ctx < 0x110 || !ram(sp,16) || !application(ctx-0x110)) {
+        __real_sub_000EC950();
         return;
     }
-    end_phase();
-    PcExecHistory h;
-    pc_frame_stats_history(phase,PC_EXEC_HISTORY,&h);
-    match = (MatchPhase){.phase=phase, .app=app, .begin=h.total};
-    pc_frame_stats_set_phase(phase);
-    const Governor *g = &governors[phase];
-    uint64_t cost = p95(&h);
-    const char *reason;
-    int fast = 0;
-    if (!supported) reason = "guard";
-    else if (policy == ORIGINAL) reason = "original";
-    else if (policy == FORCED) {
-        fast = 1;
-        reason = "force60";
-    } else if (g->clean_needed) reason = "cooldown";
-    else if (h.count >= 120) {
-        fast = within_budget(&h,cost,g->previous_fast ? 14500000 : 13000000);
-        reason = fast ? "headroom" : "budget";
-    } else if (phase == PC_FRAME_SCENE) {
-        pc_frame_stats_history(PC_FRAME_LIVE,PC_EXEC_HISTORY,&h);
-        cost = p95(&h);
-        fast = h.count >= 120 && within_budget(&h,cost,11000000);
-        reason = h.count < 120 ? "history" : fast ? "live" : "live-budget";
-    } else reason = "history";
-    if (fast) set_match_rate(1);
-    decision(reason,cost);
+    uint32_t app = ctx-0x110, event = word(sp+4);
+    __real_sub_000EC950();
+    if (g_esp != sp+16 || !application(app)) return;
+    if (event == 0xb0000 || event == 0xb0007) {
+        if (word(INTERVAL) != 2 || *address(app+0x11c) != 1) return;
+        PcFramePhase phase = event == 0xb0000 ? PC_FRAME_REPLAY : PC_FRAME_SCENE;
+        if (phase == match.phase && app == match.app) return;
+        end_phase();
+        begin_phase(phase,app);
+    } else if ((event == 0xb0001 || event == 0xb0008 || event == 0x80001) &&
+               match.app == app && word(INTERVAL) == EVERY_VBLANK && !*address(app+0x11c)) {
+        end_phase();
+    }
 }
 
-/* Power-of-two steps must continue to land on every whole sample. */
-static int valid_cursor(uint32_t r)
+/* The condition the title itself tests before it advances a replay. */
+static int paused(uint32_t app)
 {
-    float c = scalar(r+0xa94), step = scalar(r+0xa98);
-    if (!(c >= 0 && c < 0x200000) || (step != 1.0f && step != 0.5f)) return 0;
-    float ticks = c * (step == 1.0f ? 2 : 4);
-    return ticks == (float)(uint32_t)ticks;
+    uint32_t menu = word(app+0x6424);
+    return ram(0x413550,4) && !*address(0x413550) && ram(menu,16) &&
+           (*address(menu+4) || word(menu+0xc));
+}
+
+static uint32_t current_phase(uint32_t app)
+{
+    const uint32_t wipe = word(app+0x6400);
+    if (paused(app)) return PC_TAG_PHASE_PAUSED;
+    if (object(wipe,0x244,0x244f18) && *address(wipe+0x240)) return PC_TAG_PHASE_WIPE;
+    return match.phase == PC_FRAME_REPLAY ? PC_TAG_PHASE_REPLAY :
+           match.phase == PC_FRAME_SCENE ? PC_TAG_PHASE_REACTION : PC_TAG_PHASE_LIVE;
 }
 
 static int replay_object(uint32_t app, uint32_t r)
@@ -264,259 +237,189 @@ static int director(uint32_t app, uint32_t d)
     return word(app+0x499c) == d && object(d,0xb0,0x236774) && word(d+4) == app;
 }
 
-static int replay_actors(uint32_t r);
-
-static int phase_objects(uint32_t app, PcFramePhase phase)
+/* After an update. now is the time at which it started. The time up to here is
+ * what the one before it stayed on. A pause or a hold is excused for a single
+ * period and no more, so a stall counts wherever it falls. */
+static void account(int64_t now, int kind)
 {
-    if (word(app+0x6348) != 0x2467c4 ||
-        !object(word(app+0x6400),0x244,0x244f18)) return 0;
-    if (phase == PC_FRAME_REPLAY) {
-        uint32_t r = word(app+0x6418);
-        return replay_object(app,r) && director(app,word(app+0x499c)) &&
-               word(r+0xaa0) <= 2 && (word(r+0xaa0) != 2 || valid_cursor(r)) &&
-               replay_actors(r);
-    }
-    uint32_t rules = word(app+0x6414);
-    return object(rules,0x10b4,0x236c48) && word(rules+0x10) == 0x2476c8;
-}
-
-/* Both tracing paths enter here. The title must first commit the expected
- * event, interval and update flag on the principal application's interface. */
-void topspin_scene_event(void)
-{
-    uint32_t ctx = g_ecx, sp = g_esp;
-    if (!ready || ctx < 0x110 || !ram(sp,16) || !application(ctx-0x110)) {
-        __real_sub_000EC950();
-        return;
-    }
-    uint32_t app = ctx-0x110, event = word(sp+4);
-    /* A nested transition must not carry a borrowed rate into the next phase. */
-    if (scaled.count && match.app == app && (event == 0xb0000 || event == 0xb0007 ||
-        event == 0xb0001 || event == 0xb0008 || event == 0x80001)) restore_rates();
-    __real_sub_000EC950();
-    if (g_esp != sp+16 || !application(app)) return;
-    if (event == 0xb0000 || event == 0xb0007) {
-        if (word(INTERVAL) != 2 || *address(app+0x11c) != 1) return;
-        PcFramePhase phase = event == 0xb0000 ? PC_FRAME_REPLAY : PC_FRAME_SCENE;
-        begin_phase(phase,app,policy == ORIGINAL ||
-                    (*address(DIRTY) == 1 && phase_objects(app,phase)));
-    } else if ((event == 0xb0001 || event == 0xb0008 || event == 0x80001) &&
-               match.app == app && word(INTERVAL) == EVERY_VBLANK && !*address(app+0x11c)) {
-        end_phase();
-    }
-}
-
-static int playback(uint32_t r)
-{
-    return match.phase == PC_FRAME_REPLAY && active() && replay_object(match.app,r) &&
-           word(r+0xaa0) == 2 && valid_cursor(r);
-}
-
-static int whole_cursor(uint32_t r)
-{
-    float c = scalar(r+0xa94);
-    return c >= 0 && c < 0x200000 && (float)(uint32_t)c == c;
-}
-
-static void check_budget(void)
-{
-    if (policy != ADAPTIVE) return;
-    PcExecHistory h;
-    pc_frame_stats_history(match.phase,30,&h);
-    if (h.total - match.begin >= 30 && over(&h,16700000) >= 8) match.emergency = 1;
-    if (!match.emergency || match.half) return;
-    if (match.phase == PC_FRAME_REPLAY) {
-        uint32_t r = word(match.app+0x6418);
-        if (!playback(r) || !whole_cursor(r)) return;
-    }
-    set_match_rate(0);
-    match.downshifted = 1;
-    governors[match.phase].clean_needed = 2;
-    decision("overload",p95(&h));
+    if (match.updates) {
+        const int64_t whole = (int64_t)step_ns();
+        const int64_t gap = now > match.last ? now-match.last : 0;
+        if (gap > whole+whole/4) {
+            ++match.late;
+            match.lost += gap-whole;
+        }
+        if (match.kind == STEP) ++match.closed;
+        else match.rest[match.kind] += gap < whole ? gap : whole;
+    } else match.first = now;
+    match.last = now;
+    match.kind = kind;
+    ++match.count[kind];
+    ++match.updates;
 }
 
 void topspin_scene_frame(void)
 {
-    uint32_t app = g_ecx, sp = g_esp;
-    if (!ready || policy == ORIGINAL) {
+    const uint32_t app = g_ecx;
+    if (!ready || !application(app)) {
         __real_sub_000ED720();
         return;
     }
-    if (match.fast && app == match.app && ram(sp,4) && active()) check_budget();
+    const int64_t now = (int64_t)SDL_GetTicksNS();
+    const int rest = paused(app);
+    const uint32_t sequence = match.sequence;
+    match.stepped = match.clock = 0;
+    topspin_motion_update(app);
     __real_sub_000ED720();
-    /* A start may have been dispatched inside this very update. */
-    if (match.fast && app == match.app && g_esp == sp+4 && ram(sp,4) && active())
-        match.half ^= 1;
+    topspin_motion_updated();
+    /* A start or an end may have been dispatched inside this very update. */
+    if (!match.phase || !application(app) || app != match.app) return;
+    if (match.sequence != sequence && !match.stepped) return;
+    account(now,match.stepped ? STEP : rest ? PAUSED :
+            match.phase == PC_FRAME_SCENE && !match.clock ? UNSEEN : HELD);
 }
 
+/* The engine of a scene moves its timeline here, and the timeline counts each
+ * step it really takes. Observed, never changed. */
+void __wrap_sub_00162830(void)
+{
+    const uint32_t engine = g_ecx, sequence = match.sequence;
+    uint32_t timeline = 0, before = 0, after = 0, same = 0;
+    const int known = match.phase == PC_FRAME_SCENE && engine < UINT32_MAX-0x70 &&
+                      topspin_motion_read(engine+0x70,&timeline) && timeline &&
+                      timeline < UINT32_MAX-0xc && topspin_motion_read(timeline+0xc,&before);
+    __real_sub_00162830();
+    if (!known || match.sequence != sequence || !topspin_motion_read(engine+0x70,&same) ||
+        same != timeline || !topspin_motion_read(timeline+0xc,&after)) return;
+    match.clock = 1;
+    if (after == before+1) match.stepped = 1;
+}
+
+/* The scene is drawn first and the rules draw the first overlay. */
+void topspin_scene_render(void)
+{
+    const uint32_t app = g_ecx;
+    const int known = application(app) && caller(0xc75f4,4);
+    if (known)
+        topspin_motion_render_begin(app,current_phase(app),
+                                    match.phase && app == match.app && match.stepped ? PC_TAG_WHOLE : 0);
+    __real_sub_000EB620();
+    if (known) topspin_motion_render_end();
+}
+
+void __wrap_sub_000F5C60(void)
+{
+    if (ready && caller(0xea9ea,4)) topspin_motion_overlay();
+    __real_sub_000F5C60();
+}
+
+/* 162830 moves the camera of a scene along its path and hands it over here. The
+ * update does the same in 143EB0, which this link cannot see. */
+void __wrap_sub_00143C30(void)
+{
+    const uint32_t app = g_ecx;
+    const int known = application(app) && caller(0x162870,4);
+    __real_sub_00143C30();
+    if (known) topspin_motion_camera(app);
+}
+
+/* The tail of every scene traversal, with the return address of its caller. */
+void __wrap_sub_00143DE0(void)
+{
+    const uint32_t pc = ready && ram(g_esp,4) ? word(g_esp) : 0;
+    __real_sub_00143DE0();
+    if (pc) topspin_motion_leave(pc);
+}
+
+/* One original step of playback. Observed, never changed. */
 void __wrap_sub_001006C0(void)
 {
-    uint32_t r = g_ecx, sp = g_esp;
-    if (animating || !playback(r) || !caller(0xed578,4)) {
+    const uint32_t r = g_ecx, app = match.app;
+    if (match.phase != PC_FRAME_REPLAY || !application(app) || !caller(0xed578,4) ||
+        !replay_object(app,r) || word(r+0xaa0) != 2) {
         __real_sub_001006C0();
         return;
     }
-    float c = scalar(r+0xa94), step = scalar(r+0xa98);
-    animating = r;
+    const float before = scalar(r+0xa94);
+    const uint32_t index = word(r+0xa9c), sequence = match.sequence;
+    if (!match.seen) match.from = before;
+    else if (before != match.to) {
+        ++match.seeks;
+        topspin_motion_discontinuity();
+    }
     __real_sub_001006C0();
-    animating = 0;
-    /* A paused, terminated or repositioned cursor belongs to the game. */
-    if (g_esp == sp+4 && playback(r) && scalar(r+0xa98) == step &&
-        scalar(r+0xa94) == c+step) {
-        /* A pause or a mid-frame start can put the frame toggle out of
-         * phase with playback. Realign before the remaining update calls. */
-        match.half = (uint32_t)(c * (step == 1.0f ? 2 : 4)) & 1;
-        put_float(r+0xa94,c+step*0.5f);
-    }
+    if (match.sequence != sequence || !replay_object(app,r)) return;
+    match.seen = 1;
+    match.to = scalar(r+0xa94);
+    match.step = scalar(r+0xa98);
+    match.stepped = match.to != before;
+    if (match.stepped) topspin_motion_step(before,match.to);
+    match.indices += word(r+0xa9c) != index;
+    match.stops += word(r+0xaa0) != 2;
 }
 
-/* Validate the entire attachment tree before changing any rate. Remember
- * original values rather than walking a potentially changed list on exit. */
-static int collect_rates(ActorRates *rates, uint32_t actor, unsigned depth, int children)
-{
-    if (depth > MAX_DEPTH || rates->count == MAX_ACTORS ||
-        !object(actor,0x230,0x2278e0)) return 0;
-    for (unsigned i=0; i<rates->count; ++i)
-        if (rates->actor[i] == actor) return 0;
-    float rate = scalar(actor+0x1d8);
-    if (!(rate >= -32 && rate <= 32)) return 0;
-    rates->actor[rates->count] = actor;
-    rates->rate[rates->count++] = rate;
-    if (!children) return 1;
-    uint32_t list = word(actor+0x228), count = word(actor+0x22c);
-    if (count > MAX_CHILDREN || (count && !ram(list,count*0x1c))) return 0;
-    for (unsigned i=0; i<count; ++i) {
-        uint32_t entry = list+i*0x1c;
-        if (word(entry+0x14) == UINT32_MAX) continue;
-        if (!collect_rates(rates,word(entry),depth+1,1)) return 0;
-    }
-    return 1;
-}
-
-static int replay_actors(uint32_t r)
-{
-    /* Reject an unknown attachment layout before changing the interval.
-     * The replay object contains exactly four embedded actor slots. */
-    uint32_t count = word(r+0xa80);
-    if (count > 4) return 0;
-    for (unsigned i=0; i<count; ++i) {
-        ActorRates rates = {0};
-        if (!collect_rates(&rates,r+0x110+i*0x260,0,1)) return 0;
-    }
-    return 1;
-}
-
-static void restore_rates(void)
-{
-    unsigned count = scaled.count;
-    scaled.count = 0;
-    /* Every saved rate must be undone even if the phase is already closing.
-     * The checks on each actor below are sufficient guards. */
-    if (!count) return;
-    for (unsigned i=0; i<count; ++i) {
-        uint32_t a = scaled.actor[i];
-        if (object(a,0x230,0x2278e0) && scalar(a+0x1d8) == scaled.rate[i]*0.5f)
-            put_float(a+0x1d8,scaled.rate[i]);
-    }
-}
-
-static void animate(void (*original)(void), int children)
-{
-    uint32_t root = g_ecx;
-    if (!animating || scaled.count || !playback(animating) || !ram(g_esp,children ? 4 : 8)) {
-        original();
-        return;
-    }
-    uint32_t offset = root-(animating+0x110);
-    if (root < animating+0x110 || offset%0x260 || offset/0x260 >= word(animating+0xa80) ||
-        !collect_rates(&scaled,root,0,children)) {
-        scaled.count = 0;
-        original();
-        return;
-    }
-    for (unsigned i=0; i<scaled.count; ++i)
-        put_float(scaled.actor[i]+0x1d8,scaled.rate[i]*0.5f);
-    original();
-    restore_rates();
-}
-
-void __wrap_sub_000632F0(void) { animate(__real_sub_000632F0,1); }
-void __wrap_sub_0005DE40(void) { animate(__real_sub_0005DE40,0); }
-
+/* Shots, cuts and cues of a replay. Counted against its steps. */
 void sub_000EFF40(void)
 {
-    if (match.phase == PC_FRAME_REPLAY && active() && caller(0xed64f,4) &&
+    if (match.phase == PC_FRAME_REPLAY && application(match.app) && caller(0xed64f,4) &&
         director(match.app,g_ecx)) {
-        uint32_t r = word(match.app+0x6418);
-        if (playback(r) && !whole_cursor(r)) {
-            g_esp += 4;
-            return;
-        }
+        ++match.director;
+        topspin_motion_director();
     }
     sub_000EFF40_gen();
 }
 
-void __wrap_sub_00145FA0(void)
+/* The visibility test of a body. The routine that asks is one frame above:
+ * its argument, two saved registers and its own return address. */
+void __wrap_sub_000853C0(void)
 {
-    if (match.half && active() && caller(0xed5e9,4) &&
-        g_ecx == word(match.app+0x6400) && object(g_ecx,0x244,0x244f18) &&
-        *address(g_ecx+0x240) == 1 && *address(g_ecx+0x242) == 1) {
-        g_esp += 4;
-        return;
-    }
-    __real_sub_00145FA0();
+    const uint32_t sp = g_esp;
+    uint32_t pc = 0;
+    if (ready && ram(sp,0x14) && (word(sp) == 0x7911f || word(sp) == 0x79133)) pc = word(sp+0x10);
+    __real_sub_000853C0();
+    if (pc) topspin_motion_visible(pc,(g_eax & 0xff) == 1);
 }
 
-/* Arena animation, particles and footstep effects advance one step per
- * call. Neither function takes stack arguments and both end in a plain ret. */
-static int skip_half(uint32_t pc)
+/* The drawing of one body in every traversal, with all that it carries. */
+void __wrap_sub_001462C0(void)
 {
-    if (!match.half || !active() || !caller(pc,4)) return 0;
-    g_esp += 4;
-    return 1;
+    const int token = topspin_motion_body(g_ecx,g_esp);
+    __real_sub_001462C0();
+    topspin_motion_body_end(token);
 }
 
-void __wrap_sub_00101180(void) { if (!skip_half(0xed5de)) __real_sub_00101180(); }
-void __wrap_sub_001311F0(void) { if (!skip_half(0xed66f)) __real_sub_001311F0(); }
+/* An extra pass over a body, only while a scene asks for it. Its manager draws
+ * here and not in 79AE0. */
+void __wrap_sub_00079C40(void)
+{
+    const uint32_t manager = g_ecx;
+    const int token = topspin_motion_direct(manager,g_esp);
+    topspin_motion_draw(TOPSPIN_DRAW_MODEL,manager,0);
+    __real_sub_00079C40();
+    topspin_motion_draw(TOPSPIN_DRAW_MODEL_END,0,0);
+    topspin_motion_body_end(token);
+}
+
+/* Nothing can stop these triangles once the title is here. The routine reuses
+ * its arguments, so the number of indices is read first. */
+void __wrap_sub_001B4CD0(void)
+{
+    uint32_t indices = 0;
+    const int known = topspin_motion_read(g_esp+8,&indices);
+    __real_sub_001B4CD0();
+    topspin_motion_geometry(known,indices);
+}
 
 void __wrap_sub_0015AA70(void)
 {
-    uint32_t app = 0;
-    if (match.half && active() && caller(0xed5fa,8)) app = match.app;
-    else if (intro.half && intro_active() && (caller(0xed21c,8) || caller(0xed341,8)))
-        app = intro.app;
-    if (app && g_ecx == app+0x6348 && word(g_ecx) == 0x2467c4 &&
+    if (intro.half && intro_active() && (caller(0xed21c,8) || caller(0xed341,8)) &&
+        g_ecx == intro.app+0x6348 && word(g_ecx) == 0x2467c4 &&
         *address(g_ecx+0x35) && word(g_esp+4) == 1) {
         g_eax = 0;
         g_esp += 8;
         return;
     }
     __real_sub_0015AA70();
-}
-
-void __wrap_sub_000F6E60(void)
-{
-    if (match.half && active() && g_ecx == match.app && caller(0xed601,4)) {
-        uint32_t n = word(g_ecx+0x6478);
-        if (n && n <= 30) put(g_ecx+0x6478,n+1);
-    }
-    __real_sub_000F6E60();
-}
-
-void __wrap_sub_00162830(void)
-{
-    if (match.phase == PC_FRAME_SCENE && match.half && active() &&
-        (caller(0xf58cc,8) || caller(0xf5a96,8))) {
-        uint32_t rules = word(match.app+0x6414);
-        /* Keep timeline, camera cuts and the actors' event dispatch together.
-         * A second actor pass can fire callbacks even without a timeline step. */
-        if (object(rules,0x10b4,0x236c48) && g_ecx == rules+0x10 &&
-            word(g_ecx) == 0x2476c8 && word(g_esp+4) == word(rules+0x10b0)) {
-            g_esp += 8;
-            return;
-        }
-    }
-    __real_sub_00162830();
 }
 
 /* The optional loading loop has its own lifetime. It has a second pass
@@ -553,7 +456,10 @@ void __wrap_sub_00143EB0(void)
         if (intro.started) intro.half ^= 1;
         intro.started = 1;
     }
+    const uint32_t app = g_ecx;
+    const int known = application(app);
     __real_sub_00143EB0();
+    if (known && *address(app+0xfc)) topspin_motion_camera(app);
 }
 
 void __wrap_sub_0001563A(void)

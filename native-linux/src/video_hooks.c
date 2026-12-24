@@ -10,7 +10,8 @@
 /* frame_capture.h also imports the graphics ABI; title CPU hooks need only
  * this argument-free event publication API. */
 extern void topspin_frame_capture_replay_view(void);
-extern _Thread_local uint32_t g_esp, g_ecx, g_eax;
+extern void topspin_motion_view(uint32_t esp, uint32_t entry);
+extern _Thread_local uint32_t g_esp, g_ecx, g_eax, g_esi;
 extern void __real_sub_0018338A(void);
 extern ptrdiff_t g_xbox_mem_offset;
 extern void sub_00088450_gen(void);
@@ -176,6 +177,8 @@ int topspin_game_video_selected_size(const char *,uint32_t out[2]);
 extern void __real_sub_0006D150(void);
 void __wrap_sub_0006D150(void)
 {
+    /* F0330 keeps the entry of the camera in ESI around both calls. */
+    topspin_motion_view(g_esp,g_esi);
     /* Diagnostic publication carries no guest pointer to the GPU thread.
      * The capture API is default-off and bounded; a user-driven session owns
      * its eventual successful-Present image and matching command history. */
