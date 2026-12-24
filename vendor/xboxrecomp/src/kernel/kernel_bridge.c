@@ -2563,8 +2563,8 @@ static void kernel_vblank_tick(void)
                               clock.period, q.QuadPart >= g_vblank_wait_deadline);
     if (q.QuadPart < g_vblank_wait_deadline)
         return;
-    g_vblank_wait_deadline = (LONGLONG)pc_frame_clock_next(
-        &clock, (uint64_t)q.QuadPart, (uint64_t)g_vblank_wait_deadline);
+    g_vblank_wait_deadline = (LONGLONG)(pc_frame_clock_next(&clock, (uint64_t)q.QuadPart,
+        (uint64_t)g_vblank_wait_deadline) + pc_frame_clock_steer(&clock));
     count++;
     {
         /* Every 10 s with RECOMP_PTIMER_TRACE: the rate actually delivered. */

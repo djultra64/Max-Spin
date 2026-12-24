@@ -2,6 +2,7 @@
  * No device registers or guest state. Own work: djultra64. */
 #ifndef MAXSPIN_PC_FRAME_CLOCK_H
 #define MAXSPIN_PC_FRAME_CLOCK_H
+#include <stdatomic.h>
 #include <stdint.h>
 
 typedef struct PcFrameClock {
@@ -43,5 +44,22 @@ static inline uint64_t pc_frame_clock_next(PcFrameClock *clock, uint64_t now, ui
     if (late >= clock->period) late = 0;
     if (late > correction) late = correction;
     return now + (step - late);
+}
+
+/* How far the grid was moved to stay in step with the display, and how far it
+ * should be, in units of the clock since the start. Only the timer thread
+ * moves it, one small step for each tick: 0.5 ms later at most, or 0.13 ms
+ * earlier, so that no tick is lost or doubled. */
+static _Atomic int64_t pc_frame_shift_wanted, pc_frame_shift;
+
+static inline uint64_t pc_frame_clock_steer(const PcFrameClock *clock)
+{
+    const int64_t shift = atomic_load_explicit(&pc_frame_shift, memory_order_relaxed);
+    const int64_t later = (int64_t)(clock->period / 32u), earlier = (int64_t)(clock->period / 128u);
+    int64_t step = atomic_load_explicit(&pc_frame_shift_wanted, memory_order_relaxed) - shift;
+    if (step > later) step = later;
+    if (step < -earlier) step = -earlier;
+    if (step) atomic_store_explicit(&pc_frame_shift, shift + step, memory_order_relaxed);
+    return (uint64_t)step;          /* added modulo 2^64 */
 }
 #endif

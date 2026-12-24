@@ -17,6 +17,31 @@ void pc_display_connect(PcDisplayService service)
     atomic_store_explicit(&pc_display_service, service, memory_order_release);
 }
 
+static int64_t pc_display_ticks(void)
+{
+    static _Atomic int64_t known;
+    int64_t ticks = atomic_load_explicit(&known, memory_order_relaxed);
+    LARGE_INTEGER frequency;
+    if (!ticks && QueryPerformanceFrequency(&frequency)) {
+        ticks = frequency.QuadPart;
+        atomic_store_explicit(&known, ticks, memory_order_relaxed);
+    }
+    return ticks;
+}
+
+void pc_display_steer(int64_t shift_ns)
+{
+    atomic_store_explicit(&pc_frame_shift_wanted, (int64_t)((double)shift_ns * 1e-9 * (double)pc_display_ticks()),
+                          memory_order_relaxed);
+}
+
+int64_t pc_display_shift(void)
+{
+    const int64_t ticks = pc_display_ticks();
+    const int64_t shift = atomic_load_explicit(&pc_frame_shift, memory_order_relaxed);
+    return ticks > 0 ? (int64_t)((double)shift * 1e9 / (double)ticks) : 0;
+}
+
 void pc_display_acknowledge(uint32_t event_address)
 {
     /* Only the display bit belongs to this clock. Keep other sources live. */

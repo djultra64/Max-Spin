@@ -17,4 +17,10 @@ typedef int (*PcFrameService)(uint32_t object, uint32_t handler,
                               uint32_t context, uint32_t request);
 void pc_display_connect_frame(PcFrameService service);
 
+/* Move the 60 Hz clock against its own start, in nanoseconds. Any thread may
+ * ask. The timer owner gets there in small steps, one at each tick.
+ * pc_display_shift tells how far it is. On the timer owner, during a tick, that
+ * already includes the step which delays the next one. */
+void pc_display_steer(int64_t shift_ns);
+int64_t pc_display_shift(void);
 #endif

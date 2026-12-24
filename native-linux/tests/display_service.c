@@ -33,6 +33,9 @@ static uint32_t kernel_set_event(uint32_t address)
     CHECK(!regs[0] && !summary && irql == 2 && dispatch && address == 0x50004);
     return ++notified;
 }
+typedef struct { long long QuadPart; } LARGE_INTEGER;
+static int QueryPerformanceFrequency(LARGE_INTEGER *f) { f->QuadPart = 10000000; return 1; }
+#include "kernel/pc_frame_clock.h"
 #include "kernel/pc_display_service.inc"
 #include "kernel/pc_frame_dispatch.inc"
 
@@ -55,6 +58,16 @@ static int consume(uint32_t object, uint32_t routine, uint32_t context)
 
 int main(void)
 {
+    /* The shift asked for is reached in small steps, at most 1/32 later. */
+    PcFrameClock clock;
+    CHECK(pc_frame_clock_init(&clock, 10000000, 60));
+    pc_display_steer(2000000);
+    unsigned steps = 0;
+    while (pc_display_shift() != 2000000 && steps++ < 100) (void)pc_frame_clock_steer(&clock);
+    CHECK(steps == 4 && pc_frame_clock_steer(&clock) == 0);
+    pc_display_steer(0);
+    for (steps = 0; pc_display_shift() && steps < 100; ++steps) (void)pc_frame_clock_steer(&clock);
+    CHECK(steps == 16);
     for (unsigned bits=0; bits<256; ++bits) {
         ++trials;
         notified = attempts = 0;

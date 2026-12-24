@@ -1,0 +1,143 @@
+/* Keeps the 60 Hz host clock at a fixed distance before the refreshes of the
+ * display, from the times at which images really reached it. djultra64.
+ *
+ * The clock runs on its own. Every stall moves it against the display, and an
+ * image that comes too late can leave one more image waiting in the driver. The
+ * queue then never empties by itself: the screen still shows every image, one
+ * refresh later than it could. A clock that runs a little slower for a moment
+ * takes that refresh back without leaving out or repeating an image.
+ *
+ * Only arithmetic here, in nanoseconds. No device, clock or thread. */
+#ifndef MAXSPIN_PC_SCANOUT_LOCK_H
+#define MAXSPIN_PC_SCANOUT_LOCK_H
+#include <stdint.h>
+#include <string.h>
+
+enum { PC_SCANOUT_WINDOW = 8 };
+typedef enum {
+    PC_SCANOUT_OFF,                 /* no window chain yet */
+    PC_SCANOUT_WAITING,             /* not enough images yet */
+    PC_SCANOUT_STEERING,
+    PC_SCANOUT_PAUSED,              /* moved too much in a short time */
+    PC_SCANOUT_RATE,                /* the display is not at a multiple of 60 Hz */
+    PC_SCANOUT_VARIABLE,            /* images do not fall on a fixed refresh */
+    PC_SCANOUT_NO_EFFECT            /* moving the clock does not bring them closer */
+} PcScanoutState;
+
+typedef struct {
+    int64_t refresh;                /* length of one refresh */
+    int64_t base[PC_SCANOUT_WINDOW];/* waiting time each image would have with the clock unmoved */
+    int64_t wanted;                 /* where the clock should be, from its start */
+    int64_t spent;                  /* recent movement, forgotten slowly */
+    uint64_t last_flip, resume;
+    uint32_t off_grid;              /* one bit for each of the last flips */
+    unsigned samples, settled, failures, pauses, corrections;
+    int64_t correction;             /* the last one, until its effect has been seen */
+    PcScanoutState state;
+} PcScanoutLock;
+
+static inline const char *pc_scanout_state(PcScanoutState state)
+{
+    static const char *const names[] = {
+        "off", "waiting", "steering", "paused", "rate", "variable", "no_effect"
+    };
+    return (unsigned)state < sizeof names / sizeof names[0] ? names[state] : "off";
+}
+
+/* The time an image should be ready before its refresh. Drivers need a little
+ * over 1 ms of it, and the work of two images in a row is never the same. */
+static inline int64_t pc_scanout_margin(const PcScanoutLock *lock)
+{
+    const int64_t half = lock->refresh / 2;
+    return half < 3500000 ? half : 3500000;
+}
+
+/* A new window chain. The clock stays where it is. */
+static inline void pc_scanout_begin(PcScanoutLock *lock, uint64_t refresh_ns, int64_t shift_ns)
+{
+    memset(lock, 0, sizeof *lock);
+    lock->wanted = shift_ns;
+    lock->state = PC_SCANOUT_RATE;
+    for (int64_t k = 1; k <= 4; ++k) {
+        const int64_t base = 1000000000 / 60 / k, off = (int64_t)refresh_ns - base;
+        if (refresh_ns < 100000000 && (off < 0 ? -off : off) <= base / 200) {
+            lock->refresh = (int64_t)refresh_ns;
+            lock->state = PC_SCANOUT_WAITING;
+        }
+    }
+}
+
+static inline int64_t pc_scanout_stop(PcScanoutLock *lock, PcScanoutState state, int64_t shift_ns)
+{
+    lock->state = state;
+    lock->samples = lock->settled = 0;
+    lock->correction = 0;
+    return lock->wanted = shift_ns;
+}
+
+/* One image that reached the display. ready is when it could have been shown,
+ * image_shift how far the clock had been moved when it was presented and shift
+ * how far it is now. Returns where the clock should go. */
+static inline int64_t pc_scanout_flip(PcScanoutLock *lock, uint64_t flip, uint64_t ready,
+                                      int64_t image_shift, int64_t shift)
+{
+    if (lock->state == PC_SCANOUT_OFF || lock->state > PC_SCANOUT_PAUSED) return lock->wanted;
+    if (flip <= lock->last_flip) return lock->wanted;   /* reported out of order */
+    const int64_t gap = lock->last_flip ? (int64_t)(flip - lock->last_flip) : 0;
+    lock->last_flip = flip;
+    if (gap && gap < 10 * lock->refresh) {
+        const int64_t rest = gap % lock->refresh;
+        const int64_t off = rest < lock->refresh - rest ? rest : lock->refresh - rest;
+        unsigned count = 0;
+        lock->off_grid = lock->off_grid << 1 | (off > lock->refresh / 8);
+        for (uint32_t bits = lock->off_grid; bits; bits &= bits - 1u) ++count;
+        if (count > 8) return pc_scanout_stop(lock, PC_SCANOUT_VARIABLE, shift);
+    }
+    lock->spent -= gap / 100;
+    if (lock->spent < 0) lock->spent = 0;
+    if (lock->state == PC_SCANOUT_PAUSED) {
+        if (flip < lock->resume) return lock->wanted;
+        lock->state = PC_SCANOUT_WAITING;
+        lock->spent = 0;
+    }
+
+    const int64_t slack = flip > ready ? (int64_t)(flip - ready) : 0;
+    if (slack > 6 * lock->refresh) return lock->wanted; /* the window was not being shown */
+    lock->base[lock->samples++ % PC_SCANOUT_WINDOW] = slack + image_shift;
+    const int64_t left = image_shift - lock->wanted;    /* clock units are not whole nanoseconds */
+    lock->settled = left < 1000 && left > -1000 ? lock->settled + 1 : 0;
+    /* Judge a correction only from images made after all of it. While the
+     * clock still slows down, a queue that grows again can add to it. */
+    if (lock->samples < PC_SCANOUT_WINDOW || (lock->settled && lock->settled < PC_SCANOUT_WINDOW))
+        return lock->wanted;
+    lock->state = PC_SCANOUT_STEERING;
+
+    /* The image of the last eight that came closest to missing its refresh. */
+    int64_t low = lock->base[0];
+    for (unsigned i = 1; i < PC_SCANOUT_WINDOW; ++i)
+        if (lock->base[i] < low) low = lock->base[i];
+    const int64_t error = low - lock->wanted - pc_scanout_margin(lock);
+    const int64_t size = error < 0 ? -error : error;
+    if (lock->correction && lock->settled) {
+        const int64_t before = lock->correction < 0 ? -lock->correction : lock->correction;
+        const int same = (error < 0) == (lock->correction < 0);
+        const int failed = size > 1000000 && same && (size > before / 2 || size > lock->refresh / 2);
+        lock->correction = 0;
+        lock->failures = failed ? lock->failures + 1 : 0;
+        if (!failed) lock->pauses = 0;
+        if (lock->failures == 3) return pc_scanout_stop(lock, PC_SCANOUT_NO_EFFECT, shift);
+    }
+    if (size <= 1000000 || (lock->correction < 0 && error < 0)) return lock->wanted;
+
+    lock->spent += size;
+    if (lock->spent > 5 * lock->refresh) {
+        if (++lock->pauses == 3) return pc_scanout_stop(lock, PC_SCANOUT_NO_EFFECT, shift);
+        lock->resume = flip + UINT64_C(5000000000);
+        return pc_scanout_stop(lock, PC_SCANOUT_PAUSED, shift);
+    }
+    if (error > lock->refresh / 2) ++lock->corrections;
+    lock->correction = error;
+    lock->settled = 0;
+    return lock->wanted += error;
+}
+#endif
