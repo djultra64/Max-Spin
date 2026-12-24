@@ -106,7 +106,7 @@ int topspin_graphics_settings_format(const TopspinGraphicsSettings*s,char*out,si
   "# No visible effect in a match. Replays and scenes between points play at the original 30 images per second.\n"
   "# Choose 60 or original.\ncinematic_fps=%s\n%s%s%s",
   s->resolution_height,aa_names[s->aa],filter_names[s->filter2d],s->frame_cap,window_names[s->window_mode],language_names[s->language],cinematic_names[s->cinematic_fps],
-  s->interpolation?"# Trial. The camera pan before a match at 60 images per second, or also the walk-on. Choose off, pan or on.\ninterpolation=":"",
+  s->interpolation?"# Trial. The camera pan before a match at 60 images per second, or also the walk-on and the scenes between points. Choose off, pan or on.\ninterpolation=":"",
   s->interpolation?interpolation_names[s->interpolation]:"",s->interpolation?"\n":"");
  if(!out||size<0||(size_t)size>=sizeof text||bytes<=(size_t)size)return failure(error,n,"INI output buffer too small");
  memcpy(out,text,(size_t)size+1);return success(error,n);

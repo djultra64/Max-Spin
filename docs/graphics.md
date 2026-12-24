@@ -74,7 +74,7 @@ Leave `Saves` alone.
 | `window_mode` | `windowed` or `fullscreen` |
 | `language` | `english`, `french` or `german`. Optional. Without it the game uses English. |
 | `cinematic_fps` | `60` (default if omitted) or `original`. No visible effect in a match. |
-| `interpolation` | `off` (default if omitted), `pan` or `on`. Trial of 60 images per second for the camera pan before a match, or also for the players' walk-on. |
+| `interpolation` | `off` (default if omitted), `pan` or `on`. Trial of 60 images per second for the camera pan before a match, or also for the players' walk-on and the scenes between points. Not for replays. |
 
 The `language`, `cinematic_fps` and `interpolation` keys need v0.3.0 or newer.
 Saving Graphics Options preserves the three choices. Older versions reject an
@@ -84,8 +84,8 @@ and remove the lines before using it with an older version.
 With `interpolation`, Max Spin draws a picture between two of the game's own and
 leaves it out when the PC has no time for it. It has only been tried on one Linux
 PC, and needs about 100 MB more graphics memory at 1080p and 400 MB at 4K with
-SSAA. Every cut, and some of the crowd, light and overlays, still change 30 times
-per second.
+SSAA. Replays stay at 30. So does the image right after a cut, and some of the
+crowd, light and overlays still change 30 times per second.
 
 ## Replays and cutscenes
 

@@ -9,7 +9,7 @@ typedef enum {TOPSPIN_AA_GUEST,TOPSPIN_AA_OFF,TOPSPIN_AA_MSAA2,TOPSPIN_AA_MSAA4,
 typedef enum {TOPSPIN_FILTER_ORIGINAL,TOPSPIN_FILTER_SUPERXBR2X,TOPSPIN_FILTER_SUPERXBR4X,TOPSPIN_FILTER_COUNT} TopspinGraphicsFilter;
 typedef enum {TOPSPIN_WINDOW_WINDOWED,TOPSPIN_WINDOW_FULLSCREEN,TOPSPIN_WINDOW_MODE_COUNT} TopspinWindowMode;
 typedef enum {TOPSPIN_CINEMATIC_60,TOPSPIN_CINEMATIC_ORIGINAL,TOPSPIN_CINEMATIC_COUNT} TopspinCinematicFps;
-/* A picture between two of the title's in the pan before a match, or also in the walk-on. */
+/* A picture between two of the title's in the pan before a match, or also in the walk-on and the scenes between points. */
 typedef enum {TOPSPIN_INTERPOLATION_OFF,TOPSPIN_INTERPOLATION_PAN,TOPSPIN_INTERPOLATION_ON,TOPSPIN_INTERPOLATION_COUNT} TopspinInterpolation;
 /* The three languages on the USA disc. */
 typedef enum {TOPSPIN_LANGUAGE_ENGLISH,TOPSPIN_LANGUAGE_FRENCH,TOPSPIN_LANGUAGE_GERMAN,TOPSPIN_LANGUAGE_COUNT} TopspinLanguage;
