@@ -533,9 +533,20 @@ static void remember_gap(const PcFrameTag *tag, PcReplay *r)
     slow[slot].tag = *tag;
     memcpy(slow[slot].count, r->count, sizeof r->count);
 }
-static TraceFrame trace_ring[TRACE_FRAMES], trace_frame;
-static unsigned trace_count, trace_next, after_trigger;
-static uint64_t trigger, group_lost;
+/* What made some replay images worth keeping, the least telling one first.
+ * LEFT: an actor is no longer drawn in a view, which its visibility test or
+ * the end of the shot also does. FAILED: draws were refused, or the image is
+ * empty. RETURNED: an actor left a view and came back after a few images. */
+enum { LOST_NONE, LOST_LEFT, LOST_FAILED, LOST_RETURNED, LOST_KINDS, LOST_GAP = 6 };
+typedef struct {
+    TraceFrame frames[TRACE_FRAMES];
+    uint64_t trigger;
+    unsigned count, next, kind;
+} TraceRing;
+static TraceRing trace, kept;           /* running, and the images around the last best trigger */
+static TraceFrame trace_frame;
+static unsigned after_trigger;          /* images still to add before keeping them */
+static uint64_t lost_kinds[LOST_KINDS], group_lost;
 static unsigned n_groups;
 static uint64_t last_summary;
 static atomic_int cost_owner;
@@ -551,7 +562,7 @@ static void observe_batch(PcReplay *r, uint64_t accepted, uint64_t meshes, uint6
     int drawn = r->count[PB_MESH] + r->count[PB_SCREEN] != accepted;
     int suppressed = r->count[PB_NO_WRITE] != masked;
     if (!drawn && !suppressed) ++r->count[rejected_reason];
-    if (batch_tag.phase != PC_TAG_PHASE_REPLAY || (trigger && !after_trigger)) return;
+    if (batch_tag.phase != PC_TAG_PHASE_REPLAY) return;
     unsigned i;
     for (i = 0; i < trace_frame.used; ++i) {
         TraceRow *row = &trace_frame.rows[i];
@@ -586,44 +597,102 @@ static void observe_batch(PcReplay *r, uint64_t accepted, uint64_t meshes, uint6
     if (drawn && r->count[PB_MESH] != meshes) row->mesh_revision = r->revision;
 }
 
-static int lost_actor(const TraceFrame *previous)
+/* The n-th image before the current one. */
+static const TraceFrame *past(unsigned n)
 {
-    if (!previous->used || !trace_frame.used) return 0;
-    const PcFrameTag *now = &trace_frame.rows[0].tag;
-    for (unsigned i = 0; i < previous->used; ++i) {
-        const TraceRow *row = &previous->rows[i];
-        const PcFrameTag *tag = &row->tag;
-        if (!row->accepted || !(tag->valid & PC_TAG_HAS_ACTOR) || tag->shot != now->shot ||
-            tag->sequence != now->sequence || tag->update + 1 != now->update ||
-            (now->flags & PC_TAG_DISCONTINUITY)) continue;
-        unsigned j;
-        for (j = 0; j < trace_frame.used; ++j) {
-            const TraceRow *next = &trace_frame.rows[j];
-            if (next->accepted && (next->tag.valid & PC_TAG_HAS_ACTOR) &&
-                next->tag.actor == tag->actor && next->tag.view == tag->view &&
-                next->tag.pass == tag->pass) break;
-        }
-        if (j == trace_frame.used) return 1;
+    return &trace.frames[(trace.next + TRACE_FRAMES - n) % TRACE_FRAMES];
+}
+
+/* b is the next image of the same shot. */
+static int follows(const TraceFrame *a, const TraceFrame *b)
+{
+    if (!a->used || !b->used) return 0;
+    const PcFrameTag *t = &a->rows[0].tag, *u = &b->rows[0].tag;
+    return t->shot == u->shot && t->sequence == u->sequence && t->update + 1 == u->update &&
+           !(u->flags & PC_TAG_DISCONTINUITY);
+}
+
+/* The main view is in every image. The insets open and close together with the
+ * number of views, and one that closed has lost nobody. */
+static int same_view(const TraceFrame *a, const TraceFrame *b, uint32_t view)
+{
+    const PcFrameTag *t = &a->rows[0].tag, *u = &b->rows[0].tag;
+    return !view || (t->view_count == u->view_count && !((t->valid ^ u->valid) & PC_TAG_HAS_VIEW_COUNT));
+}
+
+static int actor_row(const TraceRow *row)
+{
+    const uint32_t bits = PC_TAG_HAS_ACTOR | PC_TAG_HAS_VIEW;
+    return row->accepted && (row->tag.valid & bits) == bits;
+}
+
+static int draws_actor(const TraceFrame *f, const PcFrameTag *tag)
+{
+    for (unsigned i = 0; i < f->used; ++i) {
+        const PcFrameTag *t = &f->rows[i].tag;
+        if (actor_row(&f->rows[i]) && t->actor == tag->actor && t->view == tag->view &&
+            t->pass == tag->pass) return 1;
     }
     return 0;
 }
 
+static int actor_left(const TraceFrame *previous)
+{
+    if (!follows(previous, &trace_frame)) return 0;
+    for (unsigned i = 0; i < previous->used; ++i) {
+        const PcFrameTag *tag = &previous->rows[i].tag;
+        if (actor_row(&previous->rows[i]) && same_view(previous, &trace_frame, tag->view) &&
+            !draws_actor(&trace_frame, tag)) return 1;
+    }
+    return 0;
+}
+
+/* For how many images an actor of this one was gone, or 0. */
+static unsigned actor_returned(void)
+{
+    for (unsigned i = 0; i < trace_frame.used; ++i) {
+        const PcFrameTag *tag = &trace_frame.rows[i].tag;
+        if (!actor_row(&trace_frame.rows[i])) continue;
+        const TraceFrame *next = &trace_frame;
+        for (unsigned n = 1; n <= trace.count && n <= LOST_GAP + 1; ++n) {
+            const TraceFrame *f = past(n);
+            if (!follows(f, next) || !same_view(f, next, tag->view)) break;
+            if (draws_actor(f, tag)) {
+                if (n > 1) return n - 1;
+                break;
+            }
+            next = f;
+        }
+    }
+    return 0;
+}
+
+/* The ring never stops. A trigger keeps a copy of it, and a later one of the
+ * same kind or a more telling one takes its place, so that what every replay
+ * does cannot use up the only copy before the fault. */
 static void remember_trace(const PcFrameTag *tag, const PcReplay *r)
 {
-    if ((trace_frame.used || tag->phase == PC_TAG_PHASE_REPLAY) && (!trigger || after_trigger)) {
-        const TraceFrame *previous = &trace_ring[(trace_next + TRACE_FRAMES - 1) % TRACE_FRAMES];
-        if (trigger) --after_trigger;
-        else if (r->count[PB_ALIAS_FAILED] || r->count[PB_SHADOW_MISMATCH] ||
-                 r->count[PB_ROUTE] || r->count[PB_BACKEND] ||
-                 (trace_count && (lost_actor(previous) || (previous->used && !trace_frame.used)))) {
-            trigger = tag->present_id;
-            after_trigger = TRACE_FRAMES / 2;
-        }
-        trace_frame.id = tag->present_id;
-        trace_ring[trace_next] = trace_frame;
-        trace_next = (trace_next + 1) % TRACE_FRAMES;
-        if (trace_count < TRACE_FRAMES) ++trace_count;
-    }
+    if (!trace_frame.used && tag->phase != PC_TAG_PHASE_REPLAY) return;
+    const TraceFrame *previous = past(1);
+    const unsigned gone = actor_returned();
+    unsigned kind = LOST_NONE;
+    if (gone) kind = LOST_RETURNED;
+    else if (r->count[PB_ALIAS_FAILED] || r->count[PB_SHADOW_MISMATCH] ||
+             r->count[PB_ROUTE] || r->count[PB_BACKEND] ||
+             (trace.count && previous->used && !trace_frame.used)) kind = LOST_FAILED;
+    else if (trace.count && actor_left(previous)) kind = LOST_LEFT;
+    ++lost_kinds[kind];
+    trace_frame.id = tag->present_id;
+    trace.frames[trace.next] = trace_frame;
+    trace.next = (trace.next + 1) % TRACE_FRAMES;
+    if (trace.count < TRACE_FRAMES) ++trace.count;
+    if (kind && kind >= kept.kind && (!after_trigger || kind > trace.kind)) {
+        trace.trigger = tag->present_id;
+        trace.kind = kind;
+        /* Leave room for the last image that still had the actor. */
+        after_trigger = TRACE_FRAMES - 2 - gone;
+        if (after_trigger > TRACE_FRAMES / 2) after_trigger = TRACE_FRAMES / 2;
+    } else if (after_trigger && !--after_trigger) kept = trace;
     trace_frame.used = 0;
 }
 
@@ -853,16 +922,25 @@ void nv2a_pb_cost_report(void)
                 (unsigned long long)c[PB_GATHER_NS],(unsigned long long)c[PB_COMPARE_BYTES],
                 (unsigned long long)c[PB_UPDATE_BYTES]);
     }
-    fprintf(stderr,"[REPLAY-TRACE] pb=ring generation=%u image=%u leg=%u trigger=%llu frames=%u ungrouped=%llu\n",
-            totals.tag.generation,totals.tag.image,totals.tag.leg,(unsigned long long)trigger,
-            trace_count,(unsigned long long)group_lost);
-    /* Keep routine image handoffs short. Leg 3 is the validation worker. */
-    if (!trigger && totals.tag.leg != 3) return;
-    for (unsigned i = 0; i < trace_count; ++i) {
-        TraceFrame *f = &trace_ring[(trace_next + TRACE_FRAMES - trace_count + i) % TRACE_FRAMES];
+    static const char *const kinds[LOST_KINDS] = {"none", "left", "failed", "returned"};
+    if (after_trigger) kept = trace;    /* ended before its last images */
+    const TraceRing *ring = kept.kind ? &kept : &trace;
+    fprintf(stderr,"[REPLAY-TRACE] pb=ring generation=%u image=%u leg=%u trigger=%llu frames=%u ungrouped=%llu"
+            " kind=%s left=%llu failed=%llu returned=%llu\n",
+            totals.tag.generation,totals.tag.image,totals.tag.leg,(unsigned long long)ring->trigger,
+            ring->count,(unsigned long long)group_lost,kinds[ring->kind],
+            (unsigned long long)lost_kinds[LOST_LEFT],(unsigned long long)lost_kinds[LOST_FAILED],
+            (unsigned long long)lost_kinds[LOST_RETURNED]);
+    /* Keep routine image handoffs short: an actor that only left is no news
+     * unless the trace was asked for. Leg 3 is the validation worker. */
+    const char *detail = getenv("TOPSPIN_REPLAY_TRACE");
+    if (ring->kind < LOST_FAILED && !(ring->kind && detail && !strcmp(detail, "1")) &&
+        totals.tag.leg != 3) return;
+    for (unsigned i = 0; i < ring->count; ++i) {
+        const TraceFrame *f = &ring->frames[(ring->next + TRACE_FRAMES - ring->count + i) % TRACE_FRAMES];
         for (unsigned j = 0; j < f->used; ++j) {
-            TraceRow *row = &f->rows[j];
-            PcFrameTag *t = &row->tag;
+            const TraceRow *row = &f->rows[j];
+            const PcFrameTag *t = &row->tag;
             fprintf(stderr, "[REPLAY-TRACE] pb=batch generation=%u image=%u leg=%u present_id=%llu sequence=%u"
                     " update=%u shot=%u views=%u view=%u pass=%u actor=%u valid=%x flags=%x publication=%u wrap=%u"
                     " rect=%u,%u,%u,%u attempts=%u accepted=%u rejected=%u masked=%u reasons=%x vertices=%u"

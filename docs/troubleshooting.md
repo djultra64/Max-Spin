@@ -256,7 +256,8 @@ These are hints and not faults by themselves: a player who leaves the picture
 for a moment also counts. If a player flickers in a replay, start Max Spin with
 `TOPSPIN_REPLAY_TRACE=1`, repeat the replay and keep the log. It adds one line
 for each camera and each player at the end of a sequence, the updates around the
-first anomaly of a sequence and a check of the players' bones. Those lines are
+first anomaly of a sequence and a check of the players' bones. Leaving the match also
+writes the images in which a player left a view. The lines of the sequences are
 written while the match runs and can cause a small hitch, so remove the variable
 for normal play and before comparing frame times.
 
