@@ -522,10 +522,15 @@ static void drain_frame_events(void) {
 }
 
 /* Windows destroys this mode's view with the process. Leave its last image,
- * or black, in the window that the next mode will use. */
-static void keep_last_image(void) {
+ * or black, in the window that the next mode will use. The render owner must
+ * be out of present for an image. */
+static void keep_last_image(int readable) {
 #ifdef _WIN32
-    topspin_windows_hold_image();
+    uint32_t width=0,height=0;
+    const void *pixels=readable && foreign_window ? pc_vk_last_picture(&width,&height) : NULL;
+    topspin_windows_hold_image(pixels,width,height);
+#else
+    (void)readable;
 #endif
 }
 
@@ -546,7 +551,7 @@ static void report_frame_stats(void) {
     for(unsigned retry=0; pthread_mutex_trylock(&present_lock); ++retry) {
         if(retry==50) {
             fputs("[FRAME-PACING] shutdown=owner-busy\n",stderr);
-            keep_last_image();
+            keep_last_image(0);
             atomic_store(&frame_closing,FRAME_REPORTED);
             return;
         }
@@ -565,7 +570,7 @@ static void report_frame_stats(void) {
     uint64_t times[2];
     pc_frame_worker_finish(shutdown,vk_done,times);
     publish_endpoints(times);
-    keep_last_image();
+    keep_last_image(1);
     atomic_store(&frame_closing,FRAME_REPORTED);
 }
 

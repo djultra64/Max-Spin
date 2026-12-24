@@ -141,30 +141,39 @@ void topspin_windows_show_drawable(void)
  PostMessageW(drawable,MAXSPIN_PICTURE_SHOWN,0,0);
 }
 
-static int covers_screen(HWND window)
+/* A section that only this process and the window's owner know. Returns the
+ * owner's handle, which the owner closes. */
+static HANDLE hand_over(const void *pixels,size_t bytes)
 {
- RECT client;
- MONITORINFO info={.cbSize=sizeof info};
- return GetClientRect(window,&client)&&
-     GetMonitorInfoW(MonitorFromWindow(window,MONITOR_DEFAULTTONEAREST),&info)&&
-     client.right>=info.rcMonitor.right-info.rcMonitor.left&&
-     client.bottom>=info.rcMonitor.bottom-info.rcMonitor.top;
+ DWORD owner=0;
+ GetWindowThreadProcessId(drawable,&owner);
+ HANDLE process=OpenProcess(PROCESS_DUP_HANDLE,FALSE,owner),given=NULL;
+ HANDLE section=process?CreateFileMappingW(INVALID_HANDLE_VALUE,NULL,PAGE_READWRITE,0,(DWORD)bytes,NULL):NULL;
+ void *view=section?MapViewOfFile(section,FILE_MAP_WRITE,0,0,bytes):NULL;
+ if(view){
+  memcpy(view,pixels,bytes);
+  UnmapViewOfFile(view);
+  if(!DuplicateHandle(GetCurrentProcess(),section,process,&given,0,FALSE,DUPLICATE_SAME_ACCESS))given=NULL;
+ }
+ if(section)CloseHandle(section);
+ if(process)CloseHandle(process);
+ return given;
 }
 
-/* Call after the last image, before this process and its view end. The wait
- * lets the images already queued reach the screen, so none of them is newer
- * than the one kept. A window that covers the screen goes black instead: the
- * driver may show its images without the desktop, and a copy is then black or
- * minutes old. A supervisor that does not answer is left alone. */
-void topspin_windows_hold_image(void)
+/* Call after the last image, before this process and its view end. The pixels
+ * are B,G,R,X rows from the top. Without them the window goes black. A
+ * supervisor that does not answer is left alone. */
+void topspin_windows_hold_image(const void *pixels,uint32_t width,uint32_t height)
 {
  if(!presentation_view||!view_shown)return;
- const int keep=!covers_screen(drawable);
- if(keep)Sleep(50);
+ HANDLE given=NULL;
+ if(pixels&&width&&height&&width<=0x7fff&&height<=0x7fff)
+  given=hand_over(pixels,(size_t)width*height*4);
  DWORD_PTR kept=0;
  ULONGLONG start=GetTickCount64();
- if(!SendMessageTimeoutW(drawable,MAXSPIN_PICTURE_HOLD,keep,0,SMTO_ABORTIFHUNG,1000,&kept))kept=0;
- fprintf(stderr,"[WINDOW] between modes: %s ms=%llu\n",kept?"last image":"black",(unsigned long long)(GetTickCount64()-start));
+ if(!SendMessageTimeoutW(drawable,MAXSPIN_PICTURE_HOLD,(WPARAM)given,MAKELPARAM(width,height),SMTO_ABORTIFHUNG,1000,&kept))kept=0;
+ if(kept)fprintf(stderr,"[WINDOW] between modes: last image %ux%u ms=%llu\n",width,height,(unsigned long long)(GetTickCount64()-start));
+ else fprintf(stderr,"[WINDOW] between modes: black, %s\n",!pixels?"no last image from the renderer":!given?"the image could not be handed over":"the window did not take the image");
 }
 
 /* Main-thread only. Resizing the child automatically invalidates the swap

@@ -34,7 +34,7 @@ static LRESULT CALLBACK procedure(HWND h,UINT m,WPARAM w,LPARAM l)
 {
  if(m==WM_CLOSE){if(!closing)close_deadline=GetTickCount64()+WORKER_CLOSE_MS;closing=1;if(quit_event)SetEvent(quit_event);return 0;}
  LRESULT painted;
- if(session_picture_message(h,m,w,&painted))return painted;
+ if(session_picture_message(h,m,w,l,&painted))return painted;
  if(m==WM_DESTROY){PostQuitMessage(0);return 0;}
  if(m==WM_DPICHANGED){
   RECT next=*(RECT*)l;

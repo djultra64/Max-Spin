@@ -12,7 +12,7 @@ target_link_libraries(window_lifetime PRIVATE Vulkan::Vulkan user32 gdi32 advapi
 target_link_options(window_lifetime PRIVATE -municode)
 enable_testing()
 add_test(NAME window_lifetime COMMAND window_lifetime)
-set_tests_properties(window_lifetime PROPERTIES TIMEOUT 90)
+set_tests_properties(window_lifetime PROPERTIES TIMEOUT 90 SKIP_RETURN_CODE 77)
 add_executable(native_io ../tests/native_io.c ../src/host_windows.c ../runtime/guest_turn_windows.c "${TOPSPIN_FRONTEND_INCLUDE}/sprite_ui_admission.c")
 target_include_directories(native_io PRIVATE ../src ../runtime "${TOPSPIN_FRONTEND_INCLUDE}" "${TOPSPIN_SDK_ROOT}/src" "${TOPSPIN_SDK_ROOT}/src/d3d")
 target_compile_definitions(native_io PRIVATE GUEST_TURN_NO_WRAPPERS=)

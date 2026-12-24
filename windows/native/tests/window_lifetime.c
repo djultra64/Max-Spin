@@ -1,13 +1,15 @@
 /* Real Vulkan workers take turns in one persistent window, as the modes of the
  * game do. Until the next one has an image, the screen may show only the last
- * worker's in a window, and only black in fullscreen. A window/driver contract,
- * never a game claim. djultra64. */
+ * worker's, in a window and in fullscreen, or black if that worker left none.
+ * A window/driver contract, never a game claim: the workers draw and hand over
+ * their own test picture, not the renderer's. djultra64. */
 #define VK_USE_PLATFORM_WIN32_KHR
 #include <windows.h>
 #include <vulkan/vulkan.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 #include <wchar.h>
 #include "host_windows.h"
 #include "d3d8_vk.h"
@@ -19,10 +21,19 @@
 #define CHECK(x) do { if (!(x)) { fprintf(stderr, "FAIL line %d: %s\n", __LINE__, #x); return 1; } } while (0)
 #define VK(x) CHECK((x) == VK_SUCCESS)
 
-enum { WORKERS = 4, KILLED = 2, SAMPLES = 4096, MAX_IMAGES = 16, GAP_MS = 600 };
+enum { WORKERS = 5, WITHOUT_PICTURE = 2, KILLED = 3, SAMPLES = 4096, MAX_IMAGES = 16, GAP_MS = 600,
+       PROBES = 3, SKIPPED = 77 };
 static const COLORREF colors[WORKERS] = {
-    RGB(51, 51, 204), RGB(26, 179, 51), RGB(204, 102, 26), RGB(153, 26, 153)
+    RGB(51, 51, 204), RGB(26, 179, 51), RGB(51, 153, 179), RGB(204, 102, 26), RGB(153, 26, 153)
 };
+/* The first and the last quarter of the diagonal have other colors, so a
+ * picture that is turned, shifted or at another scale is found out. */
+static COLORREF color_at(unsigned number, unsigned point)
+{
+    const COLORREF color = colors[number];
+    return point == 1 ? color : point == 0 ? RGB(GetGValue(color), GetBValue(color), GetRValue(color)) :
+        RGB(255 - GetRValue(color), 255 - GetGValue(color), 255 - GetBValue(color));
+}
 static unsigned created, destroyed, deactivated;
 
 void xbox_HostInputFocus(int focus) { (void)focus; }
@@ -32,7 +43,7 @@ IDirect3DDevice8 *xbox_GetD3DDevice(void) { return NULL; }
 static LRESULT CALLBACK procedure(HWND window, UINT message, WPARAM w, LPARAM l)
 {
     LRESULT result;
-    if (session_picture_message(window, message, w, &result)) return result;
+    if (session_picture_message(window, message, w, l, &result)) return result;
     if (message == WM_CREATE) created++;
     if (message == WM_DESTROY) destroyed++;
     if (message == WM_ACTIVATE && LOWORD(w) == WA_INACTIVE) deactivated++;
@@ -116,6 +127,35 @@ static int worker(uintptr_t owner, unsigned number)
     for (uint32_t i = 0; i < image_count; i++)
         VK(vkCreateSemaphore(device, &semaphore_info, NULL, finished + i));
 
+    const VkDeviceSize bytes = (VkDeviceSize)width * height * 4;
+    VkBufferCreateInfo buffer_info = {.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO, .size = bytes,
+        .usage = VK_BUFFER_USAGE_TRANSFER_SRC_BIT};
+    VkBuffer buffer;
+    VK(vkCreateBuffer(device, &buffer_info, NULL, &buffer));
+    VkMemoryRequirements needs;
+    vkGetBufferMemoryRequirements(device, buffer, &needs);
+    VkPhysicalDeviceMemoryProperties types;
+    vkGetPhysicalDeviceMemoryProperties(gpu.device, &types);
+    const VkMemoryPropertyFlags wanted = VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
+    VkMemoryAllocateInfo memory_info = {.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO, .allocationSize = needs.size};
+    while (!(needs.memoryTypeBits >> memory_info.memoryTypeIndex & 1) ||
+           (types.memoryTypes[memory_info.memoryTypeIndex].propertyFlags & wanted) != wanted)
+        CHECK(++memory_info.memoryTypeIndex < types.memoryTypeCount);
+    VkDeviceMemory memory;
+    VK(vkAllocateMemory(device, &memory_info, NULL, &memory));
+    VK(vkBindBufferMemory(device, buffer, memory, 0));
+    void *upload;
+    VK(vkMapMemory(device, memory, 0, VK_WHOLE_SIZE, 0, &upload));
+    uint32_t *picture = malloc((size_t)bytes);
+    CHECK(picture);
+    for (int y = 0; y < height; y++) for (int x = 0; x < width; x++) {
+        const COLORREF c = color_at(number, x < width / 4 && y < height / 4 ? 0 :
+                                    x >= width - width / 4 && y >= height - height / 4 ? 2 : 1);
+        picture[(size_t)y * width + x] = (uint32_t)GetRValue(c) << 16 | (uint32_t)GetGValue(c) << 8 | GetBValue(c);
+        ((uint32_t *)upload)[(size_t)y * width + x] = 0xff000000u |
+            (format.format == VK_FORMAT_B8G8R8A8_UNORM ? picture[(size_t)y * width + x] : c);
+    }
+
     Sleep(GAP_MS);
     for (unsigned frame = 0; frame < 45; frame++) {
         uint32_t index;
@@ -130,10 +170,9 @@ static int worker(uintptr_t owner, unsigned number)
             VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 0, VK_ACCESS_TRANSFER_WRITE_BIT);
         vkCmdPipelineBarrier(commands, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT,
                              0, 0, NULL, 0, NULL, 1, &ready);
-        VkClearColorValue color = {{GetRValue(colors[number]) / 255.f, GetGValue(colors[number]) / 255.f,
-                                    GetBValue(colors[number]) / 255.f, 1}};
-        vkCmdClearColorImage(commands, images[index], VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
-                             &color, 1, &ready.subresourceRange);
+        VkBufferImageCopy whole = {.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1},
+            .imageExtent = {(uint32_t)width, (uint32_t)height, 1}};
+        vkCmdCopyBufferToImage(commands, buffer, images[index], VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &whole);
         VkImageMemoryBarrier done = barrier(images[index], VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
             VK_IMAGE_LAYOUT_PRESENT_SRC_KHR, VK_ACCESS_TRANSFER_WRITE_BIT, 0);
         vkCmdPipelineBarrier(commands, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT,
@@ -154,15 +193,15 @@ static int worker(uintptr_t owner, unsigned number)
     printf("PASS worker %u real Vulkan present in a local view\n", number);
     fflush(stdout);
     if (number == KILLED) TerminateProcess(GetCurrentProcess(), 7);
-    topspin_windows_hold_image();
+    topspin_windows_hold_image(number == WITHOUT_PICTURE ? NULL : picture, (uint32_t)width, (uint32_t)height);
     fflush(NULL);
     _exit(0);
 }
 
-typedef struct { double at; COLORREF color; } Sample;
+typedef struct { double at; COLORREF color[PROBES]; } Sample;
 static Sample samples[SAMPLES];
-static unsigned sample_count, sample_reads;
-static POINT sample_point;
+static unsigned sample_count, sample_reads, sample_failures;
+static POINT sample_point[PROBES]; /* top left, centre, bottom right */
 static volatile LONG stop_sampling;
 static double seconds(void)
 {
@@ -172,20 +211,43 @@ static double seconds(void)
     return (double)now.QuadPart / (double)rate.QuadPart;
 }
 
-/* What a person sees, from the finished desktop. Only changes are kept. */
+/* What a person sees, from the finished desktop. One copy holds all points, so
+ * they belong to the same moment. Only changes are kept. */
 static DWORD WINAPI watch_screen(void *unused)
 {
     (void)unused;
-    HDC screen = GetDC(NULL);
+    const POINT first = sample_point[0], last = sample_point[PROBES - 1];
+    const int width = last.x - first.x + 1, height = last.y - first.y + 1;
+    HDC screen = GetDC(NULL), copy = CreateCompatibleDC(screen);
+    HBITMAP bitmap = CreateCompatibleBitmap(screen, width, height);
+    HGDIOBJ previous = SelectObject(copy, bitmap);
     while (!stop_sampling && sample_count < SAMPLES) {
-        COLORREF color = GetPixel(screen, sample_point.x, sample_point.y);
+        Sample now = {0};
+        if (!BitBlt(copy, 0, 0, width, height, screen, first.x, first.y, SRCCOPY)) sample_failures++;
+        for (unsigned i = 0; i < PROBES; i++)
+            now.color[i] = GetPixel(copy, sample_point[i].x - first.x, sample_point[i].y - first.y);
+        now.at = seconds();
         sample_reads++;
-        if (!sample_count || samples[sample_count - 1].color != color)
-            samples[sample_count++] = (Sample){seconds(), color};
+        if (!sample_count || memcmp(samples[sample_count - 1].color, now.color, sizeof now.color))
+            samples[sample_count++] = now;
         Sleep(1);
     }
+    SelectObject(copy, previous);
+    DeleteObject(bitmap);
+    DeleteDC(copy);
     ReleaseDC(NULL, screen);
     return 0;
+}
+/* The copies of the screen in the other thread can use an object for a moment. */
+static DWORD kept_objects(void)
+{
+    DWORD least = GetGuiResources(GetCurrentProcess(), GR_GDIOBJECTS);
+    for (int i = 0; i < 20; i++) {
+        Sleep(1);
+        const DWORD now = GetGuiResources(GetCurrentProcess(), GR_GDIOBJECTS);
+        if (now < least) least = now;
+    }
+    return least;
 }
 
 static int near_color(COLORREF a, COLORREF b)
@@ -194,9 +256,20 @@ static int near_color(COLORREF a, COLORREF b)
            abs(GetBValue(a) - GetBValue(b)) < 8;
 }
 
+/* What the screen may show, in this order. NONE is black. */
+enum { NONE = -1 };
+static const int expected[] = {NONE, 0, 1, 2, NONE, 3, NONE, 4};
+static int shows(const COLORREF color[PROBES], unsigned state)
+{
+    for (unsigned i = 0; i < PROBES; i++)
+        if (!near_color(color[i], expected[state] == NONE ? RGB(0, 0, 0) : color_at((unsigned)expected[state], i)))
+            return 0;
+    return 1;
+}
+
 static int session(const wchar_t *program, int fullscreen)
 {
-    created = destroyed = deactivated = sample_count = sample_reads = 0;
+    created = destroyed = deactivated = sample_count = sample_reads = sample_failures = 0;
     stop_sampling = 0;
     int width = fullscreen ? GetSystemMetrics(SM_CXSCREEN) : 640;
     int height = fullscreen ? GetSystemMetrics(SM_CYSCREEN) : 360;
@@ -212,11 +285,21 @@ static int session(const wchar_t *program, int fullscreen)
     int focused = GetForegroundWindow() == owner;
     RECT client;
     CHECK(GetClientRect(owner, &client));
-    sample_point = (POINT){client.right / 2, client.bottom / 2};
-    ClientToScreen(owner, &sample_point);
+    for (int i = 0; i < PROBES; i++) {
+        sample_point[i] = (POINT){client.right * (1 + 3 * i) / 8, client.bottom * (1 + 3 * i) / 8};
+        ClientToScreen(owner, &sample_point[i]);
+    }
+    HDC screen = GetDC(NULL);
+    const int readable = GetPixel(screen, sample_point[1].x, sample_point[1].y) != CLR_INVALID;
+    ReleaseDC(NULL, screen);
+    if (!readable) {
+        puts("SKIP the desktop cannot be read. Run this test in an unlocked local session.");
+        return SKIPPED;
+    }
     HANDLE watcher = CreateThread(NULL, 0, watch_screen, NULL, 0, NULL);
     CHECK(watcher);
     double started = seconds(), ended[WORKERS];
+    DWORD bitmaps = 0;
     deactivated = 0;
     for (unsigned i = 0; i < WORKERS; i++) {
         wchar_t command[33000];
@@ -238,6 +321,13 @@ static int session(const wchar_t *program, int fullscreen)
         CloseHandle(child.hProcess);
         CHECK(IsWindow(owner) && IsWindowVisible(owner) && !IsIconic(owner) && created == 1 && !destroyed);
         CHECK(!focused || GetForegroundWindow() == owner);
+        /* One kept picture each time, and nothing else that stays. */
+        const DWORD objects = kept_objects();
+        if (!i) bitmaps = objects;
+        if (i == 1 || i == WORKERS - 1) if (objects > bitmaps) {
+            printf("FAIL %lu GDI objects after worker %u, %lu after the first\n", objects, i, bitmaps);
+            return 1;
+        }
     }
     /* Nobody draws any more. */
     for (double end = seconds() + .3; seconds() < end; Sleep(5)) {
@@ -250,21 +340,18 @@ static int session(const wchar_t *program, int fullscreen)
     printf("SCREEN %s focused=%d deactivated=%u reads=%u\n", fullscreen ? "fullscreen" : "windowed",
            focused, deactivated, sample_reads);
     for (unsigned i = 0; i < sample_count; i++)
-        printf("  %.3f s #%02x%02x%02x\n", samples[i].at - started, GetRValue(samples[i].color),
-               GetGValue(samples[i].color), GetBValue(samples[i].color));
+        printf("  %.3f s #%06lx #%06lx #%06lx (BGR)\n", samples[i].at - started,
+               samples[i].color[0], samples[i].color[1], samples[i].color[2]);
     for (unsigned i = 0; i < WORKERS; i++) printf("  worker %u ended at %.3f s\n", i, ended[i] - started);
     fflush(stdout);
-    const COLORREF black = RGB(0, 0, 0), kept[] = {black, colors[0], colors[1], colors[2], black, colors[3]},
-        covered[] = {black, colors[0], black, colors[1], black, colors[2], black, colors[3], black};
-    const COLORREF *expected = fullscreen ? covered : kept;
-    const unsigned count = fullscreen ? sizeof covered / sizeof *covered : sizeof kept / sizeof *kept;
     unsigned at = 0;
+    const unsigned count = sizeof expected / sizeof *expected;
     for (unsigned i = 0; i < sample_count; i++) {
-        if (near_color(samples[i].color, expected[at])) continue;
+        if (shows(samples[i].color, at)) continue;
         CHECK(++at < count);
-        CHECK(near_color(samples[i].color, expected[at]));
+        CHECK(shows(samples[i].color, at));
     }
-    CHECK(at + 1 == count);
+    CHECK(at + 1 == count && !sample_failures);
     CHECK(!focused || !deactivated);
     DestroyWindow(owner);
     CHECK(destroyed == 1);
@@ -282,8 +369,9 @@ int wmain(int argc, wchar_t **argv)
     wchar_t program[32768];
     CHECK(GetModuleFileNameW(NULL, program, 32768));
     int only = argc == 2 ? !wcscmp(argv[1], L"fullscreen") : -1;
-    if (only != 1 && session(program, 0)) return 1;
-    if (only != 0 && session(program, 1)) return 1;
+    int result = only == 1 ? 0 : session(program, 0);
+    if (!result && only != 0) result = session(program, 1);
+    if (result) return result;
     puts("PASS one window, and nothing foreign between the images of successive Vulkan workers");
     return 0;
 }
