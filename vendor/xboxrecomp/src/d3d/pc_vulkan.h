@@ -133,9 +133,6 @@ PcVkResult pc_vk_present_between(PcVkFrame *frame);
 const char *pc_vk_between_refusal(void);        /* why the last one was not drawn or shown */
 /* How often work of the title's had to wait for that of a second picture. */
 unsigned pc_vk_between_delayed(void);
-/* Changes whenever an image that a second picture can have been shown from is
- * written again or destroyed. */
-uint64_t pc_vk_between_generation(void);
 /* Once for each picture of the title's: gives the memory back after a while. */
 void pc_vk_between_rest(void);
 /* For a log. The order in which the picture drew into and sampled the surfaces

@@ -73,8 +73,6 @@ static struct {
     uint64_t rest;                      /* rt_presents from when twins may be made again */
     int refused_room;                   /* said once, until there is room again */
     const char *off;                    /* what about the window or device rules it out, as last logged */
-    uint64_t generation;                /* see between_unshown */
-    int unshown;
     int log;
     char detail[200];                   /* for the log: the draw that spoke against it */
     char also[600];                     /* and one for each kind of reason */
@@ -84,22 +82,6 @@ static struct {
 const char *pc_vk_between_refusal(void) { return between.refusal ? between.refusal : "none"; }
 unsigned pc_vk_between_redone(void) { return between.redone; }
 unsigned pc_vk_between_delayed(void) { return between.delayed; }
-uint64_t pc_vk_between_generation(void) { return between.generation; }
-
-/* For whoever keeps the image that the window last showed, to show it again:
- * 1 if this image holds a second picture that the window never got. Of the
- * title's own, vk.color and vk.final never do. reduce.image does from the
- * present of a second picture that failed until the title's next one.
- * pc_vk_between_generation changes whenever an image that a second picture
- * can have been shown from is written again or destroyed. */
-__attribute__((unused)) static int between_unshown(VkImage image)
-{
-    if (!image) return 0;
-    if (image == reduce.image) return reduce_between;
-    for (unsigned i = 0; i < between.twins; ++i)
-        if (between.twin[i].img == image) return between.unshown != 0;
-    return 0;
-}
 
 /* ── Memory ────────────────────────────────────────────────────────────── */
 
@@ -121,7 +103,6 @@ static void twin_drop(Twin *t)
     if (t->img) rt_image_destroy(t->img, t->mem, t->view);
     rt_gpu_bytes -= t->charge;
     between.bytes -= t->charge;
-    ++between.generation;
     *t = between.twin[--between.twins];
     memset(&between.twin[between.twins], 0, sizeof *t);
 }
@@ -1148,8 +1129,6 @@ PcVkBetweenResult pc_vk_draw_between(PcVkBetweenBank bank, uint64_t latest_ns, P
         between_refuse("no time left");
         return PC_VK_BETWEEN_NO_TIME;
     }
-    ++between.generation;
-    between.unshown = 1;
     if (!between_submit()) return between_refuse("commands");
     between_slot = slot;
     const int finished = between_wait(between.fence, latest_ns);
@@ -1198,7 +1177,6 @@ PcVkResult pc_vk_present_between(PcVkFrame *frame)
     if (vk.frame_open || between_slot) return between_skip("surfaces still in use");
     if (!vk.window_requested) {
         between.shown = NULL;
-        between.unshown = 0;
         display_effect = t->img;
         vk.canvas_present_submission = vk.frame;
         if (frame) *frame = (PcVkFrame){ rt_presents, vk.tw, vk.th, PC_VK_OFFSCREEN };
@@ -1234,7 +1212,6 @@ PcVkResult pc_vk_present_between(PcVkFrame *frame)
     const OutputKind kind = output_kind;
     WindowPicture picture;
     if (!window_blit(t->img, t->view, image, &picture)) return between_skip("commands");
-    if (output_kind == OUTPUT_AREA) ++between.generation, reduce_between = 1;
     output_kind = kind;
     image_layout(draw_cmd(), vk.swap_img[image], VK_IMAGE_ASPECT_COLOR_BIT,
                  VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_PRESENT_SRC_KHR);
@@ -1260,7 +1237,6 @@ PcVkResult pc_vk_present_between(PcVkFrame *frame)
     }
     last_picture_shown(&picture);
     between.shown = NULL;
-    between.unshown = reduce_between = 0;
     if (frame) *frame = (PcVkFrame){ rt_presents, vk.tw, vk.th, PC_VK_QUEUED };
     return PC_VK_QUEUED;
 }

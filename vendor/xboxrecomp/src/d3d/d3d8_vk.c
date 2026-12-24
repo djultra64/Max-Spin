@@ -6386,8 +6386,6 @@ void pc_vk_stage_display(uint32_t color)
 #include "d3d8_vk_last_picture.inc"
 #include "d3d8_vk_reduce.inc"
 
-static int reduce_between;      /* reduce.image holds a second picture that the window did not get */
-
 /* A finished picture of the canvas's size, a transfer source, to the window's
  * image, a transfer destination. The view is for a reduction by area. picture
  * is for last_picture_shown, once the window has accepted it. 0 if the device
@@ -6411,7 +6409,6 @@ static int window_blit(VkImage from, VkImageView view, uint32_t image, WindowPic
     if (output_kind == OUTPUT_AREA) {
         if (reduce_draw(from, view, out_width, out_height)) {
             from = reduce.image;
-            reduce_between = 0;
             last_picture_recorded(from);
             blit.srcOffsets[1] = (VkOffset3D){(int32_t)out_width, (int32_t)out_height, 1};
         } else {
