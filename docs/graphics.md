@@ -42,8 +42,15 @@ These are flat cards, so more pixels alone do not smooth them.
   Exhibition and Career matches, and only when the window shows exactly half
   the canvas size. The players are not included, in play or in replays. The
   umpire, line judges and ball kids are not told apart, so the border of their
-  hair may change. In Training and Online the edges stay as they were. Set
-  `RECOMP_CUTOUT_AA=0` to turn it off.
+  hair may change. In Training and Online the edges stay as they were.
+- Close up, the outline of such a card would still show the squares of its small
+  texture. Where the texture is enlarged, Max Spin draws the outline along the
+  direction of the edge instead, so slanted edges, stems and wires look
+  straighter. It cannot add detail that the texture does not have, and it does
+  not change pictures painted inside a card. Where the texture is not enlarged,
+  as on most seats, nothing changes.
+- `RECOMP_CUTOUT_AA=3` keeps the mixed edges without the new outlines, and
+  `RECOMP_CUTOUT_AA=0` turns both off. `2` includes the players, for testing.
 
 ## Settings file
 
