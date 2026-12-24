@@ -179,8 +179,9 @@ static int scale_replay_rect(const uint32_t authored[4],const uint32_t size[2],u
     static const int32_t canvas[2]={640,480};
     for(unsigned i=0;i<2;i++) {
         const int32_t at=(int32_t)authored[i],extent=(int32_t)authored[i+2];
-        /* The inner rectangle of a tiny inset is up to four units short. */
-        if(at<0 || at>canvas[i] || extent<-4 || extent>4096)return 0;
+        /* The inner rectangle starts two units later and is four shorter, so
+         * it can begin past the last pixel or have less than no size. */
+        if(at<0 || at>canvas[i]+2 || extent<-4 || extent>4096)return 0;
         uint32_t low=(uint32_t)at*size[i]/(uint32_t)canvas[i];
         uint32_t high=at+extent>0?(uint32_t)(at+extent)*size[i]/(uint32_t)canvas[i]:0;
         if(low>=size[i])low=size[i]-1;
