@@ -41,7 +41,7 @@ extern void __real_sub_000F0330(void);
 #define DIRTY    0x1bbd36u
 #define EVERY_VBLANK 0x80000001u
 enum { ORIGINAL, ADAPTIVE, FORCED };
-static int ready, policy, allow_intro;
+static int ready, policy, allow_intro, hold_replay;
 static int64_t tick = 16666667;          /* one vertical blank, ns */
 
 typedef struct {
@@ -113,6 +113,9 @@ void topspin_scene_rate_init(int verified, TopspinCinematicFps preference)
     const char *vblank = getenv("RECOMP_VBLANK_HZ");
     const double hz = vblank ? strtod(vblank,NULL) : 0;
     tick = (int64_t)(1e9/(hz >= 1 && hz <= 1000 ? hz : 60));
+    /* Diagnostic: images between two steps repeat the bodies of the first. */
+    const char *between = getenv("TOPSPIN_REPLAY_BETWEEN");
+    hold_replay = between && !strcmp(between,"hold");
     allow_intro = policy != ORIGINAL && loading && !strcmp(loading,"1");
 }
 
@@ -651,7 +654,7 @@ void __wrap_sub_001006C0(void)
     const float c = scalar(r+0xa94), step = scalar(r+0xa98);
     const uint32_t index = word(r+0xa9c);
     const uint8_t event = *address(r+0xab0);
-    const int between = playback(r) && !split.broken;
+    const int between = playback(r) && !split.broken && !hold_replay;
     if (!motion.seen) motion.first = c;
     motion.seen = 1;
     split.replay = r;
