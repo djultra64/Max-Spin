@@ -531,6 +531,7 @@ enum { COST_FREE, COST_ADDING, COST_CLOSED };
 static uint32_t previous_revision;
 static int rejected_reason;
 static uint32_t attempted_vertices;
+#include "nv2a_interp_probe.inc"
 
 static void observe_batch(PcReplay *r, uint64_t accepted, uint64_t meshes, uint64_t masked, uint64_t alias,
                           uint64_t stale, uint32_t revision)
@@ -720,6 +721,7 @@ static void flush_progress(void)
         print_cost("progress", pending_progress);
         pending_progress = NULL;
     }
+    probe_flush();
 }
 
 static void finish_cost(const PcFrameTag *tag)
@@ -759,6 +761,7 @@ static void finish_cost(const PcFrameTag *tag)
     } else ++group_lost;
     remember_trace(tag, r);
     remember_gap(tag, r);
+    probe_frame(tag);
     memset(r->count, 0, sizeof r->count);
     atomic_store(&cost_owner, COST_FREE);
     if (!last_summary) last_summary = state_start;
@@ -784,6 +787,7 @@ void nv2a_pb_cost_report(void)
             return;
         }
     } while (1);
+    probe_report();
     for (unsigned i = 0; i < n_groups; ++i) print_cost("group", &groups[i]);
     print_cost("total", &totals);
     uint64_t refused, discarded;
@@ -3210,6 +3214,7 @@ prepare_screen_vertices:
                 }
                 if (n >= minimum) rejected_reason = PB_BACKEND;
                 if (n >= minimum && gpu) {
+                    if (probe.open) probe_take_mesh(gv, gnv, used, gtri, gnt);
                     /* Uniform pre-RCP homogeneous rebasing only on the
                      * owned packed copy. Capture that same GPU input truth. */
                     int rhw_rebase_exponent = 0;
@@ -3280,6 +3285,7 @@ prepare_screen_vertices:
                     hair_capture_payload(NULL,0,used,NULL,0,ready,n,vsh,0);
                     if(!vsh)movie_trace_ready(ready,n);
                     if(s_gpu.prim==1) pgraph_d3d11_set_point_mode(1,s_point_size);
+                    if (probe.open) probe_screen(ready, n);
                     pgraph_d3d11_draw_ready(s_gpu.prim, ready, n);
                     if(s_gpu.prim==1) pgraph_d3d11_set_point_mode(0,0);
                 }
@@ -4053,6 +4059,7 @@ void nv2a_pb_exec_method(uint32_t subch, uint32_t method, uint32_t param)
             ++r->count[PB_ATTEMPTS];
             rejected_reason = PB_EMPTY;
             attempted_vertices = 0;
+            probe_enter();
             /* Three ways a batch can have arrived, and only one is in use at
              * a time: vertices completed by SET_VERTEX4F, a payload written
              * with INLINE_ARRAY, or indices into the title's own arrays. */
@@ -4062,6 +4069,7 @@ void nv2a_pb_exec_method(uint32_t subch, uint32_t method, uint32_t param)
                 draw_inline_array();
             else
                 draw_primitive();
+            probe_leave(r->count[PB_MESH] + r->count[PB_SCREEN] != accepted);
             observe_batch(r, accepted, meshes, masked, alias, stale, revision);
 #ifdef XBOXRECOMP_VISUAL_EXPORT
             if (batch_tag.flags & PC_TAG_MIXED) pc_vk_tag_draws(&packet);
