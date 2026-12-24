@@ -354,8 +354,17 @@ static void attach_marks(uint32_t previous, uint32_t value)
         (mark_epoch && mark_epoch != epoch) ||
         (mark_count && owner != (uintptr_t)&tag_producer)) broken = 1;
     incarnation = epoch;
+    const PcFrameTag *deferred = NULL;
+    int addressed = 0;
     for (unsigned i = 0; i < mark_count && !broken; ++i) {
         TagMark *m = &pending[i];
+        /* A leading MARK_NEXT starts at the previous PUT. Once a precise
+         * boundary exists, the next safe boundary is the new PUT. A later
+         * precise mark supersedes that fallback, even across a wrap. */
+        if (!m->at && addressed) {
+            deferred = &m->tag;
+            continue;
+        }
         uint32_t next = m->at ? m->at : at;
         if (m->reset) {
             /* The old interval includes the jump word itself. */
@@ -365,6 +374,10 @@ static void attach_marks(uint32_t previous, uint32_t value)
             at = m->reset;
         } else {
             if (!append_range(at, next)) broken = 1;
+            if (m->at) {
+                addressed = 1;
+                deferred = NULL;
+            }
             active = m->tag;
             at = next;
         }
@@ -379,7 +392,7 @@ static void attach_marks(uint32_t previous, uint32_t value)
         invalid_before = written = start;
         pc_frame_tag_init(&active);
         owner = 0;
-    }
+    } else if (deferred) active = *deferred;
     last_put = put;
     mark_count = broken = 0;
     mark_epoch = 0;
