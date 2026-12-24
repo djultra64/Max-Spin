@@ -1,12 +1,12 @@
 # Estado de la conversión nativa
 
-**0.3.0 · Alcance.** Dos sesiones de juego automáticas por sistema, con
+**0.3.0 · Alcance.** Tres sesiones de juego automáticas por sistema, con
 versiones de desarrollo, cubrieron Exhibición, repeticiones, el Creador de
 jugadores, el guardado con recarga tras reiniciar y la entrada al mapa de
 Carrera. En Linux se usó una Radeon RX 9070 XT y en Windows una GeForce
-RTX 2060 de 6 GB. Los tres últimos cambios (la imagen repetida al final de
-escenas y repeticiones, el contorno de los recortes ampliados y el orden de la
-posición de lectura de la GPU) son posteriores a esas sesiones.
+RTX 2060 de 6 GB. La última incluyó la imagen repetida al final de escenas y
+repeticiones, el contorno de los recortes ampliados y el orden de la posición de
+lectura de la GPU. Los cambios del registro y del sonido en Windows son posteriores.
 [Resultados y lo que queda por comprobar](VALIDATION.md#versión-030).
 
 **0.3.0 · Memoria del Creador de jugadores (#5).** El montón del juego
@@ -33,7 +33,9 @@ oculta o mueve a los jugadores una o dos imágenes antes de mover la cámara. El
 presentador repite la imagen anterior en las escenas entre puntos y al terminar
 una escena o repetición. En una repetición que llega a su fin deja fuera las dos
 últimas imágenes, y siempre la primera del juego en vivo. No deja fuera más de
-tres imágenes en vivo ni retrasa el juego o la entrada.
+tres imágenes en vivo ni retrasa el juego o la entrada. En juego no faltó ningún
+jugador en los 78 finales revisados imagen a imagen, 46 en Linux y 32 en Windows.
+Tras una repetición completa, su última vista permanece unos 0,1 s.
 `TOPSPIN_SCENE_HOLD=0` lo desactiva y `[SCENE-HOLD]` lo cuenta.
 
 **0.3.0 · Imagen.** SSAA 2×2 se admite en las seis resoluciones, hasta un
@@ -43,7 +45,8 @@ lienzo, hasta 6×. En los partidos y con SSAA, los recortes de plantas, asientos
 y vallas mezclan su transparencia y, donde la textura se amplía, siguen la
 dirección del borde. El pelo de los jugadores, Training y Online quedan como
 estaban. Los bordes de los asientos y algunas flores conservan los escalones
-pintados en la textura.
+pintados en la textura. El nuevo contorno solo se aprecia en plantas vistas muy de
+cerca. A distancia normal o con salida de 1080p no hay cambio visible.
 
 **0.3.0 · Mapa de Carrera y ventanas de repetición.** Se corrigió la proyección
 del mapa a 16:9, la lámina negra de entrada cubre toda la pantalla y el título
@@ -55,11 +58,12 @@ ya no pasan a la mitad de su tamaño al tocar el borde del lienzo.
 tarde su posición de lectura y el título podía dormirse esperando un aviso que
 ya había pasado. El defecto existía desde la primera versión nativa. Se observó
 una vez, en el menú principal. Ahora la posición avanza con la lectura y las
-escrituras compartidas están ordenadas. Una prueba del modelo de orden pasa,
-pero el fallo es demasiado raro para demostrar su ausencia jugando.
+escrituras compartidas están ordenadas. Una prueba del modelo de orden pasa y no
+hubo paradas en 34 pasos por el menú principal, 18 en Linux y 16 en Windows. El
+fallo es demasiado raro para que eso demuestre su ausencia.
 
 **0.3.0 · Rendimiento.** Se evita repetir trabajo de texturas y materiales. Con
-versiones de desarrollo, en Linux (RX 9070 XT, salida de 3840 × 2160 sin
+la versión de desarrollo `c057bd5`, en Linux (RX 9070 XT, salida de 3840 × 2160 sin
 pantalla real y lienzo de 7680 × 4320) llegó tarde el 0,08 % de 3868 imágenes en
 vivo. En Windows (RTX 2060 de 6 GB, Ryzen 5 5600X, salida de 1920 × 1080 y
 lienzo de 3840 × 2160) fue el 0,72 % de 11 072. La primera escena de una sesión
@@ -68,6 +72,14 @@ sombreadores. El uso de dos fotogramas en vuelo requiere
 `RECOMP_FRAMES_IN_FLIGHT=2`. En un partido, `[FRAME-SUMMARY]` separa `live`,
 `reaction` (escenas entre puntos) y `replay`. Los demás modos escriben
 `unknown`.
+
+**0.3.0 · Registro, sonido y opciones en Windows.** El entorno de C escribía el
+registro carácter a carácter desde los hilos del juego. Ahora cada línea sale
+entera hacia el lanzador, que la copia a `MaxSpin.log` en un hilo propio. El
+lanzador sobrevive a cada parte del juego, así que conserva lo que esta escribió
+antes de terminar. XAudio2 usa un hilo de mezcla en lugar de 32. En ambos sistemas,
+las opciones de vídeo y la traza del APU se consultan una sola vez. Estos cambios
+son posteriores a las cifras anteriores y aún no tienen medidas propias.
 
 **0.3.0 · Idioma y controles.** `language` en `graphics.ini` elige inglés,
 francés o alemán, los tres idiomas del disco USA. La consulta del idioma

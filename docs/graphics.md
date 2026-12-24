@@ -48,7 +48,9 @@ These are flat cards, so more pixels alone do not smooth them.
   direction of the edge instead, so slanted edges, stems and wires look
   straighter. It cannot add detail that the texture does not have, and it does
   not change pictures painted inside a card. Where the texture is not enlarged,
-  as on most seats, nothing changes.
+  as on most seats, nothing changes. You can see the difference on plants very
+  close to the camera, for example in a replay. At normal distance, or with 1080p
+  output, there is none to see.
 - Seat rims and some flowers still look stepped. Those steps are painted in the
   original textures.
 - `RECOMP_CUTOUT_AA=3` keeps the mixed edges without the new outlines, and
@@ -89,7 +91,8 @@ these sequences at 30, and only the reason written to `MaxSpin.log` changes.
 
 At some camera changes the original game hides or moves the players one or two
 images before it moves the camera. Max Spin repeats the previous image there, in
-scenes between points and when a scene or replay ends. This does not delay the
+scenes between points and when a scene or replay ends. After a full replay, its
+last view stays for about 0.1 seconds before play resumes. This does not delay the
 game or your input. Set `TOPSPIN_SCENE_HOLD=0` to see every original image. See
 [what the log says about it](troubleshooting.md#replays-and-scenes).
 

@@ -7,10 +7,11 @@ entre puntos conservan las 30 del original. Está planificado subir su ritmo con
 una interpolación en el lado del PC, sin añadir pasos al título. No tiene
 versión ni fecha. La introducción a 60 sigue en diagnóstico.
 
-Faltan por comprobar en juego el final de las escenas y repeticiones, el
-contorno de los recortes y la parada rara de la imagen, además de 120 Hz y una
-consola portátil en Game Mode. Siguen abiertos la geometría en Raphael, el
-recorrido completo de Carrera, Online y el juego en francés y alemán.
+El final de las escenas y repeticiones y el contorno de los recortes ya se
+comprobaron en juego. La parada rara de la imagen no ha vuelto a aparecer, sin que
+eso la descarte. Faltan 120 Hz, una consola portátil en Game Mode y medir el ritmo
+y el sonido con los últimos cambios de Windows. Siguen abiertos la geometría en
+Raphael, el recorrido completo de Carrera, Online y el juego en francés y alemán.
 
 ## Versión intermedia 0.2.0
 

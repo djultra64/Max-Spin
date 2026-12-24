@@ -28,7 +28,8 @@ package, see [Getting started](#getting-started).
   a 16:9 screen.
 - **Scenes and replays:** at some camera changes the original game hides or
   moves the players a moment too early. Max Spin now keeps the previous image
-  on instead. Inset views in replays keep their size at the edge of the screen.
+  on instead, so players no longer go missing when a scene or replay ends. Inset
+  views in replays keep their size at the edge of the screen.
 - The renderer does less repeated texture and material work per frame.
 - **Languages:** play in English, French or German, the three languages on
   the USA disc.

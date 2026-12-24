@@ -19,7 +19,9 @@ Notable changes to Max Spin. Dates are GitHub publication dates (UTC).
   six resolutions. If the graphics card does not have enough memory, Max Spin
   drops SSAA first and then lowers the resolution for that session.
 - Smoother edges on plants, fences and similar flat cards in Exhibition and
-  Career matches, with SSAA 2×2. Set `RECOMP_CUTOUT_AA=0` for the old look.
+  Career matches, with SSAA 2×2. On plants very close to the camera the outline
+  is also straighter. At normal distance, or with 1080p output, that makes no
+  visible difference. Set `RECOMP_CUTOUT_AA=0` for the old look.
 - `cinematic_fps` in `Settings/graphics.ini`, shown as **Replays and
   cutscenes** in RecompLauncher. It has no visible effect in a match. Replays
   and scenes between points play at the original 30 images per second with
@@ -33,11 +35,18 @@ Notable changes to Max Spin. Dates are GitHub publication dates (UTC).
 
 - The renderer does less repeated texture and material work per frame and
   saves pipeline cache snapshots in the background.
-- In automated play sessions with development builds of this version, live
-  play stayed at 60 images per second. On Linux with a Radeon RX 9070 XT, at
-  3840 × 2160 with SSAA 2×2, 0.08% of the images were late. On Windows with a
-  GeForce RTX 2060 6 GB, at 1920 × 1080 with SSAA 2×2, 0.72% were late. Each
-  figure comes from one PC. The Linux session ran without a real display.
+- In automated play sessions with a development build of this version
+  (`c057bd5`), live play stayed at 60 images per second. On Linux with a
+  Radeon RX 9070 XT, at 3840 × 2160 with SSAA 2×2, 0.08% of the images were
+  late. On Windows with a GeForce RTX 2060 6 GB, at 1920 × 1080 with SSAA 2×2,
+  0.72% were late. Each figure comes from one PC. The Linux session ran without
+  a real display. The changes to the log and the sound engine below are newer
+  than that build.
+- On Windows, `MaxSpin.log` is written line by line and by a separate thread. It
+  used to be written one character at a time by the parts of the game themselves.
+- On Windows, XAudio2 mixes the sound with one thread instead of 32.
+- The game reads several display and diagnostic settings once instead of many
+  times per frame.
 - Spectators are drawn with the density of the canvas, up to six times larger
   than before. Set `RECOMP_FIGURE_DENSITY=0` for the old look.
 - A canvas larger than the window is reduced with an area filter, so every
@@ -57,12 +66,14 @@ Notable changes to Max Spin. Dates are GitHub publication dates (UTC).
   edge of the screen.
 - At some camera changes the original game hides or moves the players one or
   two images before it moves the camera. In scenes between points, and when a
-  scene or replay ends, Max Spin now repeats the previous image instead. Set
-  `TOPSPIN_SCENE_HOLD=0` to turn this off.
+  scene or replay ends, Max Spin now repeats the previous image instead. After
+  a full replay, its last view stays for about 0.1 seconds before play resumes.
+  Set `TOPSPIN_SCENE_HOLD=0` to turn this off.
 - Corrected the order in which the renderer reports its progress to the game.
   In rare cases the game could miss it and the picture stopped for good. This
   was seen once, in the main menu, and all earlier versions have the same code.
-  It is too rare for play sessions to show that it is gone.
+  It did not happen in 34 passes through the main menu with the correction, 18 on
+  Linux and 16 on Windows. That cannot prove that such a rare fault is gone.
 - Closing the window on Windows ends every part of the game, and waits for the
   graphics driver on exit have a limit.
 - Disc errors name the last file that could not be read.

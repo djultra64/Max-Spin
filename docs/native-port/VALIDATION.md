@@ -3,35 +3,52 @@
 ## Versión 0.3.0
 
 Los resultados de versiones anteriores que aparecen más abajo no acreditan
-0.3.0. Estos proceden de sesiones de juego automáticas con versiones de
-desarrollo de 0.3.0, en un equipo por sistema.
+0.3.0. Estos proceden de tres sesiones de juego automáticas por sistema, con
+versiones de desarrollo de 0.3.0 y en un equipo por sistema. El ritmo se midió
+en la compilación `c057bd5` y los finales de escena, el contorno y la parada de la
+imagen en `4c75dd8`, que es posterior.
 
 | | Linux | Windows |
 | --- | --- | --- |
 | Equipo | Radeon RX 9070 XT | GeForce RTX 2060 de 6 GB, Ryzen 5 5600X |
 | Salida | 3840 × 2160 a 60 Hz, sin pantalla real | 1920 × 1080 a 60 Hz, pantalla completa |
 | Ajuste y lienzo | 2160p con SSAA 2×2, 7680 × 4320 | 1080p con SSAA 2×2, 3840 × 2160 |
-| Tiempo de juego | 18,6 y 10,5 minutos | 26,5 y 18,5 minutos |
-| Imágenes en vivo, última sesión | 3868, p95 17,00 ms, p99 17,50 ms, 0,08 % tarde | 11 072, p95 17,00 ms, p99 17,00 ms, 0,72 % tarde |
-| Repeticiones, última sesión | p95 34,25 ms (30 por segundo) | p95 33,75 ms (30 por segundo) |
-| Primera escena | parada de 0,35 s | parada de 0,79 s |
+| Tiempo de juego | 18,6, 10,5 y 25 minutos | 26,5, 18,5 y 29 minutos |
+| Imágenes en vivo, `c057bd5` | 3868, p95 17,00 ms, p99 17,50 ms, 0,08 % tarde | 11 072, p95 17,00 ms, p99 17,00 ms, 0,72 % tarde |
+| Repeticiones, `c057bd5` | p95 34,25 ms (30 por segundo) | p95 33,75 ms (30 por segundo) |
+| Primera escena, `c057bd5` | parada de 0,35 s | parada de 0,79 s |
 | Creador de jugadores | 15 muestras, sin `out of memory` | 25 muestras, sin `out of memory` y con una reserva rechazada |
 | Guardar, reiniciar y cargar el jugador | correcto | correcto |
 | Mapa de Carrera | proyección, lámina negra y título correctos | correcto |
 | Ventanas de repetición | sin saltos en el borde derecho | sin saltos en cinco |
-| Cierre | correcto | correcto |
+| Finales de escenas y repeticiones, `4c75dd8` | 46 revisados imagen a imagen, ninguno mal | 32 revisados imagen a imagen, ninguno mal |
+| Contorno de los recortes ampliados, `4c75dd8` | mejor en plantas muy cercanas, lo demás igual | sin diferencia visible |
+| Pasos por el menú principal, `4c75dd8` | 18 sin parada | 16 sin parada |
+| Cierre | correcto, sin leer el código de salida | correcto, código 0 |
 
 Una imagen llega tarde cuando supera en 1,5 ms o más el intervalo pedido.
 
-En Windows, el menú principal se quedó parado una vez entre 16 arranques. En
-esa misma sesión, el jugador cercano faltaba en una imagen antes del saque
-en los tres cambios que se miraron. La
-causa encontrada de cada fallo se corrigió después en el código.
+En la segunda sesión de Windows, el menú principal se quedó parado una vez entre
+16 arranques, y el jugador cercano faltaba en una imagen antes del saque en los tres
+cambios que se miraron. La causa encontrada de cada fallo se corrigió en el código
+y la tercera sesión dio estos resultados:
 
-Estos cambios son posteriores a las sesiones y no tienen todavía un resultado en
-juego: la imagen repetida al final de escenas y repeticiones, el contorno de
-los recortes ampliados y el orden de la posición de lectura de la GPU. Este
-último superó una prueba del modelo de orden, sin juego.
+- **Finales de escenas y repeticiones.** Ningún jugador falta en los 78 finales
+  revisados. Tras una repetición completa, su última vista permanece unos 0,1 s
+  antes de volver al juego. Falta que una persona lo valore a velocidad normal.
+  Dentro de algunas escenas, un cambio de plano aún puede mostrar durante uno o dos
+  refrescos al jugador más oscuro o la pista sin él.
+- **Contorno de los recortes ampliados.** Solo se aprecia en plantas vistas muy de
+  cerca. A distancia normal o con salida de 1080p no hay cambio visible. Nada
+  empeora.
+- **Parada de la imagen.** No apareció en 34 pasos por el menú principal. Un fallo
+  tan raro no se puede dar por eliminado con ese número. El orden de la
+  posición de lectura de la GPU también supera una prueba de modelo, sin juego.
+
+Después de `4c75dd8` cambiaron tres cosas en Windows: el registro se escribe línea
+a línea y en un hilo del lanzador, XAudio2 usa un solo hilo de mezcla y varias
+opciones se consultan una sola vez. La compilación que reúne estos cambios no tiene
+todavía medidas de ritmo ni una comprobación del sonido.
 
 No se han comprobado el sonido, un mando físico, 120 Hz, una consola portátil en
 Game Mode, una pantalla real y el asistente en Linux, francés y alemán, dobles,
@@ -41,8 +58,10 @@ Quedan estas comprobaciones, por separado en cada sistema:
 
 | Caso | Resultado esperado |
 | --- | --- |
-| Final de escenas y repeticiones. Ver al menos cuatro escenas entre puntos y dos repeticiones hasta el final. | Ningún jugador falta ni salta en una imagen. En `[SCENE-HOLD]`, `wrong=0`, `missed=0`, y `asked` igual a `repeated`. |
-| Recortes con SSAA 2×2. Mirar de cerca plantas y vallas, y comparar con `RECOMP_CUTOUT_AA=3`. | Bordes más rectos, sin halos ni huecos. |
+| Final de una repetición completa, a velocidad normal y en una pantalla real. | Los 0,1 s de su última vista no se notan como un tirón. En `[SCENE-HOLD]`, `wrong=0`, `missed=0`, y `asked` igual a `repeated`. |
+| Recortes con SSAA 2×2 en movimiento. Acercarse despacio a las plantas en una repetición. | Los bordes no tiemblan ni cambian de golpe al ampliarse. |
+| Registro en Windows. Cerrar desde el juego y desde la ventana, terminar un proceso del juego desde fuera y pasar por varios modos. | Las últimas líneas de cada parte están en `MaxSpin.log`. |
+| Sonido en Windows. Menú y partido con `RECOMP_APU_LEVEL=1`. | Hay señal y no crecen los contadores de bloques perdidos ni de periodos sin datos. |
 | Menú principal. Abrirlo y dejarlo en marcha en muchos arranques. | La imagen no se detiene. Un resultado limpio no demuestra que el fallo haya desaparecido. |
 | Creador de jugadores. Elegir hombre, generar al menos 21 muestras de ADN sin salir de la pantalla y pasar a Salon y Sculpt. | Una línea `[HEAP] reserve <n> refused (...)` y ninguna `out of memory`. |
 | Ritmo. Jugar un partido de Exhibición con escenas entre puntos y varias repeticiones, una de ellas con ventana secundaria. | `phase=live` con `requested_ms=16.67`, y `phase=replay` y `phase=reaction` con 33,33. En `[MOTION]`, `speed` cercano a 1. |

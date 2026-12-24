@@ -144,8 +144,9 @@ switching to Stop.
 
 In very rare cases v0.2.2 and older could miss a signal from the renderer and
 stop drawing for good, for example in the main menu. The window could still be
-closed. The cause found in the code is corrected in v0.3.0. If it happens in v0.3.0
-or newer, close the window, keep `MaxSpin.log` and report the screen you were on
+closed. The cause found in the code is corrected in v0.3.0. It did not happen in 34
+passes through the main menu with the correction, but it is too rare for that to
+prove that it is gone. If it happens in v0.3.0 or newer, close the window, keep `MaxSpin.log` and report the screen you were on
 and how long you had been playing.
 
 ### The game runs slowly or stutters
@@ -287,7 +288,8 @@ frames before it moves the camera. Max Spin leaves the previous image on for
 that moment, so the players do not blink. This happens in scenes between points
 and when a scene or replay ends. There it always leaves out the first image of
 live play. If a replay plays to its end, it also leaves out the last two images,
-which the game draws after the recording has stopped and its cameras are gone.
+which the game draws after the recording has stopped and its cameras are gone. The
+last view of the replay then stays for about 0.1 seconds before play resumes.
 It can leave out two more images of live play if a player still jumps to another
 place or disappears. It never leaves out more than three images of live play,
 all of them among the first six, and it does not delay the game or your input. A
