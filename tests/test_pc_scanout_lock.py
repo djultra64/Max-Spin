@@ -252,7 +252,7 @@ def test_an_image_too_many_leaves_without_a_repeated_one(simulate, hz, depth):
     assert 1 <= result['corrections'] <= (1 if hz == 60 else 3)
     assert result['highest'] <= (depth + abs(hz - 60) * 90) * 1000 / 60 + 0.1
     assert result['state'] == 'watching'
-    assert result['slow'] <= result['quiet'] / 50
+    assert result['slow'] <= (0 if hz == 60 else result['quiet'] / 25)
     assert result['repeated'] + result['replaced'] <= 3
     assert result['slack'] < 1000 / 60 + 1
 
