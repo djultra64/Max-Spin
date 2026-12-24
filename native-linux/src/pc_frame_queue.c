@@ -766,6 +766,9 @@ static void schedule_frame(JoinedFrame *f)
     grid.update=p->update;
     if (!valid_time(f->tick)) return;
     p->deadline_ns=grid.origin+period(grid.ticks);
+    /* A queue return follows its target tick even at perfect cadence.
+     * Signed debt includes that baseline latency. Judge growth within
+     * this grid, not the absolute offset or a change between grids. */
     if (valid_time(f->queue.time_ns))
         p->debt_ns=(int64_t)f->queue.time_ns-(int64_t)p->deadline_ns;
     /* COMPLETED is the executor's readiness boundary before pacing. A
