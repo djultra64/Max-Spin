@@ -203,6 +203,8 @@ add_executable(topspin_pcm_output_smoke EXCLUDE_FROM_ALL tests/pcm_output_smoke.
 target_link_libraries(topspin_pcm_output_smoke PRIVATE xbox_apu)
 add_executable(topspin_vulkan_smoke EXCLUDE_FROM_ALL tests/vulkan_smoke.c)
 target_link_libraries(topspin_vulkan_smoke PRIVATE xbox_d3d8)
+add_executable(topspin_dxt_decode_test EXCLUDE_FROM_ALL tests/dxt_decode.c)
+target_include_directories(topspin_dxt_decode_test PRIVATE "${SDK}/src/d3d")
 foreach(probe IN ITEMS vulkan_rt_regression vulkan_submission vulkan_replay_raster vulkan_pipeline)
     add_executable(topspin_${probe} EXCLUDE_FROM_ALL tests/${probe}.c)
     target_include_directories(topspin_${probe} PRIVATE
