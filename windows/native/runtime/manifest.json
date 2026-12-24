@@ -32,8 +32,8 @@
         },
         {
           "path": "src/kernel/xbox_memory_layout.c",
-          "baseline_sha256": "bfd3ab80343ddd1d2774fa4d1a3d76cf8259abd9b024a1bba59e1b5d22dbe153",
-          "result_sha256": "a99c29f564031103807f987ce650820e3f7c8ce4563207e0daffacac923f91db"
+          "baseline_sha256": "c6866877919c272fca6200211446a34e97199d976b7a22d0109411f5b70dd590",
+          "result_sha256": "ee428d5b3babd755ae9ea57f7faeb883dac9b00c074a37956cdc5f17ab07c598"
         },
         {
           "path": "src/platform/CMakeLists.txt",
