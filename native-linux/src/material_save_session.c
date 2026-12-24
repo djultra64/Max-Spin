@@ -35,9 +35,9 @@ static int diagnostic_enabled;static atomic_uint save_diagnostic_state,copy_diag
 static _Thread_local McSaveDiagnostic current_diagnostic;static _Thread_local int borrowed_source;
 McSaveDiagnostic topspin_material_save_first_failure;
 int topspin_material_save_first_failure_ready(void){return atomic_load_explicit(&save_diagnostic_state,memory_order_acquire)==2;}
-static _Thread_local unsigned last_stage; /* Reason of the latest rejection, for the log. */
+static _Thread_local unsigned last_stage; /* First failure of this Save, for the log. */
 static int save_fail(unsigned stage){
- if(!borrowed_source)last_stage=stage;
+ if(!borrowed_source&&!last_stage)last_stage=stage;
  if(diagnostic_enabled&&!borrowed_source){unsigned zero=0;if(atomic_compare_exchange_strong_explicit(&save_diagnostic_state,&zero,1,memory_order_acq_rel,memory_order_acquire)){
   McSaveDiagnostic d=current_diagnostic;d.version=1;d.stage=stage;topspin_material_save_first_failure=d;
   atomic_store_explicit(&save_diagnostic_state,2,memory_order_release);

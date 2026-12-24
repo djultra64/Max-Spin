@@ -8,7 +8,10 @@
 static const unsigned heights[]={TOPSPIN_RESOLUTION_HEIGHTS};
 static const char*const aa_labels[]={"GAME SETTINGS","OFF","MSAA 2X","MSAA 4X","MSAA 8X","SSAA 2X2"};
 static const char*const filter_labels[]={"ORIGINAL","SUPER-XBR 2X","SUPER-XBR 4X"};
-static int same(const TopspinGraphicsSettings*a,const TopspinGraphicsSettings*b){return a->resolution_height==b->resolution_height&&a->aa==b->aa&&a->filter2d==b->filter2d&&a->frame_cap==b->frame_cap&&a->window_mode==b->window_mode&&a->language==b->language;}
+/* Under Gamescope the launcher forces fullscreen in the session copy only, so
+ * a saved windowed mode is not a pending change. */
+static int window_mode_forced(void){const char*display=getenv("GAMESCOPE_WAYLAND_DISPLAY");return display&&*display;}
+static int same(const TopspinGraphicsSettings*a,const TopspinGraphicsSettings*b){return a->resolution_height==b->resolution_height&&a->aa==b->aa&&a->filter2d==b->filter2d&&a->frame_cap==b->frame_cap&&(a->window_mode==b->window_mode||window_mode_forced())&&a->language==b->language;}
 /* render_config exported the language this session started with. */
 static TopspinLanguage running_language(void){
  const char*code=getenv("RECOMP_LANGUAGE");

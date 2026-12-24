@@ -2,12 +2,24 @@
  * SDL maps physical positions through input_host; title-specific action
  * remapping and matching Xbox/PlayStation/Switch prompts remain release work.
  */
+#if !defined(_WIN32) && !defined(_GNU_SOURCE)
+#define _GNU_SOURCE
+#endif
 #include <SDL3/SDL.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <ctype.h>
 #include <stdatomic.h>
+#ifdef _WIN32
+#include <windows.h>
+#include "graphics_settings_io.h"
+#else
+#include <errno.h>
+#include <fcntl.h>
+#include <sys/stat.h>
+#include <unistd.h>
+#endif
 #include "input/input_host.h"
 #include "controls.h"
 #include "keyboard_focus.h"
@@ -104,8 +116,37 @@ void topspin_controls_finish_events(void)
 
 /* Settings/controls.ini sits next to the graphics.ini both launchers name.
  * One key=value per line. A missing file, unknown key or invalid value leaves
- * the built-in default. TOPSPIN_KEY_* and TOPSPIN_BIND_* are read afterwards,
+ * the setting as it was. TOPSPIN_KEY_* and TOPSPIN_BIND_* are read afterwards,
  * so they keep priority. Own work: djultra64. */
+#define CONTROLS_INI_LIMIT 16384u
+#define KEY_LIST_LIMIT 255u /* input_bindings_parse copies no more than this. */
+
+/* 1 read, 0 missing, -1 rejected. Never follow a link or wait on a pipe.
+ * text needs one byte more than the limit. */
+static int read_settings(const char *path,char *text,size_t *used)
+{
+#ifdef _WIN32
+    if(topspin_windows_read_file(path,text,CONTROLS_INI_LIMIT,used))return 1;
+    DWORD reason=GetLastError();
+    return reason==ERROR_FILE_NOT_FOUND||reason==ERROR_PATH_NOT_FOUND?0:-1;
+#else
+    int fd=open(path,O_RDONLY|O_NONBLOCK|O_NOFOLLOW|O_CLOEXEC);
+    if(fd<0)return errno==ENOENT||errno==ENOTDIR?0:-1;
+    struct stat info;
+    int ok=!fstat(fd,&info)&&S_ISREG(info.st_mode);
+    *used=0;
+    while(ok&&*used<=CONTROLS_INI_LIMIT){
+        ssize_t got=read(fd,text+*used,CONTROLS_INI_LIMIT+1u-*used);
+        if(got<0&&errno==EINTR)continue;
+        if(got<0)ok=0;
+        if(got<=0)break;
+        *used+=(size_t)got;
+    }
+    close(fd);
+    return ok&&*used&&*used<=CONTROLS_INI_LIMIT?1:-1;
+#endif
+}
+
 static char *trimmed(char *text)
 {
     while(*text&&isspace((unsigned char)*text))text++;
@@ -117,13 +158,26 @@ static char *trimmed(char *text)
 static int percentage(const char *text,int limit,int *out)
 {
     int value=0;
-    if(!*text||strlen(text)>3)return 0;
+    if(!text||!*text||strlen(text)>3)return 0;
     for(;*text;text++){if(*text<'0'||*text>'9')return 0;value=value*10+(*text-'0');}
     if(value>limit)return 0;
     *out=value;
     return 1;
 }
 
+/* The parser truncates long lists and accepts lists without a key. Refuse
+ * both, so a typing error cannot leave an action without its key. */
+static int key_setting(TopSpinAction action,const char *value)
+{
+    if(!value||!*value||strlen(value)>KEY_LIST_LIMIT)return 0;
+    TopSpinActionBindings next=actions;
+    if(!topspin_action_bind_key(&next,action,value))return 0;
+    if(!next.keys.count[action]&&SDL_strcasecmp(value,"none"))return 0;
+    actions=next;
+    return 1;
+}
+
+/* value is NULL when the line has an embedded NUL: always invalid. */
 static int control_setting(InputHostConfig *cfg,const char *key,const char *value,int *known)
 {
     int percent;
@@ -140,15 +194,14 @@ static int control_setting(InputHostConfig *cfg,const char *key,const char *valu
     }
     for(unsigned a=0;a<TOPSPIN_ACTION_COUNT;a++)
         if(!strcmp(key,topspin_action_name((TopSpinAction)a)))
-            /* An empty value would leave the action without a key. */
-            return *value&&topspin_action_bind_key(&actions,(TopSpinAction)a,value);
+            return key_setting((TopSpinAction)a,value);
     *known=0;
     return 0;
 }
 
 static void load_control_settings(InputHostConfig *cfg)
 {
-    char path[4096],text[16385];
+    char path[4096],text[CONTROLS_INI_LIMIT+1u];
     const char *graphics=getenv("TOPSPIN_GRAPHICS_INI"),*name=graphics;
     if(!graphics||!*graphics)return;
     for(const char *p=graphics;*p;p++){
@@ -159,33 +212,32 @@ static void load_control_settings(InputHostConfig *cfg)
     }
     int size=snprintf(path,sizeof(path),"%.*scontrols.ini",(int)(name-graphics),graphics);
     if(size<0||(size_t)size>=sizeof(path))return;
-    FILE *file=fopen(path,"rb");
-    if(!file)return;
-    size_t used=fread(text,1,sizeof(text),file);
-    int failed=ferror(file);
-    fclose(file);
-    if(failed||used==sizeof(text)){
-        fprintf(stderr,"[INPUT] controls.ini: cannot read it or it is too large; using defaults\n");
+    size_t used=0;
+    int found=read_settings(path,text,&used);
+    if(!found)return;
+    if(found<0){
+        fprintf(stderr,"[INPUT] controls.ini: not a readable regular file of 1 to 16384 bytes; using defaults\n");
         return;
     }
-    text[used]=0;
     unsigned applied=0,ignored=0;
-    char *line=text;
-    if(!strncmp(line,"\xef\xbb\xbf",3))line+=3;
-    while(line){
-        char *next=strchr(line,'\n');
-        if(next)*next++=0;
+    char *line=text,*end=text+used;
+    if(used>=3&&!memcmp(line,"\xef\xbb\xbf",3))line+=3;
+    while(line<end){
+        char *stop=memchr(line,'\n',(size_t)(end-line));
+        if(!stop)stop=end;
+        *stop=0;
+        int embedded=strlen(line)!=(size_t)(stop-line);
         char *key=trimmed(line),*value=strchr(key,'=');
-        line=next;
-        if(!*key||*key=='#'||*key==';')continue;
+        line=stop+1;
+        if((!*key&&!embedded)||*key=='#'||*key==';')continue;
         int known=0;
         if(value){
             *value++=0;
-            key=trimmed(key);value=trimmed(value);
+            key=trimmed(key);value=embedded?NULL:trimmed(value);
             if(control_setting(cfg,key,value,&known)){applied++;continue;}
         }
         if(ignored++<32)
-            fprintf(stderr,known?"[INPUT] controls.ini: invalid value for %.40s; using the default\n":
+            fprintf(stderr,known?"[INPUT] controls.ini: invalid value for %.40s ignored\n":
                                  "[INPUT] controls.ini: unknown key %.40s ignored\n",key);
     }
     fprintf(stderr,"[INPUT] controls.ini: %u setting(s) applied, %u ignored; rumble %d%%, dead zones %d%%/%d%%\n",

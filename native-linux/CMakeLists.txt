@@ -137,6 +137,12 @@ foreach(index RANGE 0 ${last_reader})
     target_link_libraries(${port_test} PRIVATE platform)
     add_dependencies(topspin_input_readers_test ${port_test})
 endforeach()
+# On Windows controls.c shares the bounded reader used for graphics.ini.
+set(TOPSPIN_TEST_CONTROLS_SOURCES src/controls.c src/controller_actions.c)
+if(WIN32)
+    list(APPEND TOPSPIN_TEST_CONTROLS_SOURCES src/graphics_settings.c
+        "${ROOT}/windows/native/src/graphics_settings_windows.c")
+endif()
 # Opt in with a private USA Menu translation. This target only exercises the
 # isolated reader, player-state and UI dispatch functions with synthetic RAM.
 set(TOPSPIN_TEST_MENU_GENERATED "" CACHE PATH "Private Menu sources for the input activation test")
@@ -150,7 +156,7 @@ if(TOPSPIN_TEST_MENU_GENERATED)
         DEPENDS tests/activation_subset.py ${activation_inputs}
         VERBATIM)
     add_executable(topspin_menu_activation_test EXCLUDE_FROM_ALL tests/menu_activation.c
-        src/controls.c src/controller_actions.c "${activation_unit}")
+        ${TOPSPIN_TEST_CONTROLS_SOURCES} "${activation_unit}")
     target_include_directories(topspin_menu_activation_test PRIVATE src "${SDK}/src"
         "${TOPSPIN_TEST_MENU_GENERATED}")
     # Match the translation flags used by all nine title modules.
@@ -179,7 +185,7 @@ target_link_options(topspin_menu_input_sdl_test PRIVATE
 target_compile_definitions(topspin_menu_input_sdl_test PRIVATE TOPSPIN_PAD_OPEN_TEST=1)
 # Host input focus, held buttons, prompt families and launcher hint (virtual pads).
 add_executable(topspin_input_host_sdl_test EXCLUDE_FROM_ALL
-    tests/input_host_sdl.c src/controls.c src/controller_actions.c)
+    tests/input_host_sdl.c ${TOPSPIN_TEST_CONTROLS_SOURCES})
 target_include_directories(topspin_input_host_sdl_test PRIVATE src "${SDK}/src")
 target_link_libraries(topspin_input_host_sdl_test PRIVATE xbox_input SDL3::SDL3)
 add_dependencies(topspin_input_readers_test topspin_input_host_sdl_test)

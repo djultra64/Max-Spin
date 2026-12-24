@@ -22,13 +22,14 @@
 /* A worker that ignores the closed window is ended after this long. */
 #define WORKER_CLOSE_MS 10000u
 static HWND window;static HANDLE quit_event;static int closing,managed;
+static ULONGLONG close_deadline; /* Set once, when the window is closed. */
 static const wchar_t*keys[]={L"boot",L"menu",L"game",L"career",L"training",L"playercreator",L"shop",L"online",L"stop"};
 static const wchar_t*files[]={L"default.xbe",L"TopSpin(Menu).xbe",L"TopSpin(Game).xbe",L"TopSpin(Career).xbe",L"TopSpin(Training).xbe",L"TopSpin(PlayerCreator).xbe",L"TopSpin(Shop).xbe",L"TopSpin(Online).xbe",L"TopSpin(Stop).xbe"};
 static int desktop_fullscreen;
 
 static LRESULT CALLBACK procedure(HWND h,UINT m,WPARAM w,LPARAM l)
 {
- if(m==WM_CLOSE){closing=1;if(quit_event)SetEvent(quit_event);return 0;}
+ if(m==WM_CLOSE){if(!closing)close_deadline=GetTickCount64()+WORKER_CLOSE_MS;closing=1;if(quit_event)SetEvent(quit_event);return 0;}
  if(m==WM_ERASEBKGND)return 1;
  if(m==WM_DESTROY){PostQuitMessage(0);return 0;}
  if(m==WM_DPICHANGED){
@@ -352,13 +353,18 @@ int WINAPI wWinMain(HINSTANCE instance,HINSTANCE previous,PWSTR command,int show
   }
   HANDLE family_read=CreateFileW(family_path,GENERIC_READ,FILE_SHARE_READ,NULL,OPEN_EXISTING,FILE_FLAG_OPEN_REPARSE_POINT,NULL);DWORD family_got=0;if(family_read==INVALID_HANDLE_VALUE||!ReadFile(family_read,family_text,31,&family_got,NULL)||family_got<2||family_text[family_got-1]!='\n'){if(family_read!=INVALID_HANDLE_VALUE)CloseHandle(family_read);result=error(L"Invalid controller session");break;}CloseHandle(family_read);family_text[family_got-1]=0;if(!MultiByteToWideChar(CP_UTF8,MB_ERR_INVALID_CHARS,family_text,-1,family,32)){result=1;break;}SetEnvironmentVariableW(L"TOPSPIN_CONTROLLER_FAMILY",family);
   STARTUPINFOW startup={.cb=sizeof startup};if(log!=INVALID_HANDLE_VALUE){startup.dwFlags=STARTF_USESTDHANDLES;startup.hStdOutput=log;startup.hStdError=log;startup.hStdInput=GetStdHandle(STD_INPUT_HANDLE);}PROCESS_INFORMATION child={0};if(!CreateProcessW(exe,cmd,NULL,NULL,log!=INVALID_HANDLE_VALUE,CREATE_UNICODE_ENVIRONMENT|CREATE_NO_WINDOW,NULL,managed?NULL:root,&startup,&child)){result=error(L"Cannot start game worker. Check that runtime libraries are installed.");break;}CloseHandle(child.hThread);
-  ULONGLONG deadline=0;
+  /* Without a close request this waits without a limit. After one, messages
+   * that keep arriving cannot postpone the deadline or hide the worker's exit. */
+  ULONGLONG deadline=0;int more=0;
   for(;;){
-   if(closing&&!deadline)deadline=GetTickCount64()+WORKER_CLOSE_MS;
-   DWORD wait=MsgWaitForMultipleObjects(1,&child.hProcess,FALSE,deadline?time_left(deadline):INFINITE,QS_ALLINPUT);
+   if(close_deadline){deadline=close_deadline;if(!time_left(deadline))break;}
+   /* A full batch can leave messages that a plain wait no longer reports. */
+   DWORD wait=MsgWaitForMultipleObjectsEx(1,&child.hProcess,deadline?time_left(deadline):INFINITE,QS_ALLINPUT,more?MWMO_INPUTAVAILABLE:0);
    if(wait==WAIT_OBJECT_0||wait==WAIT_TIMEOUT)break;
    if(wait!=WAIT_OBJECT_0+1){result=1;SetEvent(quit_event);if(!deadline)deadline=GetTickCount64()+WORKER_CLOSE_MS;break;}
-   MSG message;while(PeekMessageW(&message,NULL,0,0,PM_REMOVE)){TranslateMessage(&message);DispatchMessageW(&message);}
+   MSG message;unsigned batch=0;
+   while(batch<64&&(!close_deadline||time_left(close_deadline))&&PeekMessageW(&message,NULL,0,0,PM_REMOVE)){TranslateMessage(&message);DispatchMessageW(&message);batch++;}
+   more=batch==64;
   }
   /* The worker was asked to close. End it only when that did not work. */
   if(deadline&&WaitForSingleObject(child.hProcess,time_left(deadline))==WAIT_TIMEOUT){
