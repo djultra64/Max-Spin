@@ -895,6 +895,7 @@ int main(int argc,char **argv) {
     }
 #ifdef _WIN32
     if(!topspin_windows_register_guest_code())return 2;
+    topspin_windows_load_driver();
 #else
     guest_turn_set_code(__start_guest_code,(size_t)(__stop_guest_code-__start_guest_code));
 #endif

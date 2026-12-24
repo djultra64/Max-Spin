@@ -167,6 +167,24 @@ void topspin_windows_hold_image(void)
  fprintf(stderr,"[WINDOW] between modes: %s ms=%llu\n",kept?"last image":"black",(unsigned long long)(GetTickCount64()-start));
 }
 
+/* Loading the driver takes over 100 ms. Do it while the main thread looks for
+ * controllers. The instance stays, or the driver would be unloaded again. The
+ * renderer makes its own and reports any fault. */
+static DWORD WINAPI load_driver(void *unused)
+{
+ (void)unused;
+ VkApplicationInfo app={.sType=VK_STRUCTURE_TYPE_APPLICATION_INFO,.apiVersion=VK_API_VERSION_1_1};
+ VkInstanceCreateInfo info={.sType=VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO,.pApplicationInfo=&app};
+ VkInstance kept;
+ return vkCreateInstance(&info,NULL,&kept)==VK_SUCCESS?0:1;
+}
+
+void topspin_windows_load_driver(void)
+{
+ HANDLE thread=CreateThread(NULL,0,load_driver,NULL,0,NULL);
+ if(thread)CloseHandle(thread);
+}
+
 /* Main-thread only. Resizing the child automatically invalidates the swap
  * chain. Never change the owner's size, focus or z-order on a handoff. */
 int topspin_windows_sync_drawable(void)
