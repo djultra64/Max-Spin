@@ -410,6 +410,8 @@ typedef struct {
     int capture;
     uint64_t serial; /* zero until accepted, cleared only on proven completion */
     VkQueryPool queries;            /* none if the queue has no usable timestamps */
+    int      outstanding;           /* submitted and its retirement not recorded; gpu_lock */
+    uint64_t submitted_serial;      /* of that submission; gpu_lock */
     uint64_t presentation;          /* gpu_frame that owns the submission */
     uint64_t submitted_ns;          /* clock just before its queue submission */
     int stamped, span_open;         /* this recording has queries, open pair or -1 */
@@ -848,7 +850,7 @@ static void retire(VkImage img, VkDeviceMemory mem, VkImageView view)
 #define MAXSPIN_FENCE_TIMEOUT_NS UINT64_C(30000000000)
 static void cache_shutdown(void);
 static atomic_int cache_device_failed;
-static void stop_submissions(int wait);
+static int stop_submissions(int wait);
 static int device_ok(VkResult result, const char *operation)
 {
     if (result == VK_SUCCESS)
@@ -877,8 +879,9 @@ static void frame_drain(void);
 
 /* One record per pc_vk_present, over every submission since the previous one.
  * Results are read after the normal fence wait and never cause a wait. The
- * event ring is the only part another thread may touch, and only after the
- * render owner stopped. Own work: djultra64. */
+ * event ring is the only part a consumer may touch, and only after the render
+ * owner stopped. pc_vk_shutdown can retire the last submissions from another
+ * thread, so the records are under gpu_lock. Own work: djultra64. */
 enum { GPU_FRAMES = 8, GPU_EVENTS = 256, GPU_TIMES = 512 };
 typedef struct {
     uint32_t passes, lost, width, height;   /* timed ones, and the size of the longest */
@@ -1055,6 +1058,8 @@ static void gpu_submitted(uint64_t before_ns)
     pthread_mutex_lock(&gpu_lock);
     slot->presentation = gpu_frame;
     slot->submitted_ns = before_ns;
+    slot->outstanding = 1;
+    slot->submitted_serial = slot->serial;
     event->submissions++;
     event->recording = vk.frame;
     event->submission = slot->serial;
@@ -1225,7 +1230,9 @@ static VkResult gpu_retire(FrameSlot *slot, uint64_t wait_ns)
 static void gpu_retired(FrameSlot *slot, uint64_t wait_ns)
 {
     pthread_mutex_lock(&gpu_lock);
-    const VkResult read = gpu_retire(slot, wait_ns);
+    const int mine = slot->outstanding;
+    slot->outstanding = 0;
+    const VkResult read = mine ? gpu_retire(slot, wait_ns) : VK_SUCCESS;
     pthread_mutex_unlock(&gpu_lock);
     if (read == VK_ERROR_DEVICE_LOST) device_ok(read, "read GPU times");
 }
@@ -1274,7 +1281,7 @@ static int order_us(const void *a, const void *b)
  * pc_present_stats.h. */
 static void gpu_work_lines(void)
 {
-    static struct { uint64_t presents, queries_lost, flushes, evictions; } total;
+    struct { uint64_t presents, queries_lost, flushes, evictions; } total;
     __typeof__(gpu_sum) sum;
 
     pthread_mutex_lock(&gpu_lock);
@@ -1516,13 +1523,15 @@ static int shutdown_lock_until(pthread_mutex_t *lock, ULONGLONG deadline)
     return 1;
 }
 
-static void stop_submissions(int wait)
+/* Returns 1 if every accepted submission is known to have finished. */
+static int stop_submissions(int wait)
 {
+    static int finished;            /* submit_lock */
     const ULONGLONG deadline = GetTickCount64() + 1500;
     if (!shutdown_lock_until(&submit_lock, deadline)) {
         atomic_store(&cache_device_failed, 1);
         LOG("timed out waiting for submission lock at shutdown");
-        return;
+        return 0;
     }
     if (!submit_closed) {
         submit_closed = 1;
@@ -1530,6 +1539,7 @@ static void stop_submissions(int wait)
         unsigned count = 0;
         for (unsigned i = 0; i < FRAME_SLOTS; ++i)
             if (submit_fences[i]) fences[count++] = submit_fences[i];
+        finished = !count;
         if (wait && count) {
             const ULONGLONG now = GetTickCount64();
             const uint64_t ns = now < deadline ? (deadline - now) * UINT64_C(1000000) : 0;
@@ -1538,15 +1548,44 @@ static void stop_submissions(int wait)
                 atomic_store(&cache_device_failed, 1);
                 LOG("shutdown fence wait failed (%d)", (int)r);
             }
+            finished = r == VK_SUCCESS;
         }
     }
+    const int result = finished;
     pthread_mutex_unlock(&submit_lock);
+    return result;
+}
+
+/* The executor stops between a submission and its next fence wait, so the last
+ * presentations have no retirement yet. Record it here when their fences are
+ * proven; otherwise say how many stay open and report nothing for them. */
+static void gpu_shutdown(int finished)
+{
+    unsigned open = 0;
+    if (!shutdown_lock_until(&gpu_lock, GetTickCount64() + 200)) {
+        LOG("[GPU-FRAME] the last presentations could not be examined at shutdown");
+        return;
+    }
+    /* Oldest first, as the ring expects. */
+    for (;;) {
+        FrameSlot *next = NULL;
+        for (unsigned i = 0; i < FRAME_SLOTS; ++i)
+            if (vk.slots[i].outstanding && (!next || vk.slots[i].submitted_serial < next->submitted_serial))
+                next = &vk.slots[i];
+        if (!next) break;
+        next->outstanding = 0;
+        if (finished) gpu_retire(next, PC_VK_NS_UNKNOWN);
+        else open++;
+    }
+    pthread_mutex_unlock(&gpu_lock);
+    if (open) LOG("[GPU-FRAME] %u submissions without a proven end at shutdown", open);
+    gpu_work_lines();
 }
 
 void pc_vk_shutdown(void)
 {
     atomic_store(&host_stopping, 1);
-    stop_submissions(1);
+    gpu_shutdown(stop_submissions(1));
     cache_shutdown();
 }
 
