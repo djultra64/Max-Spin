@@ -21,9 +21,12 @@ package, see [Getting started](#getting-started).
 
 - **Player Creator:** looking through many DNA samples no longer makes the
   game close or freeze.
-- **Replays and scenes between points** in Exhibition and Career matches can
-  run at 60 FPS with the original speed and duration. Max Spin returns to
-  30 FPS if your PC cannot keep up. Set [`cinematic_fps=original`](docs/graphics.md#replays-and-cutscenes)
+- **Replays:** in Exhibition and Career matches, replays can run at 60 FPS
+  when your PC keeps up. The first replay of each match runs at 30 FPS.
+  Scenes between points can be shown at 60 FPS, but their characters and
+  cameras keep the original 30 steps per second, so they do not look
+  smoother. The change is designed to keep the original speed and has not
+  been play-tested yet. Set [`cinematic_fps=original`](docs/graphics.md#replays-and-cutscenes)
   to keep the original rate.
 - The renderer does less repeated texture and material work per frame.
 - **Languages:** play in English, French or German, the three languages on
@@ -38,8 +41,9 @@ The [changelog](CHANGELOG.md) has the full list, including earlier versions.
 
 - On Linux, Exhibition can show stretched triangles on the integrated Radeon
   in AMD Raphael processors. Use a dedicated GPU if you have one.
-- Match intros and scenes in Training and Online stay at 30 FPS. Replays with
-  several camera views may stay at 30 FPS on mid-range CPUs.
+- Match intros and scenes in Training and Online stay at 30 FPS.
+- Replays may stay at 30 FPS on mid-range PCs, especially with several camera
+  views.
 - French and German have had little testing. Menus added for PC, such as
   Graphics Options, stay in English.
 - Online play and a full Career season have not been verified.

@@ -105,7 +105,7 @@
       "id": "cinematic_fps",
       "label": "Replays and cutscenes",
       "group": "Video",
-      "help": "The original game shows these scenes at 30 FPS. Max Spin returns to 30 FPS if your PC cannot keep up.",
+      "help": "Replays can run at 60 FPS if your PC keeps up. Scenes between points keep their original 30 FPS motion. Match intros, Training and Online stay at 30 FPS.",
       "defaults": { "cinematic_fps": "60" },
       "choices": [
         { "label": "60 FPS", "set": { "cinematic_fps": "60" } },

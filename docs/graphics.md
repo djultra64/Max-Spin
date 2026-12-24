@@ -55,16 +55,20 @@ lines before using it with an older version.
 ## Replays and cutscenes
 
 In Exhibition and Career matches, Max Spin can present replays and scenes
-between points at 60 FPS with the original speed and duration. Max Spin
-uses the game's replay interpolation between samples. Crowd motion
-and cutscene actors and cameras still advance in 30 steps per second.
+between points at 60 FPS. The change is designed to keep the original speed
+and has not been play-tested yet. Replays use the game's own interpolation
+between samples. Crowd motion, arena effects, screen wipes and the characters
+and cameras in scenes between points still advance in 30 steps per second, so
+those scenes do not look smoother. Scoreboard digits and blinking use their
+live-play rate.
 
 Max Spin chooses a rate when each sequence starts. It uses recent rendering
-times and returns to 30 FPS if the PC cannot keep up. The first replay
-starts at 30 FPS while Max Spin collects timings. Multi-view replays may
-stay at 30 FPS on mid-range CPUs. Match intros and scenes in Training and
-Online stay at 30 FPS. Set `cinematic_fps=original` to keep 30 FPS throughout
-these sequences. Live play keeps its 60 FPS target.
+times and returns to 30 FPS if the PC cannot keep up. The first replay of
+each match runs at 30 FPS while Max Spin collects timings. If you skip it
+early, the next one may run at 30 FPS too. Replays may stay at 30 FPS on
+mid-range PCs, especially with several camera views. Match intros and scenes
+in Training and Online stay at 30 FPS. Set `cinematic_fps=original` to keep
+30 FPS throughout these sequences. Live play keeps its 60 FPS target.
 
 For diagnostics, `TOPSPIN_SCENE_RATE=original` or `60` overrides the file.
 `TOPSPIN_SCENE_RATE=force60` bypasses the performance check and can slow

@@ -150,10 +150,14 @@ report and say which scene was slow.
 ### Replays or scenes between points run at 30 FPS
 
 The original game requests 30 FPS for these sequences. In Exhibition and
-Career matches, Max Spin can present them at 60 FPS with the same speed and
-duration. It starts the first replay at 30 FPS to collect timings and returns
-to 30 FPS if the PC cannot keep up. Multi-view replays may stay at 30 FPS on
-mid-range CPUs. Match intros and scenes in Training and Online stay at 30 FPS.
+Career matches, replays can run at 60 FPS when your PC keeps up. The first
+replay of each match runs at 30 FPS. Scenes between points can be shown at
+60 FPS, but their characters and cameras keep the original 30 steps per
+second, so they do not look smoother. The change is designed to keep the
+original speed and has not been play-tested yet.
+
+Replays may stay at 30 FPS on mid-range PCs, especially with several camera
+views. Match intros and scenes in Training and Online stay at 30 FPS.
 
 If the action speeds up, a camera cut repeats or you hear a hit twice, set
 `cinematic_fps=original` in `Settings/graphics.ini` and restart. Include the
@@ -228,11 +232,23 @@ part started, so the last one is the most complete. A separate
 
 The Game worker logs a decision such as `[SCENE-RATE] replay 60 reason=headroom`
 at the start of a sequence. A later `30 reason=overload` means it returned
-to 30 FPS for the rest of that sequence. `reason=history` means it needs
-more samples. The summary groups frames by phase and requested interval.
-Look for `phase=replay requested_ms=16.67` or `phase=scene requested_ms=16.67`.
-Check `n`, `p50`, `p95` and `late` to see how closely the frame times followed
-that request. These times measure presentation on the host.
+to 30 FPS for the rest of that sequence. The other reasons are:
+
+- `headroom` means recent sequences of the same kind were fast enough. `live`
+  means recent play was fast enough.
+- `history` means it needs more samples. This is normal for the first replay
+  of each match.
+- `budget` and `live-budget` mean recent frames were too slow.
+- `cooldown` follows an overload.
+- `guard` means a safety check kept 30 FPS.
+- `original` and `force60` reflect the setting or override.
+
+To check whether a replay ran at 60 FPS, look for a `[SCENE-RATE] replay 60`
+line first. For scenes between points, look for `[SCENE-RATE] scene 60`. The
+summary groups frames by phase and requested interval, so then find
+`phase=replay requested_ms=16.67` or `phase=scene requested_ms=16.67`. Check
+`n`, `p50`, `p95` and `late` to see how closely the frame times followed that
+request. These times measure presentation on the host.
 
 ## Reporting a problem
 

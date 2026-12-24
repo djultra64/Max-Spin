@@ -16,18 +16,21 @@ menos de 8 MiB libres, salvo que quepa en un bloque liberado. El juego
 reintenta con la mitad y continúa. No era específico de Steam Deck.
 
 **0.3.0 · Repeticiones y escenas entre puntos.** En los partidos de Exhibición
-y Carrera que ejecuta Game USA, ambas secuencias pueden presentarse a 60 FPS
-con la velocidad y duración originales. Se reduce a la mitad el avance del
-cursor de repetición y se usa la interpolación del juego. El público y las
-actualizaciones de actores y cámara de las escenas entre puntos mantienen
-30 pasos por segundo. Falta comprobar el ritmo, los cortes y el sonido en
-Windows y Linux.
+y Carrera que ejecuta Game USA, ambas secuencias pueden presentarse a 60 FPS.
+El cambio está diseñado para conservar la velocidad original y todavía no se
+ha probado en juego. Se reduce a la mitad el avance del cursor de repetición
+y se usa la interpolación del juego. El público, los efectos de la pista, las
+cortinillas y los actores y cámaras de las escenas entre puntos mantienen
+30 pasos por segundo, así que esas escenas no se ven más fluidas. Los dígitos
+y parpadeos del marcador usan el ritmo del juego en vivo. Falta comprobar el
+ritmo, los cortes y el sonido en Windows y Linux.
 
-El ajuste predeterminado es `cinematic_fps=60`. La primera repetición empieza
-a 30 FPS para recoger tiempos. El motor decide al inicio de cada secuencia y
-vuelve a 30 FPS si el equipo no puede sostener 60. Con varias cámaras puede
-mantener 30 FPS en CPU de gama media. `cinematic_fps=original` conserva los
-30 FPS. La introducción y las escenas de Training y Online siguen a 30 FPS.
+El ajuste predeterminado es `cinematic_fps=60`. La primera repetición de cada
+partido va a 30 FPS para recoger tiempos. El motor decide al inicio de cada
+secuencia y vuelve a 30 FPS si el equipo no puede sostener 60. Las
+repeticiones pueden quedarse a 30 FPS en equipos de gama media, sobre todo
+con varias cámaras. `cinematic_fps=original` conserva los 30 FPS. La
+introducción y las escenas de Training y Online siguen a 30 FPS.
 La introducción a 60 solo se habilita para diagnóstico con
 `TOPSPIN_SCENE_RATE_INTRO=1` y el ajuste de 60 FPS.
 

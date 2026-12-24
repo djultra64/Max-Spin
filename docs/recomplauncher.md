@@ -41,11 +41,16 @@ through all mode switches.
 | Button prompts | Auto, Xbox, PlayStation or Nintendo Switch. |
 
 Under **Video**, **Replays and cutscenes** applies to Exhibition and Career
-matches. Replays and scenes between points can run at 60 FPS at the original
-speed and duration. Max Spin returns to 30 FPS if the PC cannot keep up.
-Multi-view replays may stay at 30 FPS on mid-range CPUs. Match intros and
-scenes in Training and Online stay at 30 FPS. Selecting **30 FPS (original)**
-sets [`cinematic_fps=original`](graphics.md#replays-and-cutscenes).
+matches. Replays can run at 60 FPS when your PC keeps up. The first replay of
+each match runs at 30 FPS. Scenes between points can be shown at 60 FPS, but
+their characters and cameras keep the original 30 steps per second, so they
+do not look smoother. The change is designed to keep the original speed and
+has not been play-tested yet.
+
+Replays may stay at 30 FPS on mid-range PCs, especially with several camera
+views. Match intros and scenes in Training and Online stay at 30 FPS.
+Selecting **30 FPS (original)** sets
+[`cinematic_fps=original`](graphics.md#replays-and-cutscenes).
 
 The first time you play from Big Picture after a new Easy Setup, Max Spin
 starts in desktop fullscreen. After that it uses your saved display mode. In
