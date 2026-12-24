@@ -1721,11 +1721,18 @@ void pgraph_d3d11_set_frame_end_callback(void (*callback)(void))
 {
     s_frame_end_callback = callback;
 }
-void pgraph_d3d11_frame_end(void)
+void pgraph_d3d11_frame_end_tagged(void (*before_present)(void))
 {
     pgraph_d3d11_flush();
-    if (s_frame_end_callback)
+    if (s_frame_end_callback) {
+        if (before_present) before_present();
         s_frame_end_callback();
+    }
+}
+
+void pgraph_d3d11_frame_end(void)
+{
+    pgraph_d3d11_frame_end_tagged(NULL);
 }
 void pgraph_d3d11_set_combiner_state(const Nv2aCombiner *rc)
 {

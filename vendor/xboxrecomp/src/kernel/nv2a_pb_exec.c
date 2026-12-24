@@ -430,6 +430,146 @@ static uint32_t frame_interval;
 static LARGE_INTEGER flip_frequency, flip_left;
 static uint64_t flip_exec_ns;
 
+/* Executor-only. Track drawing separately from the image staged at the
+ * increment. A later binding (or next image's draw) cannot rename it. */
+static PcFrameTag packet, batch_tag, drawing, staged;
+static uint64_t next_present;
+static int have_draws, completed;
+static PcFrameCost frame_cost = {UINT64_MAX, UINT64_MAX, UINT64_MAX, UINT64_MAX, UINT64_MAX};
+
+void nv2a_pb_tag_reset(void)
+{
+    pc_frame_tag_init(&packet);
+    batch_tag = packet;
+#ifdef XBOXRECOMP_VISUAL_EXPORT
+    pc_vk_tag_draws(NULL);
+#endif
+}
+
+static void intersect_tag(PcFrameTag *a, const PcFrameTag *b)
+{
+#define INTERSECT(bit, field) \
+    if (((a->valid ^ b->valid) & bit) || a->field != b->field) { \
+        a->field = 0; a->valid &= ~bit; a->flags |= PC_TAG_MIXED; \
+    }
+    INTERSECT(PC_TAG_HAS_PHASE, phase)
+    INTERSECT(PC_TAG_HAS_SEQUENCE, sequence)
+    INTERSECT(PC_TAG_HAS_UPDATE, update)
+    INTERSECT(PC_TAG_HAS_SHOT, shot)
+    INTERSECT(PC_TAG_HAS_VIEW_COUNT, view_count)
+    INTERSECT(PC_TAG_HAS_VIEW, view)
+    INTERSECT(PC_TAG_HAS_PASS, pass)
+    INTERSECT(PC_TAG_HAS_ACTOR, actor)
+#undef INTERSECT
+    if ((a->flags ^ b->flags) & (PC_TAG_WHOLE | PC_TAG_INTERMEDIATE))
+        a->flags |= PC_TAG_MIXED;
+    a->flags = ((a->flags | b->flags) & (PC_TAG_MIXED | PC_TAG_DISCONTINUITY)) |
+               (a->flags & b->flags & (PC_TAG_WHOLE | PC_TAG_INTERMEDIATE | PC_TAG_VERIFIED_SCENE));
+    if (a->flags & PC_TAG_MIXED) a->flags &= ~PC_TAG_VERIFIED_SCENE;
+    a->publication = b->publication;
+    a->valid = (a->valid & ~PC_TAG_HAS_PUBLICATION) | (b->valid & PC_TAG_HAS_PUBLICATION);
+    if ((a->valid & b->valid & PC_TAG_HAS_RANGE) && a->wrap == b->wrap &&
+        a->packet_begin <= b->packet_begin) a->packet_end = b->packet_end;
+    else {
+        a->valid &= ~PC_TAG_HAS_RANGE;
+        a->wrap = a->packet_begin = a->packet_end = 0;
+    }
+}
+
+void nv2a_pb_tag_packet(uint32_t at, uint32_t end, int continuation, int indirect)
+{
+    PcFrameTag t;
+    /* A CALL target has no in-ring publication. Leave the return cursor
+     * untouched. Never use whatever scene happened to issue that CALL. */
+    pc_commands_packet(at, indirect ? at : end, &t);
+    if (continuation) {
+        PcFrameTag header = packet;
+        intersect_tag(&header, &t);
+        t = header;
+    }
+    if (!memcmp(&packet, &t, sizeof t)) return;
+    packet = t;
+    if (s_gpu.prim) intersect_tag(&batch_tag, &packet);
+#ifdef XBOXRECOMP_VISUAL_EXPORT
+    pc_vk_tag_draws(s_gpu.prim ? &batch_tag : &packet);
+#endif
+}
+
+static PcFrameTag frame_identity(void)
+{
+    PcFrameTag tag = s_gpu.prim ? batch_tag : packet;
+    if (!tag.version) pc_frame_tag_init(&tag);
+    tag.valid &= ~(PC_TAG_HAS_VIEW | PC_TAG_HAS_PASS | PC_TAG_HAS_ACTOR);
+    tag.view = tag.pass = tag.actor = 0;
+    tag.flags &= ~PC_TAG_VERIFIED_SCENE;
+    return tag;
+}
+
+static void tag_draw(void)
+{
+    PcFrameTag tag = frame_identity();
+    if (have_draws) intersect_tag(&drawing, &tag);
+    else drawing = tag;
+    have_draws = 1;
+}
+
+static void frame_stage(uint32_t stage, uint32_t detail)
+{
+    const PcFrameCallbacks *cb = pc_frame_callbacks();
+    if (!staged.present_id) {
+        staged = have_draws ? drawing : frame_identity();
+        staged.present_id = ++next_present;
+        staged.valid |= PC_TAG_HAS_PRESENT;
+    }
+    if (stage == PC_FRAME_STAGE_REQUESTED) {
+        uint32_t interval = (detail >> 5) & 7u;
+        if (staged.valid & PC_TAG_HAS_INTERVAL) {
+            staged.flags |= PC_TAG_MIXED;
+            if (staged.interval != interval) interval = 0;
+        }
+        staged.interval = interval;
+        if (interval) staged.valid |= PC_TAG_HAS_INTERVAL;
+        else staged.valid &= ~PC_TAG_HAS_INTERVAL;
+    }
+    if (stage == PC_FRAME_STAGE_COMPLETED || (!completed && stage == PC_FRAME_STAGE_STALLED)) {
+        if (have_draws) {
+            drawing.present_id = staged.present_id;
+            drawing.interval = staged.interval;
+            drawing.valid |= staged.valid & (PC_TAG_HAS_PRESENT | PC_TAG_HAS_INTERVAL);
+            drawing.flags |= staged.flags & PC_TAG_MIXED;
+            staged = drawing;
+        }
+        if (completed) staged.flags |= PC_TAG_MIXED;
+        staged.flip = s_gpu.flips;
+        staged.valid |= PC_TAG_HAS_FLIP;
+        completed = 1;
+        have_draws = 0;
+    }
+    if (cb->stage) cb->stage(&staged, stage, detail, pc_commands_now());
+}
+
+static void before_host_present(void)
+{
+    const PcFrameCallbacks *cb = pc_frame_callbacks();
+    pc_commands_presented(&staged);
+    if (cb->present) cb->present(&staged, &frame_cost);
+}
+
+/* Optional entry for the host's idle movie path, which bypasses FLIP_STALL.
+ * No guest commands, inferred interval or borrowed in-progress identity. */
+void nv2a_pb_idle_present(void)
+{
+    PcFrameTag tag;
+    pc_frame_tag_init(&tag);
+    tag.present_id = ++next_present;
+    tag.flip = s_gpu.flips;
+    tag.valid |= PC_TAG_HAS_PRESENT | PC_TAG_HAS_FLIP;
+    const PcFrameCallbacks *cb = pc_frame_callbacks();
+    if (cb->stage) cb->stage(&tag, PC_FRAME_STAGE_RELEASED, 0, pc_commands_now());
+    pc_commands_presented(&tag);
+    if (cb->present) cb->present(&tag, &frame_cost);
+}
+
 static void flip_wait_enter(void)
 {
     LARGE_INTEGER now;
@@ -2122,6 +2262,7 @@ static void draw_primitive(void)
 
     if (!s_gpu.prim || !s_gpu.idx_count)
         return;
+    tag_draw();
     int history_routed=route_guest_surface();
     history_record(PB_HISTORY_DRAW,NV097_SET_BEGIN_END,s_gpu.prim,history_routed);
     if (!history_routed)
@@ -3289,7 +3430,10 @@ void nv2a_pb_exec_method(uint32_t subch, uint32_t method, uint32_t param)
 
     if (method == 0x0100 && param != 0) {
         extern void nv2a_pb_stall(void);
-        if (!subch && (param & 31u) == 1u) frame_interval = (param >> 5) & 7u;
+        if (!subch && (param & 31u) == 1u) {
+            frame_interval = (param >> 5) & 7u;
+            frame_stage(PC_FRAME_STAGE_REQUESTED, param);
+        }
         kernel_nv2a_software_method(subch, method, param);
         nv2a_pb_stall();                   /* and wait for it, as the GPU does */
     }
@@ -3424,6 +3568,7 @@ void nv2a_pb_exec_method(uint32_t subch, uint32_t method, uint32_t param)
 
     case NV097_SET_BEGIN_END:
         if (param) {
+            batch_tag = packet;
             s_gpu.prim = param;
             s_draw_arrays = 0;
             s_gpu.idx_count = 0;
@@ -3439,6 +3584,9 @@ void nv2a_pb_exec_method(uint32_t subch, uint32_t method, uint32_t param)
                 draw_inline_array();
             else
                 draw_primitive();
+#ifdef XBOXRECOMP_VISUAL_EXPORT
+            if (batch_tag.flags & PC_TAG_MIXED) pc_vk_tag_draws(&packet);
+#endif
             s_gpu.prim = 0;
             s_gpu.inline_count = 0;
             s_gpu.imm_count = 0;
@@ -3522,6 +3670,7 @@ void nv2a_pb_exec_method(uint32_t subch, uint32_t method, uint32_t param)
             s_gpu.flip_write=(nv2a_flip_surface()>>20)&7u;
         }
         s_gpu.flips++;
+        frame_stage(PC_FRAME_STAGE_COMPLETED, 0);
         frame_trace_flip();
         return;
 
@@ -3544,15 +3693,18 @@ void nv2a_pb_exec_method(uint32_t subch, uint32_t method, uint32_t param)
              * A busy scanout buffer cannot be reused until that ack arrives.
              * Publish releases already read before stopping the executor. */
             xbox_Nv2aReleasePump(1);
+            frame_stage(PC_FRAME_STAGE_STALLED, 0);
             flip_wait_enter();
             nv2a_flip_wait();
             s_gpu.flip_read=(nv2a_flip_surface()>>24)&7u;
         } else {
+            frame_stage(PC_FRAME_STAGE_STALLED, 0);
             flip_wait_enter();
             flip_pace();
             s_gpu.flip_read = s_gpu.flip_write;
         }
         QueryPerformanceCounter(&flip_left);
+        frame_stage(PC_FRAME_STAGE_RELEASED, 0);
         /* And this is a completed swap, which is what a title's own swap
          * counter counts -- see xbox_Nv2aFrameCounterFlip. */
         xbox_Nv2aFrameCounterFlip();
@@ -3571,7 +3723,10 @@ void nv2a_pb_exec_method(uint32_t subch, uint32_t method, uint32_t param)
 #endif
             pgraph_d3d11_present_surface(completed_color);
             history_record(PB_HISTORY_PRESENT,NV097_FLIP_STALL,completed_color,1);
-            pgraph_d3d11_frame_end();
+            extern void pgraph_d3d11_frame_end_tagged(void (*before_present)(void));
+            pgraph_d3d11_frame_end_tagged(before_host_present);
+            staged = (PcFrameTag){0};
+            completed = 0;
             history_present_complete();
             s_hair_completed_pending=0;
         }

@@ -22,6 +22,9 @@
  */
 #include "visual_pb_hooks.h"
 #include "pc_geometry.h"
+#ifdef XBOXRECOMP_VISUAL_EXPORT
+#include "pc_commands.h"
+#endif
 #include "pc_texture_bindings.h"
 #include "pc_material_state.h"
 #include <stdatomic.h>
@@ -394,6 +397,10 @@ int nv2a_pb_in_subroutine(uint32_t *ret)
  * after it was refused as nested and every subroutine went unexecuted. */
 void nv2a_pb_leave_subroutine(void)
 {
+#ifdef XBOXRECOMP_VISUAL_EXPORT
+    pc_commands_skip();
+    nv2a_pb_tag_reset();
+#endif
     s_sub_active = 0;
 }
 

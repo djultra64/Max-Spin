@@ -1419,6 +1419,7 @@ static void framebuffer_probe_tick(void)
  * position, behind PUT while the executor is stopped at a software method
  * (nv2a_pb_stall), level with it otherwise. */
 #include "pc_commands.h"
+#include "resource_epoch_api.h"
 /* Selected before launching the render owner. Never have two writers sample
  * and publish the millisecond clock independently. */
 static int s_ack_ticks = 1;
@@ -1550,7 +1551,7 @@ static DWORD WINAPI nv2a_ack_thread(LPVOID param)
             extern uint32_t nv2a_pb_run(uint32_t, uint32_t, int *);
             extern int kernel_nv2a_swm_busy(void);
             int lineage_initial = !s_run_pos ? vpli_ack_begin_hook() : 0;
-            uint32_t p = pc_commands_position(put) & 0x0FFFFFFFu;
+            uint32_t p = pc_commands_snapshot(put, s_run_pos);
 
             /* Run the push buffer from where the executor stopped, unless it
              * stopped at a software method the title has not handled yet.
@@ -2033,6 +2034,7 @@ static void xbox_Nv2aAckStart(void)
     s_ack_ticks = !g_tick_thread;
     dsp_ack_init();
     poke_init();
+    pc_commands_track(xbox_ContiguousEpoch);
     g_nv2a_ack_stop = 0;
 #if !defined(_WIN32)
     guest_turn_note_extra("gpu", xbox_nv2a_probe_json);
