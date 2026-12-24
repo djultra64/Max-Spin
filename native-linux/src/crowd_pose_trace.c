@@ -47,10 +47,12 @@ static void record(const CrowdPose*s,uint32_t counter){
  }
 }
 void sub_000B7C70(void){
- if(atomic_load_explicit(&configured,memory_order_acquire)==2){sub_000B7C70_crowd_trace_original();return;}
- VabGuestCpu cpu;vab_cpu_save(&cpu);int on=enabled();
+ /* The switch is read first: without it no call, not even the first one,
+  * saves or restores anything. */
+ if(!enabled()){sub_000B7C70_crowd_trace_original();return;}
+ VabGuestCpu cpu;vab_cpu_save(&cpu);
  CrowdPose state={0};uint32_t counter=0;int observe=0;
- if(on&&atomic_load_explicit(&lines,memory_order_relaxed)<TOPSPIN_CROWD_POSE_TRACE_LIMIT&&valid(cpu.gpr[1],0x39)){
+ if(atomic_load_explicit(&lines,memory_order_relaxed)<TOPSPIN_CROWD_POSE_TRACE_LIMIT&&valid(cpu.gpr[1],0x39)){
   state.source=cpu.gpr[1];state.animation=word(state.source+0x20);
   if(valid(state.animation,0x26a)){observe=1;counter=word(0x30dbc8);state.old_flag=byte(state.source+0x38);state.pre_flag=byte(state.animation+0x269);}
  }
