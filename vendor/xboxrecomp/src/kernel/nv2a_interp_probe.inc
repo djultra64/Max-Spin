@@ -729,6 +729,46 @@ static int probe_list(const ProbeStep *past, ProbeStep *before, ProbeStep *now, 
     return exact;
 }
 
+/* The pan over the stadium comes before the first tagged update of a match.
+ * Its images are told apart by the guest flip. Nothing marks its cuts: there
+ * each step prints its own line, and a cut shows in the distances. */
+static const PcFrameTag *probe_tag(void)
+{
+    static PcFrameTag pan;
+    static int over;
+    const PcFrameTag *t = &batch_tag;
+    if (t->valid & PC_TAG_HAS_SEQUENCE) over = 1;
+    if (over || (t->valid & PC_TAG_HAS_PHASE && t->phase != PC_TAG_PHASE_UNKNOWN)) return t;
+    pan.valid = PC_TAG_HAS_PHASE | PC_TAG_HAS_SEQUENCE | PC_TAG_HAS_UPDATE;
+    pan.phase = PC_TAG_PHASE_INTRO;
+    pan.sequence = UINT32_MAX;
+    pan.update = s_gpu.flips;
+    return &pan;
+}
+
+static int probe_wanted(const PcFrameTag *t)
+{
+    return t->phase == PC_TAG_PHASE_REPLAY || t->phase == PC_TAG_PHASE_REACTION || t->phase == PC_TAG_PHASE_INTRO;
+}
+
+static void probe_step_line(const ProbeStep *now, const ProbeSums *old, const ProbeSums *sum)
+{
+    uint64_t matched = 0, moved[IP_BINS] = {0}, error[IP_BINS] = {0};
+    for (unsigned i = 0; i < IP_LISTS; ++i)
+        for (unsigned c = 0; c < 2; ++c) matched += sum->list[i][c][IPL_matched] - old->list[i][c][IPL_matched];
+    for (unsigned k = 0; k <= IP_KINDS; ++k)
+        for (unsigned i = 0; i < IP_BINS; ++i) {
+            moved[i] += sum->moved[k][i] - old->moved[k][i];
+            error[i] += sum->error[k][i] - old->error[k][i];
+        }
+    fprintf(stderr, "[INTERP-PROBE] pan flip=%u draws=%u matched=%llu step_px=", now->update, now->n,
+            (unsigned long long)matched);
+    for (unsigned i = 0; i < IP_BINS; ++i) fprintf(stderr, "%s%llu", i ? "," : "", (unsigned long long)moved[i]);
+    fprintf(stderr, " error_px=");
+    for (unsigned i = 0; i < IP_BINS; ++i) fprintf(stderr, "%s%llu", i ? "," : "", (unsigned long long)error[i]);
+    fputc('\n', stderr);
+}
+
 static int probe_take(void)
 {
     int expected = COST_FREE;
@@ -744,6 +784,9 @@ static void probe_settle(void)
     if (!now->n || !probe_take()) return;
     uint64_t start = pc_commands_now();
     ProbeSums *sum = &probe.now.sum;
+    static ProbeSums old;
+    const int pan = probe.now.phase == PC_TAG_PHASE_INTRO;
+    if (pan) old = *sum;
     uint32_t gap = now->update - before->update;
     /* An update can be consumed without an image of its own. */
     if (before->n && gap - 1 < 2) {
@@ -756,6 +799,7 @@ static void probe_settle(void)
         now->cut = 1;
         now->count[IPS_skipped] += before->n != 0;
     }
+    if (pan) probe_step_line(now, &old, sum);
     now->count[IPS_steps] = 1;
     now->count[IPS_draws] = now->n;
     now->count[IPS_bank_bytes] = now->count[IPS_banks] * NV2A_VSH_CONSTANTS * 16u;
@@ -810,11 +854,12 @@ static void probe_finish(void)
 /* Before a draw: open a record for it if its image can be compared. */
 static void probe_begin(void)
 {
-    const PcFrameTag *t = &batch_tag;
+    const PcFrameTag *t;
     const uint32_t need = PC_TAG_HAS_PHASE | PC_TAG_HAS_SEQUENCE | PC_TAG_HAS_UPDATE;
     probe.open = NULL;
-    if (t->phase != PC_TAG_PHASE_REPLAY && t->phase != PC_TAG_PHASE_REACTION) return;
     if (!probe_on()) return;
+    t = probe_tag();
+    if (!probe_wanted(t)) return;
     if ((t->valid & need) != need || (t->flags & PC_TAG_MIXED)) {
         ++probe.loose;
         return;
@@ -919,8 +964,7 @@ static void probe_enter(void)
 {
     uint64_t start = 0;
     probe_clock = 0;
-    if ((batch_tag.phase == PC_TAG_PHASE_REPLAY || batch_tag.phase == PC_TAG_PHASE_REACTION) &&
-        probe_on() && !(++probe.sampled & 15u)) start = pc_commands_now();
+    if (probe_on() && probe_wanted(probe_tag()) && !(++probe.sampled & 15u)) start = pc_commands_now();
     probe_begin();
     /* The first draw of a step also compared the last one, which timed itself. */
     if (start && probe.step[probe.at].n) probe_clock = probe_since(start);
@@ -947,7 +991,7 @@ static void probe_take_mesh(const float *vertices, uint32_t count, uint32_t used
  * after the present, not before it. */
 static void probe_frame(const PcFrameTag *tag)
 {
-    if (probe.now.sequence && tag->valid & PC_TAG_HAS_PHASE && tag->phase != PC_TAG_PHASE_WIPE &&
+    if (probe.now.sequence && probe.now.phase != PC_TAG_PHASE_INTRO && tag->valid & PC_TAG_HAS_PHASE && tag->phase != PC_TAG_PHASE_WIPE &&
         (tag->phase != probe.now.phase || tag->sequence != probe.now.sequence)) probe.closing = 1;
 }
 
@@ -969,7 +1013,7 @@ static void probe_label(char *text, size_t size, const ProbeScope *s, int total)
     PcFrameTag worker;
     pc_frame_tag_init(&worker);
     snprintf(text, size, "generation=%u image=%u scope=%s phase=%s %s=%u", worker.generation, worker.image,
-             total ? "worker" : "sequence", s->phase == PC_TAG_PHASE_REPLAY ? "replay" : "scene",
+             total ? "worker" : "sequence", s->phase == PC_TAG_PHASE_REPLAY ? "replay" : s->phase == PC_TAG_PHASE_INTRO ? "pan" : "scene",
              total ? "sequences" : "seq", total ? s->count : s->sequence);
 }
 

@@ -371,6 +371,7 @@ Some captures need a path that starts with `/` and only work on Linux.
 | `TOPSPIN_NATIVE_SCANOUT` `TOPSPIN_NATIVE_VBLANK` `TOPSPIN_NATIVE_FRAME_REQUESTS` | `1` | PC display queue, its clock and the direct delivery of frame requests. |
 | `TOPSPIN_NATIVE_SUBMIT` `TOPSPIN_COMMAND_WAIT` | `1` | PC command submission, and waiting for work without polling. |
 | `TOPSPIN_NATIVE_GEOMETRY` `TOPSPIN_NATIVE_VERTEX_UPLOAD` `TOPSPIN_NATIVE_MATERIAL_STATE` `TOPSPIN_NATIVE_TEXTURES` `TOPSPIN_NATIVE_MATERIALS` | `1` | PC paths for geometry, vertex data, material state, texture updates and the prepared shaders. |
+| `TOPSPIN_HELPERS` | half the processors, 6 at most | Threads that make shaders, pipelines and textures while the game draws. A number sets how many. |
 | `TOPSPIN_NATIVE_INPUT` `TOPSPIN_MENU_NATIVE_ACTIONS` `TOPSPIN_NATIVE_RUMBLE` | `1` | Direct controller input, menu actions and vibration. |
 | `TOPSPIN_NATIVE_PORTS` | `1` | Controller connections through SDL. `live` adds removal notices and `0` uses the original USB path. |
 | `TOPSPIN_NATIVE_MUSIC` | `1` | Reads music from the installed copy. |
@@ -433,7 +434,7 @@ Some captures need a path that starts with `/` and only work on Linux.
 | `RECOMP_POINT_CAPTURE_PREFIX` `RECOMP_POINT_CAPTURE_POINT` `RECOMP_POINT_CAPTURE_MIN_FLIP` | not set, `615,50`, `1000` | Captures every draw that covers one point. |
 | `RECOMP_HAIR_CAPTURE_PREFIX` `RECOMP_HAIR_CAPTURE_MIN_FLIP` | not set, `1000` | Captures the draws of the hair. |
 | `TOPSPIN_HAIR_PASS_TRACE` `TOPSPIN_HAIR_PASS_TRACE_MIN_COUNTER` | `0`, `0` | `1` reports the hair passes. |
-| `TOPSPIN_CROWD_POSE_TRACE` `TOPSPIN_INTERP_PROBE` `TOPSPIN_VIDEO_TRACE` `TOPSPIN_MOVIE_TRACE` | `0` | `1` reports spectator poses, the difference between replay steps, the video layout or the movie draws. |
+| `TOPSPIN_CROWD_POSE_TRACE` `TOPSPIN_INTERP_PROBE` `TOPSPIN_VIDEO_TRACE` `TOPSPIN_MOVIE_TRACE` | `0` | `1` reports spectator poses, the difference between the steps of replays, scenes and the camera pan before a match, the video layout or the movie draws. |
 | `TOPSPIN_LOD_TRACE` | not set | File with the level of detail of the players. |
 | `TOPSPIN_MINIPORT_TRACE` `TOPSPIN_SHADOW_TRACE` | not set | Any value reports graphics driver calls or shadow surfaces. |
 | `TOPSPIN_MOVIE_CAPTURE_PREFIX` `TOPSPIN_MOVIE_CAPTURE_SIZE` `TOPSPIN_MOVIE_CAPTURE_MIN_MS` | not set, `640x350`, `0` | Captures a menu clip. |
