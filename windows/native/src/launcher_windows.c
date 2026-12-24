@@ -16,6 +16,7 @@
 #include "character_launcher.h"
 #include "character_command.h"
 #include "portable_paths.h"
+#include "session_log.h"
 #ifndef MAXSPIN_VERSION /* CMake sets the release number. */
 #define MAXSPIN_VERSION "development"
 #endif
@@ -26,6 +27,7 @@ static ULONGLONG close_deadline; /* Set once, when the window is closed. */
 static const wchar_t*keys[]={L"boot",L"menu",L"game",L"career",L"training",L"playercreator",L"shop",L"online",L"stop"};
 static const wchar_t*files[]={L"default.xbe",L"TopSpin(Menu).xbe",L"TopSpin(Game).xbe",L"TopSpin(Career).xbe",L"TopSpin(Training).xbe",L"TopSpin(PlayerCreator).xbe",L"TopSpin(Shop).xbe",L"TopSpin(Online).xbe",L"TopSpin(Stop).xbe"};
 static int desktop_fullscreen;
+static SessionLog session_log;
 
 static LRESULT CALLBACK procedure(HWND h,UINT m,WPARAM w,LPARAM l)
 {
@@ -116,7 +118,7 @@ static int create_owner(HINSTANCE instance,int show,const unsigned char *bytes,D
 static int error(const wchar_t*s){
  if(managed){
   char text[8192];int n=WideCharToMultiByte(CP_UTF8,0,s,-1,text,sizeof text,NULL,NULL);DWORD written;
-  if(n>0){text[n-1]='\n';WriteFile(GetStdHandle(STD_ERROR_HANDLE),text,n,&written,NULL);}
+  if(n>0){text[n-1]='\n';WriteFile(session_log.write?session_log.write:GetStdHandle(STD_ERROR_HANDLE),text,n,&written,NULL);}
  }else{fwprintf(stderr,L"[Max Spin] %ls\n",s);fflush(stderr);MessageBoxW(window,s,L"Max Spin",MB_OK|MB_ICONERROR);}
  OutputDebugStringW(s);return 1;
 }
@@ -173,7 +175,7 @@ static HANDLE standalone_log(const wchar_t *root,const wchar_t *saves,int portab
  return CreateFileW(names[0],GENERIC_WRITE,FILE_SHARE_READ,&inherit,CREATE_NEW,
                     FILE_ATTRIBUTE_NORMAL|FILE_FLAG_OPEN_REPARSE_POINT,NULL);
 }
-/* The workers append to the same handle, so these lines keep their order. */
+/* The workers write to the same handle, so these lines keep their order. */
 static void log_text(HANDLE log,const char *text)
 {
  DWORD written;
@@ -453,9 +455,11 @@ int WINAPI wWinMain(HINSTANCE instance,HINSTANCE previous,PWSTR command,int show
   HANDLE process=GetCurrentProcess();
   if(!DuplicateHandle(process,GetStdHandle(STD_ERROR_HANDLE),process,&log,0,TRUE,DUPLICATE_SAME_ACCESS))
    SESSION_ERROR(L"Cannot inherit the launcher log.");
+  log=session_log_begin(&session_log,log);
  }else{
   log=standalone_log(root,saves,portable);
   if(log==INVALID_HANDLE_VALUE)SESSION_ERROR(L"Cannot create MaxSpin.log. Check folder access and close any other copy.");
+  log=session_log_begin(&session_log,log);
   /* The managed frontend writes this line itself. */
   log_text(log,"Max Spin " MAXSPIN_VERSION "\r\n");
  }
@@ -584,7 +588,7 @@ cleanup:
  if(times)UnmapViewOfFile(times);
  if(clock_page)CloseHandle(clock_page);
  for(size_t i=0;i<sizeof outputs/sizeof outputs[0];i++)free(outputs[i].base);
- if(log!=INVALID_HANDLE_VALUE)CloseHandle(log);if(window)DestroyWindow(window);if(quit_event)CloseHandle(quit_event);
+ session_log_end(&session_log);if(window)DestroyWindow(window);if(quit_event)CloseHandle(quit_event);
  if(!preserve_session){topspin_windows_characters_end(session);DeleteFileW(input);DeleteFileW(output);DeleteFileW(frozen);DeleteFileW(family_path);RemoveDirectoryW(session);}
 #undef SESSION_ERROR
  return result;

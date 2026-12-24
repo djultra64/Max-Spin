@@ -37,6 +37,8 @@ struct D3D8VkHost;
 char **topspin_windows_utf8_argv(int,wchar_t**);
 int topspin_windows_poll_input(void);
 void topspin_windows_backtrace(void);
+void topspin_windows_buffer_log(void);
+void topspin_windows_log_flush(void);
 int topspin_windows_register_guest_code(void);
 uintptr_t topspin_windows_parent_window(void);
 int topspin_windows_attach_drawable(uintptr_t,int*,int*);

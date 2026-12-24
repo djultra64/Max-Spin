@@ -31,15 +31,20 @@ static void store(uint32_t va,uint32_t value)
 }
 static int native_gate(const TopspinNativeVideoProfile *p)
 {
-    const char *wide=getenv("RECOMP_VIDEO_WIDESCREEN");
-    const char *mode=getenv("RECOMP_VIDEO_MODE");
-    const char *optout=getenv("TOPSPIN_NATIVE720");
-    const char *legacy=!strcmp(p->label,"MENU")?getenv("TOPSPIN_MENU_NATIVE720"):NULL;
+    /* The worker sets these before the title starts, and holds one profile. */
+    static int allowed=-1,menu_allowed;
     uint32_t record[4];
+    if(allowed<0) {
+        const char *wide=getenv("RECOMP_VIDEO_WIDESCREEN");
+        const char *mode=getenv("RECOMP_VIDEO_MODE");
+        const char *optout=getenv("TOPSPIN_NATIVE720");
+        const char *legacy=getenv("TOPSPIN_MENU_NATIVE720");
+        menu_allowed=!(legacy && !strcmp(legacy,"0"));
+        allowed=wide && !strcmp(wide,"1") && mode && !strcmp(mode,"720p")
+            && !(optout && !strcmp(optout,"0"));
+    }
     /* Verify this original image's record8 before requesting native720. */
-    return wide && !strcmp(wide,"1") && mode && !strcmp(mode,"720p")
-        && !(optout && !strcmp(optout,"0"))
-        && !(legacy && !strcmp(legacy,"0"))
+    return allowed && (menu_allowed || strcmp(p->label,"MENU"))
         && words(p->record8,record,4)
         && record[0]==1280 && record[1]==720 && record[2]==1 && record[3]==1;
 }

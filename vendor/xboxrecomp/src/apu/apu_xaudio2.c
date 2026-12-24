@@ -63,7 +63,12 @@ int xa2_init(void)
     }
     com_initialized = SUCCEEDED(hr);
 
-    hr = XAudio2Create(&g_xa2, 0, XAUDIO2_DEFAULT_PROCESSOR);
+    /* Zero is the current SDK's default processor. The name in this header still
+     * stands for any processor, which gives the engine 32 time-critical threads
+     * that all wake for every 10 ms of one stereo voice. */
+    hr = XAudio2Create(&g_xa2, 0, (XAUDIO2_PROCESSOR)0);
+    if (FAILED(hr) || !g_xa2)
+        hr = XAudio2Create(&g_xa2, 0, XAUDIO2_DEFAULT_PROCESSOR);
     if (FAILED(hr) || !g_xa2) {
         fprintf(stderr, "[XA2] XAudio2Create failed: 0x%08lX\n", hr);
         goto fail;
