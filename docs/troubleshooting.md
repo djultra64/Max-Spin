@@ -240,6 +240,26 @@ late. It measures the game's updates, not the images on your display. For
 those, find the `phase=replay requested_ms=33.33` summary and check `n`, `p50`,
 `p95` and `late`.
 
+A third line, `[REPLAY-TRACE] end <replay|scene> seq=<n> ...`, counts what the
+game drew in that sequence. The most useful fields are:
+
+| Field | Meaning |
+| --- | --- |
+| `images` | Images the game drew in the sequence. |
+| `doubtful` | Times the main camera jumped far enough to look like a cut. |
+| `blinks` | Times a player went missing from a view for up to six updates and came back. |
+| `flashes` | Times a player appeared for up to six updates between two absences. |
+| `views_lost` | Views that the game should have drawn and did not, or that had no players in them. |
+| `detail` | 1 if the detailed lines below are on. |
+
+These are hints and not faults by themselves: a player who leaves the picture
+for a moment also counts. If a player flickers in a replay, start Max Spin with
+`TOPSPIN_REPLAY_TRACE=1`, repeat the replay and keep the log. It adds one line
+for each camera and each player at the end of a sequence, the updates around the
+first anomaly of a sequence and a check of the players' bones. Those lines are
+written while the match runs and can cause a small hitch, so remove the variable
+for normal play and before comparing frame times.
+
 ## Reporting a problem
 
 Use the [bug report form](https://github.com/djultra64/Max-Spin/issues/new/choose).

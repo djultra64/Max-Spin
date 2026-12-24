@@ -123,8 +123,10 @@ static _Thread_local struct {
     uint32_t lines, suppressed, dumped;
     uint32_t notices, notify;
 } m;
-static _Atomic uintptr_t owner_thread;
+static _Atomic uint64_t threads;        /* given out so far, never reused */
+static _Atomic uint64_t owner_thread;   /* number of the thread that owns the match */
 static _Atomic uint32_t strangers;      /* calls from any other thread */
+static int detailed;                    /* set before the guest starts */
 
 /* One sequence. */
 static _Thread_local struct {
@@ -133,6 +135,7 @@ static _Thread_local struct {
     uint32_t shots, doubtful;           /* cuts of the main camera, and leaps */
     uint32_t distant, turned;           /* why those were leaps, or both */
     float step_max, cut_min;            /* squared, longest step kept and shortest leap */
+    uint32_t blinks, flashes;           /* of any body in any view */
     uint32_t uncounted;                 /* images whose cameras were not as counted */
     uint32_t unclear;                   /* and those with a view nobody recognized */
     int shot_unsure, views_unsure;
@@ -187,16 +190,19 @@ int topspin_motion_read(uint32_t va, uint32_t *out)
     return 1;
 }
 
-void topspin_motion_connect(void)
+void topspin_motion_connect(int detail)
 {
+    detailed = detail;
     topspin_draw_observer = topspin_motion_draw;
 }
 
-/* The address of its own state names a thread. */
+/* Each thread takes a number the first time it gets here. An address could be
+ * given again to another thread once the first one is gone. */
 static int mine(void)
 {
-    const uintptr_t self = (uintptr_t)&m;
-    uintptr_t owner = atomic_load_explicit(&owner_thread,memory_order_relaxed);
+    static _Thread_local uint64_t self;
+    if (!self) self = atomic_fetch_add_explicit(&threads,1,memory_order_relaxed)+1;
+    uint64_t owner = atomic_load_explicit(&owner_thread,memory_order_relaxed);
     if (owner == self) return 1;
     if (!owner && atomic_compare_exchange_strong(&owner_thread,&owner,self)) return 1;
     atomic_fetch_add_explicit(&strangers,1,memory_order_relaxed);
@@ -309,7 +315,7 @@ static const char *const reasons[] = {
 static void anomaly(uint32_t reason)
 {
     s.reasons |= 1u << reason;
-    if (s.reason || s.dumped || m.dumped >= DUMPS) return;
+    if (!detailed || s.reason || s.dumped || m.dumped >= DUMPS) return;
     s.reason = reason;
     s.remaining = AFTER;
 }
@@ -1002,9 +1008,11 @@ void topspin_motion_visible(uint32_t pc, int visible)
 
 /* The bones that a mesh of a body sends: a 40h matrix for each index, 30h of
  * it uploaded. None of those numbers may be infinite or invalid. The palette,
- * its indices and their count are the arguments above the return address. */
+ * its indices and their count are the arguments above the return address. This
+ * reads up to 3 KB for each mesh, so it is done only for the detailed trace. */
 void topspin_motion_palette(uint32_t esp)
 {
+    if (!detailed) return;
     ViewTrace *v = view();
     if (!m.owner || !v || m.route != ROUTE_MAIN || !own()) return;
     const uint32_t palette = ram(esp,16) ? word(esp+4) : 0;
@@ -1080,6 +1088,7 @@ static void absent(Presence *p, BodyCounts *c, const ViewTrace *v, unsigned bit)
         /* Absent, drawn for a moment, absent again. */
         if (p->run > 0 && p->run <= BLINK && p->after_absence) {
             ++c->flash;
+            ++s.flashes;
             anomaly(ANOMALY_FLASH);
         }
         p->run = 0;
@@ -1118,6 +1127,7 @@ static void body(unsigned camera, unsigned slot, const UpdateTrace *u)
     const uint8_t tier = v->tier[slot], meshes = v->own[slot], carried = v->carried[slot];
     if (p->run <= 0) {
         if (p->known && -p->run <= BLINK) {
+            s.blinks += p->run < 0;
             if ((uint32_t)-p->run > c->longest) c->longest = (uint32_t)-p->run;
             for (unsigned i=0; i<CAUSES; ++i) if (p->causes>>i & 1) {
                 ++c->blink[i];
@@ -1231,19 +1241,23 @@ static void examine(void)
 
 static void report(void)
 {
+    uint32_t lost = 0;
+    for (unsigned v=0; v<VIEWS; ++v) lost += s.camera[v].missed+s.camera[v].empty;
     if (topspin_motion_line())
         fprintf(stderr,"[REPLAY-TRACE] end %s seq=%u first=%u last=%u updates=%u images=%u"
             " shots=%u%s doubtful=%u far=%u turned=%u step_sq=%.0f cut_sq=%.0f"
             " uncounted=%u unclear=%u traversals=%u skipped=%u"
             " other_draws=%u excess=%u moved=%u records=%u samples=%u out_of_range=%u"
             " early_end=%u late_start=%u altered=%u jumps=%u jump_sq=%.3f other_threads=%u"
-            " anomalies=%04X\n",
+            " blinks=%u flashes=%u views_lost=%u anomalies=%04X detail=%d\n",
             name(),s.id,s.first,s.last,s.updates,s.rendered,s.shots,
             s.shot_unsure ? "?" : "",s.doubtful,s.distant,s.turned,s.step_max,s.cut_min,
             s.uncounted,s.unclear,s.traversals,s.skipped,s.other,
             s.excess,s.moved,s.records,s.samples,s.out_of_range,s.early_end,s.late_start,s.altered,
             s.jumps,s.jump_max > 0 ? s.jump_max : 0.0f,
-            (unsigned)atomic_load_explicit(&strangers,memory_order_relaxed),s.reasons);
+            (unsigned)atomic_load_explicit(&strangers,memory_order_relaxed),
+            s.blinks,s.flashes,lost,s.reasons,detailed);
+    if (!detailed) return;
     /* A scene is quiet unless something in it was wrong. */
     if (s.phase != PC_TAG_PHASE_REPLAY && !s.reasons) return;
     for (unsigned v=0; v<VIEWS; ++v) {
