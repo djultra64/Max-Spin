@@ -1,33 +1,289 @@
-/* Two real Windows Vulkan workers share one persistent parent HWND.
- * This is a window/driver contract, never a game acceptance claim. djultra64. */
+/* Real Vulkan workers take turns in one persistent window, as the modes of the
+ * game do. Until the next one has an image, the screen may show only the last
+ * worker's in a window, and only black in fullscreen. A window/driver contract,
+ * never a game claim. djultra64. */
 #define VK_USE_PLATFORM_WIN32_KHR
 #include <windows.h>
 #include <vulkan/vulkan.h>
-#include <stdio.h>
 #include <stdint.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <wchar.h>
 #include "host_windows.h"
 #include "d3d8_vk.h"
-#include "pc_gpu.h"
 #include "d3d8_xbox.h"
-static unsigned created,destroyed;
-void xbox_HostInputFocus(int a){(void)a;}void xbox_HostInputKey(int a,int b){(void)a;(void)b;}
-IDirect3DDevice8*xbox_GetD3DDevice(void){return NULL;}
-static LRESULT CALLBACK procedure(HWND h,UINT m,WPARAM w,LPARAM l){if(m==WM_CREATE)created++;if(m==WM_DESTROY)destroyed++;return DefWindowProcW(h,m,w,l);}
-#define CHECK(x) do{if(!(x)){fprintf(stderr,"FAIL line %d: %s\n",__LINE__,#x);return 1;}}while(0)
-static int worker(uintptr_t hwnd,unsigned iteration){
- D3D8VkHost host;topspin_windows_vulkan_host(&host,hwnd);VkApplicationInfo app={.sType=VK_STRUCTURE_TYPE_APPLICATION_INFO,.pApplicationName="Max Spin window contract",.apiVersion=VK_API_VERSION_1_1};VkInstanceCreateInfo ic={.sType=VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO,.pApplicationInfo=&app,.enabledExtensionCount=host.instance_extension_count,.ppEnabledExtensionNames=host.instance_extensions};VkInstance instance;CHECK(vkCreateInstance(&ic,NULL,&instance)==VK_SUCCESS);VkSurfaceKHR surface;CHECK(host.create_surface(instance,&surface,NULL));
- PcGpu gpu;
- CHECK(pc_gpu_choose(instance,surface,1,&gpu));
- VkPhysicalDevice physical=gpu.device;
- uint32_t family=gpu.family;
- float priority=1;VkDeviceQueueCreateInfo qc={.sType=VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO,.queueFamilyIndex=family,.queueCount=1,.pQueuePriorities=&priority};const char*extension="VK_KHR_swapchain";VkDeviceCreateInfo dc={.sType=VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO,.queueCreateInfoCount=1,.pQueueCreateInfos=&qc,.enabledExtensionCount=1,.ppEnabledExtensionNames=&extension};VkDevice device;CHECK(vkCreateDevice(physical,&dc,NULL,&device)==VK_SUCCESS);VkQueue queue;vkGetDeviceQueue(device,family,0,&queue);
- VkSurfaceCapabilitiesKHR caps;CHECK(vkGetPhysicalDeviceSurfaceCapabilitiesKHR(physical,surface,&caps)==VK_SUCCESS);uint32_t formats=0;vkGetPhysicalDeviceSurfaceFormatsKHR(physical,surface,&formats,NULL);CHECK(formats);VkSurfaceFormatKHR*available=calloc(formats,sizeof*available);CHECK(available&&vkGetPhysicalDeviceSurfaceFormatsKHR(physical,surface,&formats,available)==VK_SUCCESS);VkSurfaceFormatKHR format=available[0];free(available);int width,height;host.drawable_size(&width,&height,NULL);VkExtent2D extent=caps.currentExtent;if(extent.width==UINT32_MAX){extent.width=(uint32_t)width;extent.height=(uint32_t)height;}
- CHECK(caps.supportedUsageFlags&VK_IMAGE_USAGE_TRANSFER_DST_BIT);VkCompositeAlphaFlagBitsKHR alpha=VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR;if(!(caps.supportedCompositeAlpha&alpha))alpha=(VkCompositeAlphaFlagBitsKHR)(caps.supportedCompositeAlpha&(~caps.supportedCompositeAlpha+1));uint32_t images=caps.minImageCount+1;if(caps.maxImageCount&&images>caps.maxImageCount)images=caps.maxImageCount;
- VkSwapchainCreateInfoKHR sc={.sType=VK_STRUCTURE_TYPE_SWAPCHAIN_CREATE_INFO_KHR,.surface=surface,.minImageCount=images,.imageFormat=format.format,.imageColorSpace=format.colorSpace,.imageExtent=extent,.imageArrayLayers=1,.imageUsage=VK_IMAGE_USAGE_TRANSFER_DST_BIT,.imageSharingMode=VK_SHARING_MODE_EXCLUSIVE,.preTransform=caps.currentTransform,.compositeAlpha=alpha,.presentMode=VK_PRESENT_MODE_FIFO_KHR,.clipped=VK_TRUE};VkSwapchainKHR swap;CHECK(vkCreateSwapchainKHR(device,&sc,NULL,&swap)==VK_SUCCESS);uint32_t image_count=0;vkGetSwapchainImagesKHR(device,swap,&image_count,NULL);VkImage*actual=calloc(image_count,sizeof*actual);CHECK(actual&&vkGetSwapchainImagesKHR(device,swap,&image_count,actual)==VK_SUCCESS);
- VkSemaphoreCreateInfo sem={.sType=VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO};VkSemaphore acquired,finished;CHECK(vkCreateSemaphore(device,&sem,NULL,&acquired)==VK_SUCCESS&&vkCreateSemaphore(device,&sem,NULL,&finished)==VK_SUCCESS);uint32_t index;CHECK(vkAcquireNextImageKHR(device,swap,10000000000ULL,acquired,VK_NULL_HANDLE,&index)==VK_SUCCESS);
- VkCommandPoolCreateInfo pc={.sType=VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO,.queueFamilyIndex=family};VkCommandPool pool;CHECK(vkCreateCommandPool(device,&pc,NULL,&pool)==VK_SUCCESS);VkCommandBufferAllocateInfo alloc={.sType=VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO,.commandPool=pool,.level=VK_COMMAND_BUFFER_LEVEL_PRIMARY,.commandBufferCount=1};VkCommandBuffer commands;CHECK(vkAllocateCommandBuffers(device,&alloc,&commands)==VK_SUCCESS);VkCommandBufferBeginInfo begin={.sType=VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};CHECK(vkBeginCommandBuffer(commands,&begin)==VK_SUCCESS);VkImageMemoryBarrier barrier={.sType=VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER,.dstAccessMask=VK_ACCESS_TRANSFER_WRITE_BIT,.oldLayout=VK_IMAGE_LAYOUT_UNDEFINED,.newLayout=VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,.srcQueueFamilyIndex=VK_QUEUE_FAMILY_IGNORED,.dstQueueFamilyIndex=VK_QUEUE_FAMILY_IGNORED,.image=actual[index],.subresourceRange={VK_IMAGE_ASPECT_COLOR_BIT,0,1,0,1}};vkCmdPipelineBarrier(commands,VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,VK_PIPELINE_STAGE_TRANSFER_BIT,0,0,NULL,0,NULL,1,&barrier);VkClearColorValue color={{iteration?0.1f:0.2f,iteration?0.7f:0.2f,iteration?0.2f:0.8f,1.0f}};vkCmdClearColorImage(commands,actual[index],VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,&color,1,&barrier.subresourceRange);barrier.srcAccessMask=VK_ACCESS_TRANSFER_WRITE_BIT;barrier.dstAccessMask=0;barrier.oldLayout=VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;barrier.newLayout=VK_IMAGE_LAYOUT_PRESENT_SRC_KHR;vkCmdPipelineBarrier(commands,VK_PIPELINE_STAGE_TRANSFER_BIT,VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT,0,0,NULL,0,NULL,1,&barrier);CHECK(vkEndCommandBuffer(commands)==VK_SUCCESS);VkPipelineStageFlags wait_stage=VK_PIPELINE_STAGE_TRANSFER_BIT;VkSubmitInfo submit={.sType=VK_STRUCTURE_TYPE_SUBMIT_INFO,.waitSemaphoreCount=1,.pWaitSemaphores=&acquired,.pWaitDstStageMask=&wait_stage,.commandBufferCount=1,.pCommandBuffers=&commands,.signalSemaphoreCount=1,.pSignalSemaphores=&finished};CHECK(vkQueueSubmit(queue,1,&submit,VK_NULL_HANDLE)==VK_SUCCESS);VkPresentInfoKHR present={.sType=VK_STRUCTURE_TYPE_PRESENT_INFO_KHR,.waitSemaphoreCount=1,.pWaitSemaphores=&finished,.swapchainCount=1,.pSwapchains=&swap,.pImageIndices=&index};CHECK(vkQueuePresentKHR(queue,&present)==VK_SUCCESS);CHECK(vkDeviceWaitIdle(device)==VK_SUCCESS);
- vkDestroyCommandPool(device,pool,NULL);vkDestroySemaphore(device,acquired,NULL);vkDestroySemaphore(device,finished,NULL);free(actual);vkDestroySwapchainKHR(device,swap,NULL);vkDestroyDevice(device,NULL);vkDestroySurfaceKHR(instance,surface,NULL);vkDestroyInstance(instance,NULL);printf("PASS worker %u real Vulkan present on HWND=%llu\n",iteration,(unsigned long long)hwnd);return 0;
+#include "display_dpi.h"
+#include "pc_gpu.h"
+#include "session_picture.h"
+
+#define CHECK(x) do { if (!(x)) { fprintf(stderr, "FAIL line %d: %s\n", __LINE__, #x); return 1; } } while (0)
+#define VK(x) CHECK((x) == VK_SUCCESS)
+
+enum { WORKERS = 4, KILLED = 2, SAMPLES = 4096, MAX_IMAGES = 16, GAP_MS = 600 };
+static const COLORREF colors[WORKERS] = {
+    RGB(51, 51, 204), RGB(26, 179, 51), RGB(204, 102, 26), RGB(153, 26, 153)
+};
+static unsigned created, destroyed, deactivated;
+
+void xbox_HostInputFocus(int focus) { (void)focus; }
+void xbox_HostInputKey(int key, int down) { (void)key; (void)down; }
+IDirect3DDevice8 *xbox_GetD3DDevice(void) { return NULL; }
+
+static LRESULT CALLBACK procedure(HWND window, UINT message, WPARAM w, LPARAM l)
+{
+    LRESULT result;
+    if (session_picture_message(window, message, w, &result)) return result;
+    if (message == WM_CREATE) created++;
+    if (message == WM_DESTROY) destroyed++;
+    if (message == WM_ACTIVATE && LOWORD(w) == WA_INACTIVE) deactivated++;
+    return DefWindowProcW(window, message, w, l);
 }
-int wmain(int argc,wchar_t**argv){if(argc==4&&!wcscmp(argv[1],L"--worker"))return worker((uintptr_t)wcstoull(argv[2],NULL,10),(unsigned)wcstoul(argv[3],NULL,10));WNDCLASSW c={.lpfnWndProc=procedure,.hInstance=GetModuleHandleW(NULL),.lpszClassName=L"MaxSpinWindowContract"};CHECK(RegisterClassW(&c));HWND parent=CreateWindowW(c.lpszClassName,L"Max Spin window contract",WS_OVERLAPPEDWINDOW,50,50,640,360,NULL,NULL,c.hInstance,NULL);CHECK(parent&&created==1);ShowWindow(parent,SW_SHOW);ShowWindow(parent,SW_SHOWNORMAL);wchar_t exe[32768];CHECK(GetModuleFileNameW(NULL,exe,32768));for(unsigned i=0;i<2;i++){wchar_t cmd[33000];swprintf(cmd,33000,L"\"%ls\" --worker %llu %u",exe,(unsigned long long)(uintptr_t)parent,i);STARTUPINFOW startup={.cb=sizeof startup};PROCESS_INFORMATION child;CHECK(CreateProcessW(exe,cmd,NULL,NULL,FALSE,0,NULL,NULL,&startup,&child));CloseHandle(child.hThread);for(;;){DWORD result=MsgWaitForMultipleObjects(1,&child.hProcess,FALSE,30000,QS_ALLINPUT);if(result==WAIT_OBJECT_0)break;CHECK(result==WAIT_OBJECT_0+1);MSG msg;while(PeekMessageW(&msg,NULL,0,0,PM_REMOVE)){TranslateMessage(&msg);DispatchMessageW(&msg);}}DWORD code;CHECK(GetExitCodeProcess(child.hProcess,&code)&&code==0);CloseHandle(child.hProcess);printf("WINDOW alive=%d visible=%d iconic=%d creates=%u destroys=%u\n",IsWindow(parent),IsWindowVisible(parent),IsIconic(parent),created,destroyed);CHECK(IsWindow(parent)&&IsWindowVisible(parent)&&!IsIconic(parent)&&created==1&&destroyed==0);}DestroyWindow(parent);CHECK(destroyed==1);puts("PASS one HWND, two real presenting Vulkan workers, no minimize or recreation");return 0;}
+
+static VkImageMemoryBarrier barrier(VkImage image, VkImageLayout from, VkImageLayout to,
+                                    VkAccessFlags before, VkAccessFlags after)
+{
+    return (VkImageMemoryBarrier){
+        .sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER, .srcAccessMask = before, .dstAccessMask = after,
+        .oldLayout = from, .newLayout = to, .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+        .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED, .image = image,
+        .subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1}};
+}
+
+/* Start as a mode does: attach, open the swap chain, load for a while, and
+ * only then queue images. End as one does, or stop without any warning. */
+static int worker(uintptr_t owner, unsigned number)
+{
+    int width, height;
+    maxspin_display_dpi();
+    CHECK(topspin_windows_attach_drawable(owner, &width, &height));
+    D3D8VkHost host;
+    topspin_windows_vulkan_host(&host, owner);
+    VkApplicationInfo app = {.sType = VK_STRUCTURE_TYPE_APPLICATION_INFO,
+        .pApplicationName = "Max Spin window contract", .apiVersion = VK_API_VERSION_1_1};
+    VkInstanceCreateInfo instance_info = {.sType = VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO,
+        .pApplicationInfo = &app, .enabledExtensionCount = host.instance_extension_count,
+        .ppEnabledExtensionNames = host.instance_extensions};
+    VkInstance instance;
+    VK(vkCreateInstance(&instance_info, NULL, &instance));
+    VkSurfaceKHR surface;
+    CHECK(host.create_surface(instance, &surface, NULL));
+    PcGpu gpu;
+    CHECK(pc_gpu_choose(instance, surface, 1, &gpu));
+    float priority = 1;
+    const char *extension = "VK_KHR_swapchain";
+    VkDeviceQueueCreateInfo queue_info = {.sType = VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO,
+        .queueFamilyIndex = gpu.family, .queueCount = 1, .pQueuePriorities = &priority};
+    VkDeviceCreateInfo device_info = {.sType = VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO,
+        .queueCreateInfoCount = 1, .pQueueCreateInfos = &queue_info,
+        .enabledExtensionCount = 1, .ppEnabledExtensionNames = &extension};
+    VkDevice device;
+    VK(vkCreateDevice(gpu.device, &device_info, NULL, &device));
+    VkQueue queue;
+    vkGetDeviceQueue(device, gpu.family, 0, &queue);
+
+    VkSurfaceCapabilitiesKHR caps;
+    VK(vkGetPhysicalDeviceSurfaceCapabilitiesKHR(gpu.device, surface, &caps));
+    CHECK(caps.currentExtent.width == (uint32_t)width && caps.currentExtent.height == (uint32_t)height);
+    CHECK(caps.supportedUsageFlags & VK_IMAGE_USAGE_TRANSFER_DST_BIT);
+    VkSurfaceFormatKHR formats[64], format = {0};
+    uint32_t count = 64;
+    VkResult listed = vkGetPhysicalDeviceSurfaceFormatsKHR(gpu.device, surface, &count, formats);
+    CHECK(listed == VK_SUCCESS || listed == VK_INCOMPLETE);
+    for (uint32_t i = 0; i < count && !format.format; i++)
+        if (formats[i].format == VK_FORMAT_B8G8R8A8_UNORM || formats[i].format == VK_FORMAT_R8G8B8A8_UNORM)
+            format = formats[i];
+    CHECK(format.format);
+    VkSwapchainCreateInfoKHR chain_info = {.sType = VK_STRUCTURE_TYPE_SWAPCHAIN_CREATE_INFO_KHR,
+        .surface = surface, .minImageCount = caps.minImageCount < 2 ? 2 : caps.minImageCount,
+        .imageFormat = format.format, .imageColorSpace = format.colorSpace, .imageExtent = caps.currentExtent,
+        .imageArrayLayers = 1, .imageUsage = VK_IMAGE_USAGE_TRANSFER_DST_BIT,
+        .imageSharingMode = VK_SHARING_MODE_EXCLUSIVE, .preTransform = caps.currentTransform,
+        .compositeAlpha = (VkCompositeAlphaFlagBitsKHR)(caps.supportedCompositeAlpha &
+                                                       (0u - caps.supportedCompositeAlpha)),
+        .presentMode = VK_PRESENT_MODE_FIFO_KHR, .clipped = VK_TRUE};
+    VkSwapchainKHR chain;
+    VK(vkCreateSwapchainKHR(device, &chain_info, NULL, &chain));
+    VkImage images[MAX_IMAGES];
+    uint32_t image_count = MAX_IMAGES;
+    VK(vkGetSwapchainImagesKHR(device, chain, &image_count, images));
+    VkCommandPoolCreateInfo pool_info = {.sType = VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO,
+        .queueFamilyIndex = gpu.family};
+    VkCommandPool pool;
+    VK(vkCreateCommandPool(device, &pool_info, NULL, &pool));
+    VkSemaphoreCreateInfo semaphore_info = {.sType = VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO};
+    VkSemaphore acquired, finished[MAX_IMAGES];
+    VK(vkCreateSemaphore(device, &semaphore_info, NULL, &acquired));
+    for (uint32_t i = 0; i < image_count; i++)
+        VK(vkCreateSemaphore(device, &semaphore_info, NULL, finished + i));
+
+    Sleep(GAP_MS);
+    for (unsigned frame = 0; frame < 45; frame++) {
+        uint32_t index;
+        VK(vkAcquireNextImageKHR(device, chain, UINT64_C(10000000000), acquired, VK_NULL_HANDLE, &index));
+        VkCommandBufferAllocateInfo allocate = {.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO,
+            .commandPool = pool, .level = VK_COMMAND_BUFFER_LEVEL_PRIMARY, .commandBufferCount = 1};
+        VkCommandBuffer commands;
+        VK(vkAllocateCommandBuffers(device, &allocate, &commands));
+        VkCommandBufferBeginInfo begin = {.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
+        VK(vkBeginCommandBuffer(commands, &begin));
+        VkImageMemoryBarrier ready = barrier(images[index], VK_IMAGE_LAYOUT_UNDEFINED,
+            VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 0, VK_ACCESS_TRANSFER_WRITE_BIT);
+        vkCmdPipelineBarrier(commands, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT,
+                             0, 0, NULL, 0, NULL, 1, &ready);
+        VkClearColorValue color = {{GetRValue(colors[number]) / 255.f, GetGValue(colors[number]) / 255.f,
+                                    GetBValue(colors[number]) / 255.f, 1}};
+        vkCmdClearColorImage(commands, images[index], VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                             &color, 1, &ready.subresourceRange);
+        VkImageMemoryBarrier done = barrier(images[index], VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+            VK_IMAGE_LAYOUT_PRESENT_SRC_KHR, VK_ACCESS_TRANSFER_WRITE_BIT, 0);
+        vkCmdPipelineBarrier(commands, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT,
+                             0, 0, NULL, 0, NULL, 1, &done);
+        VK(vkEndCommandBuffer(commands));
+        VkPipelineStageFlags stage = VK_PIPELINE_STAGE_TRANSFER_BIT;
+        VkSubmitInfo submit = {.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO, .waitSemaphoreCount = 1,
+            .pWaitSemaphores = &acquired, .pWaitDstStageMask = &stage, .commandBufferCount = 1,
+            .pCommandBuffers = &commands, .signalSemaphoreCount = 1, .pSignalSemaphores = finished + index};
+        VK(vkQueueSubmit(queue, 1, &submit, VK_NULL_HANDLE));
+        VkPresentInfoKHR present = {.sType = VK_STRUCTURE_TYPE_PRESENT_INFO_KHR, .waitSemaphoreCount = 1,
+            .pWaitSemaphores = finished + index, .swapchainCount = 1, .pSwapchains = &chain, .pImageIndices = &index};
+        VK(vkQueuePresentKHR(queue, &present));
+        VK(vkQueueWaitIdle(queue));
+        CHECK(topspin_windows_sync_drawable());
+        topspin_windows_show_drawable();
+    }
+    printf("PASS worker %u real Vulkan present in a local view\n", number);
+    fflush(stdout);
+    if (number == KILLED) TerminateProcess(GetCurrentProcess(), 7);
+    topspin_windows_hold_image();
+    fflush(NULL);
+    _exit(0);
+}
+
+typedef struct { double at; COLORREF color; } Sample;
+static Sample samples[SAMPLES];
+static unsigned sample_count, sample_reads;
+static POINT sample_point;
+static volatile LONG stop_sampling;
+static double seconds(void)
+{
+    LARGE_INTEGER now, rate;
+    QueryPerformanceCounter(&now);
+    QueryPerformanceFrequency(&rate);
+    return (double)now.QuadPart / (double)rate.QuadPart;
+}
+
+/* What a person sees, from the finished desktop. Only changes are kept. */
+static DWORD WINAPI watch_screen(void *unused)
+{
+    (void)unused;
+    HDC screen = GetDC(NULL);
+    while (!stop_sampling && sample_count < SAMPLES) {
+        COLORREF color = GetPixel(screen, sample_point.x, sample_point.y);
+        sample_reads++;
+        if (!sample_count || samples[sample_count - 1].color != color)
+            samples[sample_count++] = (Sample){seconds(), color};
+        Sleep(1);
+    }
+    ReleaseDC(NULL, screen);
+    return 0;
+}
+
+static int near_color(COLORREF a, COLORREF b)
+{
+    return abs(GetRValue(a) - GetRValue(b)) < 8 && abs(GetGValue(a) - GetGValue(b)) < 8 &&
+           abs(GetBValue(a) - GetBValue(b)) < 8;
+}
+
+static int session(const wchar_t *program, int fullscreen)
+{
+    created = destroyed = deactivated = sample_count = sample_reads = 0;
+    stop_sampling = 0;
+    int width = fullscreen ? GetSystemMetrics(SM_CXSCREEN) : 640;
+    int height = fullscreen ? GetSystemMetrics(SM_CYSCREEN) : 360;
+    HWND owner = CreateWindowExW(WS_EX_TOPMOST, L"MaxSpinWindowContract", L"Max Spin window contract",
+        WS_CLIPCHILDREN | (fullscreen ? WS_POPUP : WS_OVERLAPPEDWINDOW), fullscreen ? 0 : 50, fullscreen ? 0 : 50,
+        width, height, NULL, NULL, GetModuleHandleW(NULL), NULL);
+    CHECK(owner && created == 1);
+    ShowWindow(owner, SW_SHOWNORMAL);
+    ShowWindow(owner, SW_SHOWNORMAL); /* The first call can use the caller's. */
+    SetForegroundWindow(owner);
+    UpdateWindow(owner);
+    Sleep(400); /* The opening animation. */
+    int focused = GetForegroundWindow() == owner;
+    RECT client;
+    CHECK(GetClientRect(owner, &client));
+    sample_point = (POINT){client.right / 2, client.bottom / 2};
+    ClientToScreen(owner, &sample_point);
+    HANDLE watcher = CreateThread(NULL, 0, watch_screen, NULL, 0, NULL);
+    CHECK(watcher);
+    double started = seconds(), ended[WORKERS];
+    deactivated = 0;
+    for (unsigned i = 0; i < WORKERS; i++) {
+        wchar_t command[33000];
+        swprintf(command, 33000, L"\"%ls\" --worker %llu %u", program, (unsigned long long)(uintptr_t)owner, i);
+        STARTUPINFOW startup = {.cb = sizeof startup};
+        PROCESS_INFORMATION child;
+        CHECK(CreateProcessW(program, command, NULL, NULL, FALSE, 0, NULL, NULL, &startup, &child));
+        CloseHandle(child.hThread);
+        for (;;) {
+            DWORD result = MsgWaitForMultipleObjects(1, &child.hProcess, FALSE, 30000, QS_ALLINPUT);
+            if (result == WAIT_OBJECT_0) break;
+            CHECK(result == WAIT_OBJECT_0 + 1);
+            MSG message;
+            while (PeekMessageW(&message, NULL, 0, 0, PM_REMOVE)) DispatchMessageW(&message);
+        }
+        ended[i] = seconds();
+        DWORD code;
+        CHECK(GetExitCodeProcess(child.hProcess, &code) && code == (i == KILLED ? 7u : 0u));
+        CloseHandle(child.hProcess);
+        CHECK(IsWindow(owner) && IsWindowVisible(owner) && !IsIconic(owner) && created == 1 && !destroyed);
+        CHECK(!focused || GetForegroundWindow() == owner);
+    }
+    /* Nobody draws any more. */
+    for (double end = seconds() + .3; seconds() < end; Sleep(5)) {
+        MSG message;
+        while (PeekMessageW(&message, NULL, 0, 0, PM_REMOVE)) DispatchMessageW(&message);
+    }
+    InterlockedExchange(&stop_sampling, 1);
+    CHECK(WaitForSingleObject(watcher, 5000) == WAIT_OBJECT_0);
+    CloseHandle(watcher);
+    printf("SCREEN %s focused=%d deactivated=%u reads=%u\n", fullscreen ? "fullscreen" : "windowed",
+           focused, deactivated, sample_reads);
+    for (unsigned i = 0; i < sample_count; i++)
+        printf("  %.3f s #%02x%02x%02x\n", samples[i].at - started, GetRValue(samples[i].color),
+               GetGValue(samples[i].color), GetBValue(samples[i].color));
+    for (unsigned i = 0; i < WORKERS; i++) printf("  worker %u ended at %.3f s\n", i, ended[i] - started);
+    fflush(stdout);
+    const COLORREF black = RGB(0, 0, 0), kept[] = {black, colors[0], colors[1], colors[2], black, colors[3]},
+        covered[] = {black, colors[0], black, colors[1], black, colors[2], black, colors[3], black};
+    const COLORREF *expected = fullscreen ? covered : kept;
+    const unsigned count = fullscreen ? sizeof covered / sizeof *covered : sizeof kept / sizeof *kept;
+    unsigned at = 0;
+    for (unsigned i = 0; i < sample_count; i++) {
+        if (near_color(samples[i].color, expected[at])) continue;
+        CHECK(++at < count);
+        CHECK(near_color(samples[i].color, expected[at]));
+    }
+    CHECK(at + 1 == count);
+    CHECK(!focused || !deactivated);
+    DestroyWindow(owner);
+    CHECK(destroyed == 1);
+    return 0;
+}
+
+int wmain(int argc, wchar_t **argv)
+{
+    if (argc == 4 && !wcscmp(argv[1], L"--worker"))
+        return worker((uintptr_t)wcstoull(argv[2], NULL, 10), (unsigned)wcstoul(argv[3], NULL, 10) % WORKERS);
+    maxspin_display_dpi();
+    WNDCLASSW klass = {.lpfnWndProc = procedure, .hInstance = GetModuleHandleW(NULL),
+                       .lpszClassName = L"MaxSpinWindowContract"};
+    CHECK(RegisterClassW(&klass));
+    wchar_t program[32768];
+    CHECK(GetModuleFileNameW(NULL, program, 32768));
+    int only = argc == 2 ? !wcscmp(argv[1], L"fullscreen") : -1;
+    if (only != 1 && session(program, 0)) return 1;
+    if (only != 0 && session(program, 1)) return 1;
+    puts("PASS one window, and nothing foreign between the images of successive Vulkan workers");
+    return 0;
+}

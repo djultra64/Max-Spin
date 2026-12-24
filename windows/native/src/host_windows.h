@@ -43,6 +43,9 @@ int topspin_windows_register_guest_code(void);
 uintptr_t topspin_windows_parent_window(void);
 int topspin_windows_attach_drawable(uintptr_t,int*,int*);
 int topspin_windows_sync_drawable(void);
+void topspin_windows_show_drawable(void);
+void topspin_windows_hold_image(void);
+void topspin_windows_load_driver(void);
 void topspin_windows_vulkan_host(struct D3D8VkHost*,uintptr_t);
 int topspin_windows_setenv(const char*,const char*,int);
 char *topspin_windows_getenv(const char*); /* UTF-8, like argv */
