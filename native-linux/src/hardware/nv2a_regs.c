@@ -80,7 +80,7 @@ typedef struct NvPage NvPage;
 struct NvPage {
     const char *name;
     uint32_t    base;
-    uint8_t     shadow[NV2A_PAGE];
+    _Alignas(4) uint8_t shadow[NV2A_PAGE];
     uint32_t    reads, writes, undecoded, serviced;
     /* Registers this page answers itself rather than from the shadow. */
     int       (*special_read)(NvPage *p, uint32_t off, uint32_t *out);
@@ -218,6 +218,14 @@ static void pgraph_after_write(NvPage *p,uint32_t off,int size)
 
 /* ── the trap ─────────────────────────────────────────────────────────── */
 
+/* One register of the page, for the atomic accesses. In a cast at the access
+ * itself clang still sees an array of bytes, takes the word for unaligned and
+ * calls a library function that is not linked. */
+static uint32_t *shadow_word(NvPage *p, uint32_t off)
+{
+    return (uint32_t *)&p->shadow[off];
+}
+
 static uint64_t nv_read(void *dev, uint32_t off, int size)
 {
     NvPage *p = (NvPage *)dev;
@@ -229,7 +237,7 @@ static uint64_t nv_read(void *dev, uint32_t off, int size)
     if (p->special_read && size == 4 && p->special_read(p, off, &special))
         return special;
     if (size == 4 && !(off & 3u) && off < NV2A_PAGE)  /* the executor may be writing it */
-        v = __atomic_load_n((uint32_t *)&p->shadow[off], __ATOMIC_ACQUIRE);
+        v = __atomic_load_n(shadow_word(p, off), __ATOMIC_ACQUIRE);
     else for (i = 0; i < size && off + i < NV2A_PAGE; i++)
         v |= (uint64_t)p->shadow[off + i] << (8 * i);
     if (s_trace)
@@ -278,7 +286,7 @@ static uint32_t host_read(uint32_t va)
         return *(volatile uint32_t *)((uintptr_t)va + (uintptr_t)s_mem_offset);
     uint32_t special,off=(va-p->base)&(NV2A_PAGE-4);
     if(p->special_read && p->special_read(p,off,&special)) return special;
-    return __atomic_load_n((uint32_t *)&p->shadow[off], __ATOMIC_ACQUIRE);
+    return __atomic_load_n(shadow_word(p, off), __ATOMIC_ACQUIRE);
 }
 
 static void host_write(uint32_t va, uint32_t value)
@@ -288,8 +296,7 @@ static void host_write(uint32_t va, uint32_t value)
         *(volatile uint32_t *)((uintptr_t)va + (uintptr_t)s_mem_offset) = value;
         return;
     }
-    __atomic_store_n((uint32_t *)&p->shadow[(va - p->base) & (NV2A_PAGE - 4)], value,
-                     __ATOMIC_RELEASE);
+    __atomic_store_n(shadow_word(p, (va - p->base) & (NV2A_PAGE - 4)), value, __ATOMIC_RELEASE);
 }
 
 int nv2a_regs_handle_mmio(void *ctx, uint32_t xbox_va)
