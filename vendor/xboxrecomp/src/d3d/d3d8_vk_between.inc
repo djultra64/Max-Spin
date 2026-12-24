@@ -14,7 +14,12 @@
  * into again after a draw had sampled them, as one shadow map that serves
  * every player: only the last content is left in the title's one. And every
  * shadow map, with the players where they stand in this picture: a body half a
- * step beside its own shadow map is wrongly in its own shadow. */
+ * step beside its own shadow map is wrongly in its own shadow.
+ *
+ * A draw can sample the surface it draws into, by a copy of its color or of its
+ * depth. Where the title's picture makes such a copy, the second one makes its
+ * own, of the twin. A blur that spares the players by their depth would
+ * otherwise spare them where they stand in the title's picture. */
 
 /* TWIN_COLOR and TWIN_DEPTH stand for the displayed target, the others for
  * whatever the picture asks. */
@@ -23,7 +28,8 @@ typedef struct {
     VkImage title;                      /* the image it stands for in this picture */
     VkImage img;
     VkDeviceMemory mem;
-    VkImageView view, sample;           /* sample: of the depth alone, or `view` */
+    VkImageView view, sample, stencil;  /* sample: of the depth alone, or `view` */
+    int copy;                           /* made anew in the picture, so it needs no beginning */
     VkImageLayout layout;
     VkFormat format;
     VkImageAspectFlags aspect;
@@ -32,7 +38,7 @@ typedef struct {
 } Twin;
 static struct {
     Twin twin[TWINS];
-    struct { VkImageView color, depth; uint32_t w, h; VkFramebuffer fb; } frame[TWIN_FRAMES];
+    struct { VkRenderPass pass; VkImageView color, depth; uint32_t w, h; VkFramebuffer fb; } frame[TWIN_FRAMES];
     unsigned twins, frames, look;       /* look: through the commands, for RtAgain */
     int full;                           /* the tables above: they begin again */
     unsigned redone;                    /* surfaces drawn again beside the displayed one */
@@ -53,6 +59,7 @@ const char *pc_vk_between_refusal(void) { return between.refusal ? between.refus
 static void twin_drop(Twin *t)
 {
     if (t->sample && t->sample != t->view) vkDestroyImageView(vk.dev, t->sample, NULL);
+    if (t->stencil) vkDestroyImageView(vk.dev, t->stencil, NULL);
     if (t->img) rt_image_destroy(t->img, t->mem, t->view);
     rt_gpu_bytes -= t->charge;
     memset(t, 0, sizeof *t);
@@ -138,34 +145,36 @@ static Twin *twin_take(VkImage title, uint32_t w, uint32_t h, VkFormat format, V
         t = &between.twin[between.twins++];
     }
     t->title = title;
+    t->copy = 0;
     t->layout = VK_IMAGE_LAYOUT_UNDEFINED;
     return t;
 }
 
-/* The target `c` over its twins. */
-static VkFramebuffer twin_frame(const RtColor *c, VkImageView color, VkImageView depth)
+/* A framebuffer of twins. */
+static VkFramebuffer twin_frame(VkRenderPass pass, uint32_t w, uint32_t h, VkImageView color, VkImageView depth)
 {
     const VkImageView views[2] = { color ? color : depth, depth };
     VkFramebufferCreateInfo fi = { .sType = VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO };
     for (unsigned i = 0; i < between.frames; ++i)
-        if (between.frame[i].color == color && between.frame[i].depth == depth &&
-            between.frame[i].w == c->raster_width && between.frame[i].h == c->raster_height) return between.frame[i].fb;
+        if (between.frame[i].pass == pass && between.frame[i].color == color && between.frame[i].depth == depth &&
+            between.frame[i].w == w && between.frame[i].h == h) return between.frame[i].fb;
     if (between.frames == TWIN_FRAMES) {
         between.full = 1;
         return VK_NULL_HANDLE;
     }
-    fi.renderPass = c->pass;
+    fi.renderPass = pass;
     fi.attachmentCount = color && depth ? 2 : 1;
     fi.pAttachments = views;
-    fi.width = c->raster_width;
-    fi.height = c->raster_height;
+    fi.width = w;
+    fi.height = h;
     fi.layers = 1;
     VkFramebuffer fb;
     if (vkCreateFramebuffer(vk.dev, &fi, NULL, &fb) != VK_SUCCESS) return VK_NULL_HANDLE;
+    between.frame[between.frames].pass = pass;
     between.frame[between.frames].color = color;
     between.frame[between.frames].depth = depth;
-    between.frame[between.frames].w = c->raster_width;
-    between.frame[between.frames].h = c->raster_height;
+    between.frame[between.frames].w = w;
+    between.frame[between.frames].h = h;
     return between.frame[between.frames++].fb = fb;
 }
 
@@ -212,9 +221,32 @@ static RtColor *between_target(VkFramebuffer fb)
 
 static RtAgain *between_owner(VkImage img)
 {
-    for (unsigned i = 0; i < rt_color_n; ++i) if (rt_colors[i]->tex.img == img) return &rt_colors[i]->again;
-    for (unsigned i = 0; i < rt_depth_n; ++i) if (rt_depths[i]->img == img) return &rt_depths[i]->again;
+    for (unsigned i = 0; i < rt_color_n; ++i) {
+        if (rt_colors[i]->tex.img == img) return &rt_colors[i]->again;
+        if (rt_colors[i]->feedback.img == img) return &rt_colors[i]->feedback_again;
+    }
+    for (unsigned i = 0; i < rt_depth_n; ++i) {
+        if (rt_depths[i]->img == img) return &rt_depths[i]->again;
+        if (rt_depths[i]->packed && rt_depths[i]->packed->tex.img == img) return &rt_depths[i]->packed->again;
+    }
     return NULL;
+}
+
+/* Whether this command begins the copy of a surface that draws sample: its
+ * color, or its depth as a color. */
+static int between_copied(const HeldCommand *k, RtColor **color, RtDepth **depth)
+{
+    *color = NULL;
+    *depth = NULL;
+    if (k->kind == HELD_COPY) {
+        for (unsigned i = 0; i < rt_color_n && !*color; ++i)
+            if (rt_colors[i]->feedback.img && rt_colors[i]->feedback.img == k->u.copy.to &&
+                rt_colors[i]->tex.img == k->u.copy.from) *color = rt_colors[i];
+    } else if (k->kind == HELD_PASS) {
+        for (unsigned i = 0; i < rt_depth_n && !*depth; ++i)
+            if (rt_depths[i]->packed && rt_depths[i]->packed->framebuffer == k->u.pass.fb) *depth = rt_depths[i];
+    }
+    return *color || *depth;
 }
 
 /* A clear of all of the target. */
@@ -234,8 +266,12 @@ static const char *between_mark(RtColor *shown)
 {
     int added;
     between.redone = 0;
-    for (unsigned i = 0; i < rt_color_n; ++i) rt_colors[i]->again.recording = 0;
-    for (unsigned i = 0; i < rt_depth_n; ++i) rt_depths[i]->again.recording = 0;
+    for (unsigned i = 0; i < rt_color_n; ++i)
+        rt_colors[i]->again.recording = rt_colors[i]->feedback_again.recording = 0;
+    for (unsigned i = 0; i < rt_depth_n; ++i) {
+        rt_depths[i]->again.recording = 0;
+        if (rt_depths[i]->packed) rt_depths[i]->packed->again.recording = 0;
+    }
     shown->again.recording = shown->depth->again.recording = vk.frame;
     do {
         const uint32_t look = ++between.look;
@@ -243,7 +279,21 @@ static const char *between_mark(RtColor *shown)
         added = 0;
         for (size_t i = 0; i < kept.end; ++i) {
             const HeldCommand *k = &kept.list[i];
-            if (k->kind == HELD_PASS) {
+            RtColor *color;
+            RtDepth *depth;
+            if (between_copied(k, &color, &depth)) {
+                RtAgain *from = color ? &color->again : &depth->again;
+                RtAgain *to = color ? &color->feedback_again : &depth->packed->again;
+                if (from->recording == vk.frame) {
+                    /* What either held before this picture is gone. */
+                    if (to->sampled == look) return "surface reused";
+                    from->sampled = look;
+                    if (from->drawn != look) from->early = look;
+                    if (to->recording != vk.frame) to->recording = vk.frame, added = 1;
+                }
+                to->drawn = look;
+                c = NULL;
+            } else if (k->kind == HELD_PASS) {
                 c = between_target(k->u.pass.fb);
                 /* A second color surface over a depth that is drawn again. */
                 if (c && c->again.recording != vk.frame && c->depth && c->depth != shown->depth &&
@@ -426,6 +476,55 @@ static int between_twins(const RtColor *shown)
                                           VK_IMAGE_ASPECT_COLOR_BIT)) ||
             (z && !twin_take(z->img, z->raster_width, z->raster_height, vk.depth_fmt, za))) return 0;
     }
+    /* And of the copies of them. */
+    for (unsigned i = 0; i < rt_color_n; ++i) {
+        const RtColor *c = rt_colors[i];
+        if (c->feedback_again.recording != vk.frame) continue;
+        Twin *t = twin_take(c->feedback.img, c->raster_width, c->raster_height, c->color_format,
+                            VK_IMAGE_ASPECT_COLOR_BIT);
+        if (!t) return 0;
+        t->copy = 1;
+    }
+    for (unsigned i = 0; i < rt_depth_n; ++i) {
+        const RtDepth *z = rt_depths[i];
+        if (!z->packed || z->packed->again.recording != vk.frame) continue;
+        Twin *t = twin_take(z->packed->tex.img, z->raster_width, z->raster_height, VK_FORMAT_R8G8B8A8_UNORM,
+                            VK_IMAGE_ASPECT_COLOR_BIT);
+        if (!t) return 0;
+        t->copy = 1;
+    }
+    return 1;
+}
+
+/* The same copy, of the twin. 0 if it cannot be made. */
+static int between_copy(const RtColor *color, const RtDepth *depth)
+{
+    Twin *from = twin_of(color ? color->tex.img : depth->img);
+    Twin *to = twin_of(color ? color->feedback.img : depth->packed->tex.img);
+    if (!to) return 1;                  /* of a surface that is not drawn again */
+    if (!from) return 0;
+    if (color) {
+        twin_layout(from, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
+        twin_layout(to, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
+        rt_copy(from->img, to->img, VK_IMAGE_ASPECT_COLOR_BIT, to->w, to->h);
+        return 1;
+    }
+    const VkImageViewCreateInfo ci = { .sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO, .image = from->img,
+        .viewType = VK_IMAGE_VIEW_TYPE_2D, .format = from->format,
+        .subresourceRange = { VK_IMAGE_ASPECT_STENCIL_BIT, 0, 1, 0, 1 } };
+    const VkDescriptorSetAllocateInfo ai = { .sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO,
+        .descriptorPool = between.sets, .descriptorSetCount = 1, .pSetLayouts = &vk.packed_depth_dsl };
+    VkDescriptorSet set;
+    if (!from->stencil && vkCreateImageView(vk.dev, &ci, NULL, &from->stencil) != VK_SUCCESS) {
+        from->stencil = VK_NULL_HANDLE;
+        return 0;
+    }
+    const VkFramebuffer fb = twin_frame(vk.packed_depth_pass, to->w, to->h, to->view, VK_NULL_HANDLE);
+    if (!fb || vkAllocateDescriptorSets(vk.dev, &ai, &set) != VK_SUCCESS) return 0;
+    packed_depth_set(set, from->sample, from->stencil);
+    twin_layout(from, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+    twin_layout(to, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
+    packed_depth_pass(fb, set, to->w, to->h);
     return 1;
 }
 
@@ -460,7 +559,7 @@ static VkFramebuffer between_pass(size_t i, const RtColor *c)
     }
     if (color) twin_layout(color, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
     if (depth) twin_layout(depth, VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL);
-    return twin_frame(c, color ? color->view : VK_NULL_HANDLE, depth ? depth->view : VK_NULL_HANDLE);
+    return twin_frame(c->pass, c->raster_width, c->raster_height, color ? color->view : VK_NULL_HANDLE, depth ? depth->view : VK_NULL_HANDLE);
 }
 
 /* A twin begins with what the title's surface holds at the end: draws need
@@ -486,7 +585,7 @@ static int between_record(const RtColor *c, int empty, PcVkBetweenBank bank)
      * remains of an older one. */
     if (!empty) twin_begin(color);
     for (unsigned i = TWIN_OTHERS; i < between.twins; ++i)
-        if (between.twin[i].title) twin_begin(&between.twin[i]);
+        if (between.twin[i].title && !between.twin[i].copy) twin_begin(&between.twin[i]);
     memset(between.set, 0, kept.uses_n * sizeof *between.set);
     if (kept.uses_n && vkResetDescriptorPool(vk.dev, between.sets, 0) != VK_SUCCESS) return -1;
     const RtColor *target = NULL;
@@ -494,6 +593,15 @@ static int between_record(const RtColor *c, int empty, PcVkBetweenBank bank)
     uint32_t place = 0;
     for (size_t i = 0; i < kept.end; ++i) {
         HeldCommand k = kept.list[i];
+        RtColor *color_of;
+        RtDepth *depth_of;
+        if (between_copied(&k, &color_of, &depth_of)) {
+            if (!between_copy(color_of, depth_of)) return -1;
+            /* The rest of the title's own pass is not for the second picture. */
+            target = NULL;
+            inside = 0;
+            continue;
+        }
         switch (k.kind) {
         case HELD_PASS:
             target = between_target(k.u.pass.fb);

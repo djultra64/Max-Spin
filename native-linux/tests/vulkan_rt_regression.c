@@ -925,6 +925,72 @@ static void second_picture_shadow(void)
     pc_vk_keep_draws(0);
 }
 
+/* The two copies that a draw samples of the surface it draws into: the depth
+ * as a color, and the color. In the second picture both show the second one. */
+static void second_picture_copies(void)
+{
+    static const char vs[] =
+        VS_OUT_DECL
+        "cbuffer C : register(b1) { float4 c[192]; };\n"
+        "VS_OUT main(float4 pos : ATTR0) {\n"
+        "    VS_OUT o = (VS_OUT)0; o.pos = float4(pos.xy + c[97].xy, 0.25, 1); o.diffuse = c[98];\n"
+        "    return o;\n}";
+    static const float square[] = {-0.1f,-0.1f,0,1, 0.1f,-0.1f,0,1, 0.1f,0.1f,0,1, -0.1f,0.1f,0,1};
+    static const uint16_t indices[] = {0,1,2,0,2,3};
+    static float moving[192 * 4];
+    PcVkMesh mesh = {PC_VK_TRIANGLES, 0xA5510005, 1, vs, moving, 1, 1, {1,1}, square, 4, indices, 6, 11};
+    const uint32_t color = 0x80100000u, zeta = 0x80500000u;
+    uint32_t seen[2][2][2] = {{{0}}};   /* title or second; depth or color; at the figure's place, in the middle */
+    PcVkFrame frame;
+    PcVkBetweenCost cost;
+    if (!device(1, 1)) { CHECK(0, "no Vulkan device"); return; }
+    moving[97 * 4] = 0.5f; moving[98 * 4] = 1; moving[98 * 4 + 3] = 1;
+    mesh.replay_id = 7;
+    memcpy(g_half, moving, sizeof g_half);
+    g_half[97 * 4] = 0;
+    pc_vk_keep_draws(1);
+    for (unsigned step = 0; step < 3; ++step) {
+        const D3D8VkTarget target = surface(color, zeta, 640, 480, 0x128);
+        CHECK(select_surface(target) == 1, "select");
+        g_dev->lpVtbl->Clear(g_dev, 0, NULL, D3DCLEAR_TARGET | D3DCLEAR_ZBUFFER, 0xFF000030u, 1.0f, 0);
+        g_dev->lpVtbl->SetRenderState(g_dev, D3DRS_ZENABLE, 1);
+        g_dev->lpVtbl->SetRenderState(g_dev, D3DRS_ZWRITEENABLE, 1);
+        g_dev->lpVtbl->SetRenderState(g_dev, D3DRS_ZFUNC, D3DCMP_LESSEQUAL);
+        mesh.constant_revision = step + 1;
+        CHECK(pc_vk_draw_mesh(&mesh) == PC_VK_MESH_DRAWN, "moving draw");
+        /* The whole depth, at a quarter of its size, in the upper left, and
+         * the whole color in the lower left. */
+        CHECK(d3d8_vk_rt_bind_pitched(0, zeta, 640, 480, D3DFMT_LIN_A8B8G8R8, target.zeta_pitch) == 1,
+              "sample the depth");
+        quad(0, 0, 160, 120, 0, 0xFFFFFFFFu, 0, 0, 1, 1);
+        CHECK(d3d8_vk_rt_bind(0, color, 640, 480, D3DFMT_LIN_A8R8G8B8) == 1, "sample the color");
+        quad(0, 360, 160, 480, 0, 0xFFFFFFFFu, 0, 0, 1, 1);
+        g_dev->lpVtbl->SetTexture(g_dev, 0, NULL);
+        pc_vk_stage_display(color);
+        const PcVkBetweenResult result = pc_vk_draw_between(half_bank, 0, &cost);
+        if (!step) CHECK(result == PC_VK_BETWEEN_REFUSED, "new pipelines");
+        else CHECK(result == PC_VK_BETWEEN_DRAWN, "step %u: %s", step, pc_vk_between_refusal());
+        for (unsigned second = step == 2; second < 2; --second) {
+            CHECK(second || pc_vk_select_display(color) == 1, "select the title's picture");
+            CHECK(pc_vk_present(&frame) == PC_VK_OFFSCREEN, "present");
+            if (step != 2) break;
+            for (unsigned which = 0; which < 2; ++which) {
+                seen[second][which][0] = canvas_pixel(&frame, 120, which ? 420 : 60);
+                seen[second][which][1] = canvas_pixel(&frame, 80, which ? 420 : 60);
+            }
+        }
+    }
+    for (unsigned which = 0; which < 2; ++which) {
+        const char *name = which ? "color" : "depth";
+        CHECK(seen[0][which][0] != seen[0][which][1], "the copy of the %s shows the draw: %06x %06x", name,
+              seen[0][which][0], seen[0][which][1]);
+        CHECK(seen[1][which][0] == seen[0][which][1] && seen[1][which][1] == seen[0][which][0],
+              "the copy of the %s in the second picture: %06x %06x", name, seen[1][which][0], seen[1][which][1]);
+    }
+    CHECK(seen[0][1][0] == 0xFF0000u, "the color itself: %06x", seen[0][1][0]);
+    pc_vk_keep_draws(0);
+}
+
 static const struct { const char *name; void (*run)(void); } g_cases[] = {
 #define CASE(x) { #x, x }
     CASE(basic_surface_and_alias),
@@ -951,6 +1017,7 @@ static const struct { const char *name; void (*run)(void); } g_cases[] = {
     CASE(second_picture),
     CASE(second_picture_surfaces),
     CASE(second_picture_shadow),
+    CASE(second_picture_copies),
 };
 
 int main(int argc, char **argv)
