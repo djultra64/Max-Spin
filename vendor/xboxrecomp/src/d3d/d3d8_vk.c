@@ -2136,6 +2136,10 @@ static void rt_migrate(RtColor *from,RtColor *to)
     uint32_t w=from->raster_width<to->raster_width?from->raster_width:to->raster_width;
     uint32_t h=from->raster_height<to->raster_height?from->raster_height:to->raster_height;
     RtDepth *a=from->depth,*b=to->depth;
+    /* A figure can be denser than what replaces it, and this copy does not
+     * scale. The new images are clear: better empty than one enlarged corner. */
+    const int fits=(!figure_target(&from->desc) && !figure_target(&to->desc))
+        || (uint64_t)from->raster_height*to->tex.height==(uint64_t)to->raster_height*from->tex.height;
     vsj_backend_untracked();
     if (!rt_transfer_begin()) return;
     {
@@ -2146,14 +2150,14 @@ static void rt_migrate(RtColor *from,RtColor *to)
         vkCmdPipelineBarrier(vk.cmd,VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
                              0,1,&m,0,NULL,0,NULL);
     }
-    if(!from->depth_only && !to->depth_only && from->life.written>to->life.written) {
+    if(fits && !from->depth_only && !to->depth_only && from->life.written>to->life.written) {
         rt_layout(from,VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
         rt_layout(to,VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
         rt_copy(from->tex.img,to->tex.img,VK_IMAGE_ASPECT_COLOR_BIT,w,h);
         gpu_work.copies[COPY_MIGRATE]++;
         to->life.written=from->life.written;
     }
-    if(a && b && a!=b && a->life.written>b->life.written && !rt_reused(a->addr,&a->life)) {
+    if(fits && a && b && a!=b && a->life.written>b->life.written && !rt_reused(a->addr,&a->life)) {
         rt_depth_layout(a,VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
         rt_depth_layout(b,VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
         rt_copy(a->img,b->img,VK_IMAGE_ASPECT_DEPTH_BIT|VK_IMAGE_ASPECT_STENCIL_BIT,w,h);
