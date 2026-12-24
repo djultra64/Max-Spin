@@ -73,7 +73,7 @@ int main(int argc, char **argv)
         uint32_t rw = numerator / 9u * 16u, rh = numerator;
         value.resolution_height = h;
         value.aa = topspin_render_antialiasing();
-        PcVkRasterCaps caps = {limit_w, limit_h, UINT64_MAX, measure};
+        PcVkRasterCaps caps = {limit_w, limit_h, UINT64_MAX, measure, 0};
         if (argc == 7) {
             caps.target_budget = strtoull(argv[4],NULL,10);
             depth_bytes = atoi(argv[5]);

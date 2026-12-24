@@ -120,6 +120,9 @@ typedef struct PcVkRasterCaps {
     /* Valid only inside the callback. Measures one RGBA/depth pair, without
      * allocating image memory. Zero if the driver cannot create this pair. */
     int (*measure)(uint32_t width, uint32_t height, uint64_t *color, uint64_t *depth);
+    /* Bytes available only to a raster above 2160 lines. Zero means that the
+     * ordinary target_budget applies there too. */
+    uint64_t extended_target_budget;
 } PcVkRasterCaps;
 typedef int (*PcVkRasterFit)(const PcVkRasterCaps *caps,
                              uint32_t *raster_width, uint32_t *raster_height);
@@ -135,6 +138,59 @@ void pc_vk_set_display_curve(const uint8_t rgb[768]);
 PcVkResult pc_vk_present(PcVkFrame *frame);
 /* Render owner only. Consume this frame's fence waits and compile counts. */
 uint64_t pc_vk_frame_timing(uint32_t *shaders, uint32_t *pipelines);
+
+/* ---- Frame events -------------------------------------------------------
+ * Identity comes from kernel/pc_frame_tag.h. Times use the same clock and
+ * PC_VK_NS_UNKNOWN has the value of PC_FRAME_NS_UNKNOWN. */
+#define PC_VK_FRAME_EVENT_VERSION 1u
+#define PC_VK_NS_UNKNOWN UINT64_MAX
+struct PcFrameTag;
+
+/* Render owner. Following draws and clears belong to this tag until the next
+ * call. The tag is copied. NULL means unknown. */
+void pc_vk_tag_draws(const struct PcFrameTag *tag);
+/* Render owner, immediately before pc_vk_present. Names that presentation and
+ * every submission since the previous one. Used once. Zero means unknown. */
+void pc_vk_identify_present(uint64_t present_id);
+
+typedef enum {
+    PC_VK_EVENT_QUEUED = 1,             /* pc_vk_present returned: one for each call, any result */
+    PC_VK_EVENT_RETIRED,                /* all submissions of the presentation finished on the GPU */
+    PC_VK_EVENT_DISPLAYED               /* actual presentation time, only where supported */
+} PcVkEventKind;
+/* GPU timestamp spans of one presentation, summed over its submissions. */
+typedef enum {
+    PC_VK_GPU_UPLOAD, PC_VK_GPU_DRAW, PC_VK_GPU_STAGED_COPY,
+    PC_VK_GPU_COMPOSE,                  /* display curve and video plane */
+    PC_VK_GPU_OUTPUT,                   /* reduction or final blit, with the overlay */
+    PC_VK_GPU_STAGES
+} PcVkGpuStage;
+
+typedef struct PcVkFrameEvent {
+    uint64_t present_id;                /* from pc_vk_identify_present, 0 if unknown */
+    uint64_t recording;                 /* serial of its last command recording, from 1 */
+    uint64_t submission;                /* serial of its last queue submission, 0 if none */
+    uint64_t time_ns;                   /* queue return, observed retirement or actual display */
+    /* CPU spans, valid in QUEUED. */
+    uint64_t acquire_ns;                /* waiting for a window image */
+    uint64_t queue_ns;                  /* inside the queue present call */
+    uint64_t compile_ns;                /* shader and pipeline creation since the previous present */
+    /* Valid in RETIRED. */
+    uint64_t fence_ns;                  /* waiting for its fences */
+    uint64_t gpu_ns;                    /* first to last timestamp, summed over submissions */
+    uint64_t gpu_stage_ns[PC_VK_GPU_STAGES];
+    uint32_t version;                   /* PC_VK_FRAME_EVENT_VERSION */
+    uint32_t kind;                      /* PcVkEventKind */
+    int32_t result;                     /* PcVkResult of the presentation, in every kind */
+    uint32_t slot;                      /* recording slot, from 0 */
+    uint32_t submissions;               /* queue submissions it needed, with forced flushes */
+    uint32_t queries_lost;              /* timestamps unavailable, overflowed or not requested */
+} PcVkFrameEvent;
+
+/* Copy and remove pending events, oldest first. One consumer at a time: the
+ * render owner, or the host after the owner stopped. Never waits for the GPU.
+ * lost, if not NULL, receives the total dropped by the bounded ring. */
+unsigned pc_vk_frame_events(PcVkFrameEvent *out, unsigned capacity, uint64_t *lost);
 /* Optional and synchronous. A stale frame can never return newer pixels. */
 int pc_vk_read_rgba(const PcVkFrame *frame, PcVkPixels *pixels);
 

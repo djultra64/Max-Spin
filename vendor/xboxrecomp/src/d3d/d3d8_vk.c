@@ -971,6 +971,18 @@ uint64_t pc_vk_frame_timing(uint32_t *shaders, uint32_t *pipelines)
  * oldest first, including when a readback drains both outstanding slots. */
 static uint64_t g_submits_issued, g_submits_done;
 uint64_t pc_vk_completed_submissions(void) { return g_submits_done; }
+
+/* Frame identity is accepted but not recorded yet, so there are no events. */
+void pc_vk_tag_draws(const struct PcFrameTag *tag) { (void)tag; }
+void pc_vk_identify_present(uint64_t present_id) { (void)present_id; }
+unsigned pc_vk_frame_events(PcVkFrameEvent *out, unsigned capacity, uint64_t *lost)
+{
+    (void)out;
+    (void)capacity;
+    if (lost) *lost = 0;
+    return 0;
+}
+
 static void pipeline_drop(VkPipeline pipe)
 {
     vkDestroyPipeline(vk.dev,pipe,NULL);
@@ -5917,7 +5929,7 @@ static int choose_device_raster(void)
     if (!(fp.optimalTilingFeatures & VK_FORMAT_FEATURE_DEPTH_STENCIL_ATTACHMENT_BIT))
         vk.depth_fmt = VK_FORMAT_D32_SFLOAT_S8_UINT;
     if (!s_pc_raster.width || !s_fit_raster) return 1;
-    const PcVkRasterCaps caps = {vk.max_raster_width,vk.max_raster_height,rt_available(),measure_targets};
+    const PcVkRasterCaps caps = {vk.max_raster_width,vk.max_raster_height,rt_available(),measure_targets,0};
     return s_fit_raster(&caps,&s_pc_raster.width,&s_pc_raster.height)
         && !vk.device_failed && s_pc_raster.width && s_pc_raster.height;
 }
