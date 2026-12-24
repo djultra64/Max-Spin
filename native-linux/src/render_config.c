@@ -12,6 +12,8 @@
 static unsigned output_width=1280,output_height=720;
 static unsigned active_height=720;
 static unsigned available_modes=~0u;
+static TopspinCinematicFps cinematic_fps;
+TopspinCinematicFps topspin_render_cinematic_fps(void){return cinematic_fps;}
 static TopspinGraphicsAA running_aa=TOPSPIN_AA_GUEST;
 static int known_height(const char *text,unsigned *height)
 {
@@ -130,6 +132,7 @@ int topspin_configure_render_scale(void)
  active_height=output_height;
  available_modes=~0u;
  running_aa=saved.aa;
+ cinematic_fps=saved.cinematic_fps;
  fprintf(stderr,"[RENDER-CONFIG] AA=%s; configured canvas raster %ux%u before presentation resolve\n",running_aa==TOPSPIN_AA_SSAA2X2?"SSAA2x2":"guest",output_width*multiplier,output_height*multiplier);
  fprintf(stderr,"[RENDER-CONFIG] title720p widescreen; requested internal/output %ux%u; %s; requires process restart\n",output_width,output_height,old_host_only?"legacy host-only scale, guest RT unchanged":"real guest RGBA raster density");
  return 1;

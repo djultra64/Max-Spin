@@ -14,15 +14,22 @@ Notable changes to Max Spin. Dates are GitHub publication dates (UTC).
   on the game page.
 - `Settings/controls.ini` for keyboard bindings, vibration strength and dead
   zones. It also works in standalone copies on Windows and Linux.
-- Frame-time summary in `MaxSpin.log` for matches, between-point scenes,
-  replays and startup.
+- **Replays and cutscenes** in RecompLauncher. In Exhibition and Career
+  matches, replays can run at 60 FPS when your PC keeps up. The first replay
+  of each match runs at 30 FPS. Scenes between points can be shown at 60 FPS,
+  but their characters and cameras keep the original 30 steps per second, so
+  they do not look smoother. The change is designed to keep the original
+  speed and has not been play-tested yet. Use `cinematic_fps=original` in
+  `Settings/graphics.ini` to keep 30 FPS.
+- `MaxSpin.log` records the rate choice and separate frame summaries for
+  live play, scenes between points, replays and startup.
 - The release version appears in the setup window and in `MaxSpin.log`.
 - Bug report form on GitHub.
 
 ### Changed
 
-- Smoother frame pacing and faster replay rendering, as part of the work
-  toward a stable 60 FPS.
+- The renderer does less repeated texture and material work per frame and
+  saves pipeline cache snapshots in the background.
 - {{PERF_RESULT}}
 - Max Spin starts in fullscreen in Steam Deck Game Mode.
 - Big Picture starts Max Spin in fullscreen the first time you play. After
@@ -45,7 +52,9 @@ Notable changes to Max Spin. Dates are GitHub publication dates (UTC).
 
 - Exhibition can show stretched triangles on the integrated Radeon in AMD
   Raphael processors under Linux.
-- Replays with several camera views can drop below 60 FPS.
+- Match intros and scenes in Training and Online stay at 30 FPS.
+- Replays may stay at 30 FPS on mid-range PCs, especially with several camera
+  views.
 - Online play and a full Career season have not been verified.
 
 ## [0.2.2] - 2026-12-16

@@ -32,6 +32,9 @@
 #endif
 #include "window_canvas.h"
 #include "pc_frame_queue.h"
+#ifdef TOPSPIN_SCENE_RATE
+#include "scene_rate_hooks.h"
+#endif
 #include "pc_music.h"
 #include "menu_pc_sha256.h"
 #include "window_geometry.h"
@@ -479,6 +482,9 @@ static void *run_guest(void *unused) {
         (pc_input || menu_pc_sha_is(bytes,(size_t)length,TOPSPIN_INPUT_SHA256));
 #ifdef TOPSPIN_MUSIC_WRAPPER
     pc_music_init(pc_image);
+#endif
+#ifdef TOPSPIN_SCENE_RATE
+    topspin_scene_rate_init(pc_image,topspin_render_cinematic_fps());
 #endif
     const int pc_queue = topspin_frame_queue_init(pc_image && nv2a_flip_enabled());
     const int pc_tick = pc_queue && topspin_display_init(profile->device);

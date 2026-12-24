@@ -2,13 +2,14 @@
 
 ## Versión 0.3.0
 
-El requisito del propietario es 60 FPS estables en todo momento. El orden
-es reducir primero el coste por fotograma y medirlo con `[FRAME-SUMMARY]`,
-y después llevar a 60 FPS las escenas entre puntos, las repeticiones y la
-introducción, que el título solicita a 30. Queda para más adelante repartir la
-decodificación y el dibujo entre hilos, necesario para repeticiones de varias
-cámaras en equipos modestos. Siguen abiertos la geometría en Raphael, el
-recorrido completo de Carrera y el juego en francés y alemán.
+El objetivo es mantener 60 FPS. Falta comparar en Windows y Linux el ritmo
+original y el automático de Game USA en las repeticiones y entre puntos,
+con `[SCENE-RATE]`, `[FRAME-SUMMARY]` y la observación del propietario.
+La introducción a 60 FPS sigue en diagnóstico. Quedan pendientes los perfiles
+de Training y Online y la evaluación del reparto de la decodificación y el
+dibujo entre hilos para las repeticiones de varias cámaras. Siguen abiertos
+la geometría en Raphael, el recorrido completo de Carrera y el juego en
+francés y alemán.
 
 ## Versión intermedia 0.2.0
 

@@ -102,6 +102,17 @@
       ]
     },
     {
+      "id": "cinematic_fps",
+      "label": "Replays and cutscenes",
+      "group": "Video",
+      "help": "Replays can run at 60 FPS if your PC keeps up. Scenes between points keep their original 30 FPS motion. Match intros, Training and Online stay at 30 FPS.",
+      "defaults": { "cinematic_fps": "60" },
+      "choices": [
+        { "label": "60 FPS", "set": { "cinematic_fps": "60" } },
+        { "label": "30 FPS (original)", "set": { "cinematic_fps": "original" } }
+      ]
+    },
+    {
       "id": "resolution",
       "label": "Resolution and antialiasing",
       "group": "Video",

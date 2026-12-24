@@ -3,9 +3,19 @@
 #define TOPSPIN_PC_FRAME_QUEUE_H
 #include <stdint.h>
 
-/* Wave 2 can tag playback on the guest thread. Zero restores interval-based
- * classification. All other samples come from the single render owner. */
-void pc_frame_stats_set_phase(int replay);
+/* Guest publishes the phase separately from the executor's actual interval. */
+typedef enum {
+    PC_FRAME_LIVE, PC_FRAME_REPLAY, PC_FRAME_SCENE, PC_FRAME_INTRO,
+    PC_FRAME_STARTUP, PC_FRAME_SCENE30, PC_FRAME_PHASES
+} PcFramePhase;
+enum { PC_EXEC_HISTORY = 240 };
+typedef struct {
+    uint64_t total;
+    unsigned count;
+    uint64_t ns[PC_EXEC_HISTORY]; /* newest first */
+} PcExecHistory;
+void pc_frame_stats_set_phase(PcFramePhase phase);
+void pc_frame_stats_history(PcFramePhase phase, unsigned limit, PcExecHistory *out);
 uint32_t nv2a_pb_frame_timing(uint64_t *exec_ns);
 void pc_frame_stats_present(const char *image, uint64_t now, uint32_t interval,
                             uint64_t exec_ns, uint64_t fence_ns, uint32_t shaders,

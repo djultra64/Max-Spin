@@ -3,6 +3,7 @@ project(MaxSpin LANGUAGES C CXX)
 set(CMAKE_C_STANDARD 11)
 set(CMAKE_C_STANDARD_REQUIRED ON)
 include("${CMAKE_CURRENT_SOURCE_DIR}/cmake/version.cmake")
+include("${CMAKE_CURRENT_SOURCE_DIR}/cmake/cinematic.cmake")
 # A newer build machine can link against the oldest supported host's libm.
 # Its SONAME remains libm.so.6; no extra library is shipped or loaded at runtime.
 set(TOPSPIN_MATH_LIBRARY m CACHE STRING "Math library matching the supported host ABI")
@@ -402,6 +403,14 @@ function(topspin_add_image image target_name)
     topspin_port_adapter(${target_name} "${image}" "${image_digest}")
     if(image STREQUAL "game")
         target_sources(${target_name} PRIVATE src/game_loading_hooks.c src/loading_layout.c)
+        target_sources(${target_name} PRIVATE src/scene_rate_hooks.c)
+        target_compile_definitions(${target_name} PRIVATE TOPSPIN_SCENE_RATE=1)
+        # The director is a same-file call and uses the pipeline's manual route.
+        foreach(hook IN ITEMS 001006C0 000632F0 0005DE40 00162830 00145FA0 0015AA70 000F6E60
+                              000ED020 00016437 0001563A 00143EB0 0014C6D0 0013E4F0
+                              00101180 001311F0)
+            target_link_options(${target_name} PRIVATE "-Wl,--wrap=sub_${hook}")
+        endforeach()
         target_link_options(${target_name} PRIVATE "-Wl,--wrap=sub_00138340" "-Wl,--wrap=sub_001AE760" "-Wl,--wrap=sub_001B4C30")
         target_sources(${target_name} PRIVATE src/fence_guest_hooks.c)
         target_sources(${target_name} PRIVATE src/timing_hooks.c src/video_hooks.c src/physics_hooks.c src/render_hooks.c src/replay_sample_capture.c src/replay_sample_hooks.c src/game_rumble_hooks.c)

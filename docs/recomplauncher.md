@@ -32,12 +32,25 @@ through all mode switches.
 | --- | --- |
 | Resolution and antialiasing | One list with only the combinations Max Spin supports. |
 | Display mode | Windowed or desktop fullscreen. |
+| Replays and cutscenes | **60 FPS** (default) or **30 FPS (original)**. |
 | 2D sprite filter | Original, Super-xBR 2× or Super-xBR 4×. |
 | Game language | English, French or German. Menus added for PC stay in English. |
 | Keyboard | Keys for the ten game actions. Movement keys are fixed. |
 | Vibration strength | From 0 (off) to 100%. |
 | Left and right stick deadzone | How far each stick must move before it counts. Raise it if a stick drifts. |
 | Button prompts | Auto, Xbox, PlayStation or Nintendo Switch. |
+
+Under **Video**, **Replays and cutscenes** applies to Exhibition and Career
+matches. Replays can run at 60 FPS when your PC keeps up. The first replay of
+each match runs at 30 FPS. Scenes between points can be shown at 60 FPS, but
+their characters and cameras keep the original 30 steps per second, so they
+do not look smoother. The change is designed to keep the original speed and
+has not been play-tested yet.
+
+Replays may stay at 30 FPS on mid-range PCs, especially with several camera
+views. Match intros and scenes in Training and Online stay at 30 FPS.
+Selecting **30 FPS (original)** sets
+[`cinematic_fps=original`](graphics.md#replays-and-cutscenes).
 
 The first time you play from Big Picture after a new Easy Setup, Max Spin
 starts in desktop fullscreen. After that it uses your saved display mode. In
@@ -72,7 +85,7 @@ to the main menu. The update keeps saves, settings and athlete packages.
 | --- | --- | --- |
 | `Saves/UserData` | Players, Career, the active generation marker and its files | Yes |
 | `Saves/TitleData` | Title data | Yes |
-| `Settings/graphics.ini` | Graphics settings and game language | Yes |
+| `Settings/graphics.ini` | Graphics settings, replay and cutscene rate, and game language | Yes |
 | `Settings/controls.ini` | Keyboard keys, vibration strength and stick dead zones | Yes |
 | `Saves/Imported` | Local fallback copies from an import | No |
 | `game` | Retained game files and `source.json` | No |

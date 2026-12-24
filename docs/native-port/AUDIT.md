@@ -3,8 +3,9 @@
 **Versión 0.3.0.** Añade idioma del juego (inglés, francés o alemán),
 `Settings/controls.ini`, límite de las reservas del montón invitado para el
 fallo del Creador de jugadores y un resumen de tiempos de fotograma por
-modo. Cambia el ritmo y el coste del dibujo con el objetivo de 60 FPS
-estables. [Alcance y decisiones](PROGRESS.md) ·
+modo. En Game USA, `scene_rate_hooks.c` adapta las repeticiones y las escenas
+entre puntos al presupuesto de 60 FPS. Queda pendiente la comprobación en
+ambos sistemas. [Alcance y decisiones](PROGRESS.md) ·
 [Estado de la validación](VALIDATION.md).
 
 **Base 0.2.0.** Se priorizaron la instalación de la ISO USA, la
@@ -226,7 +227,7 @@ Esta primera revisión corresponde al árbol público `29df597a5f9f0848096a0c326
 | Árbol revisado | Función y límite de la evidencia |
 | --- | --- |
 | Raíz pública, `native-linux/`, `windows/native/`, `vendor/xboxrecomp/` | El nombre `native-linux` incluye gran parte del motor que enlaza Windows. En Windows, `prepare_sdk.py` prepara una copia del SDK con cuatro parches ordenados (Vulkan, runtime, guardado, host) antes de añadir el mismo proyecto CMake. La revisión de una sola rama de preprocesador daría una imagen incompleta. |
-| `portable/`, `tools/`, `characters/`, `FEATURES.json` | Instalador compartido, preparación de recursos, dos supervisores, contrato de 31 prestaciones y empaquetado/relink. La comprobación de revisiones de prestaciones se ejecuta dentro de `pack_release.py::package`. La instalación usa la ISO del usuario. |
+| `portable/`, `tools/`, `characters/`, `FEATURES.json` | Instalador compartido, preparación de recursos, dos supervisores, contrato de 32 prestaciones y empaquetado/relink. La comprobación de revisiones de prestaciones se ejecuta dentro de `pack_release.py::package`. La instalación usa la ISO del usuario. |
 | Generados locales `native-linux/src/recomp/<imagen>/`, análisis, `build/`, `reports/native-*-recomp.log` | Se contrastaron entradas del generador, salida y enlace. El C derivado de la copia del juego, las cachés preparadas y los binarios tienen otra procedencia que la fuente redistribuible. |
 | Espacio de trabajo privado | Conserva evidencia experimental y copias de revisiones anteriores. El CMake de su raíz también define un traductor C++ con Zydis/toml++ y un diagnóstico opcional. La compilación pública usa el pipeline Python/C descrito abajo. La adaptación histórica del juego de PC es otra línea. |
 | Entregas y excepciones locales | El archivo privado conserva el acta de v0.1.4 y una corrección local de ventana X11 sobre v0.1.3, que entró en la base pública con 0.2.0. Conviene reproducir su contrato antes de modificar el propietario de ventana. |
