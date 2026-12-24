@@ -12,13 +12,14 @@ static struct {
     VkDeviceMemory color_mem, depth_mem;
     VkImageView color_view, depth_view;
     VkFramebuffer fb;
+    VkDeviceSize charge;                /* counted with the render targets */
     uint32_t w, h;
     VkFormat format;
+    unsigned idle;                      /* pictures since the draws were last kept */
     int failed;
     const char *refusal;
 } between;
 
-void pc_vk_keep_draws(int keep) { kept.wanted = keep != 0; }
 const char *pc_vk_between_refusal(void) { return between.refusal ? between.refusal : "none"; }
 
 static void between_drop(void)
@@ -28,6 +29,20 @@ static void between_drop(void)
     if (between.depth) rt_image_destroy(between.depth, between.depth_mem, between.depth_view);
     between.fb = VK_NULL_HANDLE;
     between.color = between.depth = VK_NULL_HANDLE;
+    rt_gpu_bytes -= between.charge;
+    between.charge = 0;
+}
+
+/* The images are as large as the canvas. They go two seconds after the last
+ * picture that could need them, so that live play has its memory back. */
+void pc_vk_keep_draws(int keep)
+{
+    kept.wanted = keep != 0;
+    if (keep) between.idle = 0;
+    else if (between.fb && ++between.idle == 120) {
+        frame_drain();
+        if (!vk.device_failed) between_drop();
+    }
 }
 
 static int between_images(const RtColor *c)
@@ -45,12 +60,14 @@ static int between_images(const RtColor *c)
     between.h = c->raster_height;
     between.format = c->color_format;
     VkFramebufferCreateInfo fi = { .sType = VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO };
+    VkDeviceSize color = 0, depth = 0;
     if (!image_make_layers_budget(between.w, between.h, 1, 1, 0, between.format, RT_COLOR_USAGE,
                                   VK_IMAGE_ASPECT_COLOR_BIT, &between.color, &between.color_mem,
-                                  &between.color_view, rt_available(), NULL) ||
+                                  &between.color_view, rt_available(), &color) ||
         !image_make_layers_budget(between.w, between.h, 1, 1, 0, vk.depth_fmt, RT_DEPTH_USAGE,
                                   VK_IMAGE_ASPECT_DEPTH_BIT | VK_IMAGE_ASPECT_STENCIL_BIT, &between.depth,
-                                  &between.depth_mem, &between.depth_view, rt_available(), NULL)) {
+                                  &between.depth_mem, &between.depth_view,
+                                  rt_available() > color ? rt_available() - color : 0, &depth)) {
         between.failed = 1;
     } else {
         const VkImageView views[2] = { between.color_view, between.depth_view };
@@ -61,6 +78,9 @@ static int between_images(const RtColor *c)
         fi.height = between.h;
         fi.layers = 1;
         between.failed = vkCreateFramebuffer(vk.dev, &fi, NULL, &between.fb) != VK_SUCCESS;
+        between.charge = color + depth;
+        rt_gpu_bytes += between.charge;
+        rt_note_peak();
     }
     if (between.failed) {
         between_drop();
@@ -75,11 +95,14 @@ static int between_refuse(const char *why)
     return 0;
 }
 
-/* Every pass into the target, and whether the first one starts empty. */
-static int between_usable(const RtColor *c, unsigned *sets)
+/* Every pass into the target, and whether the first one starts empty: the
+ * whole depth is cleared before the first draw, or -1. `empty`: the color as
+ * well. */
+static int between_usable(const RtColor *c, unsigned *sets, int *empty)
 {
-    int inside = 0, passes = 0, cleared = 0;
+    int inside = 0, passes = 0, cleared = 0, drawn = 0;
     *sets = 0;
+    *empty = 0;
     for (size_t i = 0; i < kept.end; ++i) {
         const HeldCommand *k = &kept.list[i];
         if (k->kind == HELD_PASS) {
@@ -88,10 +111,15 @@ static int between_usable(const RtColor *c, unsigned *sets)
         } else if (k->kind == HELD_PASS_END) inside = 0;
         else if (!inside) continue;
         else if (k->kind == HELD_CLEAR) {
+            const VkRect2D *r = &k->u.clear.rect.rect;
+            if (r->offset.x > 0 || r->offset.y > 0 || r->extent.width < c->raster_width ||
+                r->extent.height < c->raster_height) continue;
             for (uint32_t a = 0; a < k->u.clear.count; ++a) cleared |= (int)k->u.clear.att[a].aspectMask;
         } else if (k->kind == HELD_SET) *sets += k->u.set.id != 0;
-        else if ((k->kind == HELD_DRAW || k->kind == HELD_DRAW_INDEXED) && !(cleared & VK_IMAGE_ASPECT_DEPTH_BIT))
-            return 0;
+        else if (k->kind == HELD_DRAW || k->kind == HELD_DRAW_INDEXED) {
+            if (!(cleared & VK_IMAGE_ASPECT_DEPTH_BIT)) return -1;
+            if (!drawn++) *empty = (cleared & VK_IMAGE_ASPECT_COLOR_BIT) != 0;
+        }
     }
     return passes && *sets;
 }
@@ -100,11 +128,13 @@ int pc_vk_draw_between(PcVkBetweenBank bank)
 {
     RtColor *c = rt_presented;
     unsigned sets, moved = 0;
+    int empty;
     if (!vk.ready || vk.device_failed || !vk.frame_open || !rt_display_resolved || !c || !c->depth || c->depth_only)
         return between_refuse("no picture");
     if (sn_enabled || vsj_backend_enabled()) return between_refuse("observers");
     if (kept.broken || !kept.on || held.active) return between_refuse("incomplete list");
-    if (!between_usable(c, &sets)) return between_refuse("no clear or no draws");
+    const int usable = between_usable(c, &sets, &empty);
+    if (usable <= 0) return between_refuse(usable ? "depth not cleared" : "no draws");
     if (vk.work->ubo.at + (VkDeviceSize)sets * (192 * 16 + vk.ubo_align) > vk.work->ubo.size)
         return between_refuse("no constant space");
     /* A surface drawn again after a draw had sampled it no longer holds what
@@ -124,11 +154,22 @@ int pc_vk_draw_between(PcVkBetweenBank bank)
     for (unsigned i = 0; i < rt_depth_n; ++i)
         if (rt_depths[i]->sampled == vk.frame && rt_depths[i] != c->depth)
             rt_depth_layout(rt_depths[i], VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+    if (!empty) rt_layout(c, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
 
     const VkImageAspectFlags za = VK_IMAGE_ASPECT_DEPTH_BIT | VK_IMAGE_ASPECT_STENCIL_BIT;
     const VkCommandBuffer cmd = draw_cmd();
-    image_layout(cmd, between.color, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_UNDEFINED,
-                 VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
+    if (empty) {
+        image_layout(cmd, between.color, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_UNDEFINED,
+                     VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
+    } else {
+        /* What the draws leave uncovered shows the title's picture, not the
+         * remains of an older one. */
+        image_layout(cmd, between.color, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_UNDEFINED,
+                     VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
+        rt_copy(c->tex.img, between.color, VK_IMAGE_ASPECT_COLOR_BIT, between.w, between.h);
+        image_layout(cmd, between.color, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                     VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
+    }
     image_layout(cmd, between.depth, za, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL);
     int inside = 0, again = 0;
     uint32_t place = 0;

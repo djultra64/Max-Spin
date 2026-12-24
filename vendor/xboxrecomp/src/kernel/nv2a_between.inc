@@ -29,6 +29,8 @@ typedef struct {
     float bank[BT_BANKS][NV2A_VSH_CONSTANTS][4];
     uint32_t n, banks, revision, sequence, update, shot;
     int full;
+    int cut;                            /* the title marks a cut, a seek or a resume here */
+    int placed;                         /* the camera shot is known, or there are none (pan) */
 } BetweenStep;
 static struct {
     BetweenStep *step[2];               /* previous, current */
@@ -77,6 +79,10 @@ static void between_draw(const float *vertices, uint32_t count, uint32_t used, u
         s->shot = 0;
     }
     if (t->shot > s->shot) s->shot = t->shot;
+    s->cut |= (t->flags & PC_TAG_DISCONTINUITY) != 0;
+    /* Not every draw names the shot. When the title's camera jumped in a way
+     * that could be a cut or not, none does for the rest of the scene. */
+    s->placed |= t->phase == PC_TAG_PHASE_INTRO || (t->valid & PC_TAG_HAS_SHOT) != 0;
     if (s->n == BT_DRAWS) {
         s->full = 1;
         return;
@@ -224,7 +230,7 @@ static int between_camera(const BetweenStep *old, const BetweenStep *now)
         const BetweenDraw *d = &now->draw[most];
         uses[d->bank] = 0;
         double a[4][4], b[4][4], back[4][4], whole[4][4], sum = 0;
-        unsigned fit = 0, visible = 0;
+        unsigned fit = 0, visible = 0, measured = 0;
         between_matrix(now, d, b);
         between_matrix(old, &old->draw[d->pair], a);
         if (!between_invert(b, back)) continue;
@@ -242,12 +248,16 @@ static int between_camera(const BetweenStep *old, const BetweenStep *now)
             if (!between_place(z, e->point, at)) continue;
             if (fabs(was[0] - at[0]) > 0.004 || fabs(was[1] - at[1]) > 0.004) continue;
             ++fit;
-            if (between_place(y, e->point, is)) sum += hypot(was[0] - is[0], was[1] - is[1]);
+            if (!between_place(y, e->point, is)) continue;
+            sum += hypot(was[0] - is[0], was[1] - is[1]);
+            ++measured;
         }
         if (fit <= best) continue;
         best = fit;
         seen_by_best = visible;
-        move = sum / fit;
+        /* What left the view did not stand still. A camera that turned round
+         * has almost nothing in common with the step before. */
+        move = measured >= 8 && measured * 2 >= fit ? sum / measured : 1;
         for (unsigned r = 0; r < 4; ++r)
             for (unsigned c = 0; c < 4; ++c) mid.half[r][c] = 0.5 * (whole[r][c] + (r == c));
     }
@@ -273,19 +283,18 @@ static int between_bank(uint32_t id, const float **rows)
     double b[4][4], x[4][4], camera[4][4], out[4][4];
     between_matrix(now, d, b);
     const int deep = between_deep(b);
-    if (!a && !deep) return 0;
-    if (deep) between_multiply(mid.half, b, camera);
+    /* Flat text: equal letters pair with their neighbour when a line changes. */
+    if (!deep) return 0;
+    between_multiply(mid.half, b, camera);
     if (a) {
         between_matrix(old, a, x);
         for (unsigned r = 0; r < 4; ++r) for (unsigned c = 0; c < 4; ++c) out[r][c] = 0.5 * (x[r][c] + b[r][c]);
-        if (deep) {
-            /* The same signature on another object: its place would jump. */
-            const float origin[4] = {0, 0, 0, 1};
-            const float *v = d->kind == IP_SKINNED ? origin : d->point;
-            double p[2], q[2];
-            if (between_place(out, v, p) && between_place(camera, v, q) &&
-                (fabs(p[0] - q[0]) > 0.05 || fabs(p[1] - q[1]) > 0.05)) a = NULL;
-        }
+        /* The same signature on another object: its place would jump. */
+        const float origin[4] = {0, 0, 0, 1};
+        const float *v = d->kind == IP_SKINNED ? origin : d->point;
+        double p[2], q[2];
+        if (between_place(out, v, p) && between_place(camera, v, q) &&
+            (fabs(p[0] - q[0]) > 0.05 || fabs(p[1] - q[1]) > 0.05)) a = NULL;
     }
     const uint8_t how = !a ? 1 : d->kind == IP_SKINNED ? 3 : 2;
     ++*(a ? &mid.own : &mid.camera);
@@ -328,6 +337,13 @@ static void between_show(const PcFrameTag *tag, const LARGE_INTEGER *released)
 {
     BetweenStep *old = mid.step[0], *now = mid.step[1];
     const int two = tag->valid & PC_TAG_HAS_INTERVAL && tag->interval == 2;
+    /* The host repeats the image before instead of this one, or shows neither.
+     * What nobody sees is not the older half of the next pair either. */
+    if (between_on && now->n && !pgraph_d3d11_between(0)) {
+        now->n = 0;
+        ++mid.refused;
+        mid.why = "held";
+    }
     if (between_on && now->n && two && old->n && !old->full && !now->full && nv2a_flip_stalled()) {
         LARGE_INTEGER count, hz;
         QueryPerformanceCounter(&count);
@@ -337,7 +353,8 @@ static void between_show(const PcFrameTag *tag, const LARGE_INTEGER *released)
         const uint64_t before = (uint64_t)released->QuadPart / f * scale + (uint64_t)released->QuadPart % f * scale / f;
         const uint64_t due = before + scale / 60;
         ++mid.asked;
-        if (old->sequence != now->sequence || old->shot != now->shot || now->update - old->update != 1) ++mid.unlike;
+        if (old->sequence != now->sequence || old->shot != now->shot || now->update - old->update != 1 ||
+            now->cut || !old->placed || !now->placed) ++mid.unlike;
         else if (start + mid.cost > due + 1500000) ++mid.late;
         else {
             const int left = guest_turn_leave();
@@ -346,7 +363,6 @@ static void between_show(const PcFrameTag *tag, const LARGE_INTEGER *released)
             if (!between_camera(old, now)) {
                 if (!mid.cut++) fprintf(stderr, "[BETWEEN] update=%u %s\n", now->update, mid.why);
             }
-            else if (!pgraph_d3d11_between(0)) ++mid.refused, mid.why = "host";
             else if (!pc_vk_draw_between(between_bank)) ++mid.refused, mid.why = pc_vk_between_refusal();
             else {
                 const uint64_t spent = pc_commands_now() - start;
@@ -364,7 +380,7 @@ static void between_show(const PcFrameTag *tag, const LARGE_INTEGER *released)
     mid.step[0] = now;
     mid.step[1] = old;
     old->n = old->banks = old->revision = 0;
-    old->full = 0;
+    old->full = old->cut = old->placed = 0;
     for (uint32_t i = 0; i < now->n; ++i) now->draw[i].pair = BT_NONE;
     between_on = two;
     pc_vk_keep_draws(two);

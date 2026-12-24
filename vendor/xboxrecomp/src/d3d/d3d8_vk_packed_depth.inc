@@ -166,6 +166,7 @@ static int rt_snapshot_packed_depth(RtDepth *z)
 
     frame_begin();
     if(!vk.frame_open) return 0;
+    kept_copy(&packed->copied);
     pass_end();
     rt_depth_layout(z,VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
     VkImageLayout from=packed->written==UINT64_MAX?VK_IMAGE_LAYOUT_UNDEFINED:VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;

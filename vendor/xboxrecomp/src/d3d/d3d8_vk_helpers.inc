@@ -225,6 +225,14 @@ static void kept_add(const HeldCommand *c)
     kept.list[kept.count++] = *c;
 }
 
+/* The copy a draw samples of a surface that is being drawn: refreshed twice in
+ * a recording, its earlier content is gone when the draws are used again. */
+static void kept_copy(uint64_t *recording)
+{
+    if (kept.on && *recording == vk.frame) kept.broken = 1;
+    *recording = vk.frame;
+}
+
 /* A picture has to fit in one recording to be drawn again from it. */
 static void kept_recording(void)
 {

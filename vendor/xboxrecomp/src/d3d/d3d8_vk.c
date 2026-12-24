@@ -317,7 +317,7 @@ typedef struct {
     VkFramebuffer framebuffer;
     VkDescriptorPool pool;
     VkDescriptorSet set;
-    uint64_t written;
+    uint64_t written, copied;       /* copied: the recording that last refreshed it */
     VkDeviceSize charge;
 } RtPackedDepth;
 typedef struct {
@@ -347,7 +347,7 @@ typedef struct {
     /* A copy that a draw into this target samples, as the NV2A reads the
      * surface it is writing. Refreshed only after the target changed. */
     VkTex feedback, feedback_normalized;
-    uint64_t feedback_written;
+    uint64_t feedback_written, feedback_copied; /* copied: as in RtPackedDepth */
     VkDeviceSize feedback_charge;
 } RtColor;
 /* The index may grow, but objects and embedded borrowed interfaces never move.
@@ -2236,6 +2236,7 @@ static void rt_feedback_resolve(void)
     }
     if(i==STAGES) return;
     vsj_backend_untracked();
+    kept_copy(&c->feedback_copied);
     rt_layout(c,VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
     image_layout(vk.cmd,c->feedback.img,VK_IMAGE_ASPECT_COLOR_BIT,
                  VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
