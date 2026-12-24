@@ -39,9 +39,6 @@ through all mode switches.
 | Left and right stick deadzone | How far each stick must move before it counts. Raise it if a stick drifts. |
 | Button prompts | Auto, Xbox, PlayStation or Nintendo Switch. |
 
-An advanced **Diagnostics** group holds options for investigating a problem.
-Leave them alone for normal play.
-
 The first time you play from Big Picture after a new Easy Setup, Max Spin
 starts in desktop fullscreen. After that it uses your saved display mode. In
 Steam Deck Game Mode, Max Spin always runs in fullscreen.

@@ -11,9 +11,9 @@ descontaba como memoria real. Tras generar unas diez muestras de ADN, la
 reserva de 16 MiB dejaba menos de 2 MiB libres. La petición de 3 MiB al salir
 de esa pantalla fallaba y el proceso terminaba con el código 126. Los
 registros del informe muestran el fallo con 21 generaciones y una sesión sana
-con una sola. Ahora las reservas puras se reducen cuando dejarían menos de
-8 MiB libres. El juego lee el tamaño concedido y continúa. No era
-específico de Steam Deck.
+con una sola. Ahora se rechaza una reserva pura de más de 1 MiB que dejaría
+menos de 8 MiB libres, salvo que quepa en un bloque liberado. El juego
+reintenta con la mitad y continúa. No era específico de Steam Deck.
 
 **0.3.0 · Decisión sobre las repeticiones.** Hasta 0.2.2 se mantenía el ritmo
 de 30 Hz que el título solicita en las repeticiones. El propietario ha

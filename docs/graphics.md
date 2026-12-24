@@ -120,6 +120,13 @@ CPU wait. On Windows, `RECOMP_WIN32_TIMER_TAIL=0` disables the fine adjustment
 at the end of the 60 Hz timer wait. These diagnostic overrides apply for
 the current process and its children. Leave them unset for normal play.
 
+Two more overrides help to compare the renderer. Max Spin normally checks an
+unchanged compressed texture once per batch of drawing commands.
+`RECOMP_TEXTURE_EPOCH=0` checks it on every use instead.
+`RECOMP_FRAMES_IN_FLIGHT=2` lets the renderer prepare a frame while the GPU
+finishes the previous one. It is experimental, off by default and needs about
+132 MiB more memory. Set either one for a single launch.
+
 The PC command producer signals the drawing thread when work arrives. To
 compare the same scene with idle waits disabled, use `TOPSPIN_COMMAND_WAIT=0`.
 To test the previous submission path, use `TOPSPIN_NATIVE_SUBMIT=0` by itself.

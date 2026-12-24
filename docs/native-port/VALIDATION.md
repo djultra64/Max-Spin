@@ -15,7 +15,7 @@ Quedan estas comprobaciones, por separado en cada sistema:
 
 | Caso | Resultado esperado |
 | --- | --- |
-| Creador de jugadores. Elegir hombre, generar al menos 21 muestras de ADN sin salir de la pantalla y pasar a Salon y Sculpt. | Una línea `[HEAP] reserve ... limited to` y ninguna `out of memory`. |
+| Creador de jugadores. Elegir hombre, generar al menos 21 muestras de ADN sin salir de la pantalla y pasar a Salon y Sculpt. | Una línea `[HEAP] reserve <n> refused (...)` y ninguna `out of memory`. |
 | Ritmo. Jugar un partido con escenas entre puntos y repeticiones de una y varias cámaras. | `[FRAME-SUMMARY]` por fase. Repeticiones, reglas, sonido y cámara a velocidad normal. |
 | Idioma. Iniciar en alemán y en francés, y guardar un jugador. | Textos y carga en el idioma elegido (`LoadGer00.jpg` en alemán) y guardado completo. |
 | Controles. Cambiar teclas, vibración y zonas muertas en `controls.ini`. | Los cambios valen en menús y partido. Un valor inválido deja una línea en el registro. |

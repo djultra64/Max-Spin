@@ -9,7 +9,7 @@ Notable changes to Max Spin. Dates are GitHub publication dates (UTC).
 - Game language setting for English, French and German, the three languages
   on the USA disc. Menus added for PC stay in English.
 - RecompLauncher settings for keyboard remapping, vibration strength, stick
-  dead zones and game language, with advanced options in a Diagnostics group.
+  dead zones and game language.
 - RecompLauncher action to clear the shader cache, and system requirements
   on the game page.
 - `Settings/controls.ini` for keyboard bindings, vibration strength and dead

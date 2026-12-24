@@ -50,6 +50,10 @@ Only one copy can use the same saves at a time. Close the other Max Spin
 window. If you can't see one, wait a few seconds for the last session to
 finish closing, or restart the computer.
 
+A second standalone copy on Windows shows a different message: **Cannot create
+MaxSpin.log. Check folder access and close any other copy.** If no other copy is
+open, check that you can write to the installation folder.
+
 ### Stuck at Press Start
 
 Bring the game window to the foreground. Press and release Start or the
@@ -82,6 +86,13 @@ prevent the player from being saved. So could using **Regenerate player**
 several times. Update to v0.2.1 or newer. If it still happens, keep
 `MaxSpin.log` and note every screen you visited, including
 **Regenerate player**, before choosing Begin Career.
+
+### Closing the game after a save
+
+Wait until the game says that it has finished saving before you close the
+window. Max Spin does not wait for a save in progress when you close it. On
+Windows it ends a game mode that is still running 10 seconds after you close
+the window. That limit prevents a stuck process and does not protect a save.
 
 ### Career appearance and saves
 
@@ -160,7 +171,8 @@ selected family, physical button pressed, displayed label and resulting action.
 Check `Settings/controls.ini` against the [list of accepted names and
 values](controls.md#keyboard-vibration-and-dead-zone-settings). Max Spin ignores
 an invalid line, keeps the default for it and writes one line about it in
-`MaxSpin.log`. Restart after editing the file.
+`MaxSpin.log`. The file must be a regular file of 1 to 16,384 bytes, not a link.
+Restart after editing it.
 
 ## Reading MaxSpin.log
 
@@ -199,7 +211,8 @@ part started, so the last one is the most complete. A separate
 | `p50`, `p95`, `p99`, `max` | 50%, 95% and 99% of frames took this long or less. `max` is the slowest frame. |
 | `late` | Frames that took at least 1.5 ms longer than requested. |
 | `over50ms` | Frames slower than 50 ms, which you would see as a hitch. |
-| `exec_p95`, `fence_p95` | Time spent preparing each frame and waiting for the GPU. 95% of frames took this long or less. |
+| `exec_p95` | Elapsed time from the end of one frame wait to the start of the next. It includes GPU waits and time without work, so it is not CPU usage. 95% of frames took this long or less. |
+| `fence_p95` | Time spent waiting for the GPU. 95% of frames took this long or less. |
 | `shaders`, `pipelines` | Graphics programs that had to be prepared while playing. High numbers can explain stutter on a first run. |
 
 ## Reporting a problem

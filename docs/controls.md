@@ -26,6 +26,9 @@ deadzone** sliders on the game page. In any copy you can also edit `Settings/con
 editor. Create the file if it is missing, and restart Max Spin after changing
 it. It works the same way on Windows and Linux.
 
+A Linux source checkout started with `play.sh` reads the file from
+`native-linux/cache/pc-preferences/`, next to `graphics.ini`.
+
 ```ini
 confirm=Space
 cancel=Escape
@@ -43,6 +46,8 @@ deadzone_right_percent=15
 ```
 
 The example shows the defaults. You only need the lines you want to change.
+Max Spin reads a regular file of 1 to 16,384 bytes. It ignores a link, an
+empty file or a larger one, and uses the defaults.
 
 | Key | Values |
 | --- | --- |
@@ -53,10 +58,16 @@ The example shows the defaults. You only need the lines you want to change.
 | `deadzone_left_percent`, `deadzone_right_percent` | How far each stick must move before it counts, from 0 to 50 |
 
 An action can have up to four keys in the file, separated by commas, for example
-`confirm=Space,Return`. RecompLauncher lets you pick up to two. Accepted names are the letters A–Z, the digits 0–9, F1–F12,
+`confirm=Space,C`. RecompLauncher lets you pick up to two. Accepted names are the letters A–Z, the digits 0–9, F1–F12,
 `Tab`, `Return`, `Space`, `Escape`, `LShift`, `RShift`, `Up`, `Down`, `Left` and
 `Right`. Mouse buttons, Ctrl, Alt and Backspace do not work. Movement keys are
-fixed, so avoid giving an action a key that already moves the player.
+fixed, so avoid giving an action a key that already moves the player. The
+`pause` and `back` keys work everywhere, so do not use them for another action.
+
+Matches and training use the four shot keys, and every other part of the game
+uses the four menu keys. The keys do not switch when you pause, so the pause
+menu of a match still answers to the shot keys: `normal_shot` confirms and
+`topspin` cancels.
 
 Max Spin ignores unknown lines and invalid values, uses the default instead
 and notes each one in `MaxSpin.log`. If a stick drifts on its own, raise its dead
