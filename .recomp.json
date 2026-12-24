@@ -17,5 +17,5 @@
       "link": "https://github.com/djultra64"
     }
   ],
-  "notes": "Playable preview for the original Xbox USA disc, with a choice of English, French or German. Windows and Linux have reached the Career map after creating, saving and reloading a player. Exhibition shows graphical corruption on the integrated Radeon in AMD Raphael under Linux. Replays, match intros and scenes between points play at the original 30 images per second. French, German, online play and full Career progression remain unverified."
+  "notes": "Playable preview for the original Xbox USA disc, with a choice of English, French or German. Windows and Linux have reached the Career map after creating, saving and reloading a player. Exhibition shows graphical corruption on the integrated Radeon in AMD Raphael under Linux. Live play runs at 60 images per second. Replays, match intros and scenes between points play at the original 30. French, German, online play and full Career progression remain unverified."
 }
