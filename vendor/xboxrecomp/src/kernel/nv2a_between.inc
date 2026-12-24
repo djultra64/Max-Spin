@@ -38,6 +38,7 @@
 
 enum { BT_DRAWS = 2560, BT_BANKS = 1024, BT_WINDOW = 32, BT_NONE = 0xffff, BT_WORLDS = 12,
        BT_PAUSE = 16,                   /* most steps left out after failed attempts */
+       BT_CALM = 6,                     /* steps left out after the title was late by itself */
        BT_STEADY = 8,                   /* pictures shown in a row that forget them */
        BT_TIMES = 8,
        BT_NEAR = 30, BT_FAR = 150,      /* cm that a draw can move in a step, see between_settle */
@@ -71,7 +72,7 @@ static struct {
     /* Beside the GPU's work, of the second picture on the GPU, and of its
      * present. */
     BetweenTimes cpu, title, second, present;
-    uint32_t pause, next_pause, steady, empty;
+    uint32_t calm, pause, next_pause, steady, empty;
     /* For the line of the current passage. */
     uint32_t phase, sequence, steps, attempted, shown, limited, other, overran, redone, again, lone, cast;
     uint32_t own, camera, failed, timed, most_us, present_us, delayed, stiff, after_us;
@@ -141,6 +142,7 @@ static void between_tag(const PcFrameTag *t)
     between_closed = 1;
     if (!between_on) return;
     between_on = 0;
+    if (between_log) fprintf(stderr, "[BETWEEN-STEP] ended by phase=%u after %u draws\n", t->phase, mid.step[1]->n);
     mid.step[1]->n = 0;
     pc_vk_keep_draws(0);
 }
@@ -688,6 +690,11 @@ static void between_try(BetweenStep *old, BetweenStep *now)
         between_limit("pause after failures");
         return;
     }
+    if (mid.calm) {
+        --mid.calm;
+        between_limit("title's images were late just before");
+        return;
+    }
     const char *off = pc_vk_between_off();
     if (off) {
         between_limit(off);
@@ -697,6 +704,7 @@ static void between_try(BetweenStep *old, BetweenStep *now)
     const uint64_t latest = end < due + BT_GRACE ? end : due + BT_GRACE;
     if (between_ready_ns(recent) + between_expect(&mid.cpu, 1000000) > latest) {
         between_limit("no room");
+        mid.calm = BT_CALM;
         between_forget(&mid.cpu);
         between_forget(&mid.title);
         between_forget(&mid.second);
@@ -872,8 +880,10 @@ static void between_show(const PcFrameTag *tag)
         if (why) {
             ++mid.other;
             mid.why = why;
-        } else if (!nv2a_flip_stalled()) between_limit("title's image late");
-        else {
+        } else if (!nv2a_flip_stalled()) {
+            between_limit("title's image late");
+            mid.calm = BT_CALM;
+        } else {
             between_try(old, now);
             searched = mid.slot != 0;
         }
