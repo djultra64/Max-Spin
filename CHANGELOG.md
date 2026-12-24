@@ -35,15 +35,15 @@ Notable changes to Max Spin. Dates are GitHub publication dates (UTC).
 
 - The renderer does less repeated texture and material work per frame and
   saves pipeline cache snapshots in the background.
-- In automated play sessions with a development build of this version
-  (`c057bd5`), live play stayed at 60 images per second. On Linux with a
-  Radeon RX 9070 XT, at 3840 × 2160 with SSAA 2×2, 0.08% of the images were
-  late. On Windows with a GeForce RTX 2060 6 GB, at 1920 × 1080 with SSAA 2×2,
-  0.72% were late. Each figure comes from one PC. The Linux session ran without
-  a real display. The changes to the log and the sound engine below are newer
-  than that build.
+- In automated play sessions, live play stayed at 60 images per second. On
+  Windows with a GeForce RTX 2060 6 GB, at 1920 × 1080 with SSAA 2×2, 0.09% of
+  the images were late, and 99% took 17.00 ms or less. On Linux with a Radeon
+  RX 9070 XT, at 3840 × 2160 with SSAA 2×2, 0.08% were late. Both were measured
+  on the release candidate, before its last two fixes. Each figure comes from
+  one PC, and the Linux session ran without a real display.
 - On Windows, `MaxSpin.log` is written line by line and by a separate thread. It
   used to be written one character at a time by the parts of the game themselves.
+  What the game wrote stays in the file even if its process is killed.
 - On Windows, XAudio2 mixes the sound with one thread instead of 32.
 - The game reads several display and diagnostic settings once instead of many
   times per frame.
@@ -59,6 +59,9 @@ Notable changes to Max Spin. Dates are GitHub publication dates (UTC).
 
 - The Player Creator no longer closes or freezes after you look through many
   DNA samples ([#5]).
+- Hair and hats show correctly in the Salon after you change the style. In
+  v0.2.x the player could turn bald, and hair and hats could be flat black. The
+  game copies their textures, and Max Spin did not carry out those copies.
 - The Career world map is drawn with the right 16:9 projection. Its black
   opening sheet covers the whole screen, and the region title is no longer
   too wide.
@@ -72,8 +75,8 @@ Notable changes to Max Spin. Dates are GitHub publication dates (UTC).
 - Corrected the order in which the renderer reports its progress to the game.
   In rare cases the game could miss it and the picture stopped for good. This
   was seen once, in the main menu, and all earlier versions have the same code.
-  It did not happen in 34 passes through the main menu with the correction, 18 on
-  Linux and 16 on Windows. That cannot prove that such a rare fault is gone.
+  It did not happen in 59 passes through the main menu with the correction, 28 on
+  Linux and 31 on Windows. That cannot prove that such a rare fault is gone.
 - Closing the window on Windows ends every part of the game, and waits for the
   graphics driver on exit have a limit.
 - Disc errors name the last file that could not be read.
@@ -97,12 +100,25 @@ Notable changes to Max Spin. Dates are GitHub publication dates (UTC).
 - Seat rims and some flowers still look stepped, because the steps are painted
   in the original textures. The players' hair, Training and Online keep their
   original edges.
-- The first scene of a match can pause for several tenths of a second while
-  shaders are prepared.
+- The first scene can pause once for several tenths of a second while shaders
+  are compiled.
 - The help page opened from the Career world map stays bright and its prompts
   overlap, as in the original game.
-- 120 Hz screens and Steam Deck Game Mode have not been checked with this
-  version.
+- The "1P" flag over a player can collapse for one or two images, and a scene can
+  show one image of the next shot just before play. Both were seen rarely, also
+  in earlier development builds.
+- After a full replay, its last view stays for about 0.1 seconds.
+- In the Player Creator, each new player takes more graphics memory until the
+  limit for drawing surfaces is reached. Max Spin then reuses that memory. No
+  visible fault was seen.
+- `RECOMP_FRAMES_IN_FLIGHT=2` is optional and off by default. It prepares an
+  image while the graphics card finishes the previous one, which made the pace a
+  little more regular in test sessions. It is less tested, and its effect on
+  input delay was not measured.
+- The game stays at 60 images per second on a 120 Hz output. This was tried only
+  on Linux with a virtual output. Steam Deck Game Mode has not been checked with
+  this version.
+- Sound was checked with level meters and recordings, not by ear.
 - French, German, online play and a full Career season have not been verified.
 
 ## [0.2.2] - 2026-12-16

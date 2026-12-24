@@ -3,56 +3,74 @@
 ## Versión 0.3.0
 
 Los resultados de versiones anteriores que aparecen más abajo no acreditan
-0.3.0. Estos proceden de tres sesiones de juego automáticas por sistema, con
-versiones de desarrollo de 0.3.0 y en un equipo por sistema. El ritmo se midió
-en la compilación `c057bd5` y los finales de escena, el contorno y la parada de la
-imagen en `4c75dd8`, que es posterior.
+0.3.0. Estos proceden de cuatro sesiones de juego automáticas por sistema, en un
+equipo por sistema. Las tres primeras usaron versiones de desarrollo. La cuarta usó
+la candidata a publicación, antes de sus dos últimas correcciones, y de ella salen
+el ritmo, el sonido, el registro, el cierre y la prueba a 120 Hz.
 
 | | Linux | Windows |
 | --- | --- | --- |
 | Equipo | Radeon RX 9070 XT | GeForce RTX 2060 de 6 GB, Ryzen 5 5600X |
 | Salida | 3840 × 2160 a 60 Hz, sin pantalla real | 1920 × 1080 a 60 Hz, pantalla completa |
 | Ajuste y lienzo | 2160p con SSAA 2×2, 7680 × 4320 | 1080p con SSAA 2×2, 3840 × 2160 |
-| Tiempo de juego | 18,6, 10,5 y 25 minutos | 26,5, 18,5 y 29 minutos |
-| Imágenes en vivo, `c057bd5` | 3868, p95 17,00 ms, p99 17,50 ms, 0,08 % tarde | 11 072, p95 17,00 ms, p99 17,00 ms, 0,72 % tarde |
-| Repeticiones, `c057bd5` | p95 34,25 ms (30 por segundo) | p95 33,75 ms (30 por segundo) |
-| Primera escena, `c057bd5` | parada de 0,35 s | parada de 0,79 s |
+| Tiempo de juego | 18,6, 10,5, 25 y unos 30 minutos | 26,5, 18,5, 29 y unos 35 minutos |
+| Imágenes en vivo | 3627, p95 17,00 ms, p99 17,50 ms, 0,08 % tarde | 13 756, p95 17,00 ms, p99 17,00 ms, 0,09 % tarde |
+| Repeticiones | p95 34,25 ms (30 por segundo) | p95 33,50 ms (30 por segundo) |
+| Primera escena | una parada de 0,44 s | una parada de 0,52 s |
+| Dos fotogramas en vuelo, opcional | 1 imagen tarde de 4127 | 0,04 % tarde de 10 692 |
 | Creador de jugadores | 15 muestras, sin `out of memory` | 25 muestras, sin `out of memory` y con una reserva rechazada |
 | Guardar, reiniciar y cargar el jugador | correcto | correcto |
 | Mapa de Carrera | proyección, lámina negra y título correctos | correcto |
 | Ventanas de repetición | sin saltos en el borde derecho | sin saltos en cinco |
-| Finales de escenas y repeticiones, `4c75dd8` | 46 revisados imagen a imagen, ninguno mal | 32 revisados imagen a imagen, ninguno mal |
-| Contorno de los recortes ampliados, `4c75dd8` | mejor en plantas muy cercanas, lo demás igual | sin diferencia visible |
-| Pasos por el menú principal, `4c75dd8` | 18 sin parada | 16 sin parada |
-| Cierre | correcto, sin leer el código de salida | correcto, código 0 |
+| Finales de escenas y repeticiones | 74 revisados imagen a imagen, sin jugadores ausentes | 43 revisados imagen a imagen, sin jugadores ausentes |
+| Contorno de los recortes ampliados | mejor en plantas muy cercanas, lo demás igual | sin diferencia visible |
+| Pasos por el menú principal | 28 sin parada | 31 sin parada |
+| Sonido, con medidores y grabación | sin huecos, bloques perdidos ni periodos sin datos | sin huecos ni bloques perdidos, periodos sin datos solo en los primeros 8 s de una parte |
+| Registro al terminar el proceso del juego desde fuera | no se pierde nada | no se pierde nada |
+| Salida de 120 Hz | virtual, el juego sigue a 60 | sin comprobar |
+| Cierre | correcto, código 0 | correcto, código 0 |
+| Pelo y gorros en Salon, tras la corrección | correctos en Salon, Carrera y partido | sin comprobar |
 
 Una imagen llega tarde cuando supera en 1,5 ms o más el intervalo pedido.
 
 En la segunda sesión de Windows, el menú principal se quedó parado una vez entre
 16 arranques, y el jugador cercano faltaba en una imagen antes del saque en los tres
 cambios que se miraron. La causa encontrada de cada fallo se corrigió en el código
-y la tercera sesión dio estos resultados:
+y las sesiones tercera y cuarta dieron estos resultados:
 
-- **Finales de escenas y repeticiones.** Ningún jugador falta en los 78 finales
+- **Finales de escenas y repeticiones.** Ningún jugador falta en los 117 finales
   revisados. Tras una repetición completa, su última vista permanece unos 0,1 s
   antes de volver al juego. Falta que una persona lo valore a velocidad normal.
   Dentro de algunas escenas, un cambio de plano aún puede mostrar durante uno o dos
   refrescos al jugador más oscuro o la pista sin él.
+- **Dos parpadeos raros.** El indicador «1P» puede encogerse durante una o dos
+  imágenes al volver al juego, y una escena puede mostrar una imagen del plano
+  siguiente justo antes. Se vieron en Linux, también en una versión de desarrollo
+  anterior.
 - **Contorno de los recortes ampliados.** Solo se aprecia en plantas vistas muy de
   cerca. A distancia normal o con salida de 1080p no hay cambio visible. Nada
   empeora.
-- **Parada de la imagen.** No apareció en 34 pasos por el menú principal. Un fallo
+- **Parada de la imagen.** No apareció en 59 pasos por el menú principal. Un fallo
   tan raro no se puede dar por eliminado con ese número. El orden de la
   posición de lectura de la GPU también supera una prueba de modelo, sin juego.
 
-Después de `4c75dd8` cambiaron tres cosas en Windows: el registro se escribe línea
-a línea y en un hilo del lanzador, XAudio2 usa un solo hilo de mezcla y varias
-opciones se consultan una sola vez. La compilación que reúne estos cambios no tiene
-todavía medidas de ritmo ni una comprobación del sonido.
+Después de la cuarta sesión se hicieron dos correcciones, probadas en juego en Linux
+con 1080p, SSAA 2×2 y una salida de 2560 × 1440:
 
-No se han comprobado el sonido, un mando físico, 120 Hz, una consola portátil en
-Game Mode, una pantalla real y el asistente en Linux, francés y alemán, dobles,
-otras canchas, un partido o torneo completo, una temporada de Carrera ni Online.
+- **Pelo y gorros en Salon.** Al cambiar de estilo, el jugador quedaba calvo o con
+  el pelo y los gorros en negro plano, también en 0.2.x. El motor no realizaba las
+  copias de texturas que pide el título. Se vieron bien 15 peinados y varios gorros
+  en Salon. Un jugador con un gorro comprado se guardó y se volvió a cargar, y se
+  vio igual en Carrera, en una escena, en juego y en una repetición.
+- **Guardar desde el Creador en Wayland.** Defecto de las versiones de desarrollo de
+  0.3.0. Con un lienzo de más de 1080 líneas y una ventana menor que el lienzo y
+  distinta de su mitad exacta, el nuevo filtro de área impedía guardar. Con la salida
+  indicada, que cumple esas condiciones, ya se guarda bien.
+
+El ritmo no se ha medido de nuevo con estas correcciones. No se han comprobado el
+sonido de oído, un mando físico, una pantalla real de 120 Hz, una consola portátil en
+Game Mode, una pantalla real en Linux, francés y alemán, dobles, otras canchas, un
+partido o torneo completo, una temporada de Carrera ni Online.
 
 Quedan estas comprobaciones, por separado en cada sistema:
 
@@ -60,8 +78,10 @@ Quedan estas comprobaciones, por separado en cada sistema:
 | --- | --- |
 | Final de una repetición completa, a velocidad normal y en una pantalla real. | Los 0,1 s de su última vista no se notan como un tirón. En `[SCENE-HOLD]`, `wrong=0`, `missed=0`, y `asked` igual a `repeated`. |
 | Recortes con SSAA 2×2 en movimiento. Acercarse despacio a las plantas en una repetición. | Los bordes no tiemblan ni cambian de golpe al ampliarse. |
-| Registro en Windows. Cerrar desde el juego y desde la ventana, terminar un proceso del juego desde fuera y pasar por varios modos. | Las últimas líneas de cada parte están en `MaxSpin.log`. |
-| Sonido en Windows. Menú y partido con `RECOMP_APU_LEVEL=1`. | Hay señal y no crecen los contadores de bloques perdidos ni de periodos sin datos. |
+| Salon. Ver 12 peinados y 4 gorros, comprar, guardar, reiniciar, cargar y jugar un partido. En Windows no se ha hecho. | Cada estilo tiene su pelo o su gorro, y el jugador se ve igual al cargarlo y en el partido. |
+| Tienda, Entrenamiento y una pantalla de Online, con las copias de texturas activas. | Se abren sin defectos en la imagen. |
+| Guardar desde el Creador con una ventana que no mida la mitad exacta del lienzo. En Windows no se ha hecho. | `output=area` en `[RASTER]` y `Save transaction committed`. |
+| Sonido, escuchado por una persona en el menú y en un partido. | Sin cortes, chasquidos ni sonidos que falten. |
 | Menú principal. Abrirlo y dejarlo en marcha en muchos arranques. | La imagen no se detiene. Un resultado limpio no demuestra que el fallo haya desaparecido. |
 | Creador de jugadores. Elegir hombre, generar al menos 21 muestras de ADN sin salir de la pantalla y pasar a Salon y Sculpt. | Una línea `[HEAP] reserve <n> refused (...)` y ninguna `out of memory`. |
 | Ritmo. Jugar un partido de Exhibición con escenas entre puntos y varias repeticiones, una de ellas con ventana secundaria. | `phase=live` con `requested_ms=16.67`, y `phase=replay` y `phase=reaction` con 33,33. En `[MOTION]`, `speed` cercano a 1. |

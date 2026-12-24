@@ -20,7 +20,8 @@ package, see [Getting started](#getting-started).
 ## What's new in v0.3.0
 
 - **Player Creator:** looking through many DNA samples no longer makes the
-  game close or freeze.
+  game close or freeze. Hair and hats show correctly in the Salon after you
+  change the style.
 - **Sharper picture:** SSAA 2×2 now works at every resolution, up to a
   7680 × 4320 canvas for a 4K screen. Spectators are drawn in more detail, and
   in matches the edges of plants and fences look smoother.
@@ -50,14 +51,17 @@ The [changelog](CHANGELOG.md) has the full list, including earlier versions.
 - Some edges still look stepped, such as seat rims and some flowers, because
   the steps are painted in the original textures. The players' hair, Training
   and Online keep their original edges.
-- The first scene of a match can pause for several tenths of a second while
-  shaders are prepared.
+- The first scene can pause once for several tenths of a second while shaders
+  are compiled.
+- Rarely, the "1P" flag over a player collapses for one or two images, or a scene
+  shows one image of the next shot just before play.
 - French and German have not been verified in play. Menus added for PC, such as
   Graphics Options, stay in English.
 - Online play and a full Career season have not been verified.
 
-See [troubleshooting](docs/troubleshooting.md) for workarounds. When you update,
-keep your previous installation until your player loads in the new one.
+The [changelog](CHANGELOG.md) lists the other known issues. See
+[troubleshooting](docs/troubleshooting.md) for workarounds. When you update, keep
+your previous installation until your player loads in the new one.
 
 ## Features
 

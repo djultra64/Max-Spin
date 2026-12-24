@@ -1,12 +1,11 @@
 # Estado de la conversión nativa
 
-**0.3.0 · Alcance.** Tres sesiones de juego automáticas por sistema, con
-versiones de desarrollo, cubrieron Exhibición, repeticiones, el Creador de
-jugadores, el guardado con recarga tras reiniciar y la entrada al mapa de
-Carrera. En Linux se usó una Radeon RX 9070 XT y en Windows una GeForce
-RTX 2060 de 6 GB. La última incluyó la imagen repetida al final de escenas y
-repeticiones, el contorno de los recortes ampliados y el orden de la posición de
-lectura de la GPU. Los cambios del registro y del sonido en Windows son posteriores.
+**0.3.0 · Alcance.** Cuatro sesiones de juego automáticas por sistema
+cubrieron Exhibición, repeticiones, el Creador de jugadores, el guardado con
+recarga tras reiniciar y la entrada al mapa de Carrera. En Linux se usó una
+Radeon RX 9070 XT y en Windows una GeForce RTX 2060 de 6 GB. La cuarta se hizo
+con la candidata a publicación, antes de sus dos últimas correcciones, e incluyó
+el sonido y el registro. Esas dos correcciones se probaron después en Linux.
 [Resultados y lo que queda por comprobar](VALIDATION.md#versión-030).
 
 **0.3.0 · Memoria del Creador de jugadores (#5).** El montón del juego
@@ -18,6 +17,20 @@ registros del informe muestran el fallo con 21 generaciones y una sesión sana
 con una sola. Ahora se rechaza una reserva pura de más de 1 MiB que dejaría
 menos de 8 MiB libres, salvo que quepa en un bloque liberado. El juego
 reintenta con la mitad y continúa. No era específico de Steam Deck.
+
+**0.3.0 · Pelo y gorros en Salon.** Al cambiar de peinado, el jugador quedaba
+calvo o con el pelo y los gorros en negro plano. El defecto ya estaba en 0.2.x. El
+título carga las texturas de cada estilo y las duplica con `CopyRects`, que usa las
+clases 2D de la GPU (NV062 y NV09F). El ejecutor de comandos no realizaba esas
+copias y las texturas nuevas quedaban a cero. Ahora las hace en el orden de los
+comandos y solo dentro de la memoria contigua. Una copia cuyo origen se dibujó en
+la GPU se sigue omitiendo, como antes. `RECOMP_PB_BLIT_TRACE=1` las enumera. La
+misma rutina existe en los demás modos.
+
+**0.3.0 · Memoria de superficies del Creador.** Cada jugador nuevo añade superficies
+de dibujo a una caché hasta llenar su presupuesto, 1486 MiB en la RTX 2060. Entonces
+se recuperan las que el título ya liberó. No se vio ningún defecto en la imagen al
+alcanzar ese límite y la memoria del juego no crece.
 
 **0.3.0 · Repeticiones y escenas entre puntos.** Se presentan a las 30
 imágenes por segundo del original y el juego en vivo a 60. La ruta de 60 que
@@ -34,8 +47,9 @@ presentador repite la imagen anterior en las escenas entre puntos y al terminar
 una escena o repetición. En una repetición que llega a su fin deja fuera las dos
 últimas imágenes, y siempre la primera del juego en vivo. No deja fuera más de
 tres imágenes en vivo ni retrasa el juego o la entrada. En juego no faltó ningún
-jugador en los 78 finales revisados imagen a imagen, 46 en Linux y 32 en Windows.
-Tras una repetición completa, su última vista permanece unos 0,1 s.
+jugador en los 117 finales revisados imagen a imagen, 74 en Linux y 43 en Windows.
+Tras una repetición completa, su última vista permanece unos 0,1 s. Una escena
+puede mostrar aún, rara vez, una imagen del plano siguiente justo antes del juego.
 `TOPSPIN_SCENE_HOLD=0` lo desactiva y `[SCENE-HOLD]` lo cuenta.
 
 **0.3.0 · Imagen.** SSAA 2×2 se admite en las seis resoluciones, hasta un
@@ -59,27 +73,32 @@ tarde su posición de lectura y el título podía dormirse esperando un aviso qu
 ya había pasado. El defecto existía desde la primera versión nativa. Se observó
 una vez, en el menú principal. Ahora la posición avanza con la lectura y las
 escrituras compartidas están ordenadas. Una prueba del modelo de orden pasa y no
-hubo paradas en 34 pasos por el menú principal, 18 en Linux y 16 en Windows. El
+hubo paradas en 59 pasos por el menú principal, 28 en Linux y 31 en Windows. El
 fallo es demasiado raro para que eso demuestre su ausencia.
 
-**0.3.0 · Rendimiento.** Se evita repetir trabajo de texturas y materiales. Con
-la versión de desarrollo `c057bd5`, en Linux (RX 9070 XT, salida de 3840 × 2160 sin
-pantalla real y lienzo de 7680 × 4320) llegó tarde el 0,08 % de 3868 imágenes en
-vivo. En Windows (RTX 2060 de 6 GB, Ryzen 5 5600X, salida de 1920 × 1080 y
-lienzo de 3840 × 2160) fue el 0,72 % de 11 072. La primera escena de una sesión
-se detuvo 0,35 s en Linux y 0,79 s en Windows mientras se compilaban
-sombreadores. El uso de dos fotogramas en vuelo requiere
-`RECOMP_FRAMES_IN_FLIGHT=2`. En un partido, `[FRAME-SUMMARY]` separa `live`,
-`reaction` (escenas entre puntos) y `replay`. Los demás modos escriben
-`unknown`.
+**0.3.0 · Rendimiento.** Se evita repetir trabajo de texturas y materiales. Las
+cifras se midieron en la candidata a publicación, antes de sus dos últimas
+correcciones. En Windows (RTX 2060 de 6 GB, Ryzen 5 5600X, salida de 1920 × 1080
+y lienzo de 3840 × 2160) llegó tarde el 0,09 % de 13 756 imágenes en vivo, con un
+p99 de 17,00 ms. En Linux (RX 9070 XT, salida de 3840 × 2160 sin pantalla real y
+lienzo de 7680 × 4320) fue el 0,08 % de 3627. La primera escena de una sesión
+se detuvo una vez, 0,52 s en Windows y 0,44 s en Linux, mientras se compilaban
+sombreadores. `RECOMP_FRAMES_IN_FLIGHT=2` prepara un fotograma mientras la GPU
+termina el anterior. Es opcional y está menos probado: dio un ritmo algo más
+regular en los dos sistemas, pero no se midió el retardo de la entrada. Con una
+salida virtual de 120 Hz en Linux, el juego sigue a 60. En un partido,
+`[FRAME-SUMMARY]` separa `live`, `reaction` (escenas entre puntos) y `replay`. Los
+demás modos escriben `unknown`.
 
 **0.3.0 · Registro, sonido y opciones en Windows.** El entorno de C escribía el
 registro carácter a carácter desde los hilos del juego. Ahora cada línea sale
 entera hacia el lanzador, que la copia a `MaxSpin.log` en un hilo propio. El
 lanzador sobrevive a cada parte del juego, así que conserva lo que esta escribió
-antes de terminar. XAudio2 usa un hilo de mezcla en lugar de 32. En ambos sistemas,
-las opciones de vídeo y la traza del APU se consultan una sola vez. Estos cambios
-son posteriores a las cifras anteriores y aún no tienen medidas propias.
+antes de terminar. Al terminar desde fuera el proceso del juego no se perdió ningún
+byte. XAudio2 usa un hilo de mezcla en lugar de 32. En ambos sistemas, las opciones
+de vídeo y la traza del APU se consultan una sola vez. El sonido se comprobó con
+medidores de nivel y grabaciones, sin huecos ni bloques perdidos. Falta que una
+persona lo escuche.
 
 **0.3.0 · Idioma y controles.** `language` en `graphics.ini` elige inglés,
 francés o alemán, los tres idiomas del disco USA. La consulta del idioma

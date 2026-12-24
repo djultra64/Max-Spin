@@ -87,6 +87,14 @@ several times. Update to v0.2.1 or newer. If it still happens, keep
 `MaxSpin.log` and note every screen you visited, including
 **Regenerate player**, before choosing Begin Career.
 
+### Hair disappears or hats are black in the Salon
+
+In v0.2.x, changing the style in the Salon could leave the player bald, or show
+hair and hats in flat black. Max Spin did not carry out the texture copies that
+the game makes for each new style. This is fixed in v0.3.0. At least one style is
+meant to be bald. If a style still looks wrong in v0.3.0 or newer, note its
+position in the list and report it with `MaxSpin.log`.
+
 ### Closing the game after a save
 
 Wait until the game says that it has finished saving before you close the
@@ -144,10 +152,10 @@ switching to Stop.
 
 In very rare cases v0.2.2 and older could miss a signal from the renderer and
 stop drawing for good, for example in the main menu. The window could still be
-closed. The cause found in the code is corrected in v0.3.0. It did not happen in 34
+closed. The cause found in the code is corrected in v0.3.0. It did not happen in 59
 passes through the main menu with the correction, but it is too rare for that to
-prove that it is gone. If it happens in v0.3.0 or newer, close the window, keep `MaxSpin.log` and report the screen you were on
-and how long you had been playing.
+prove that it is gone. If it happens in v0.3.0 or newer, close the window, keep
+`MaxSpin.log` and report the screen you were on and how long you had been playing.
 
 ### The game runs slowly or stutters
 
@@ -344,7 +352,7 @@ ones a bug report may ask for:
 | `TOPSPIN_PVIDEO` | `1` | `0` turns off the video plane of the opening movie. |
 | `TOPSPIN_CONTROLLER_FAMILY` | saved choice | `auto`, `xbox`, `playstation` or `nintendo` button prompts. |
 | `TOPSPIN_BIND_<ACTION>` `TOPSPIN_KEY_<ACTION>` | not set | Controller button or key for one action. See [controls](controls.md#remapping-controller-buttons). |
-| `RECOMP_FRAMES_IN_FLIGHT` | `1` | `2` prepares a frame while the GPU finishes the previous one. Experimental. Needs about 132 MiB more. |
+| `RECOMP_FRAMES_IN_FLIGHT` | `1` | `2` prepares a frame while the GPU finishes the previous one. Optional and less tested. Needs about 132 MiB more. |
 | `RECOMP_RT_BUDGET_MB` | automatic | Graphics memory for drawing surfaces, from 16 to 65536 MiB. Automatic is a quarter of the video memory, at least 256 MiB. The limit is 1536 MiB, or 2048 MiB for a canvas above 2160 lines. |
 | `TOPSPIN_REPLAY_TRACE` | `0` | `1` adds the detailed lines about cameras and players in replays. |
 | `TOPSPIN_INPUT_STATUS` | `0` | `1` records focus, controllers and the first button press. |

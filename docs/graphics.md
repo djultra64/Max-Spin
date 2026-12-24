@@ -137,6 +137,10 @@ The largest canvas needs about 1.6 GB for these targets. The budget is a
 quarter of the video memory, so a 6 GB card cannot hold it. With 2160p and
 SSAA selected, such a card draws 3840 × 2160 with the game's antialiasing.
 
+In the Player Creator, each new player adds surfaces until that budget is full.
+Max Spin then reuses the memory of surfaces that the game has already released.
+No visible fault was seen when this happened.
+
 Look for `[RENDER-CONFIG]` in `Logs/MaxSpin.log` to see the requested and
 active size after a fallback. If even the 720p set cannot fit, startup stops
 before a scene is drawn. The target budget covers those attachments. Other
@@ -184,9 +188,12 @@ Two more overrides help to compare the renderer. Max Spin normally checks an
 unchanged compressed texture once per batch of drawing commands.
 `RECOMP_TEXTURE_EPOCH=0` checks it on every use instead.
 `RECOMP_FRAMES_IN_FLIGHT=2` lets the renderer prepare a frame while the GPU
-finishes the previous one. It is experimental, off by default and needs about
-132 MiB more memory. Set either one for a single launch. The full list of variables is under
-[diagnostic switches](troubleshooting.md#diagnostic-switches).
+finishes the previous one. It is optional, off by default and needs about
+132 MiB more memory. In test sessions on both systems it made the pace a little
+more regular and showed no picture fault of its own. It is less tested than the
+default: input delay, minimizing the window and changing the window mode were not
+checked with it. Set either one for a single launch. The full list of variables
+is under [diagnostic switches](troubleshooting.md#diagnostic-switches).
 
 The PC command producer signals the drawing thread when work arrives. To
 compare the same scene with idle waits disabled, use `TOPSPIN_COMMAND_WAIT=0`.
