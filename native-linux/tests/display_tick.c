@@ -12,6 +12,7 @@ static PcDisplayService service;
 void pc_display_connect(PcDisplayService fn) { service = fn; }
 static PcFrameService submit;
 void pc_display_connect_frame(PcFrameService fn) { submit = fn; }
+int64_t pc_display_shift(void) { return 0; }
 #endif
 
 _Thread_local uint32_t g_eax,g_ecx,g_edx,g_esp,g_ebx,g_esi,g_edi,g_ebp,g_seh_ebp;
