@@ -1374,7 +1374,7 @@ static void bind_texture_ready(const Texture *t)
         if (configured < 0) {
             const char *e = getenv("RECOMP_PAL_DUMP");
             const char *comma = e ? strchr(e, ',') : NULL;
-            configured = comma != NULL;
+            configured = comma != NULL && strlen(comma + 1) < sizeof path;
             if (configured) {
                 char *end;
                 want = (uint32_t)strtoul(e, &end, 0);
@@ -1383,7 +1383,7 @@ static void bind_texture_ready(const Texture *t)
             }
         }
         if (configured && (t->offset & mask) == (want & mask)) {
-            char name[600];
+            char name[sizeof path + sizeof "-00000000.bmp" - 1];
             FILE *f;
             if (mask == 0xFFFFFFFFu)
                 snprintf(name, sizeof name, "%s", path);
