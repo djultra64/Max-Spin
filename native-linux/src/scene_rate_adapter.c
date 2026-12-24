@@ -26,7 +26,11 @@ enum {
     MODELS = 8,
     BLINK = 6,                          /* updates: a longer absence is a choice */
     TAIL = 30,                          /* images still watched after a sequence */
-    HOLD_RUN = 2, HOLD_LIMIT = 32       /* images held in a row, and in a sequence */
+    HOLD_RUN = 2, HOLD_LIMIT = 32,      /* images held in a row, and in a sequence */
+    /* World units are centimetres. A body this far from its place in the last
+     * image shown did not walk there: that image is at most two steps old and
+     * it would have moved at 15 m/s. */
+    HOLD_AWAY = 100
 };
 
 /* Bit and index of a body: player * tracks + track. */
@@ -163,9 +167,12 @@ static _Thread_local struct {
     uint16_t drawn, roots;
     float root[SLOTS][3];
     Applied camera;
+    uint32_t update;                    /* of the last image judged */
     uint32_t tail;                      /* images left to watch */
     uint32_t id, phase, images, after;
-    uint32_t held, held_after, hidden, cut, back, gone, capped, unclear;
+    uint32_t held, held_after, hidden, moved, both, cut, back, gone, capped, unclear;
+    uint32_t left, passed;              /* images that lost a body and were shown */
+    float left_max, passed_min;         /* squared: move of the body, step of the camera */
 } hold;
 
 static int ram(uint32_t p, uint32_t n)
@@ -684,6 +691,8 @@ static void identify(uint32_t app, uint32_t phase, uint32_t flags)
         m.now.tracks = m.now.returned = m.now.unclear = 0;
     }
     if (m.phase == PC_TAG_PHASE_PAUSED && phase != PC_TAG_PHASE_PAUSED) m.cut = 1;
+    /* A pause can last, and what follows it is live play. */
+    if (phase == PC_TAG_PHASE_PAUSED && hold.tail) report_holds();
     m.phase = m.tag.phase = phase;
     m.tag.valid |= PC_TAG_HAS_PHASE;
     m.image = s.id;
@@ -1228,22 +1237,59 @@ static void report_holds(void)
 {
     if ((hold.images || hold.after) && topspin_motion_line())
         fprintf(stderr,"[SCENE-HOLD] %s seq=%u mode=%s images=%u held=%u after=%u after_held=%u"
-                " hidden=%u cut=%u back=%u gone=%u capped=%u unclear=%u\n",
+                " hidden=%u moved=%u both=%u cut=%u back=%u gone=%u capped=%u unclear=%u"
+                " left=%u left_sq=%.0f passed=%u passed_sq=%.0f\n",
                 hold.phase == PC_TAG_PHASE_REPLAY ? "replay" : "scene",hold.id,
                 hold.mode < 0 ? "count" : "on",hold.images,hold.held,hold.after,hold.held_after,
-                hold.hidden,hold.cut,hold.back,hold.gone,hold.capped,hold.unclear);
+                hold.hidden,hold.moved,hold.both,hold.cut,hold.back,hold.gone,hold.capped,
+                hold.unclear,hold.left,hold.left_max,hold.passed,hold.passed_min);
     hold.id = hold.phase = hold.images = hold.after = hold.tail = 0;
-    hold.held = hold.held_after = hold.hidden = 0;
+    hold.held = hold.held_after = hold.hidden = hold.moved = hold.both = 0;
     hold.cut = hold.back = hold.gone = hold.capped = hold.unclear = 0;
+    hold.left = hold.passed = 0;
+    hold.left_max = hold.passed_min = 0;
 }
 
-/* A body somewhere it cannot have walked to in one step. */
-static int displaced(void)
+/* The longest way, squared, between where one of these bodies was last shown and
+ * where it is now. */
+static float moved(unsigned bodies)
 {
-    const unsigned shared = hold.roots & m.now.roots;
-    for (unsigned k=0; k<SLOTS; ++k)
-        if ((shared & (1u << k)) && distance(hold.root[k],m.now.root[k]) > 4) return 1;
-    return 0;
+    float most = 0;
+    bodies &= hold.roots & m.now.roots;
+    for (unsigned k=0; k<SLOTS; ++k) if (bodies & (1u << k)) {
+        const float d = distance(hold.root[k],m.now.root[k]);
+        if (d > most && d < 1e18f) most = d;
+    }
+    return most;
+}
+
+/* This image lost these bodies and its camera did not cut. 1 if it is held.
+ * Leaving the picture is not enough, because a body can walk out of it or the
+ * camera can turn away: the title has to hide one of them or put it somewhere
+ * else. Two that vanish in the same step and leave nobody are enough for one
+ * image, but not for a second. */
+static int keep_last(const ViewTrace *v, unsigned lost, int after)
+{
+    const float way = moved(lost);
+    const int hidden = (lost & v->hidden) != 0, away = way > (float)HOLD_AWAY*HOLD_AWAY;
+    const int both = !hold.run && !v->drawn && (lost & (lost-1));
+    if (!hidden && !away && !both) {
+        if (!hold.run) ++hold.left;
+        if (way > hold.left_max) hold.left_max = way;
+        return 0;
+    }
+    if (hold.run >= HOLD_RUN) return 0;
+    if (hold.held+hold.held_after >= HOLD_LIMIT) {
+        ++hold.capped;
+        return 0;
+    }
+    ++hold.run;
+    ++*(after ? &hold.held_after : &hold.held);
+    hold.hidden += hidden;
+    hold.moved += away;
+    hold.both += both;
+    if (hold.mode > 0) pc_frame_hold(m.serial);
+    return 1;
 }
 
 /* The image being drawn takes the place of the one last shown, unless it lost a
@@ -1254,31 +1300,34 @@ static void judge(void)
     const ViewTrace *v = &m.now.view[0];
     const uint16_t all = (uint16_t)((1u << m.now.tracks*PLAYERS)-1);
     const int after = !s.id;
+    const int next = m.serial == hold.update+1;
     ++*(after ? &hold.after : &hold.images);
     if (after) --hold.tail;
+    hold.update = m.serial;
     if (!m.now.tracks || v->traversals != 1 || v->unread || v->known != all ||
         !(m.now.returned & 1) || !m.applied.known) {
         ++hold.unclear;
         hold.known = hold.run = 0;
         return;
     }
-    float step;
-    const int cut = hold.known && (hold.tracks != m.now.tracks ||
-                                   hold.camera.object != m.applied.object ||
-                                   leap(&hold.camera,&m.applied,&step));
-    const unsigned lost = hold.known && !cut ? hold.drawn & v->enabled & ~v->drawn : 0;
-    if (lost && (m.phase == PC_TAG_PHASE_REACTION || after)) {
-        /* A second image needs more than one body that left the picture. */
-        const int again = !hold.run || (hold.run < HOLD_RUN &&
-                          (!v->drawn || (lost & v->hidden) || displaced()));
-        if (again && hold.held+hold.held_after < HOLD_LIMIT) {
-            ++hold.run;
-            ++*(after ? &hold.held_after : &hold.held);
-            hold.hidden += (lost & v->hidden) != 0;
-            if (hold.mode > 0) pc_frame_hold(m.serial);
-            return;
-        }
-        if (again) ++hold.capped;
+    /* The display may no longer show the image that was judged before a gap. */
+    if (hold.known && !next) {
+        ++hold.unclear;
+        hold.known = hold.run = 0;
+    }
+    float step = -1;
+    int why = 0;
+    const int same = hold.known && hold.tracks == m.now.tracks;
+    const int cut = hold.known && (!same || hold.camera.object != m.applied.object ||
+                                   (why = leap(&hold.camera,&m.applied,&step)));
+    const unsigned lost = same && (m.phase == PC_TAG_PHASE_REACTION || after) ?
+                          hold.drawn & v->enabled & ~v->drawn : 0;
+    if (lost && !cut && keep_last(v,lost,after)) return;
+    if (lost && cut && !hold.run) {
+        /* Usual at a real cut. A short step here is a cut that was none. */
+        ++hold.passed;
+        if ((why & LEAP_FAR) && step > 0 && (hold.passed_min <= 0 || step < hold.passed_min))
+            hold.passed_min = step;
     }
     if (hold.run) ++*(cut ? &hold.cut : lost ? &hold.gone : &hold.back);
     hold.run = 0;
