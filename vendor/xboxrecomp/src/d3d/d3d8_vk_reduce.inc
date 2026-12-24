@@ -177,7 +177,7 @@ static int reduce_make(void)
 static void reduce_image_drop(void)
 {
     if (reduce.framebuffer) vkDestroyFramebuffer(vk.dev, reduce.framebuffer, NULL);
-    if (window_picture.from == reduce.image) window_picture.from = VK_NULL_HANDLE;
+    if (window_picture.from == reduce.image) last_picture_overwritten();
     rt_image_destroy(reduce.image, reduce.memory, reduce.view);
     reduce.framebuffer = VK_NULL_HANDLE;
     reduce.image = VK_NULL_HANDLE;

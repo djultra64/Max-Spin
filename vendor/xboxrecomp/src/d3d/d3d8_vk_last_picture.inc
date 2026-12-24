@@ -1,13 +1,42 @@
 /* The last picture given to the window, for a host that keeps it on the screen
  * after this process and its window have gone. While the title runs, only the
  * handles below are noted. The picture is copied once, after the last
- * submission. Own work: djultra64. */
+ * submission.
+ * The window accepts an image, but what is copied later is its source. So the
+ * source has to be the one of that image still: a submission that writes into
+ * it ends that, until the window accepts the next one. Own work: djultra64. */
 typedef struct {
     VkImage from;           /* TRANSFER_SRC_OPTIMAL at rest, except vk.color */
     VkImageBlit blit;       /* to the window */
     VkExtent2D window;
 } WindowPicture;
 static WindowPicture window_picture;    /* render owner, until it stops */
+static int window_picture_written;      /* by the open recording */
+
+/* Call when a submission outside frame_enqueue has written into the source,
+ * whatever happens to the picture afterwards. */
+static void last_picture_overwritten(void)
+{
+    window_picture.from = VK_NULL_HANDLE;
+    window_picture_written = 0;
+}
+
+/* The open recording writes into `image`. It counts once it is submitted. */
+static void last_picture_recorded(VkImage image)
+{
+    if (image == window_picture.from) window_picture_written = 1;
+}
+
+static void last_picture_submitted(void)
+{
+    if (window_picture_written) last_picture_overwritten();
+}
+
+static void last_picture_shown(const WindowPicture *picture)
+{
+    window_picture = *picture;
+    window_picture_written = 0;
+}
 
 static int last_picture_image(VkExtent2D size, VkImage *image)
 {
@@ -20,7 +49,7 @@ static int last_picture_image(VkExtent2D size, VkImage *image)
     if (vkCreateImage(vk.dev, &ii, NULL, image) != VK_SUCCESS) return 0;
     VkMemoryRequirements mr;
     vkGetImageMemoryRequirements(vk.dev, *image, &mr);
-    VkMemoryAllocateInfo ai = { VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO };
+    VkMemoryAllocateInfo ai = { .sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO };
     ai.allocationSize = mr.size;
     ai.memoryTypeIndex = mem_type(mr.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
     VkDeviceMemory memory;
@@ -32,12 +61,12 @@ static int last_picture_image(VkExtent2D size, VkImage *image)
  * last step to the window with separate ones. */
 static VkCommandBuffer last_picture_commands(VkImage image, VkBuffer buffer)
 {
-    VkCommandPoolCreateInfo pi = { VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO };
+    VkCommandPoolCreateInfo pi = { .sType = VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO };
     pi.queueFamilyIndex = vk.qfam;
-    VkCommandBufferAllocateInfo ai = { VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO };
+    VkCommandBufferAllocateInfo ai = { .sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO };
     ai.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
     ai.commandBufferCount = 1;
-    VkCommandBufferBeginInfo bi = { VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO };
+    VkCommandBufferBeginInfo bi = { .sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO };
     bi.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
     VkCommandBuffer cmd;
     if (vkCreateCommandPool(vk.dev, &pi, NULL, &ai.commandPool) != VK_SUCCESS
@@ -65,7 +94,7 @@ static VkCommandBuffer last_picture_commands(VkImage image, VkBuffer buffer)
         .imageSubresource = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1 },
         .imageExtent = { window_picture.window.width, window_picture.window.height, 1 } };
     vkCmdCopyImageToBuffer(cmd, image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, buffer, 1, &copy);
-    VkMemoryBarrier read = { VK_STRUCTURE_TYPE_MEMORY_BARRIER };
+    VkMemoryBarrier read = { .sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER };
     read.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
     read.dstAccessMask = VK_ACCESS_HOST_READ_BIT;
     vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_HOST_BIT,
@@ -75,19 +104,27 @@ static VkCommandBuffer last_picture_commands(VkImage image, VkBuffer buffer)
 
 const void *pc_vk_last_picture(uint32_t *width, uint32_t *height)
 {
-    /* Nobody else can use the queue any more, and what was submitted is done. */
-    if (!pc_vk_stopping() || !stop_submissions(0) || !window_picture.from) return NULL;
+    /* A queue takes one caller at a time. Admission is closed for all others by
+     * now. Go on only when what they had submitted has provably finished. */
     const VkExtent2D size = window_picture.window;
+    const char *why = !pc_vk_stopping() || !stop_submissions(0) ? "unfinished work"
+        : atomic_load(&cache_device_failed) ? "the device failed"
+        : !queue_clients_gone(250) ? "another user of the queue"
+        : !window_picture.from ? "none was shown, or it was drawn over" : NULL;
+    if (why) {
+        LOG("no last picture: %s", why);
+        return NULL;
+    }
     Ring pixels = {0};
     VkImage image = VK_NULL_HANDLE;
     VkFence fence = VK_NULL_HANDLE;
-    const VkFenceCreateInfo fi = { VK_STRUCTURE_TYPE_FENCE_CREATE_INFO };
+    const VkFenceCreateInfo fi = { .sType = VK_STRUCTURE_TYPE_FENCE_CREATE_INFO };
     VkCommandBuffer cmd = VK_NULL_HANDLE;
     if (ring_make_ex(&pixels, (VkDeviceSize)size.width * size.height * 4,
                      VK_BUFFER_USAGE_TRANSFER_DST_BIT, 1)
         && last_picture_image(size, &image) && vkCreateFence(vk.dev, &fi, NULL, &fence) == VK_SUCCESS)
         cmd = last_picture_commands(image, pixels.buf);
-    VkSubmitInfo si = { VK_STRUCTURE_TYPE_SUBMIT_INFO };
+    VkSubmitInfo si = { .sType = VK_STRUCTURE_TYPE_SUBMIT_INFO };
     si.commandBufferCount = 1;
     si.pCommandBuffers = &cmd;
     if (!cmd || vkQueueSubmit(vk.queue, 1, &si, fence) != VK_SUCCESS

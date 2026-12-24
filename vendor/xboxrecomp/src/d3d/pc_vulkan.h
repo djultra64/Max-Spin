@@ -195,10 +195,10 @@ unsigned pc_vk_frame_events(PcVkFrameEvent *out, unsigned capacity, uint64_t *lo
 int pc_vk_read_rgba(const PcVkFrame *frame, PcVkPixels *pixels);
 
 /* After pc_vk_shutdown, on any one thread, with no pc_vk_present in progress
- * and none to follow. The last picture queued for the window, or the complete
- * one after it if that was already drawn. Without a host overlay: B,G,R,X rows
- * from the top, width * 4 bytes each. It stays valid until the process ends.
- * NULL if there is none or it cannot be read. */
+ * and none to follow. The last picture queued for the window: B,G,R,X rows from
+ * the top, width * 4 bytes each, valid until the process ends. NULL if there is
+ * none, if it was drawn over since, or if anything else can still use the
+ * device. */
 const void *pc_vk_last_picture(uint32_t *width, uint32_t *height);
 
 /* A packed 4:2:2 picture mixed over the canvas at presentation, like the NV2A

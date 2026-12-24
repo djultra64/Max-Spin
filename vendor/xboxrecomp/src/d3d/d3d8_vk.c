@@ -891,6 +891,8 @@ static void retire(VkImage img, VkDeviceMemory mem, VkImageView view)
 static void cache_shutdown(void);
 static atomic_int cache_device_failed;
 static int stop_submissions(int wait);
+static void last_picture_recorded(VkImage image);
+static void last_picture_submitted(void);
 static int device_ok(VkResult result, const char *operation)
 {
     if (result == VK_SUCCESS)
@@ -1469,7 +1471,7 @@ static void pass_begin(void)
 
 static void sn_targets(unsigned flags){
  /* Every draw and clear: which surface copies are now behind. */
- if(!rt_active && (flags&1u)) rt_display_resolved=0;
+ if(!rt_active && (flags&1u)){rt_display_resolved=0;last_picture_recorded(vk.color);}
  if(rt_active){
   uint64_t now=++rt_serial;
   if(flags&1u)rt_active->life.written=now;
@@ -1612,6 +1614,41 @@ static int stop_submissions(int wait)
     return result;
 }
 
+/* Copies and filters that submit to the queue outside the inventory above. A
+ * client enters before its first submission and leaves once all of them have
+ * finished. One that times out, or whose work cannot be followed, never leaves.
+ * Not part of a presentation. */
+static unsigned queue_clients;      /* submit_lock */
+static int queue_client_enter(void)
+{
+    pthread_mutex_lock(&submit_lock);
+    const int open = !submit_closed && !pc_vk_stopping();
+    if (open) queue_clients++;
+    pthread_mutex_unlock(&submit_lock);
+    return open;
+}
+
+static void queue_client_leave(void)
+{
+    pthread_mutex_lock(&submit_lock);
+    queue_clients--;
+    pthread_mutex_unlock(&submit_lock);
+}
+
+/* After stop_submissions: 1 if the clients that were inside have left too. */
+static int queue_clients_gone(unsigned ms)
+{
+    const ULONGLONG deadline = GetTickCount64() + ms;
+    for (;;) {
+        if (!shutdown_lock_until(&submit_lock, deadline)) return 0;
+        const int gone = submit_closed && !queue_clients;
+        pthread_mutex_unlock(&submit_lock);
+        if (gone) return 1;
+        if (GetTickCount64() >= deadline) return 0;
+        Sleep(1);
+    }
+}
+
 /* The executor stops between a submission and its next fence wait, so the last
  * presentations have no retirement yet. Record it here when their fences are
  * proven; otherwise say how many stay open and report nothing for them. */
@@ -1691,6 +1728,7 @@ static void frame_enqueue(VkSemaphore wait,VkSemaphore signal)
             vk.work->serial = ++g_submits_issued;
             pc_pipeline_submitted(&vk.pipelines);
             gpu_submitted(before_ns);
+            last_picture_submitted();
             vk.frame_open = 0;
         }
     }
@@ -5663,6 +5701,9 @@ static int overlay_draw(uint32_t image)
     f.format = (int)vk.swap_fmt;
     f.generation = vk.ov_gen;
     vsj_backend_untracked();
+    /* It gets the queue, and nothing says when it has stopped using it. */
+    static int shared;
+    if (!shared) shared = queue_client_enter();
     s_overlay.draw(&f, s_overlay.user);
     vkCmdEndRenderPass(vk.cmd);            /* leaves the image presentable */
     return 1;
@@ -5787,6 +5828,7 @@ static void rt_present_copy(void)
 {
     RtColor *c=rt_presented;
     if(!c) return;
+    last_picture_recorded(vk.color);
     VkImageLayout old=c->layout;
     VkImageBlit b={0};
     gpu_work.copies[COPY_STAGE]++;
@@ -6001,7 +6043,11 @@ static PcVkResult canvas_present(void)
     const int ramped = gamma_draw();
     gpu_span_end();
     if (vk.device_failed) return PC_VK_FAILED;
-    if (ramped) display_effect = vk.final;
+    if (ramped) {
+        display_effect = vk.final;
+        last_picture_recorded(vk.final);
+    }
+    if (plane) last_picture_recorded(video.out);
     if (have) {
         VkImageBlit blit;
         VkClearColorValue black;
@@ -6037,6 +6083,7 @@ static PcVkResult canvas_present(void)
             const VkImageView view = plane ? video.out_view : ramped ? vk.final_view : vk.color_view;
             if (reduce_draw(from, view, out_width, out_height)) {
                 from = reduce.image;
+                last_picture_recorded(from);
                 blit.srcOffsets[1] = (VkOffset3D){(int32_t)out_width, (int32_t)out_height, 1};
             } else {
                 output_kind = OUTPUT_LINEAR;
@@ -6135,7 +6182,7 @@ static PcVkResult canvas_present(void)
         }
         const int queued = r == VK_SUCCESS || r == VK_SUBOPTIMAL_KHR;
         pc_present_observe(&g_queue_stats, queued, dpt_b_ok ? qb.QuadPart : 0);
-        if (queued) { result = PC_VK_QUEUED; window_picture = picture; trace_raster(1); }
+        if (queued) { result = PC_VK_QUEUED; last_picture_shown(&picture); trace_raster(1); }
         if (!queued) {
             /* A failed enqueue can strand both an acquired image and an
              * unconsumed signal. A minimized window or failed capabilities
@@ -7686,7 +7733,7 @@ int d3d8_vk_snapshot_capture(VfpBudget*budget,const VfpSource*draw,VfpPacket**ou
  VfpResource resources[6];uint32_t count=0;
  if(!d3d8_vk_snapshot_bindings(resources,6,&count))return VFP_RESOURCE;
  sn_generation=draw->generation;
- if(!sn_context){VksAccess access={NULL,sn_lock,sn_unlock,sn_resolve,sn_generation_get};sn_context=vks_create(vk.phys,vk.dev,vk.queue,vk.qfam,&access,64u*1024u*1024u);if(!sn_context)return VFP_RESOURCE;}
+ if(!sn_context){VksAccess access={NULL,sn_lock,sn_unlock,sn_resolve,sn_generation_get};if(!queue_client_enter())return VFP_RESOURCE;sn_context=vks_create(vk.phys,vk.dev,vk.queue,vk.qfam,&access,64u*1024u*1024u);if(!sn_context)return VFP_RESOURCE;}
  VfpSource source=*draw;source.resource_count=count;source.resources=resources;source.texture_mask=15;
  VfpProvider provider=vks_provider(sn_context);return vfp_capture(budget,&provider,&source,out);
 }
@@ -7752,21 +7799,22 @@ static int sx_epoch(void*u,VfpGeneration*g,uint64_t*device){(void)u;if(!sx_owner
 /* Filter lifecycle epoch above is NOT a fabricated title scene/camera. No
  * packet/camera/simulation semantics are imported into this resource cache. */
 static int sx_resolve(void*u,const VfpResource*r,VksSource*out){(void)u;return sx_owner(NULL)&&vkr_find(&sn_versions,r->identity,r->version,out);}
+/* Every SxFrozen is a queue client: its copy, and the filter that reads it. */
 static void sx_collect_sources(void){
- SxFrozen**p=&sx_pending;while(*p){SxFrozen*f=*p;vks_collect(f->context);if(vks_destroy(&f->context)){*p=f->next;free(f);}else p=&f->next;}
+ SxFrozen**p=&sx_pending;while(*p){SxFrozen*f=*p;vks_collect(f->context);if(vks_destroy(&f->context)){*p=f->next;free(f);queue_client_leave();}else p=&f->next;}
 }
 static uint64_t sx_pending_bytes(void){uint64_t n=0;for(SxFrozen*f=sx_pending;f;f=f->next)n+=vks_charged_bytes(f->context);return n;}
 static uint64_t sx_external(void*u){(void)u;return sx_pending_bytes();}
 static unsigned sx_pending_count(void){unsigned n=0;for(SxFrozen*f=sx_pending;f;f=f->next)n++;return n;}
 static void sx_retire_source(SxFrozen*f){
  if(f->lease){f->provider.release(f->provider.user,&f->resource,f->lease);f->lease=NULL;}
- vks_collect(f->context);if(vks_destroy(&f->context))free(f);else{f->next=sx_pending;sx_pending=f;}
+ vks_collect(f->context);if(vks_destroy(&f->context)){free(f);queue_client_leave();}else{f->next=sx_pending;sx_pending=f;}
 }
 static void sx_release(void*u,SxVkSnapshot*s){(void)u;SxFrozen*f=s->lease;sx_retire_source(f);memset(s,0,sizeof*s);}
 static int sx_acquire(void*u,const SxVkKey*k,uint64_t allowance,SxVkSnapshot*out){
  (void)u;if(!sx_owner(NULL)||!frame_submit())return 0;sx_collect_sources();if(sx_pending_count()>=32||!allowance)return 0;
  VksSource exact;if(!vkr_find(&sn_versions,k->allocation,k->version,&exact)||exact.device_generation!=k->device_generation||exact.width!=k->width||exact.height!=k->height||exact.mips!=1||exact.layers!=1||exact.format!=VK_FORMAT_R8G8B8A8_UNORM||exact.aspects!=VK_IMAGE_ASPECT_COLOR_BIT||exact.layout!=VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL)return 0;
- SxFrozen*f=calloc(1,sizeof*f);if(!f)return 0;VksAccess a={NULL,sn_lock,sn_unlock,sx_resolve,sx_epoch};f->context=vks_create(vk.phys,vk.dev,vk.queue,vk.qfam,&a,allowance);if(!f->context){free(f);return 0;}
+ SxFrozen*f=calloc(1,sizeof*f);if(!f)return 0;if(!queue_client_enter()){free(f);return 0;}VksAccess a={NULL,sn_lock,sn_unlock,sx_resolve,sx_epoch};f->context=vks_create(vk.phys,vk.dev,vk.queue,vk.qfam,&a,allowance);if(!f->context){free(f);queue_client_leave();return 0;}
  f->resource=(VfpResource){k->allocation,k->version,VFP_TEXTURE0,k->guest_format,k->width,k->height,k->width*4};f->provider=vks_provider(f->context);
  if(!f->provider.retain(f->provider.user,&f->resource,&f->lease)){sx_retire_source(f);return 0;}
  VkImage image;VkFormat format;uint32_t w,h;if(!vks_image(f->context,f->lease,&image,&format,&w,&h)){sx_retire_source(f);return 0;}
