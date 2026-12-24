@@ -216,6 +216,15 @@ static int reduce_image(uint32_t width, uint32_t height)
     return reduce_failed("image");
 }
 
+/* An independent Wayland window gets its first, empty commit from the title's
+ * main thread, before the render owner exists. An image made there would end
+ * the resource tracking for the whole program, and the Creator refuses to save
+ * a player without it. The filter starts with the first frame of the owner. */
+static int reduce_allowed(void)
+{
+    return !sn_enabled || (sn_owner && sn_owner(sn_owner_user));
+}
+
 /* How a canvas of this device reaches a rectangle of the window. The filter
  * has no largest ratio: a small output has fewer pixels that each read more
  * texels, so one frame always reads about the canvas once. */
@@ -225,7 +234,8 @@ static OutputKind output_choose(uint32_t width, uint32_t height)
     if (width == vk.tw && height == vk.th) return OUTPUT_COPY;
     if (!s_linear) return OUTPUT_NEAREST;
     if ((uint64_t)width * 2u == vk.tw && (uint64_t)height * 2u == vk.th) return OUTPUT_HALF;
-    if (vk.th > REDUCE_ORDINARY_LINES && width <= vk.tw && height <= vk.th) return OUTPUT_AREA;
+    if (vk.th > REDUCE_ORDINARY_LINES && width <= vk.tw && height <= vk.th && reduce_allowed())
+        return OUTPUT_AREA;
     return OUTPUT_LINEAR;
 }
 

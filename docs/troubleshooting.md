@@ -431,6 +431,7 @@ Some captures need a path that starts with `/` and only work on Linux.
 | `TOPSPIN_MOVIE_CAPTURE_PREFIX` `TOPSPIN_MOVIE_CAPTURE_SIZE` `TOPSPIN_MOVIE_CAPTURE_MIN_MS` | not set, `640x350`, `0` | Captures a menu clip. |
 | `RECOMP_FRAME_TRACE` `RECOMP_FRAME_TRACE_METHODS` | not set | Logs one whole frame once the named file exists. The second name adds every command. |
 | `RECOMP_PB_BATCH_DUMP` `RECOMP_PB_PROBE` `RECOMP_PB_HISTORY` `RECOMP_PB_SURFACE_TRACE` | not set | Reports the draws of given frames, the triangles over given points, the last draws and the drawing surfaces. |
+| `RECOMP_PB_BLIT_TRACE` | not set | Lists the 2D copies between surfaces, for example the hair and hat textures of the Salon. |
 | `RECOMP_PB_SKIP_TEX` `RECOMP_SKIP_RT_SAMPLE` `RECOMP_TEX_ONLY` `RECOMP_TEX_FORMATS` `RECOMP_TEX_STATE` `RECOMP_PAL_DUMP` | not set | Leaves out draws or reports the textures they use. |
 | `RECOMP_NO_COMBINERS` `RECOMP_NO_DEPTH` `RECOMP_NO_STENCIL` `RECOMP_FORCE_ALPHA_BLEND` `RECOMP_VSH_NO_REUSE` | not set | Any value turns off one part of the drawing, forces blending, or stops reusing vertex results. |
 | `RECOMP_COMBINER_DUMP` `RECOMP_VSH_DUMP` `RECOMP_VSH_TRACE` `RECOMP_CLEAR_TRACE` `RECOMP_REPORT_TRACE` `RECOMP_TOPSPIN_BODY_DIAGNOSTIC` | not set | Writes generated shaders, vertex programs, clears or visibility tests to the log. `magenta` in the last one paints the players' bodies. |
