@@ -1468,12 +1468,13 @@ uint32_t xbox_Nv2aBacklog(void)
     return put >= at ? put - at : put + (limit - base) - at;
 }
 
+extern void kernel_nv2a_swm_state(int *queued, uint32_t *intr, int *servicing, uint32_t *fifo);
+
 /* What a hitch probe says about the GPU (guest_turn_probe, win32_compat.c): where
  * the executor is against PUT, whether it is stopped at a software method and for
  * how long, the interrupt side's state, and the fence against Direct3D's latest. */
 int xbox_nv2a_probe_json(char *out, size_t size)
 {
-    extern void kernel_nv2a_swm_state(int *queued, uint32_t *intr, int *servicing, uint32_t *fifo);
     uint32_t latest = 0, fence = 0, intr = 0, fifo = 0;
     uint32_t put = s_put_reg ? pc_commands_position(s_put_reg) & 0x0FFFFFFFu : 0;
     volatile uint32_t *f = g_fence_mirror_count ? fence_location(0, &latest) : NULL;
@@ -1713,8 +1714,13 @@ static DWORD WINAPI nv2a_ack_thread(LPVOID param)
             }
             /* An ack at PUT can finish long before another command appears.
              * Observe it without clearing the historical wait or changing GET. */
-            if (s_waiting && s_run_pos == p && !kernel_nv2a_swm_busy())
-                nv2a_pb_cost_state(PC_EXEC_IDLE);
+            if (s_waiting && s_run_pos == p) {
+                int queued, servicing;
+                uint32_t intr, fifo;
+                /* The execution gate latches FIFO usage. Only sample here. */
+                kernel_nv2a_swm_state(&queued, &intr, &servicing, &fifo);
+                if (!queued && !intr && !servicing) nv2a_pb_cost_state(PC_EXEC_IDLE);
+            }
             /* Level with PUT -- idle, or stopped at a software method that was
              * the last thing before it -- there is nothing more to read, so
              * nothing is held back for the prefetch model. Only after a run
