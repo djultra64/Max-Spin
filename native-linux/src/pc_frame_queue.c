@@ -633,7 +633,9 @@ static void schedule_frame(JoinedFrame *f)
     if (p->present_id && atomic_load(&requests[i].id)==p->present_id &&
         ((f->host.stages.detail>>5)&7u)==p->interval)
         f->tick=atomic_load_explicit(&requests[i].tick,memory_order_acquire);
-    if (p->phase!=grid.phase || seq!=grid.sequence || (p->flags & PC_TAG_DISCONTINUITY)) {
+    /* A cut changes the shot, not the clock. MIXED may describe only a
+     * view or actor conflict. Use the fields that survived intersection. */
+    if (p->phase!=grid.phase || seq!=grid.sequence) {
         if (grid.phase && ++transitions<=64) {
             const Pacing *s=&phases[grid.phase][grid.interval];
             print_pacing(s,phase_names[grid.phase],grid.interval,0,0,"transition");
@@ -644,7 +646,7 @@ static void schedule_frame(JoinedFrame *f)
     grid.sequence=seq;
     grid.interval=p->interval;
     if (!p->phase || !p->interval || p->phase==PC_TAG_PHASE_SUSPENDED ||
-        p->phase==PC_TAG_PHASE_PAUSED || (p->flags & PC_TAG_MIXED)) {
+        p->phase==PC_TAG_PHASE_PAUSED) {
         grid.origin=0;
         return;
     }
