@@ -61,6 +61,9 @@ static const RasterMode modes[] = {
     { "guest2160", 3, 1, 3840, 2160 },
     { "guest1440", 1440, 720, 2560, 1440 },
     { "guest1800", 1800, 720, 3200, 1800 },
+    { "ssaa1440", 4, 1, 5120, 2880 },
+    { "ssaa1800", 5, 1, 6400, 3600 },
+    { "ssaa2160", 6, 1, 7680, 4320 },
 };
 
 static IDirect3DDevice8 *device;
@@ -507,7 +510,7 @@ static int window_case(const char *name)
     d3d8_vk_set_overlay(&overlay);
     d3d8_present_enable_scaling(1);
     d3d8_present_set_aspect(1, declared_4x3 ? 4 : 16, declared_4x3 ? 3 : 9);
-    d3d8_present_set_linear_filter(ssaa);
+    d3d8_present_set_linear_filter(ssaa || !strcmp(name, "window-fit"));
     if (!start_device(ssaa ? &modes[3] : &modes[0])) return 2;
 
     if (declared_4x3) {
@@ -525,6 +528,10 @@ static int window_case(const char *name)
         present(SCENE);
     } else {
         clear(GREEN, NULL);
+        if (!tiny) {
+            D3DRECT stripe = {640, 200, 641, 400};
+            clear(RED, &stripe);
+        }
         present(0);
     }
     file = fopen(shot, "rb");
@@ -555,6 +562,12 @@ static int window_case(const char *name)
         printf("SSAA half-pixel resolve #%06x\n", mix);
         bmp_check(file, w, (Pixel[]){ {63, 200, RED}, {65, 200, RED} }, 2);
     } else {
+        /* Centre pixel covers 1280/321 columns, including one red column.
+         * A single linear sample would give equal red and green. */
+        unsigned mix = bmp_pixel(file, w, 160, 149);
+        CHECK(abs((int)(mix >> 16 & 255) - 64) <= 2 &&
+              abs((int)(mix >> 8 & 255) - 191) <= 2 && !(mix & 255),
+              "fractional reduction gave #%06x instead of quarter red", mix);
         bmp_check(file, w, (Pixel[]){ {160, 58, BLACK}, {160, 59, GREEN}, {160, 239, GREEN},
                                       {160, 240, BLACK}, {1, 150, GREEN}, {319, 150, GREEN} }, 6);
     }
@@ -593,12 +606,13 @@ int main(int argc, char **argv)
     if (argc == 2) {
         for (size_t i = 0; i < sizeof modes / sizeof modes[0]; ++i) {
             if (strcmp(argv[1], modes[i].name)) continue;
+            if (modes[i].raster_height > 2160) test_budget = "2048";
             if (!start_device(&modes[i])) return 2;
             scenes(&modes[i]);
             return failures != 0;
         }
     }
-    fprintf(stderr, "usage: %s guest720|guest900|guest1080|ssaa720|ssaa900|ssaa1080|guest1440|guest1800|guest2160|fractional-clip|native-canvas"
+    fprintf(stderr, "usage: %s guest720|guest900|guest1080|ssaa720|ssaa900|ssaa1080|guest1440|guest1800|guest2160|ssaa1440|ssaa1800|ssaa2160|fractional-clip|native-canvas"
 #ifdef REPLAY_RASTER_WSI
             "|window-fit|window-tiny|window-4x3|window-ssaa|window-changes|window-pacing|gpu-pacing"
             "|window-init-loss|window-host-wait"

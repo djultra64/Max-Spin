@@ -55,7 +55,7 @@ def main():
     args = parser.parse_args()
     binary = args.binary.resolve(strict=True)
     for aa, resolutions in (("guest", (720, 900, 1080, 1440, 1800, 2160)),
-                            ("ssaa", (720, 900, 1080))):
+                            ("ssaa", (720, 900, 1080, 1440, 1800, 2160))):
         for height in resolutions:
             h = height * (2 if aa == "ssaa" else 1)
             w = h * 16 // 9
@@ -83,7 +83,7 @@ def main():
         check(binary, "window-fit", ["window=321x300 viewport=321x181+0+59"])
         check(binary, "window-tiny", ["window=1x91 viewport=1x1+0+45"])
         check(binary, "window-4x3", ["logical=640x480 raster=1280x720 canvas=1280x720 window=320x240"])
-        check(binary, "window-ssaa", ["raster=2560x1440 canvas=2560x1440 window=1280x720"])
+        check(binary, "window-ssaa", ["raster=2560x1440 canvas=2560x1440 window=1280x720 viewport=1280x720+0+0"])
         check(binary, "window-changes", [
             "window=320x180", "window=480x270", "window=321x300", "window=2560x1440", "window=640x360",
         ])

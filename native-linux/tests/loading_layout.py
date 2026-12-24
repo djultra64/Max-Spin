@@ -186,8 +186,9 @@ int main(void){
    }
    /* SDK136 fixedshader normalizes by logical1280x720; raster density is separate.
     * Original normalized ball(.875,.8425) and stretched image anchors coincide
-    * at each raster setting (also 1080p SSAA2x2 at physical 2160p). */
-   const unsigned raster[][2]={{1280,720},{1600,900},{1920,1080},{2560,1440},{3200,1800},{3840,2160}};
+    * at each raster setting (through 2160p SSAA2x2). */
+   const unsigned raster[][2]={{1280,720},{1600,900},{1920,1080},{2560,1440},{3200,1800},{3840,2160},
+                               {5120,2880},{6400,3600},{7680,4320}};
    for(unsigned j=0;j<sizeof raster/sizeof *raster;j++){double clipx=output[1].x/1280.*2-1,clipy=1-output[2].y/720.*2;
     assert((clipx+1)*.5*raster[j][0]==raster[j][0]);assert((1-clipy)*.5*raster[j][1]==raster[j][1]);
     double ball_x=(560./640)*(output[1].x/1280.)*raster[j][0];
@@ -196,7 +197,7 @@ int main(void){
    }
   }else assert(!memcmp(output,original,sizeof original));
  }
- printf("%s loading:%zu scope/UV/alias/clip/failure cases, four vertices, original draw/ABI and 720/900/1080/1440/1800/2160 raster mapping PASS\n",LABEL,FIXED_CASES+CATALOG-(BOOT?0u:3u));
+ printf("%s loading:%zu scope/UV/alias/clip/failure cases, four vertices, original draw/ABI and 720/900/1080/1440/1800/2160/2880/3600/4320 raster mapping PASS\n",LABEL,FIXED_CASES+CATALOG-(BOOT?0u:3u));
 #ifdef _WIN32
  assert(VirtualFree(ram,0,MEM_RELEASE));
 #else
