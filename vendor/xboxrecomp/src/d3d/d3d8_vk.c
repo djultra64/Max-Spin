@@ -180,7 +180,7 @@ int  d3d8_present_display_paced(void)              { return 0; }
 /* The title's gamma ramp, applied to what the window shows (gamma_pass below).
  * Captures read the picture before it and apply the ramp themselves. */
 static float s_gamma[256][4];
-static int   s_gamma_on;
+static int   s_gamma_on, s_gamma_dirty;
 void d3d8_gamma_set(const void *ramp)
 {
     const D3DGAMMARAMP *r = ramp;
@@ -196,6 +196,7 @@ void d3d8_gamma_set(const void *ramp)
             on = 1;
     }
     s_gamma_on = on;
+    s_gamma_dirty = 1;
 }
 
 void pc_vk_set_display_curve(const uint8_t rgb[768])
@@ -1105,12 +1106,12 @@ static int frame_submit(void)
     return !vk.device_failed && g_submits_done == g_submits_issued;
 }
 
-int pc_vk_guest_complete(int flush_recording)
+int pc_vk_guest_complete(void)
 {
-    if (vk.device_failed) return 0;
-    if (!vk.ready) return 1;
-    if (flush_recording) return frame_submit();
-    frame_drain();
+    if (vk.slot_count != FRAME_SLOTS) return 1;
+    /* The executor has copied guest inputs into private storage before
+     * publishing progress. No queued command reads the guest's buffers.
+     * Pixel consumers synchronize their own copies through frame_submit. */
     return !vk.device_failed;
 }
 
@@ -4189,7 +4190,10 @@ static int gamma_draw_vsj_body(void)
 
     if (!s_gamma_on || !gamma_make())
         return 0;
-    memcpy(vk.work->gamma_ubo.map, s_gamma, sizeof s_gamma);
+    if (vk.slot_count == FRAME_SLOTS || s_gamma_dirty) {
+        memcpy(vk.work->gamma_ubo.map, s_gamma, sizeof s_gamma);
+        s_gamma_dirty = 0;
+    }
     image_layout(vk.cmd, vk.color, VK_IMAGE_ASPECT_COLOR_BIT,
                  VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
     rp.renderPass = vk.gamma_pass;

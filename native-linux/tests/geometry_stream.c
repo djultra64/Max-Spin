@@ -22,6 +22,7 @@ uint32_t vpli_read_header_impl(uint32_t at,VpliRawRead read_word) { return read_
 uint32_t vpli_read_argument_impl(uint32_t at,VpliRawRead read_word)
 { ++observed; return read_word(at); }
 void nv2a_pb_exec_report(void) { abort(); }
+void nv2a_pb_texture_boundary(void) { /* isolated decoder, no textures */ }
 
 static void append_one(uint32_t *buffer,uint32_t *n,uint32_t method,uint32_t word)
 {

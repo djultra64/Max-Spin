@@ -53,6 +53,7 @@ static uint32_t s_tot_words, s_tot_unknown, s_tot_jumps, s_tot_segments;
  * the executor writes to guest memory. */
 extern void nv2a_pb_exec_method(uint32_t subch, uint32_t method, uint32_t param);
 extern void nv2a_pb_exec_report(void);
+extern void nv2a_pb_texture_boundary(void);
 static int s_exec_enabled = -1;
 static int s_scan_enabled = -1;
 
@@ -495,6 +496,8 @@ uint32_t nv2a_pb_run(uint32_t get_va, uint32_t put_va, int *stalled)
     *stalled = 0;
     if (!pb_enabled() || get_va == put_va)
         return put_va;
+    /* A new fixed PUT can include rewrites even before a producer's wake. */
+    if (s_exec_enabled) nv2a_pb_texture_boundary();
     {
         unsigned i = s_runs_n++ & 7u;
         s_runs[i].from = get_va; s_runs[i].put = put_va; s_runs[i].stop = 0;

@@ -1253,7 +1253,7 @@ static uint32_t ready_texture_levels(const Texture *t)
  * command run. Direct CPU uploads, movies, palette expansion and render
  * targets have separate producers and always take their normal paths. */
 static uint64_t texture_epoch = 1;
-static void texture_boundary(void)
+void nv2a_pb_texture_boundary(void)
 {
     if (texture_epoch) ++texture_epoch; /* wrap permanently disables reuse */
 }
@@ -1279,7 +1279,7 @@ static uint64_t guest_texture_epoch(const Texture *t)
     if (!published) return 0; /* no native notifications yet, or ticket wrap */
     const uint64_t acknowledged = xbox_Nv2aProgressEpoch();
     if (batch != pump || ticket != published || progress != acknowledged) {
-        texture_boundary();
+        nv2a_pb_texture_boundary();
         pump = batch;
         ticket = published;
         progress = acknowledged;
@@ -3270,15 +3270,13 @@ void nv2a_pb_exec_method(uint32_t subch, uint32_t method, uint32_t param)
     if ((!subch && (method == 0x1D70 || method == 0x0110 || method == 0x17D0 ||
                     method == NV097_FLIP_INCREMENT_WRITE || method == NV097_FLIP_STALL)) ||
         (subch == 5 && method == 0x0310) || (method == 0x0100 && param)) {
-        texture_boundary();
+        nv2a_pb_texture_boundary();
 #ifdef XBOXRECOMP_VISUAL_EXPORT
-        /* A flip is a scanout acknowledgement. Its resolve is still being
-         * recorded for Present. Explicit GPU fences and reports also need
-         * commands up to this exact point submitted before publishing. */
-        const int fence = (!subch && (method == 0x1D70 || method == 0x0110 ||
-                                      method == 0x17D0)) ||
-                          (subch == 5 && method == 0x0310);
-        if (!pc_vk_guest_complete(fence)) return;
+        /* RELEASE and PATT_COLOR0 publish the decoder's position. WAIT is
+         * ordered by the decoder, GET_REPORT uses the CPU z-pass counter,
+         * and software methods and flips have their own acknowledgements.
+         * None of these reads back a Vulkan image. */
+        if (!pc_vk_guest_complete()) return;
 #endif
     }
     if (subch == 0 && method == 0x1D70)

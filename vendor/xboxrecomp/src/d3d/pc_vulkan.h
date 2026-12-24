@@ -53,9 +53,9 @@ typedef struct {
 } PcVkMaterial;
 
 int pc_vk_ready(void);
-/* The executor drains before acknowledging guest sync. Only the host
- * shutdown gate can run concurrently with the render owner. */
-int pc_vk_guest_complete(int flush_recording);
+/* Check whether the executor can publish a CPU-side progress marker.
+ * Only the host shutdown gate can run concurrently with the render owner. */
+int pc_vk_guest_complete(void);
 void pc_vk_shutdown(void);
 uint64_t pc_vk_completed_submissions(void);
 int pc_vk_clear(const PcVkRect *region,uint32_t flags,uint32_t argb,float depth,uint32_t stencil);
