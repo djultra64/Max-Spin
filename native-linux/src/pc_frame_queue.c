@@ -194,8 +194,8 @@ uint64_t pc_frame_clock_ns(void)
 
 enum { SEQUENCES = 16, IN_FLIGHT = 64, SPAN_BUCKETS = 16 };
 typedef struct {
-    uint32_t id, last, retired, omitted[PC_EXEC_HISTORY];
-    unsigned closed, complete, reported, head, count;
+    uint32_t id, first, last, retired, omitted[PC_EXEC_HISTORY];
+    unsigned closed, complete, truncated, reported, head, count;
     uint64_t total, deadline_omits, held_omits;
     PcFrameSample samples[PC_EXEC_HISTORY];
 } Sequence;
@@ -218,19 +218,32 @@ static uint32_t next_update(uint32_t update)
     return update == UINT32_MAX ? 1 : update+1;
 }
 
-/* Only retire a trailing omission when its predecessor has retired. The
- * guest can already be several updates into a different sequence. */
+/* B numbers updates and sequences in order. Compare within half a serial
+ * range so wrapping counters do not make old omissions look new. */
+static int serial_after(uint32_t a, uint32_t b)
+{
+    return a!=b && a-b<UINT32_C(0x80000000);
+}
+
+static void finish_sequence(Sequence *s, unsigned truncated)
+{
+    s->complete=1;
+    s->truncated=truncated;
+    atomic_store(&closed_pending,1);
+}
+
 static void check_end(Sequence *s)
 {
-    while (s->count && s->retired && s->omitted[s->head] == next_update(s->retired)) {
-        s->retired = s->omitted[s->head];
+    while (s->count) {
+        uint32_t u=s->omitted[s->head];
+        if (u==(s->retired ? next_update(s->retired) : s->first)) s->retired=u;
+        else if (!s->retired || serial_after(u,s->retired)) break;
+        /* Discard stale entries overtaken by a later retired update. */
         s->head = (s->head+1)%PC_EXEC_HISTORY;
         --s->count;
     }
-    if (s->closed && s->last && s->retired == s->last) {
-        s->complete = 1;
-        atomic_store(&closed_pending,1);
-    }
+    if (s->closed && s->last && s->retired && !serial_after(s->last,s->retired))
+        finish_sequence(s,s->retired!=s->last);
 }
 
 int pc_frame_sequence_begin(const PcFrameTag *tag)
@@ -242,7 +255,8 @@ int pc_frame_sequence_begin(const PcFrameTag *tag)
         for (unsigned i=0; i<SEQUENCES; ++i) {
             Sequence *s = &sequences[next_sequence++ % SEQUENCES];
             if (s->id && !s->reported) continue;
-            *s = (Sequence){.id=tag->sequence};
+            *s = (Sequence){.id=tag->sequence,
+                            .first=(tag->valid & PC_TAG_HAS_UPDATE) ? tag->update : 0};
             pthread_mutex_unlock(&sequence_lock);
             return 1;
         }
@@ -460,7 +474,7 @@ static const char *worker_image;
 static uint32_t generation, leg;
 static uint64_t worker_start, first_queue, first_draw, last_queue, last_post, last_display;
 static uint64_t repeated, unexplained;
-static uint64_t no_time, group_loss, anomalies, transitions, sequences_done;
+static uint64_t no_time, group_loss, anomalies, transitions, sequences_done, truncated_total;
 static JoinedFrame context[2*OUTLIER_RADIUS+1];
 static unsigned context_next, context_count, following;
 static int triggered;
@@ -541,6 +555,11 @@ static void print_pacing(const Pacing *s, const char *phase, unsigned interval,
 static unsigned sequence_group(const PcFrameTag *t, const PcFrameSample *p)
 {
     if (!(t->valid & PC_TAG_HAS_SEQUENCE) || !t->sequence) return GROUPS;
+    pthread_mutex_lock(&sequence_lock);
+    const Sequence *s=find_sequence(t->sequence);
+    int tracked=s && !s->complete;
+    pthread_mutex_unlock(&sequence_lock);
+    if (!tracked) return GROUPS;
     unsigned views=(t->valid & PC_TAG_HAS_VIEW_COUNT) ? t->view_count : 0;
     unsigned vacant=GROUPS;
     for (unsigned i=0; i<GROUPS; ++i) {
@@ -554,8 +573,7 @@ static unsigned sequence_group(const PcFrameTag *t, const PcFrameSample *p)
     return vacant;
 }
 
-/* The last tagged update must have retired, including a possible omitted
- * tail. Never hold the guest lock over a write to the log. */
+/* A truncated record is evidence of a missing end, never a clean finish. */
 static void report_closed(void)
 {
     if (!atomic_exchange(&closed_pending,0)) return;
@@ -567,14 +585,16 @@ static void report_closed(void)
             continue;
         }
         uint32_t id=s->id, last=s->last;
+        unsigned truncated=s->truncated;
         uint64_t total=s->total, omitted=s->deadline_omits, held=s->held_omits;
         s->reported=1;
         pthread_mutex_unlock(&sequence_lock);
+        truncated_total+=truncated;
         int emit=++sequences_done<=128;
         if (emit)
             fprintf(stderr,"[FRAME-PACING] gen=%u leg=%u seq=%u end=%u samples=%"PRIu64
-                    " omitted_deadline=%"PRIu64" omitted_held=%"PRIu64"\n",
-                    generation,leg,id,last,total,omitted,held);
+                    " omitted_deadline=%"PRIu64" omitted_held=%"PRIu64" truncated=%u\n",
+                    generation,leg,id,last,total,omitted,held,truncated);
         for (unsigned j=0; j<GROUPS; ++j) {
             Group *g=groups+j;
             if (g->sequence!=id) continue;
@@ -728,8 +748,16 @@ static void publish_sample(JoinedFrame *f)
 {
     const PcFrameTag *t = &f->host.tag;
     PcFrameSample *p = &f->sample;
-    if (!(t->valid & PC_TAG_HAS_SEQUENCE)) return;
+    if (!(t->valid & PC_TAG_HAS_SEQUENCE) || !t->sequence) return;
     pthread_mutex_lock(&sequence_lock);
+    /* publish_ready drains in queue order. A later sequence has reached
+     * retirement even if its own history was refused. Reclaim closed older
+     * histories with a lost tail without inventing a sample for that tail. */
+    for (unsigned i=0; i<SEQUENCES; ++i) {
+        Sequence *older=sequences+i;
+        if (older->id && older->closed && !older->complete && serial_after(t->sequence,older->id))
+            finish_sequence(older,1);
+    }
     Sequence *s = find_sequence(t->sequence);
     if (s && !s->complete) {
         p->ordinal = ++s->total;
@@ -899,10 +927,11 @@ void pc_frame_stats_report(const char *image)
             " seq_refused=%"PRIu64" seq_unknown=%"PRIu64" incomplete=%u omitted_deadline=%"PRIu64
             " omitted_held=%"PRIu64" omission_loss=%"PRIu64" group_loss=%"PRIu64
             " sequences=%"PRIu64" transitions=%"PRIu64" anomalies=%"PRIu64
-            " repeated=%"PRIu64" unexplained_gaps=%"PRIu64"\n",
+            " repeated=%"PRIu64" unexplained_gaps=%"PRIu64" truncated=%"PRIu64"\n",
             generation,totals.count,unknown_ids,mixed,missing_queue,no_time,unmatched,frame_count,
             overflow,lost_events,atomic_load(&stage_loss),atomic_load(&span_loss),denied,unknown,
-            incomplete,skipped,held,lost,group_loss,sequences_done,transitions,anomalies,repeated,unexplained);
+            incomplete,skipped,held,lost,group_loss,sequences_done,transitions,anomalies,repeated,unexplained,
+            truncated_total);
 }
 
 void pc_frame_worker_finish(uint64_t shutdown, uint64_t endpoints[2])
