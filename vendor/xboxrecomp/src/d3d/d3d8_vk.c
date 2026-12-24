@@ -6347,6 +6347,14 @@ static void swap_signals_make(void)
     }
 }
 
+/* The picture reaches the window by a blit, whatever its format. */
+static int wsi_format_blits(VkFormat format)
+{
+    VkFormatProperties props;
+    vkGetPhysicalDeviceFormatProperties(vk.phys, format, &props);
+    return (props.optimalTilingFeatures & VK_FORMAT_FEATURE_BLIT_DST_BIT) != 0;
+}
+
 static void swapchain_make(void)
 {
     VkSurfaceCapabilitiesKHR caps;
@@ -6404,15 +6412,19 @@ static void swapchain_make(void)
     }
 
     ci.surface = vk.surface;
-    ci.imageFormat = fmts[0].format == VK_FORMAT_UNDEFINED ? VK_FORMAT_B8G8R8A8_UNORM : fmts[0].format;
-    ci.imageColorSpace = fmts[0].colorSpace;
     for (i = 0; i < nf; i++) {
-        /* A UNORM format: the picture is already display-referred. */
-        if (fmts[i].format == VK_FORMAT_B8G8R8A8_UNORM || fmts[i].format == VK_FORMAT_R8G8B8A8_UNORM) {
-            ci.imageFormat = fmts[i].format;
-            ci.imageColorSpace = fmts[i].colorSpace;
-            break;
-        }
+        const VkFormat format = fmts[i].format == VK_FORMAT_UNDEFINED ? VK_FORMAT_B8G8R8A8_UNORM : fmts[i].format;
+        /* A UNORM format: the picture is already display-referred. Otherwise
+         * the first one that can receive the blit. */
+        const int display = format == VK_FORMAT_B8G8R8A8_UNORM || format == VK_FORMAT_R8G8B8A8_UNORM;
+        if ((!display && ci.imageFormat != VK_FORMAT_UNDEFINED) || !wsi_format_blits(format)) continue;
+        ci.imageFormat = format;
+        ci.imageColorSpace = fmts[i].colorSpace;
+        if (display) break;
+    }
+    if (ci.imageFormat == VK_FORMAT_UNDEFINED) {
+        wsi_error("window format blit support", VK_ERROR_FORMAT_NOT_SUPPORTED);
+        return;
     }
     ci.imageExtent = caps.currentExtent;
     if (caps.currentExtent.width == 0xFFFFFFFFu) {
