@@ -449,9 +449,14 @@ void nv2a_pb_cost_late(uint64_t ns)
     late += ns;
 }
 
+static void flush_progress(void);
+
 void nv2a_pb_cost_state(unsigned state)
 {
     if (state == cost_state) return;
+    /* Both the frame-end and idle service paths leave NONE after the
+     * synchronous host present returns. Keep log I/O outside its deadline. */
+    if (cost_state == PC_EXEC_NONE) flush_progress();
     uint64_t now = pc_commands_now();
     if (now == PC_FRAME_NS_UNKNOWN || now < state_start) clock_failed = 1;
     if (!clock_failed) {
@@ -704,6 +709,16 @@ static void print_cost(const char *kind, const CostGroup *g)
             (unsigned long long)g->peak,(unsigned long long)g->peak_id,fields);
 }
 
+static const CostGroup *pending_progress;
+
+static void flush_progress(void)
+{
+    if (pending_progress) {
+        print_cost("progress", pending_progress);
+        pending_progress = NULL;
+    }
+}
+
 static void finish_cost(const PcFrameTag *tag)
 {
     PcReplay *r = pgraph_replay_counters();
@@ -747,7 +762,7 @@ static void finish_cost(const PcFrameTag *tag)
     if (state_start != PC_FRAME_NS_UNKNOWN && state_start >= last_summary &&
         state_start - last_summary >= UINT64_C(2000000000)) {
         last_summary = state_start;
-        if (i < COST_GROUPS) print_cost("progress", &groups[i]);
+        if (i < COST_GROUPS) pending_progress = &groups[i];
     }
 }
 
