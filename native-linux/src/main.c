@@ -307,7 +307,7 @@ static int handle_fault(uintptr_t host,void *context) {
     uintptr_t module=(uintptr_t)GetModuleHandleW(NULL);
     fprintf(stderr,"[FAULT] image=%s module=%p pc_offset=%llx\n",TOPSPIN_XBE_NAME,(void*)module,
             (unsigned long long)((uintptr_t)HOST_PC(context)-module));
-    fflush(stderr);
+    topspin_windows_log_flush();
 #endif
     return 0;
 }
