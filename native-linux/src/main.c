@@ -6,6 +6,15 @@
 #ifndef _GNU_SOURCE
 #define _GNU_SOURCE
 #endif
+/* Include first among SDK headers. The tagged command API exports the
+ * frame tag and the idle/cost helpers together. The earlier command stub
+ * still needs the standalone tag declarations for host registration. */
+#include "kernel/pc_commands.h"
+#ifdef PC_FRAME_TAG_VERSION
+#define TOPSPIN_TAGGED_EXECUTOR 1
+#else
+#include "kernel/pc_frame_tag.h"
+#endif
 #include <SDL3/SDL.h>
 #include <SDL3/SDL_vulkan.h>
 #include <pthread.h>
@@ -19,6 +28,8 @@
 #ifndef _WIN32
 #include <errno.h>
 #include <execinfo.h>
+#include <fcntl.h>
+#include <sys/stat.h>
 #else
 #include "host_windows.h"
 #include "display_dpi.h"
@@ -101,7 +112,6 @@ static int menu_pc_enabled;
 #include "kernel/kernel.h"
 #include "kernel/xbox_memory_layout.h"
 #include "kernel/nv2a_flip.h"
-#include "kernel/pc_commands.h"
 #include "kernel/pc_geometry.h"
 #include "kernel/pc_texture_bindings.h"
 #include "kernel/pc_material_state.h"
@@ -134,6 +144,91 @@ static int host_timer_ready;
 extern int nv2a_regs_owns_address(uint32_t), nv2a_regs_handle_mmio(void *, uint32_t);
 
 static SDL_Window *window;
+#ifdef _WIN32
+/* A foreign HWND is never wrapped by SDL. Resolve the owning GDI source
+ * to exactly one active physical target. Clones can have different rates. */
+static void active_refresh(HMONITOR monitor,unsigned *num,unsigned *den) {
+    MONITORINFOEXW info={.cbSize=sizeof info};
+    UINT32 np=0,nm=0;
+    if(!monitor || GetSystemMetrics(SM_REMOTESESSION) ||
+       !GetMonitorInfoW(monitor,(MONITORINFO *)&info) ||
+       GetDisplayConfigBufferSizes(QDC_ONLY_ACTIVE_PATHS,&np,&nm)!=ERROR_SUCCESS ||
+       !np || !nm || np>256 || nm>1024) return;
+    DISPLAYCONFIG_PATH_INFO *paths=calloc(np,sizeof *paths);
+    DISPLAYCONFIG_MODE_INFO *modes=calloc(nm,sizeof *modes);
+    if(paths && modes && QueryDisplayConfig(QDC_ONLY_ACTIVE_PATHS,&np,paths,&nm,modes,NULL)==ERROR_SUCCESS) {
+        unsigned matches=0;
+        for(UINT32 i=0;i<np;++i) {
+            DISPLAYCONFIG_PATH_INFO *p=paths+i;
+            DISPLAYCONFIG_SOURCE_DEVICE_NAME name={0};
+            name.header.type=DISPLAYCONFIG_DEVICE_INFO_GET_SOURCE_NAME;
+            name.header.size=sizeof name;
+            name.header.adapterId=p->sourceInfo.adapterId;
+            name.header.id=p->sourceInfo.id;
+            if(DisplayConfigGetDeviceInfo(&name.header)!=ERROR_SUCCESS ||
+               _wcsicmp(info.szDevice,name.viewGdiDeviceName)) continue;
+            ++matches;
+            DISPLAYCONFIG_PATH_TARGET_INFO *target=&p->targetInfo;
+            if(!target->targetAvailable ||
+               target->outputTechnology==DISPLAYCONFIG_OUTPUT_TECHNOLOGY_INDIRECT_VIRTUAL ||
+               target->outputTechnology==DISPLAYCONFIG_OUTPUT_TECHNOLOGY_MIRACAST ||
+               target->outputTechnology==DISPLAYCONFIG_OUTPUT_TECHNOLOGY_OTHER ||
+               !target->refreshRate.Numerator || !target->refreshRate.Denominator) continue;
+            *num=target->refreshRate.Numerator;
+            *den=target->refreshRate.Denominator;
+        }
+        if(matches!=1) *num=*den=0;
+    }
+    free(modes);
+    free(paths);
+}
+#endif
+
+static void display_info(int width,int height,uintptr_t parent,int refresh) {
+    static uintptr_t previous;
+    static int old_w=-1,old_h=-1;
+    static unsigned old_num,old_den,changes;
+    uintptr_t display=0;
+    unsigned num=0,den=0;
+    const char *source="unknown";
+    pc_frame_visible(width>0 && height>0);
+#ifdef _WIN32
+    if(parent) {
+        HMONITOR monitor=MonitorFromWindow((HWND)parent,MONITOR_DEFAULTTONULL);
+        display=(uintptr_t)monitor;
+        if(!refresh && display==previous && old_w==width && old_h==height) return;
+        active_refresh(monitor,&num,&den);
+        if(den) source="win32-active-path";
+    } else
+#else
+    (void)parent;
+    (void)refresh;
+#endif
+    if(window) {
+        SDL_DisplayID id=SDL_GetDisplayForWindow(window);
+        display=id;
+        const SDL_DisplayMode *mode=id ? SDL_GetCurrentDisplayMode(id) : NULL;
+        const char *name=id ? SDL_GetDisplayName(id) : NULL;
+        if(mode && name && video_driver && strcmp(video_driver,"dummy") &&
+           strcmp(video_driver,"offscreen") && !getenv("GAMESCOPE_WAYLAND_DISPLAY") &&
+           !SDL_strcasestr(name,"virtual") && !SDL_strcasestr(name,"headless") &&
+           !SDL_strcasestr(name,"dummy") && mode->refresh_rate_numerator>0 &&
+           mode->refresh_rate_denominator>0) {
+            num=(unsigned)mode->refresh_rate_numerator;
+            den=(unsigned)mode->refresh_rate_denominator;
+            source="sdl-mode";
+        }
+    }
+    if(display==previous && old_w==width && old_h==height && old_num==num && old_den==den) return;
+    previous=display;
+    old_w=width; old_h=height; old_num=num; old_den=den;
+    char rate[32]="unknown";
+    if(den) snprintf(rate,sizeof rate,"%u/%u",num,den);
+    if(++changes<=64)
+        fprintf(stderr,"[DISPLAY] mode=%s drawable=%dx%d refresh=%s source=%s clock=60 change=%u\n",
+                TOPSPIN_XBE_NAME,width,height,rate,source,changes);
+}
+
 /* 0 while the worker is running. Pass errors to the owning thread so it
  * can stop input and close the current traces before exiting. */
 static atomic_int worker_error;
@@ -360,8 +455,85 @@ static void trace_miniport(uint64_t total_frames) {
         xbox_Nv2aRegRead(0xfd600100u),xbox_Nv2aRegRead(0xfd600140u),
         xbox_Nv2aRegRead(0xfd000140u));
 }
+/* Only the render owner consumes events. At exit close admission first,
+ * then take over only when no present/drain is in progress. In particular
+ * the SDL thread must never wait for an executor requesting a surface. */
+static pthread_mutex_t present_lock = PTHREAD_MUTEX_INITIALIZER;
+enum { FRAME_RUNNING, FRAME_CLOSING, FRAME_REPORTED };
+static atomic_int frame_closing;
+static uint32_t worker_number(const char *key);
+
+/* A supervisor-owned anonymous page, never part of the launch page or
+ * save data. The parent reads these two words only after process exit. */
+static void publish_endpoints(const uint64_t times[2]) {
+    uint32_t channel=worker_number("TOPSPIN_HANDOFF_CLOCK");
+    if(!channel) return;
+#ifdef _WIN32
+    void *view=MapViewOfFile((HANDLE)(uintptr_t)channel,FILE_MAP_WRITE,0,0,16);
+    if(view) {
+        memcpy(view,times,16);
+        UnmapViewOfFile(view);
+    }
+#else
+    int fd=(int)channel;
+    struct stat info;
+    const int required=F_SEAL_SHRINK|F_SEAL_GROW|F_SEAL_SEAL;
+    int seals=fcntl(fd,F_GET_SEALS);
+    if(fd>2 && seals>=0 && (seals&required)==required && !fstat(fd,&info) &&
+       S_ISREG(info.st_mode) && !info.st_nlink && info.st_size==16) {
+        ssize_t written=pwrite(fd,times,16,0);
+        (void)written;
+    }
+#endif
+}
+
+static void drain_frame_events(void) {
+    PcVkFrameEvent events[16];
+    uint64_t lost=0;
+    unsigned n;
+    do {
+        n=pc_vk_frame_events(events,16,&lost);
+        for(unsigned i=0;i<n;++i) pc_frame_gpu_event(events+i);
+    } while(n==16);
+    pc_frame_drain_done(lost);
+}
+
 static void report_frame_stats(void) {
+    int state=FRAME_RUNNING;
+    if(!atomic_compare_exchange_strong(&frame_closing,&state,FRAME_CLOSING)) {
+        /* Firmware exit and window close can race to terminate the process.
+         * Let the first caller publish the endpoints, with a bounded grace
+         * period in case the owner is blocked in the driver. */
+        uint64_t start=SDL_GetTicks();
+        while(atomic_load(&frame_closing)!=FRAME_REPORTED && SDL_GetTicks()-start<250)
+            SDL_Delay(1);
+        return;
+    }
+    uint64_t shutdown=pc_frame_clock_ns();
+    pc_vk_shutdown();
+    uint64_t vk_done=pc_frame_clock_ns();
+    for(unsigned retry=0; pthread_mutex_trylock(&present_lock); ++retry) {
+        if(retry==50) {
+            fputs("[FRAME-PACING] shutdown=owner-busy\n",stderr);
+            atomic_store(&frame_closing,FRAME_REPORTED);
+            return;
+        }
+        SDL_Delay(1);
+    }
+    drain_frame_events();
+    /* Admission is closed. No further present can mutate the final totals. */
+    pthread_mutex_unlock(&present_lock);
+    PcFrameTagCounts counts;
+    pc_frame_tag_counts(&counts);
+    fprintf(stderr,"[FRAME-PACING] marks=%llu overflow=%llu unknown=%llu mixed=%llu ambiguous=%llu\n",
+            (unsigned long long)counts.marks,(unsigned long long)counts.overflow,
+            (unsigned long long)counts.unknown,(unsigned long long)counts.mixed,
+            (unsigned long long)counts.ambiguous);
     pc_frame_stats_report(TOPSPIN_XBE_NAME);
+    uint64_t times[2];
+    pc_frame_worker_finish(shutdown,vk_done,times);
+    publish_endpoints(times);
+    atomic_store(&frame_closing,FRAME_REPORTED);
 }
 
 static void present(void) {
@@ -375,16 +547,25 @@ static void present(void) {
     if(atomic_exchange_explicit(&dump_requested,0,memory_order_relaxed))
         nv2a_pb_request_dump_next();
     PcVkFrame canvas;
+    pthread_mutex_lock(&present_lock);
+    if(atomic_load(&frame_closing)) { pthread_mutex_unlock(&present_lock); return; }
+    pc_vk_identify_present(pc_frame_take_present());
     PcVkResult result=pc_vk_present(&canvas);
+    uint64_t now=SDL_GetTicksNS();
+    uint64_t exec_ns=PC_FRAME_NS_UNKNOWN,fence_ns=PC_FRAME_NS_UNKNOWN;
+    uint32_t interval=0, shaders=0, pipelines=0;
+    if(result!=PC_VK_FAILED) {
+        interval=nv2a_pb_frame_timing(&exec_ns);
+        fence_ns=pc_vk_frame_timing(&shaders,&pipelines);
+    }
+    pc_frame_post_return(now,exec_ns,shaders,pipelines,result);
+    drain_frame_events();
+    pthread_mutex_unlock(&present_lock);
     if(result==PC_VK_FAILED) {
         if(!pc_vk_stopping()) fputs("[PRESENT] Vulkan frame failed\n",stderr);
         return;
     }
-    uint64_t now=SDL_GetTicksNS();
     uint64_t frame=atomic_fetch_add(&frames,1)+1;
-    uint64_t exec_ns;
-    uint32_t interval=nv2a_pb_frame_timing(&exec_ns), shaders, pipelines;
-    uint64_t fence_ns=pc_vk_frame_timing(&shaders,&pipelines);
     pc_frame_stats_present(TOPSPIN_XBE_NAME,now,interval?interval:(guest_present_interval()&7u),
                            exec_ns,fence_ns,shaders,pipelines,
                            result==PC_VK_QUEUED || result==PC_VK_OFFSCREEN);
@@ -410,25 +591,42 @@ static void present(void) {
     }
 }
 
+#if TOPSPIN_FRAMEWORK_VIDEO_PROFILE == 2
+static void present_idle_movie(void) {
+    /* Only the idle service bypasses the tagged PGRAPH callback. */
+#ifdef TOPSPIN_TAGGED_EXECUTOR
+    nv2a_pb_idle_present();
+#endif
+    present();
+}
+#endif
+
 /* These addresses were matched against the identical 50 original bytes in
  * each image, then translated through that image's section table. The bridge
  * still validates all 50 bytes before accepting any instruction. */
-typedef struct {const char *name; uint32_t probe,device;} ImageProfile;
+typedef struct {const char *name; uint32_t probe,device,image;} ImageProfile;
 static const ImageProfile *image_profile(void) {
     static const ImageProfile probes[]={
-        {"default.xbe",0x000b5e75,0x000674d8},
-        {"TopSpin(Menu).xbe",0x001a8595,0x00166058},
-        {"TopSpin(Game).xbe",0x001d3d75,0x001b9438},
-        {"TopSpin(Career).xbe",0x0019130a,0x00157638},
-        {"TopSpin(Training).xbe",0x001dfe95,0x001c5548},
-        {"TopSpin(PlayerCreator).xbe",0x001a29f5,0x00168c68},
-        {"TopSpin(Shop).xbe",0x0018d7ca,0x00153b08},
-        {"TopSpin(Online).xbe",0x002a9b15,0x0026fa18},
-        {"TopSpin(Stop).xbe",0x0006fe01,0x000601c8}
+        {"default.xbe",0x000b5e75,0x000674d8,PC_IMAGE_BOOT},
+        {"TopSpin(Menu).xbe",0x001a8595,0x00166058,PC_IMAGE_MENU},
+        {"TopSpin(Game).xbe",0x001d3d75,0x001b9438,PC_IMAGE_GAME},
+        {"TopSpin(Career).xbe",0x0019130a,0x00157638,PC_IMAGE_CAREER},
+        {"TopSpin(Training).xbe",0x001dfe95,0x001c5548,PC_IMAGE_TRAINING},
+        {"TopSpin(PlayerCreator).xbe",0x001a29f5,0x00168c68,PC_IMAGE_PLAYER_CREATOR},
+        {"TopSpin(Shop).xbe",0x0018d7ca,0x00153b08,PC_IMAGE_SHOP},
+        {"TopSpin(Online).xbe",0x002a9b15,0x0026fa18,PC_IMAGE_ONLINE},
+        {"TopSpin(Stop).xbe",0x0006fe01,0x000601c8,PC_IMAGE_STOP}
     };
     for(unsigned i=0;i<sizeof(probes)/sizeof(*probes);i++)
         if(!strcmp(TOPSPIN_XBE_NAME,probes[i].name)) return &probes[i];
     return NULL;
+}
+
+static uint32_t worker_number(const char *key) {
+    const char *value=getenv(key);
+    if(!value || !*value || strspn(value,"0123456789")!=strlen(value)) return 0;
+    unsigned long long n=strtoull(value,NULL,10);
+    return n<=UINT32_MAX ? (uint32_t)n : 0;
 }
 
 static void device_failure(const char *operation,int32_t result,void *user) {
@@ -532,8 +730,16 @@ static void *run_guest(void *unused) {
 #endif
     /* Layout coordinates stay fixed. The configured raster and output
      * dimensions are resolved independently by the PC renderer. */
+    pthread_mutex_lock(&present_lock);
+    if(atomic_load(&frame_closing)) { pthread_mutex_unlock(&present_lock); return NULL; }
     PcVkResult startup=pc_vk_set_raster_fit(topspin_render_fit)
         ? topspin_open_window_canvas(foreign_window,video_driver) : PC_VK_FAILED;
+    if(startup==PC_VK_QUEUED) {
+        /* The first independent Wayland commit has no guest presentation. */
+        pc_frame_post_return(SDL_GetTicksNS(),PC_FRAME_NS_UNKNOWN,0,0,startup);
+        drain_frame_events();
+    }
+    pthread_mutex_unlock(&present_lock);
     if(startup==PC_VK_FAILED) {
         host_fatal("Vulkan canvas initialization failed.");
         atomic_store(&worker_error,TOPSPIN_VULKAN_STARTUP_ERROR);
@@ -543,7 +749,7 @@ static void *run_guest(void *unused) {
         atomic_store(&host_window_presented,1);
     pgraph_d3d11_init(); pgraph_d3d11_set_frame_end_callback(present);
 #if TOPSPIN_FRAMEWORK_VIDEO_PROFILE == 2
-    if (!topspin_overlay_start(present))
+    if (!topspin_overlay_start(present_idle_movie))
         fputs("[VIDEO] video composition unavailable, continuing without the intro plane\n",stderr);
 #endif
     xbox_kernel_init(); xbox_path_init(game_dir,save_dir);
@@ -565,7 +771,10 @@ static void *run_guest(void *unused) {
  * supervisor must receive the failure before it can start another image. */
 static void host_stop(int status) {
     report_frame_stats();
-    pc_vk_shutdown();
+#ifdef TOPSPIN_TAGGED_EXECUTOR
+    /* _exit bypasses both firmware return and normal executor teardown. */
+    nv2a_pb_cost_report();
+#endif
     topspin_host_input_shutdown();
     uint64_t elapsed=SDL_GetTicksNS();
     topspin_timing_trace_poll(elapsed,1);
@@ -603,6 +812,7 @@ int main(int argc,char **argv) {
         printf("{\"width\":%u,\"height\":%u}\n",width,height);return 0;
     }
     if(argc!=4) { fprintf(stderr,"Usage: %s game-directory image.xbe save-directory\n",argv[0]); return 2; }
+    uint64_t worker_start=pc_frame_clock_ns();
     game_dir=argv[1]; xbe_path=argv[2]; save_dir=argv[3];
     const char *name=strrchr(xbe_path,'/');
 #ifdef _WIN32
@@ -794,6 +1004,11 @@ int main(int argc,char **argv) {
         if(!video_driver || strcmp(video_driver,"wayland")) SDL_RaiseWindow(window);
     }
     publish_drawable(window_w,window_h);
+#ifdef _WIN32
+    display_info(window_w,window_h,parent_hwnd,1);
+#else
+    display_info(window_w,window_h,0,1);
+#endif
     surface_event=SDL_RegisterEvents(1);
     if(surface_event==(uint32_t)-1) { host_fatal(SDL_GetError()); SDL_Quit(); return 1; }
 #ifndef _WIN32
@@ -821,6 +1036,15 @@ int main(int argc,char **argv) {
     pgraph_d3d11_set_present_surface_callback(select_present_surface);
     pgraph_d3d11_set_diagnostic_readback_callback(d3d8_vk_rt_readback);
     if(sxui_available()&&!topspin_sprite_ui_register_backend()){host_fatal("Cannot configure executor-owned sprite filtering");return 2;}
+    const ImageProfile *profile=image_profile();
+    const char *review=getenv("TOPSPIN_REVIEW_ROUTE");
+    PcFrameWorker worker={worker_number("TOPSPIN_WORKER_GENERATION"),
+                          profile ? profile->image : PC_IMAGE_UNKNOWN,0};
+    if(review && !strcmp(review,"1") && worker.image==PC_IMAGE_GAME)
+        worker.leg=worker_number("TOPSPIN_REVIEW_LEG");
+    pc_frame_worker_start(TOPSPIN_XBE_NAME,worker.generation,worker.leg,worker_start);
+    if(!pc_frame_tag_register(pc_frame_host_callbacks(),&worker))
+        fputs("[FRAME-PACING] registration=failed\n",stderr);
     topspin_controls_start();
     pthread_attr_t attr; pthread_attr_init(&attr); pthread_attr_setstacksize(&attr,8u*1024u*1024u);
     pthread_t guest;
@@ -833,11 +1057,18 @@ int main(int argc,char **argv) {
         if(error) host_stop(error);
 #ifdef _WIN32
         if(topspin_windows_poll_input())host_quit();
+        int mode_changed=0;
 #else
         if(foreign_window&&parent_quit_requested) host_quit();
 #endif
         SDL_Event event;
         while(SDL_PollEvent(&event)) {
+#ifdef _WIN32
+            if(event.type==SDL_EVENT_DISPLAY_CURRENT_MODE_CHANGED ||
+               event.type==SDL_EVENT_DISPLAY_DESKTOP_MODE_CHANGED ||
+               event.type==SDL_EVENT_DISPLAY_ADDED || event.type==SDL_EVENT_DISPLAY_REMOVED)
+                mode_changed=1;
+#endif
             if(event.type==SDL_EVENT_QUIT) {
                 host_quit();
             }
@@ -852,15 +1083,27 @@ int main(int argc,char **argv) {
                 pthread_mutex_unlock(&request->mutex);
             }
             if(window && (event.type==SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED ||
+                          event.type==SDL_EVENT_WINDOW_DISPLAY_CHANGED ||
+                          event.type==SDL_EVENT_DISPLAY_CURRENT_MODE_CHANGED ||
                           event.type==SDL_EVENT_WINDOW_MINIMIZED ||
                           event.type==SDL_EVENT_WINDOW_RESTORED ||
                           event.type==SDL_EVENT_WINDOW_MAXIMIZED)) {
-                if(SDL_GetWindowFlags(window)&SDL_WINDOW_MINIMIZED) publish_drawable(0,0);
-                else if(SDL_GetWindowSizeInPixels(window,&window_w,&window_h))
-                    publish_drawable(window_w,window_h);
+                if((SDL_GetWindowFlags(window)&SDL_WINDOW_MINIMIZED) ||
+                   !SDL_GetWindowSizeInPixels(window,&window_w,&window_h)) window_w=window_h=0;
+                publish_drawable(window_w,window_h);
+                display_info(window_w,window_h,0,1);
             }
         }
+#ifdef _WIN32
+        /* Coalesce mode notifications. A stable parent needs no periodic
+         * driver query on the thread that services controller input. */
+        if(parent_hwnd) {
+            host.drawable_size(&window_w,&window_h,NULL);
+            display_info(window_w,window_h,parent_hwnd,mode_changed);
+        }
+#endif
         topspin_controls_finish_events();
+        pc_frame_poll_report();
 #ifdef TOPSPIN_MENU_HOST
         if(menu_pc_enabled) {
             TopspinMenuPcRequest request=topspin_menu_pc_take_host_request();

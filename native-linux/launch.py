@@ -3,15 +3,18 @@
 Own work: djultra64. No guest assets are modified.
 """
 import argparse
+import fcntl
 from contextlib import nullcontext
 import json
 import os
 from pathlib import Path
 import re
 import stat
+import struct
 import subprocess
 import sys
 import tempfile
+import time
 from window_owner import PersistentWindow
 
 HERE = Path(__file__).resolve().parent
@@ -182,9 +185,39 @@ def freeze_render_preferences(environment, session):
     environment['TOPSPIN_SESSION_RENDER_INI'] = str(path)
 
 
+def review_route(environment):
+    if environment.get('TOPSPIN_REVIEW_ROUTE') != '1':
+        return False
+    conflicts = (
+        'TOPSPIN_SCENE_RATE', 'TOPSPIN_SCENE_RATE_INTRO', 'TOPSPIN_INTERNAL_HEIGHT',
+        'TOPSPIN_RENDER_SCALE', 'TOPSPIN_SESSION_INTERNAL_HEIGHT', 'TOPSPIN_REVIEW_LEG',
+        'RECOMP_TEXTURE_EPOCH', 'RECOMP_VBLANK_HZ', 'RECOMP_FRAMES_IN_FLIGHT',
+        'RECOMP_PRESENT_HOST_WAIT', 'RECOMP_RT_BUDGET_MB', 'RECOMP_TIMER_DEADLINE_WAIT',
+        'TOPSPIN_FLIP_SYNC', 'TOPSPIN_NATIVE_SCANOUT', 'TOPSPIN_NATIVE_FRAME_REQUESTS',
+        'TOPSPIN_NATIVE_VBLANK', 'TOPSPIN_COMMAND_WAIT', 'TOPSPIN_NATIVE_SUBMIT',
+        'TOPSPIN_MANUAL_DIAGNOSTICS', 'RECOMP_HEADLESS', 'RECOMP_PAD_SCRIPT', 'RECOMP_PAD_PRESS',
+        'RECOMP_PAD_LIVE', 'RECOMP_INPUT_VIRTUAL_PADS', 'TOPSPIN_DIAGNOSTIC_VIRTUAL_PAD',
+        'RECOMP_WINDOW_SHOT', 'TOPSPIN_CAPTURE_PREFIX', 'TOPSPIN_BLACK_WATCH_PREFIX',
+        'TOPSPIN_REPLAY_SAMPLE_PREFIX', 'TOPSPIN_CROWD_CAPTURE_PREFIX',
+        'RECOMP_POINT_CAPTURE_PREFIX', 'RECOMP_HAIR_CAPTURE_PREFIX', 'TOPSPIN_FRAME_CSV',
+        'TOPSPIN_DRIVER_PRESENT_TIMING',
+    )
+    for name in conflicts:
+        if name == 'TOPSPIN_MANUAL_DIAGNOSTICS' and environment.get(name) == '0':
+            continue
+        if environment.get(name):
+            raise ValueError(f'Owner review conflicts with {name}')
+    if environment.get('TOPSPIN_REVIEW_1080') == '1':
+        print('[LAUNCH] review 1080 client is Windows-only', flush=True)
+    return True
+
+
 def supervise(image, build_dir, assets, saves, *, lock_fd=None):
     # Never import caller-supplied IN/OUT, including snapshots from a past run.
     child_env = os.environ.copy()
+    review = review_route(child_env)
+    if not review:
+        child_env.pop('TOPSPIN_REVIEW_LEG', None)
     select_prompt_cache(build_dir, child_env)
     child_env.pop('TOPSPIN_LAUNCH_PAGE_IN', None)
     child_env.pop('TOPSPIN_LAUNCH_PAGE_OUT', None)
@@ -202,10 +235,44 @@ def supervise(image, build_dir, assets, saves, *, lock_fd=None):
     with tempfile.TemporaryDirectory(prefix='topspin-launch-', dir=session_root) as directory:
         freeze_render_preferences(child_env, Path(directory))
         return _supervise_session(image, build_dir, assets, saves, child_env, initial_command,
-                                  directory, initial_family, csv_prefix, lock_fd)
+                                  directory, initial_family, csv_prefix, lock_fd, review)
+
+def run_worker(window, command, env, image, number, previous):
+    """Exchange only two monotonic timestamps, outside the guest launch page."""
+    env.pop('TOPSPIN_HANDOFF_CLOCK', None)
+    env['TOPSPIN_WORKER_GENERATION'] = str(number)
+    clock = None
+    try:
+        clock = os.memfd_create('frame-clock', os.MFD_CLOEXEC | os.MFD_ALLOW_SEALING)
+        os.ftruncate(clock, 16)
+        fcntl.fcntl(clock, fcntl.F_ADD_SEALS,
+                   fcntl.F_SEAL_SHRINK | fcntl.F_SEAL_GROW | fcntl.F_SEAL_SEAL)
+        env['TOPSPIN_HANDOFF_CLOCK'] = str(clock)
+    except (OSError, AttributeError):
+        if clock is not None:
+            os.close(clock)
+        clock = None
+    first = last = 0
+    try:
+        spawn = time.monotonic_ns()
+        status = window.run(command, env, image=image, clock_fd=clock)
+        exit_time = time.monotonic_ns()
+        if clock is not None:
+            try:
+                first, last = struct.unpack('=QQ', os.pread(clock, 16, 0))
+            except (OSError, struct.error):
+                pass
+    finally:
+        if clock is not None:
+            os.close(clock)
+    gap = first - previous if first >= previous > 0 else 'unknown'
+    print(f'[HANDOFF] gen={number} image={image} spawn_ns={spawn} exit_ns={exit_time} '
+          f'previous_ns={previous} first_ns={first} last_ns={last} gap_ns={gap}', flush=True)
+    return status, last
+
 
 def _supervise_session(image, build_dir, assets, saves, child_env, initial_command, directory,
-                       initial_family, csv_prefix, lock_fd):
+                       initial_family, csv_prefix, lock_fd, review=False):
     imported = None
     with PersistentWindow(build_dir, child_env, video_executable=Path(initial_command[0]),
                           lock_fd=lock_fd) as window:
@@ -222,6 +289,8 @@ def _supervise_session(image, build_dir, assets, saves, child_env, initial_comma
             stream.write((initial_family + '\n').encode('ascii'))
         child_env['TOPSPIN_CONTROLLER_SESSION_FILE'] = str(family_path)
         generation = 0
+        last_queue = 0
+        game_starts = 0
         while True:
             closing = window.close_status()
             if closing is not None:
@@ -258,9 +327,19 @@ def _supervise_session(image, build_dir, assets, saves, child_env, initial_comma
                     live.write_text('')
                     env['RECOMP_PAD_LIVE'] = str(live)
                     print(f'[LAUNCH] fresh live input: {live}', flush=True)
+            if review:
+                if image == 'game':
+                    game_starts += 1
+                leg = game_starts if image == 'game' and game_starts <= 3 else 0
+                env['TOPSPIN_REVIEW_LEG'] = str(leg)
+                if leg == 3:
+                    env['TOPSPIN_SCENE_RATE'] = 'original'
+                rate = 'original' if leg == 3 else 'saved'
+                print(f'[LAUNCH] review gen={generation + 1} image={image} leg={leg} '
+                      f'game_starts={game_starts} rate={rate} height=saved', flush=True)
             print(f'[LAUNCH] {generation}: {image} ({filename})', flush=True)
             # No shell, pipes, backgrounding, display/focus or console overrides.
-            status = window.run(command, env, image=image)
+            status, last_queue = run_worker(window, command, env, image, generation + 1, last_queue)
             if status == 123:  # TOPSPIN_VULKAN_STARTUP_ERROR in image_handoff.h
                 print('Could not start Vulkan. Max Spin needs a discrete or integrated GPU with Vulkan 1.1 or newer. Check the graphics driver and MaxSpin.log.', file=sys.stderr, flush=True)
             if status != 0:
