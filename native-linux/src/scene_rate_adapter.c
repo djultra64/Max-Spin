@@ -91,13 +91,23 @@ typedef struct {
     uint16_t rect[4], inner[4], viewport[4]; /* last ones */
 } Camera;
 
+/* The main camera as it was last handed to the renderer. */
+typedef struct {
+    int known;
+    uint32_t object;
+    float eye[3], target[3];
+} Applied;
+
 /* Kept between sequences. */
 static _Thread_local struct {
     int ready, rendering;
-    uint32_t app, serial, drawn, sequences, phase;
+    int cut;                            /* the next image does not follow the last */
+    uint32_t app, serial, drawn, sequences;
+    uint32_t image, phase;              /* sequence and phase of the last image */
+    uint32_t entry;                     /* camera whose view is being drawn */
+    Applied applied;
     PcFrameTag tag;
     UpdateTrace now;
-    uint16_t whole[4];                  /* the rectangle that ends the insets */
     /* traversal of the bodies */
     uint32_t owner, manager[SLOTS];
     unsigned tracks;                    /* of the traversal in progress */
@@ -111,7 +121,12 @@ static _Thread_local struct {
 
 /* One sequence. */
 static _Thread_local struct {
-    uint32_t id, phase, first, last, updates, rendered, shots;
+    uint32_t id, phase, updates;
+    uint32_t first, last, rendered;     /* updates that reached an image */
+    uint32_t shots, doubtful;           /* cuts of the main camera, and leaps */
+    uint32_t uncounted;                 /* images whose cameras were not as counted */
+    int shot_unsure, views_unsure;
+    Applied shown;                      /* main camera of the last image */
     uint32_t excess, skipped, traversals, moved, other, altered;
     uint32_t records, samples, out_of_range, early_end, late_start, jumps;
     float jump_max;                     /* squared */
@@ -195,40 +210,32 @@ static void mark(void)
     pc_frame_tag_mark(at,&m.tag);
 }
 
-static void identify(uint32_t phase, uint32_t flags)
+/* The commands of an update belong to it and claim nothing else: only its image
+ * can tell the phase and the sequence that the title ends up showing. */
+static void neutral(void)
 {
     pc_frame_tag_init(&m.tag);
-    m.tag.phase = phase;
     m.tag.update = m.serial;
-    m.tag.flags = flags;
-    m.tag.valid |= PC_TAG_HAS_PHASE | PC_TAG_HAS_UPDATE;
-    if (s.id) {
-        m.tag.sequence = s.id;
-        m.tag.valid |= PC_TAG_HAS_SEQUENCE;
-    }
-    m.now.flags = flags;
+    m.tag.valid |= PC_TAG_HAS_UPDATE;
 }
 
-/* The current update has not been drawn yet: its image still has to come. */
-static int pending(void) { return m.serial && m.serial != m.drawn; }
-
-void topspin_motion_update(uint32_t app, uint32_t phase, uint32_t flags)
+void topspin_motion_update(uint32_t app)
 {
-    if (m.ready && m.phase == PC_TAG_PHASE_PAUSED && phase != PC_TAG_PHASE_PAUSED)
-        flags |= PC_TAG_DISCONTINUITY;
     m.ready = 1;
+    m.rendering = 0;
     m.app = app;
-    m.phase = phase;
     m.owner = 0;
     m.view = m.subject = m.current = -1;
-    ++m.serial;
+    if (!++m.serial) m.serial = 1;
     memset(&m.now,0,sizeof m.now);
     m.now.update = m.serial;
-    if (s.id) {
-        if (!s.updates++) flags |= PC_TAG_DISCONTINUITY;
-    }
-    identify(phase,flags);
+    neutral();
     mark();
+}
+
+void topspin_motion_updated(void)
+{
+    if (s.id) ++s.updates;
 }
 
 /* Playback did not continue from its last step. */
@@ -236,35 +243,19 @@ void topspin_motion_discontinuity(void)
 {
     if (!m.ready || !s.id) return;
     memset(s.presence,0,sizeof s.presence);
-    m.now.flags |= PC_TAG_DISCONTINUITY;
-    m.tag.flags |= PC_TAG_DISCONTINUITY;
-    mark();
+    m.cut = 1;
 }
 
-/* A start inside an update takes that update, whose image is the first of the
- * sequence. One that arrives after its image waits for the next update. */
+/* Nothing is marked or opened yet: a sequence exists for the renderer from its
+ * first image on, and one that ends before it has none. */
 uint32_t topspin_motion_begin(uint32_t phase, uint32_t app)
 {
-    const int now = pending();
     memset(&s,0,sizeof s);
-    s.id = ++m.sequences;
+    if (!++m.sequences) m.sequences = 1;
+    s.id = m.sequences;
     s.phase = phase;
-    s.first = now ? m.serial : m.serial+1;
-    s.last = s.first-1;
     m.app = app;
-    m.phase = phase;
-    PcFrameTag first;
-    pc_frame_tag_init(&first);
-    first.phase = phase;
-    first.sequence = s.id;
-    first.update = s.first;
-    first.valid |= PC_TAG_HAS_PHASE | PC_TAG_HAS_SEQUENCE | PC_TAG_HAS_UPDATE;
-    pc_frame_sequence_begin(&first);
-    if (now) {
-        s.updates = 1;
-        identify(phase,PC_TAG_WHOLE | PC_TAG_DISCONTINUITY);
-        mark();
-    }
+    m.cut = 1;
     return s.id;
 }
 
@@ -433,42 +424,105 @@ static uint32_t director(uint32_t app)
     return ram(d,0xb0) && word(d) == 0x236774 && word(d+4) == app ? d : 0;
 }
 
+/* After 143C30 the renderer holds the camera at app+10, with the eye and the
+ * target that it left in the application. The title can choose another one
+ * before the image, which would still show this. */
+void topspin_motion_camera(uint32_t app)
+{
+    m.applied.known = 0;
+    if (!ram(app,0x647c) || word(app) != 0x2366fc) return;
+    m.applied.object = word(app+0x10);
+    memcpy(m.applied.eye,address(app+0xd4),sizeof m.applied.eye);
+    memcpy(m.applied.target,address(app+0xe0),sizeof m.applied.target);
+    m.applied.known = m.applied.object != 0;
+}
+
+/* One camera that moves far or turns sharply in a single step has probably cut
+ * to another shot. Probably is not enough to number it. */
+static int leap(const Applied *a, const Applied *b)
+{
+    float aa = 0, bb = 0, ab = 0, moved = 0;
+    for (unsigned i=0; i<3; ++i) {
+        const float u = a->target[i]-a->eye[i], v = b->target[i]-b->eye[i];
+        const float d = b->eye[i]-a->eye[i];
+        aa += u*u;
+        bb += v*v;
+        ab += u*v;
+        moved += d*d;
+    }
+    if (!(aa < 1e18f && bb < 1e18f && moved < 1e18f)) return 1;
+    return (moved > 1 && moved > 0.0625f*aa) || ab <= 0 || ab*ab < 0.883f*aa*bb;
+}
+
 /* The bodies seen by a camera say nothing about those of its next shot. */
 static void new_shot(unsigned view)
 {
-    Camera *c = &s.camera[view];
-    ++c->shots;
-    ++s.shots;
+    ++s.camera[view].shots;
     memset(s.presence[view],0,sizeof s.presence[view]);
-    m.now.flags |= PC_TAG_DISCONTINUITY;
-    m.tag.flags |= PC_TAG_DISCONTINUITY;
+}
+
+/* The number of the shot is that of the main camera. The insets count theirs. */
+static void observe_main(void)
+{
+    const Applied before = s.shown;
+    s.shown = m.applied;
+    if (!m.applied.known) s.shot_unsure = 1;
+    else if (!s.rendered || (before.known && before.object != m.applied.object)) {
+        ++s.shots;
+        new_shot(0);
+        if (s.rendered) m.cut = 1;
+    } else if (!before.known || leap(&before,&m.applied)) {
+        ++s.doubtful;
+        s.shot_unsure = 1;
+        new_shot(0);
+        m.cut = 1;
+    }
+    m.now.shot = (uint8_t)(s.shots < UINT8_MAX ? s.shots : UINT8_MAX);
+    if (s.shot_unsure) return;
+    m.tag.shot = s.shots;
+    m.tag.valid |= PC_TAG_HAS_SHOT;
+}
+
+/* A camera of the director that F0330 will draw. */
+static int active(uint32_t entry) { return *address(entry) && *address(entry+1); }
+
+static uint32_t cameras(uint32_t d, uint32_t *list)
+{
+    const uint32_t count = word(d+0x2c);
+    *list = word(d+0x30);
+    return count <= 64 && span(*list,count,0xa0) ? count : 0;
 }
 
 /* Which cameras the title will draw, each followed by its place in the list.
  * One that vanishes and returns to the same shot keeps its history: that is a
- * fault to report and not a cut. */
-static void observe_cameras(uint32_t app)
+ * fault to report and not a cut. Nothing writes to the list before F0330 reads
+ * it. If any part of it cannot be read, the number of views is unknown. */
+static void observe_insets(uint32_t app)
 {
-    const uint32_t d = s.phase == PC_TAG_PHASE_REPLAY ? director(app) : 0;
-    uint32_t expected = 1, views = 1;
-    if (!s.camera[0].known) {
-        s.camera[0].known = 1;
-        new_shot(0);
+    const uint32_t d = director(app);
+    uint32_t expected = 1, views = 1, list = 0;
+    if (!d) {
+        s.views_unsure = 1;
+        return;
     }
-    if (d && *address(d+0xac)) {
-        const uint32_t list = word(d+0x30), count = word(d+0x2c);
-        if (count <= 64 && span(list,count,0xa0)) for (uint32_t i=0; i<count; ++i) {
+    if (*address(d+0xac) && !*address(app+0x6428) && (int32_t)word(d+0x2c) > 0) {
+        const uint32_t count = cameras(d,&list);
+        if (!count) {
+            s.views_unsure = 1;
+            return;
+        }
+        for (uint32_t i=0; i<count; ++i) {
             const uint32_t entry = list+i*0xa0;
-            if (!*address(entry) || !*address(entry+1)) continue;
+            if (!active(entry)) continue;
             ++views;
             if (i+1 >= VIEWS) {
                 ++s.excess;
                 continue;
             }
             Camera *c = &s.camera[i+1];
-            const uint32_t setup = word(entry+0x88), cut = word(entry+0x8c);
+            const uint32_t setup = word(entry+0x88), shot = word(entry+0x8c);
             const uint32_t counter = word(entry+0x98);
-            const int same = c->known && c->setup == setup && c->cut == cut && counter >= c->counter;
+            const int same = c->known && c->setup == setup && c->cut == shot && counter >= c->counter;
             if (!same || c->absent > BLINK) new_shot(i+1);
             else if (c->absent) {
                 ++c->blinks;
@@ -476,22 +530,22 @@ static void observe_cameras(uint32_t app)
             }
             c->known = 1;
             c->setup = setup;
-            c->cut = cut;
+            c->cut = shot;
             c->counter = counter;
             c->absent = 0;
             expected |= 1u << (i+1);
         }
     }
+    s.camera[0].known = 1;
     for (unsigned v=0; v<VIEWS; ++v) {
         Camera *c = &s.camera[v];
         if (expected & (1u << v)) ++c->expected;
         else if (c->known && c->absent < 1000000) ++c->absent;
     }
     m.now.expected = (uint8_t)expected;
-    m.now.shot = (uint8_t)s.shots;
-    m.tag.shot = s.shots;
+    if (s.views_unsure) return;
     m.tag.view_count = views;
-    m.tag.valid |= PC_TAG_HAS_SHOT | PC_TAG_HAS_VIEW_COUNT;
+    m.tag.valid |= PC_TAG_HAS_VIEW_COUNT;
 }
 
 enum { PASS_NONE, PASS_SCENE, PASS_OVERLAY };
@@ -500,11 +554,7 @@ enum { PASS_NONE, PASS_SCENE, PASS_OVERLAY };
 /* view: 0 for the main one, else the place of the camera in the list plus 1. */
 static void enter(uint32_t view, uint32_t pass)
 {
-    /* A wipe draws over the scene inside the same traversal. */
-    const uint32_t wipe = word(m.app+0x6400);
     const int known = pass && view != UNKNOWN_VIEW;
-    const int plain = known && pass == PASS_SCENE && ram(wipe,0x244) && word(wipe) == 0x244f18 &&
-                      !*address(wipe+0x240);
     m.view = view < VIEWS ? (int)view : -1;
     m.current = m.subject = -1;
     m.tag.view = known ? view : 0;
@@ -513,35 +563,83 @@ static void enter(uint32_t view, uint32_t pass)
     m.tag.valid &= ~(PC_TAG_HAS_VIEW | PC_TAG_HAS_PASS | PC_TAG_HAS_ACTOR);
     if (pass) m.tag.valid |= PC_TAG_HAS_PASS;
     if (known) m.tag.valid |= PC_TAG_HAS_VIEW;
-    m.tag.flags = (m.tag.flags & ~PC_TAG_VERIFIED_SCENE) | (plain ? PC_TAG_VERIFIED_SCENE : 0);
+    m.tag.flags &= ~PC_TAG_VERIFIED_SCENE;
     mark();
 }
 
+/* A body drawn by its own routine in a view that was recognized, with no wipe
+ * over it. Nothing else is called a scene. */
+static int plain_scene(void)
+{
+    const uint32_t wipe = ram(m.app,0x647c) ? word(m.app+0x6400) : 0;
+    return (m.tag.valid & PC_TAG_HAS_VIEW) && m.tag.pass == PASS_SCENE &&
+           m.phase != PC_TAG_PHASE_WIPE && ram(wipe,0x244) && word(wipe) == 0x244f18 &&
+           !*address(wipe+0x240);
+}
+
+/* This image belongs to the sequence that is still open. */
+static int observing(void) { return m.rendering && s.id && m.image == s.id; }
+
 static void examine(void) __attribute__((noinline));
 
-void topspin_motion_render(uint32_t app, int begin)
+/* What an image says of itself is decided here and holds until the next update,
+ * even if its sequence ends while it is being drawn. */
+static void identify(uint32_t app, uint32_t phase, uint32_t flags)
 {
-    if (!m.ready || app != m.app || !ram(app,0x647c) || word(app) != 0x2366fc) return;
-    if (begin) {
-        m.rendering = 1;
-        if (s.id) observe_cameras(app);
-        enter(0,PASS_SCENE);
-        memcpy(m.now.view[0].rect,m.whole,sizeof m.whole);
-        return;
+    neutral();
+    if (m.drawn == m.serial) {
+        /* A second image of the same update. */
+        memset(m.now.view,0,sizeof m.now.view);
+        m.now.roots = 0;
+        m.now.tracks = m.now.returned = 0;
     }
-    if (!m.rendering) return;
-    /* What follows belongs to no view until the next image. */
-    enter(0,PASS_NONE);
+    if (m.phase == PC_TAG_PHASE_PAUSED && phase != PC_TAG_PHASE_PAUSED) m.cut = 1;
+    m.phase = m.tag.phase = phase;
+    m.tag.valid |= PC_TAG_HAS_PHASE;
+    m.image = s.id;
+    if (s.id) {
+        m.tag.sequence = s.id;
+        m.tag.valid |= PC_TAG_HAS_SEQUENCE;
+        observe_main();
+        observe_insets(app);
+        if (!s.rendered) s.first = m.serial;
+        s.last = m.serial;
+    }
+    m.tag.flags = flags | (m.cut ? PC_TAG_DISCONTINUITY : 0);
+    m.now.flags = m.tag.flags;
+    m.cut = 0;
+    m.entry = 0;
+    if (s.id && !s.rendered) pc_frame_sequence_begin(&m.tag);
+    /* The view and the pass are unknown until the title is seen in one. */
+    enter(UNKNOWN_VIEW,PASS_NONE);
+}
+
+void topspin_motion_render_begin(uint32_t app, uint32_t phase, uint32_t flags)
+{
     m.rendering = 0;
-    m.view = -1;
-    m.drawn = m.serial;
-    if (!s.id || m.serial < s.first) return;
-    s.last = m.serial;
-    /* The comparisons below must not leave floating point flags behind. */
+    if (!m.ready || app != m.app || !ram(app,0x647c) || word(app) != 0x2366fc) return;
+    m.rendering = 1;
+    /* The comparisons must not leave floating point flags behind. */
     fenv_t environment;
     const int saved = !fegetenv(&environment);
-    examine();
+    identify(app,phase,flags);
     if (saved) fesetenv(&environment);
+}
+
+void topspin_motion_render_end(void)
+{
+    if (!m.rendering) return;
+    /* What follows belongs to no view until the next image. */
+    enter(UNKNOWN_VIEW,PASS_NONE);
+    m.drawn = m.serial;
+    if (observing()) {
+        fenv_t environment;
+        const int saved = !fegetenv(&environment);
+        examine();
+        if (saved) fesetenv(&environment);
+    }
+    m.rendering = 0;
+    m.owner = 0;
 }
 
 static uint32_t current_view(void)
@@ -554,13 +652,26 @@ void topspin_motion_overlay(void)
     if (m.rendering && m.tag.pass == PASS_SCENE) enter(current_view(),PASS_OVERLAY);
 }
 
-/* The traversal of a view has reached its end. */
+/* EA900 draws everything a camera sees. EB620 calls it for the main one and
+ * returns to EB664. F0330 calls it for each inset and returns to F071E. */
 void topspin_motion_leave(uint32_t pc)
 {
     if (!m.rendering || (pc != 0xeb664 && pc != 0xf071e)) return;
     if (m.view >= 0 && (m.view == 0) == (pc == 0xeb664)) m.now.returned |= (uint8_t)(1u << m.view);
     /* Borders come next, and after the main view only the end of the image. */
     enter(current_view(),pc == 0xeb664 ? PASS_NONE : PASS_OVERLAY);
+}
+
+/* The view of a camera, if it still is one that F0330 draws. */
+static uint32_t inset(uint32_t entry)
+{
+    const uint32_t d = ram(m.app,0x647c) ? director(m.app) : 0;
+    uint32_t list = 0;
+    const uint32_t count = d ? cameras(d,&list) : 0;
+    if (!count || entry < list) return UNKNOWN_VIEW;
+    const uint32_t offset = entry-list, place = offset/0xa0;
+    if (offset%0xa0 || place >= count || !active(entry)) return UNKNOWN_VIEW;
+    return place+1;
 }
 
 /* F0527 clears the place of a camera, F0716 sets the part it draws and F07A2
@@ -570,23 +681,41 @@ void topspin_motion_view(uint32_t esp, uint32_t entry)
     uint32_t rect[4];
     if (!m.rendering || !ram(esp,0x14)) return;
     const uint32_t pc = word(esp);
+    if (pc != 0xf0527 && pc != 0xf0716 && pc != 0xf07a2) return;
     memcpy(rect,address(esp+4),sizeof rect);
+    if (pc == 0xf07a2) {
+        m.entry = 0;
+        enter(0,PASS_OVERLAY);
+        return;
+    }
+    const uint32_t view = inset(entry);
     if (pc == 0xf0527) {
-        const uint32_t d = director(m.app), list = d ? word(d+0x30) : 0;
-        const uint32_t offset = entry-list;
-        enter(list && entry >= list && !(offset%0xa0) ? offset/0xa0+1 : UNKNOWN_VIEW,PASS_SCENE);
-    } else if (pc == 0xf07a2) enter(0,PASS_OVERLAY);
-    else if (pc != 0xf0716) return;
+        m.entry = entry;
+        /* The border and the camera come before anything of its scene. */
+        enter(view,PASS_NONE);
+    } else {
+        const int same = m.entry && entry == m.entry;
+        enter(same ? view : UNKNOWN_VIEW,same && view != UNKNOWN_VIEW ? PASS_SCENE : PASS_NONE);
+    }
     if (m.view < 0) return;
     ViewTrace *v = &m.now.view[m.view];
     uint16_t *out = pc == 0xf0716 ? v->inner : v->rect;
     for (unsigned i=0; i<4; ++i) out[i] = (uint16_t)rect[i];
-    if (pc == 0xf07a2) memcpy(m.whole,out,sizeof m.whole);
+}
+
+/* The bodies are the first thing drawn in a view, two frames inside EA900. This
+ * is where the main one is recognized and an inset is confirmed. */
+static void confirm_view(uint32_t esp)
+{
+    const uint32_t pc = ram(esp,16) && word(esp) == 0xea941 ? word(esp+12) : 0;
+    if (pc == 0xeb664 && !m.entry) enter(0,PASS_SCENE);
+    else if (pc != 0xf071e || !m.entry || m.tag.pass != PASS_SCENE || !m.tag.view)
+        enter(UNKNOWN_VIEW,PASS_NONE);
 }
 
 /* ---- Bodies -------------------------------------------------------------- */
 
-static ViewTrace *view(void) { return m.view >= 0 ? &m.now.view[m.view] : NULL; }
+static ViewTrace *view(void) { return observing() && m.view >= 0 ? &m.now.view[m.view] : NULL; }
 
 /* The object that owns the bodies keeps two groups of two managers. */
 enum { OWNER = 0x1bc, MANAGERS = 0x50, GROUP = 0xb0, TRACK = 0x58 };
@@ -631,8 +760,9 @@ static void gather(ViewTrace *v)
 
 enum { ROUTE_NONE, ROUTE_MAIN, ROUTE_EXTRA };
 
-void topspin_motion_actors(uint32_t owner, int begin)
+void topspin_motion_actors(uint32_t owner, uint32_t esp, int begin)
 {
+    if (begin && m.rendering) confirm_view(esp);
     ViewTrace *v = view();
     if (!begin && m.owner && v) gather(v);
     m.owner = 0;
@@ -640,7 +770,7 @@ void topspin_motion_actors(uint32_t owner, int begin)
     m.route = ROUTE_NONE;
     m.models = m.meshes = 0;
     m.choosing = 0;
-    if (!s.id || !m.rendering || !begin) return;
+    if (!begin || !observing()) return;
     const unsigned n = tracks();
     if (!v || !n || (m.now.tracks && m.now.tracks != n) || !ram(owner,OWNER) ||
         word(owner) != 0x236940) {
@@ -680,6 +810,7 @@ static int start_body(uint32_t manager, int route)
     if (route == ROUTE_MAIN) v->started |= (uint16_t)(1u << slot);
     m.tag.actor = (uint32_t)slot+1;
     m.tag.valid |= PC_TAG_HAS_ACTOR;
+    if (route == ROUTE_MAIN && plain_scene()) m.tag.flags |= PC_TAG_VERIFIED_SCENE;
     mark();
     if (++m.token <= 0) m.token = 1;
     return m.token;
@@ -711,6 +842,7 @@ void topspin_motion_body_end(int token)
     m.models = m.meshes = 0;
     m.tag.actor = 0;
     m.tag.valid &= ~PC_TAG_HAS_ACTOR;
+    m.tag.flags &= ~PC_TAG_VERIFIED_SCENE;
     mark();
 }
 
@@ -1002,6 +1134,12 @@ static void examine(void)
         if (u->sampled && w->traversals && ((w->enabled^u->applied) & w->known & u->applied_known))
             ++s.altered;
     }
+    /* The cameras were counted before they were drawn. Once that has failed
+     * the number is withheld for the rest of the sequence. */
+    if (u->expected && u->returned != u->expected) {
+        ++s.uncounted;
+        s.views_unsure = 1;
+    }
     const UpdateTrace *last = h ? &ring[(h-1)%RING] : NULL;
     const UpdateTrace *before = h > 1 ? &ring[(h-2)%RING] : NULL;
     if (last && before && !((u->flags | last->flags) & PC_TAG_DISCONTINUITY)) {
@@ -1031,11 +1169,12 @@ static void examine(void)
 static void report(void)
 {
     if (!topspin_motion_line()) return;
-    fprintf(stderr,"[REPLAY-TRACE] end %s seq=%u first=%u last=%u updates=%u rendered=%u shots=%u"
-            " traversals=%u skipped=%u other_draws=%u excess=%u moved=%u records=%u samples=%u"
+    fprintf(stderr,"[REPLAY-TRACE] end %s seq=%u first=%u last=%u updates=%u images=%u shots=%u%s"
+            " doubtful=%u uncounted=%u traversals=%u skipped=%u other_draws=%u excess=%u moved=%u records=%u samples=%u"
             " out_of_range=%u early_end=%u late_start=%u altered=%u jumps=%u jump_sq=%.3f"
             " anomalies=%04X\n",
-            name(),s.id,s.first,s.last,s.updates,s.rendered,s.shots,s.traversals,s.skipped,s.other,
+            name(),s.id,s.first,s.last,s.updates,s.rendered,s.shots,
+            s.shot_unsure ? "?" : "",s.doubtful,s.uncounted,s.traversals,s.skipped,s.other,
             s.excess,s.moved,s.records,s.samples,s.out_of_range,s.early_end,s.late_start,s.altered,
             s.jumps,s.jump_max > 0 ? s.jump_max : 0.0f,s.reasons);
     /* A scene is quiet unless something in it was wrong. */
@@ -1073,18 +1212,18 @@ static void report(void)
     }
 }
 
-/* The last image of the sequence is the last one drawn. An update that is
- * still waiting for its image already shows what comes next. */
+/* The sequence ends with its last image. An update that already ran has only
+ * claimed itself, and an image still being drawn keeps what it has said. */
 void topspin_motion_end(void)
 {
     if (!s.id) return;
-    pc_frame_sequence_end(s.id,s.last);
+    if (s.rendered || observing()) pc_frame_sequence_end(s.id,s.last);
     if (s.reason) dump();
     report();
     s.id = 0;
     m.owner = 0;
-    if (!pending()) return;
-    m.phase = PC_TAG_PHASE_LIVE;
-    identify(PC_TAG_PHASE_LIVE,PC_TAG_DISCONTINUITY);
+    m.cut = 1;
+    if (m.rendering || !(m.tag.valid & PC_TAG_HAS_SEQUENCE)) return;
+    neutral();
     mark();
 }

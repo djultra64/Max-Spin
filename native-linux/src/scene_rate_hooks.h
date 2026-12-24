@@ -17,11 +17,12 @@ void topspin_motion_connect(void);
 int topspin_motion_line(void);
 /* One guest word, if all of it can be read. */
 int topspin_motion_read(uint32_t va, uint32_t *out);
-void topspin_motion_update(uint32_t app, uint32_t phase, uint32_t flags);
+/* Around one update of the match. */
+void topspin_motion_update(uint32_t app);
+void topspin_motion_updated(void);
 /* Playback did not go on from the cursor it had left. */
 void topspin_motion_discontinuity(void);
-/* The sequence owns the update that starts it if its image is still to come,
- * and ends with the last image drawn. */
+/* A sequence goes from its first image to its last one. */
 uint32_t topspin_motion_begin(uint32_t phase, uint32_t app);
 void topspin_motion_end(void);
 /* One original step of playback, and one call of the replay director. */
@@ -29,7 +30,12 @@ void topspin_motion_step(float from, float to);
 void topspin_motion_director(void);
 /* Both recorded endpoints of a sample, equal when a record is applied as is. */
 void topspin_motion_sample(uint32_t replay, uint32_t first, uint32_t second);
-void topspin_motion_render(uint32_t app, int begin);
+/* After the main camera is handed to the renderer. */
+void topspin_motion_camera(uint32_t app);
+/* One image, with the phase the title is in and PC_TAG_WHOLE if its update was
+ * an original step. begin always has its end. */
+void topspin_motion_render_begin(uint32_t app, uint32_t phase, uint32_t flags);
+void topspin_motion_render_end(void);
 void topspin_motion_overlay(void);
 void topspin_motion_leave(uint32_t return_pc);
 /* At the entry of 6D150: its stack and the camera F0330 is drawing. */
@@ -38,7 +44,7 @@ void topspin_motion_view(uint32_t esp, uint32_t entry);
  * is visible, looks at its enable byte and draws it with one of its routines.
  * body and direct take the object or the manager in ECX and the stack at the
  * entry. Their answer goes to body_end after the original. */
-void topspin_motion_actors(uint32_t owner, int begin);
+void topspin_motion_actors(uint32_t owner, uint32_t esp, int begin);
 void topspin_motion_visible(uint32_t return_pc, int visible);
 int topspin_motion_body(uint32_t object, uint32_t esp);
 int topspin_motion_direct(uint32_t manager, uint32_t esp);

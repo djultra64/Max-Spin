@@ -21,6 +21,7 @@ extern void __real_sub_000EB620(void);
 extern void __real_sub_001006C0(void);
 extern void __real_sub_000F5C60(void);
 extern void __real_sub_00143DE0(void);
+extern void __real_sub_00143C30(void);
 extern void __real_sub_000853C0(void);
 extern void __real_sub_001462C0(void);
 extern void __real_sub_00079C40(void);
@@ -253,11 +254,12 @@ void topspin_scene_frame(void)
         return;
     }
     const int64_t now = (int64_t)SDL_GetTicksNS();
-    const int rest = paused(app), playing = match.phase && app == match.app;
+    const int rest = paused(app);
     const uint32_t sequence = match.sequence;
     match.stepped = 0;
-    topspin_motion_update(app,current_phase(app),playing && !rest ? PC_TAG_WHOLE : 0);
+    topspin_motion_update(app);
     __real_sub_000ED720();
+    topspin_motion_updated();
     /* A start or an end may have been dispatched inside this very update. */
     if (!match.phase || !application(app) || app != match.app) return;
     if (match.phase == PC_FRAME_SCENE) match.stepped = !rest;
@@ -270,15 +272,27 @@ void topspin_scene_render(void)
 {
     const uint32_t app = g_ecx;
     const int known = application(app) && caller(0xc75f4,4);
-    if (known) topspin_motion_render(app,1);
+    if (known)
+        topspin_motion_render_begin(app,current_phase(app),
+                                    match.phase && app == match.app && match.stepped ? PC_TAG_WHOLE : 0);
     __real_sub_000EB620();
-    if (known) topspin_motion_render(app,0);
+    if (known) topspin_motion_render_end();
 }
 
 void __wrap_sub_000F5C60(void)
 {
     if (ready && caller(0xea9ea,4)) topspin_motion_overlay();
     __real_sub_000F5C60();
+}
+
+/* 162830 moves the camera of a scene along its path and hands it over here. The
+ * update does the same in 143EB0, which this link cannot see. */
+void __wrap_sub_00143C30(void)
+{
+    const uint32_t app = g_ecx;
+    const int known = application(app) && caller(0x162870,4);
+    __real_sub_00143C30();
+    if (known) topspin_motion_camera(app);
 }
 
 /* The tail of every scene traversal, with the return address of its caller. */
@@ -414,7 +428,10 @@ void __wrap_sub_00143EB0(void)
         if (intro.started) intro.half ^= 1;
         intro.started = 1;
     }
+    const uint32_t app = g_ecx;
+    const int known = application(app);
     __real_sub_00143EB0();
+    if (known && *address(app+0xfc)) topspin_motion_camera(app);
 }
 
 void __wrap_sub_0001563A(void)
