@@ -811,6 +811,8 @@ void nv2a_pb_cost_report(void)
     fprintf(stderr,"[REPLAY-TRACE] pb=ring generation=%u image=%u leg=%u trigger=%llu frames=%u ungrouped=%llu\n",
             totals.tag.generation,totals.tag.image,totals.tag.leg,(unsigned long long)trigger,
             trace_count,(unsigned long long)group_lost);
+    /* Keep routine image handoffs short. Leg 3 is the validation worker. */
+    if (!trigger && totals.tag.leg != 3) return;
     for (unsigned i = 0; i < trace_count; ++i) {
         TraceFrame *f = &trace_ring[(trace_next + TRACE_FRAMES - trace_count + i) % TRACE_FRAMES];
         for (unsigned j = 0; j < f->used; ++j) {
