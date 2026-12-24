@@ -81,6 +81,12 @@ Saving Graphics Options preserves the three choices. Older versions reject an
 INI with any of these keys and use default graphics settings. Back up the file
 and remove the lines before using it with an older version.
 
+With `interpolation`, Max Spin draws a picture between two of the game's own and
+leaves it out when the PC has no time for it. It has only been tried on one Linux
+PC, and needs about 100 MB more graphics memory at 1080p and 400 MB at 4K with
+SSAA. Every cut, and some of the crowd, light and overlays, still change 30 times
+per second.
+
 ## Replays and cutscenes
 
 The original game plays replays, match intros and scenes between points at 30
