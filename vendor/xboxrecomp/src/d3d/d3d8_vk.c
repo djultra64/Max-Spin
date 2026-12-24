@@ -65,6 +65,7 @@ _Static_assert(RJP_WRITES>=VKR_ENTRIES,"producer ledger must cover every live ba
 static int scene_source_active(void);
 static void scene_source_receipt(void);
 #include "pc_vulkan.h"
+#include "../kernel/pc_frame_tag.h" /* types only, no symbols */
 #include "pc_gpu.h"
 #include "pc_texture_bytes.h"
 static int scene_wsi_defer(void);
@@ -115,6 +116,27 @@ static void sn_destroy_image(VkDevice device,VkImage image,const VkAllocationCal
 #define vkCmdClearColorImage(...) (vsj_backend_raw(VSJ_RAW_CLEAR_IMAGE,__func__,__LINE__),vkCmdClearColorImage(__VA_ARGS__))
 #define vkCmdCopyBufferToImage(...) (vsj_backend_raw(VSJ_RAW_UPLOAD,__func__,__LINE__),vkCmdCopyBufferToImage(__VA_ARGS__))
 #define vkCmdBlitImage(...) (vsj_backend_raw(VSJ_RAW_BLIT,__func__,__LINE__),vkCmdBlitImage(__VA_ARGS__))
+
+/* Work recorded since the last two-second line. Render owner only. djultra64. */
+enum { COPY_STAGE, COPY_FEEDBACK, COPY_MIGRATE, COPY_PACK, COPY_READ, COPY_REASONS };
+enum { FLUSH_OTHER, FLUSH_RING, FLUSH_RESERVE, FLUSH_EVICT, FLUSH_READ, FLUSH_REASONS };
+enum { DRAIN_ONE_SLOT, DRAIN_CAPTURE, DRAIN_SNAPSHOT, DRAIN_OVERLAY, DRAIN_WINDOW, DRAIN_REASONS };
+enum { GPU_TIMES = 512 };
+typedef struct {
+    uint32_t presents, submissions, queries_lost;
+    uint32_t draws, verified, passes, barriers, clears;
+    uint32_t pipeline_binds, set_binds, set_writes, set_hits, state_skips, constant_hits;
+    uint32_t copies[COPY_REASONS], flushes[FLUSH_REASONS], drains[DRAIN_REASONS];
+    uint32_t evictions, samples;
+    uint64_t upload_bytes, peak_targets, compile_ns;
+    uint64_t first_id, last_id, worst_id, worst_ns;
+    uint64_t stage_ns[PC_VK_GPU_STAGES];
+    uint32_t us[GPU_TIMES];         /* measured presentations */
+} GpuWork;
+static GpuWork gpu_work;
+static struct { uint64_t presents, queries_lost, flushes, evictions; } gpu_total;
+#define vkCmdPipelineBarrier(...) (gpu_work.barriers++,vkCmdPipelineBarrier(__VA_ARGS__))
+#define vkCmdBeginRenderPass(...) (gpu_work.passes++,vkCmdBeginRenderPass(__VA_ARGS__))
 
 #define MAX_RS      512
 #define STAGES      4
@@ -365,6 +387,10 @@ typedef struct { uint64_t key, check; uint32_t id; } ShaderSeen;
 /* Upload and draw command buffers form one submission. Present signals
  * belong to swap images and synchronous readback storage stays shared. */
 enum { FRAME_SLOTS = 2 };
+/* Timestamps of one submission: before its uploads, after them, after its
+ * draws, then a pair around each separately timed span. */
+enum { STAMP_BEGIN, STAMP_UPLOADED, STAMP_END, GPU_STAMPS, GPU_SPANS = 16,
+       GPU_QUERIES = GPU_STAMPS + 2 * GPU_SPANS };
 typedef struct {
     VkCommandPool pool;
     VkCommandBuffer cmd, cmd_up;
@@ -377,6 +403,11 @@ typedef struct {
     int retired_n, retired_cap;
     int capture;
     uint64_t serial; /* zero until accepted, cleared only on proven completion */
+    VkQueryPool queries;            /* none if the queue has no usable timestamps */
+    uint64_t presentation;          /* gpu_frame that owns the submission */
+    int stamped, span_open;         /* this recording has queries, open pair or -1 */
+    unsigned spans, spans_lost;
+    uint8_t span_stage[GPU_SPANS];
 } FrameSlot;
 
 static struct {
@@ -390,6 +421,8 @@ static struct {
     VkQueue          queue;
     VkPhysicalDeviceMemoryProperties memprops;
     VkDeviceSize     ubo_align;
+    uint64_t         stamp_mask;    /* valid timestamp bits, 0 if not measured */
+    double           stamp_ns;
 
     VkSurfaceKHR     surface;
     int              window_requested, surface_lost, prefer_fifo;
@@ -821,6 +854,279 @@ static int device_ok(VkResult result, const char *operation)
 static void frame_finish(FrameSlot *slot);
 static void frame_drain(void);
 
+/* ── Measured presentations ────────────────────────────────────────────── */
+
+/* One record per pc_vk_present, over every submission since the previous one.
+ * Results are read after the normal fence wait and never cause a wait. The
+ * event ring is the only part another thread may touch, and only after the
+ * render owner stopped. Own work: djultra64. */
+enum { GPU_FRAMES = 8, GPU_EVENTS = 256 };
+typedef struct {
+    PcVkFrameEvent event;
+    uint64_t retired_ns;            /* when its last retirement was observed */
+    uint32_t retired;               /* submissions that finished */
+    int closed;                     /* its pc_vk_present returned */
+} GpuFrame;
+static GpuFrame gpu_frames[GPU_FRAMES];
+static uint64_t gpu_frame;          /* being recorded, modulo GPU_FRAMES */
+static uint64_t gpu_present_id;     /* pc_vk_identify_present, used once */
+static uint64_t gpu_build_us;       /* shader and pipeline creation since the previous present */
+static PcVkFrameEvent gpu_events[GPU_EVENTS];
+static atomic_uint gpu_event_head, gpu_event_tail;
+static _Atomic uint64_t gpu_event_lost;
+/* What the following draws belong to. Version 0 means unknown. */
+static PcFrameTag draw_tag;
+
+static uint64_t ticks_ns(int64_t ticks)
+{
+    static LARGE_INTEGER frequency;
+    if (!frequency.QuadPart) QueryPerformanceFrequency(&frequency);
+    if (frequency.QuadPart <= 0 || ticks < 0) return PC_VK_NS_UNKNOWN;
+    const uint64_t hz = (uint64_t)frequency.QuadPart, n = (uint64_t)ticks;
+    return n / hz * UINT64_C(1000000000) + n % hz * UINT64_C(1000000000) / hz;
+}
+
+static uint64_t clock_ns(void)
+{
+    LARGE_INTEGER now;
+    return QueryPerformanceCounter(&now) ? ticks_ns(now.QuadPart) : PC_VK_NS_UNKNOWN;
+}
+
+/* An unknown part makes the sum unknown. */
+static void ns_add(uint64_t *sum, uint64_t ns)
+{
+    *sum = *sum == PC_VK_NS_UNKNOWN || ns == PC_VK_NS_UNKNOWN ? PC_VK_NS_UNKNOWN : *sum + ns;
+}
+
+static void gpu_event(const PcVkFrameEvent *event)
+{
+    const unsigned head = atomic_load_explicit(&gpu_event_head, memory_order_relaxed);
+    if (head - atomic_load_explicit(&gpu_event_tail, memory_order_acquire) == GPU_EVENTS) {
+        atomic_fetch_add_explicit(&gpu_event_lost, 1, memory_order_relaxed);
+        return;
+    }
+    gpu_events[head % GPU_EVENTS] = *event;
+    atomic_store_explicit(&gpu_event_head, head + 1, memory_order_release);
+}
+
+unsigned pc_vk_frame_events(PcVkFrameEvent *out, unsigned capacity, uint64_t *lost)
+{
+    unsigned n = 0, tail = atomic_load_explicit(&gpu_event_tail, memory_order_relaxed);
+    const unsigned head = atomic_load_explicit(&gpu_event_head, memory_order_acquire);
+    while (out && n < capacity && tail != head)
+        out[n++] = gpu_events[tail++ % GPU_EVENTS];
+    atomic_store_explicit(&gpu_event_tail, tail, memory_order_release);
+    if (lost) *lost = atomic_load_explicit(&gpu_event_lost, memory_order_relaxed);
+    return n;
+}
+
+void pc_vk_tag_draws(const struct PcFrameTag *tag)
+{
+    if (tag && tag->version == PC_FRAME_TAG_VERSION) draw_tag = *tag;
+    else memset(&draw_tag, 0, sizeof draw_tag);
+}
+
+void pc_vk_identify_present(uint64_t present_id) { gpu_present_id = present_id; }
+
+static int draws_verified(void)
+{
+    return draw_tag.version == PC_FRAME_TAG_VERSION
+        && (draw_tag.flags & (PC_TAG_VERIFIED_SCENE | PC_TAG_MIXED)) == PC_TAG_VERIFIED_SCENE;
+}
+
+/* The reset comes first in the submission. Every stamp waits for the commands
+ * before it, so with two slots the first one excludes the previous frame. */
+static void gpu_recording_begin(void)
+{
+    FrameSlot *slot = vk.work;
+    slot->stamped = slot->queries != VK_NULL_HANDLE;
+    slot->spans = slot->spans_lost = 0;
+    slot->span_open = -1;
+    if (!slot->stamped) return;
+    vkCmdResetQueryPool(vk.cmd_up, slot->queries, 0, GPU_QUERIES);
+    vkCmdWriteTimestamp(vk.cmd_up, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, slot->queries, STAMP_BEGIN);
+}
+
+static void gpu_span_end(void)
+{
+    FrameSlot *slot = vk.work;
+    if (!vk.frame_open || slot->span_open < 0) return;
+    vkCmdWriteTimestamp(vk.cmd, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, slot->queries,
+                        GPU_STAMPS + 2u * (unsigned)slot->span_open + 1u);
+    slot->span_open = -1;
+}
+
+/* Spans never nest. The next one ends the previous one. */
+static void gpu_span_begin(PcVkGpuStage stage)
+{
+    FrameSlot *slot = vk.work;
+    if (!vk.frame_open || !slot->stamped) return;
+    gpu_span_end();
+    if (slot->spans == GPU_SPANS) {
+        slot->spans_lost++;         /* counted with the draws */
+        return;
+    }
+    slot->span_open = (int)slot->spans++;
+    slot->span_stage[slot->span_open] = (uint8_t)stage;
+    vkCmdWriteTimestamp(vk.cmd, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, slot->queries,
+                        GPU_STAMPS + 2u * (unsigned)slot->span_open);
+}
+
+static void gpu_recording_end(void)
+{
+    gpu_span_end();
+    if (!vk.work->stamped) return;
+    vkCmdWriteTimestamp(vk.cmd_up, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, vk.work->queries, STAMP_UPLOADED);
+    vkCmdWriteTimestamp(vk.cmd, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, vk.work->queries, STAMP_END);
+}
+
+static void gpu_submitted(void)
+{
+    FrameSlot *slot = vk.work;
+    PcVkFrameEvent *event = &gpu_frames[gpu_frame % GPU_FRAMES].event;
+    slot->presentation = gpu_frame;
+    event->submissions++;
+    event->recording = vk.frame;
+    event->submission = slot->serial;
+    event->slot = (uint32_t)(slot - vk.slots);
+    gpu_work.submissions++;
+    gpu_work.upload_bytes += slot->stage.at;
+}
+
+static uint64_t stamp_span(uint64_t from, uint64_t to)
+{
+    return (uint64_t)((double)((to - from) & vk.stamp_mask) * vk.stamp_ns);
+}
+
+static void gpu_event_retired(GpuFrame *frame)
+{
+    PcVkFrameEvent event = frame->event;
+    event.kind = PC_VK_EVENT_RETIRED;
+    event.time_ns = frame->retired_ns;
+    gpu_event(&event);
+    gpu_work.queries_lost += event.queries_lost;
+    gpu_total.queries_lost += event.queries_lost;
+    if (event.gpu_ns == PC_VK_NS_UNKNOWN) return;
+    if (event.gpu_ns >= gpu_work.worst_ns) {
+        gpu_work.worst_ns = event.gpu_ns;
+        gpu_work.worst_id = event.present_id;
+    }
+    if (gpu_work.samples == GPU_TIMES) return;
+    const uint64_t us = event.gpu_ns / 1000u;
+    gpu_work.us[gpu_work.samples++] = us > UINT32_MAX ? UINT32_MAX : (uint32_t)us;
+    for (unsigned i = 0; i < PC_VK_GPU_STAGES; ++i)
+        gpu_work.stage_ns[i] += event.gpu_stage_ns[i];
+}
+
+/* After the slot's fence. The results are already there or not at all. */
+static void gpu_retired(FrameSlot *slot, uint64_t wait_ns)
+{
+    GpuFrame *frame = &gpu_frames[slot->presentation % GPU_FRAMES];
+    PcVkFrameEvent *event = &frame->event;
+    const unsigned count = GPU_STAMPS + 2u * slot->spans;
+    uint64_t at[GPU_QUERIES];
+
+    ns_add(&event->fence_ns, wait_ns);
+    event->queries_lost += 2u * slot->spans_lost;
+    if (slot->stamped && vkGetQueryPoolResults(vk.dev, slot->queries, 0, count, sizeof at, at,
+                                               sizeof at[0], VK_QUERY_RESULT_64_BIT) == VK_SUCCESS) {
+        uint64_t draw = stamp_span(at[STAMP_UPLOADED], at[STAMP_END]);
+        ns_add(&event->gpu_ns, stamp_span(at[STAMP_BEGIN], at[STAMP_END]));
+        ns_add(&event->gpu_stage_ns[PC_VK_GPU_UPLOAD], stamp_span(at[STAMP_BEGIN], at[STAMP_UPLOADED]));
+        for (unsigned i = 0; i < slot->spans; ++i) {
+            const uint64_t ns = stamp_span(at[GPU_STAMPS + 2u * i], at[GPU_STAMPS + 2u * i + 1u]);
+            ns_add(&event->gpu_stage_ns[slot->span_stage[i]], ns);
+            draw = draw > ns ? draw - ns : 0;
+        }
+        ns_add(&event->gpu_stage_ns[PC_VK_GPU_DRAW], draw);
+    } else {
+        event->queries_lost += count;       /* also when they were not requested */
+        event->gpu_ns = PC_VK_NS_UNKNOWN;
+        for (unsigned i = 0; i < PC_VK_GPU_STAGES; ++i)
+            event->gpu_stage_ns[i] = PC_VK_NS_UNKNOWN;
+    }
+    frame->retired_ns = clock_ns();
+    if (++frame->retired == event->submissions && frame->closed)
+        gpu_event_retired(frame);
+}
+
+/* pc_vk_present returns. With one slot its work has usually retired already,
+ * but the queue always comes first in the ring. */
+static PcVkResult gpu_present_close(PcVkResult result)
+{
+    GpuFrame *frame = &gpu_frames[gpu_frame % GPU_FRAMES];
+    PcVkFrameEvent queued;
+
+    frame->event.present_id = gpu_present_id;
+    frame->event.version = PC_VK_FRAME_EVENT_VERSION;
+    frame->event.result = (int32_t)result;
+    frame->event.compile_ns = gpu_build_us * 1000u;
+    gpu_present_id = gpu_build_us = 0;
+    queued = frame->event;
+    queued.kind = PC_VK_EVENT_QUEUED;
+    if (!queued.time_ns) queued.time_ns = clock_ns();
+    queued.fence_ns = queued.gpu_ns = PC_VK_NS_UNKNOWN;
+    for (unsigned i = 0; i < PC_VK_GPU_STAGES; ++i)
+        queued.gpu_stage_ns[i] = PC_VK_NS_UNKNOWN;
+    gpu_event(&queued);
+
+    if (!gpu_work.presents++) gpu_work.first_id = queued.present_id;
+    gpu_work.last_id = queued.present_id;
+    gpu_work.compile_ns += queued.compile_ns;
+    gpu_total.presents++;
+    frame->closed = 1;
+    if (queued.submissions && frame->retired == queued.submissions)
+        gpu_event_retired(frame);
+    memset(&gpu_frames[++gpu_frame % GPU_FRAMES], 0, sizeof *frame);
+    return result;
+}
+
+static int order_us(const void *a, const void *b)
+{
+    const uint32_t x = *(const uint32_t *)a, y = *(const uint32_t *)b;
+    return (x > y) - (x < y);
+}
+
+/* The two-second lines. Averages are per presentation, except the times of
+ * each GPU stage, which are per measured presentation. */
+static void gpu_work_lines(void)
+{
+    GpuWork *w = &gpu_work;
+    const double n = w->presents ? w->presents : 1, m = w->samples ? w->samples * 1e6 : 1;
+
+    qsort(w->us, w->samples, sizeof w->us[0], order_us);
+#define GPU_RANK(p) (w->samples ? w->us[(w->samples - 1u) * (p) / 100u] / 1000.0 : 0.0)
+    fprintf(stderr, "  [GPU-FRAME] time: presents=%u ids=%llu..%llu slots=%u samples=%u gpu_ms p50=%.2f p95=%.2f "
+            "max=%.2f worst_id=%llu upload=%.2f draw=%.2f copy=%.2f compose=%.2f output=%.2f compile_ms=%.1f "
+            "queries_lost=%u events_lost=%llu total_presents=%llu total_queries_lost=%llu\n",
+            w->presents, (unsigned long long)w->first_id, (unsigned long long)w->last_id, vk.slot_count,
+            w->samples, GPU_RANK(50u), GPU_RANK(95u), (double)w->worst_ns / 1e6, (unsigned long long)w->worst_id,
+            w->stage_ns[PC_VK_GPU_UPLOAD] / m, w->stage_ns[PC_VK_GPU_DRAW] / m,
+            w->stage_ns[PC_VK_GPU_STAGED_COPY] / m, w->stage_ns[PC_VK_GPU_COMPOSE] / m,
+            w->stage_ns[PC_VK_GPU_OUTPUT] / m, w->compile_ns / 1e6, w->queries_lost,
+            (unsigned long long)atomic_load_explicit(&gpu_event_lost, memory_order_relaxed),
+            (unsigned long long)gpu_total.presents, (unsigned long long)gpu_total.queries_lost);
+#undef GPU_RANK
+    fprintf(stderr, "  [GPU-FRAME] work: submits=%.2f draws=%.1f verified=%.1f passes=%.1f barriers=%.1f clears=%.1f "
+            "pipelines=%.1f binds=%.1f sets=%.1f set_hits=%.1f state_skips=%.1f constant_hits=%.1f upload_kib=%.1f "
+            "copies stage=%u feedback=%u migrate=%u pack=%u read=%u "
+            "flushes other=%u ring=%u reserve=%u evict=%u read=%u "
+            "drains slot=%u capture=%u snapshot=%u overlay=%u window=%u "
+            "evictions=%u peak_mib=%llu/%llu total_flushes=%llu total_evictions=%llu\n",
+            w->submissions / n, w->draws / n, w->verified / n, w->passes / n, w->barriers / n, w->clears / n,
+            w->pipeline_binds / n, w->set_binds / n, w->set_writes / n, w->set_hits / n,
+            w->state_skips / n, w->constant_hits / n, (double)w->upload_bytes / 1024.0 / n,
+            w->copies[COPY_STAGE], w->copies[COPY_FEEDBACK], w->copies[COPY_MIGRATE],
+            w->copies[COPY_PACK], w->copies[COPY_READ],
+            w->flushes[FLUSH_OTHER], w->flushes[FLUSH_RING], w->flushes[FLUSH_RESERVE],
+            w->flushes[FLUSH_EVICT], w->flushes[FLUSH_READ],
+            w->drains[DRAIN_ONE_SLOT], w->drains[DRAIN_CAPTURE], w->drains[DRAIN_SNAPSHOT],
+            w->drains[DRAIN_OVERLAY], w->drains[DRAIN_WINDOW], w->evictions,
+            (unsigned long long)(w->peak_targets >> 20), (unsigned long long)(rt_budget >> 20),
+            (unsigned long long)gpu_total.flushes, (unsigned long long)gpu_total.evictions);
+    memset(w, 0, sizeof *w);
+}
+
 static void frame_begin(void)
 {
     VkCommandBufferBeginInfo bi = { VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO };
@@ -854,6 +1160,7 @@ static void frame_begin(void)
         vkCmdPipelineBarrier(vk.cmd_up, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
             VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, 0, 1, &barrier, 0, NULL, 0, NULL);
     }
+    gpu_recording_begin();
     vk.work->capture = 0;
     vk.work->vtx.at = vk.work->idx.at = vk.work->ubo.at = vk.work->stage.at = 0;
     vk.sets_used = 0;
@@ -884,6 +1191,7 @@ static void pass_begin(void)
     vp.width = (float)rp.renderArea.extent.width; vp.height = -(float)rp.renderArea.extent.height;
     vp.minDepth = 0.0f; vp.maxDepth = 1.0f;
     vkCmdSetViewport(vk.cmd, 0, 1, &vp);
+    if (rt_gpu_bytes > gpu_work.peak_targets) gpu_work.peak_targets = rt_gpu_bytes;
     vk.in_pass = 1;
     vk.bound_pipe = VK_NULL_HANDLE;
     vk.bound_set = VK_NULL_HANDLE;
@@ -972,17 +1280,6 @@ uint64_t pc_vk_frame_timing(uint32_t *shaders, uint32_t *pipelines)
 static uint64_t g_submits_issued, g_submits_done;
 uint64_t pc_vk_completed_submissions(void) { return g_submits_done; }
 
-/* Frame identity is accepted but not recorded yet, so there are no events. */
-void pc_vk_tag_draws(const struct PcFrameTag *tag) { (void)tag; }
-void pc_vk_identify_present(uint64_t present_id) { (void)present_id; }
-unsigned pc_vk_frame_events(PcVkFrameEvent *out, unsigned capacity, uint64_t *lost)
-{
-    (void)out;
-    (void)capacity;
-    if (lost) *lost = 0;
-    return 0;
-}
-
 static void pipeline_drop(VkPipeline pipe)
 {
     vkDestroyPipeline(vk.dev,pipe,NULL);
@@ -1055,6 +1352,7 @@ static void frame_enqueue(VkSemaphore wait,VkSemaphore signal)
     if (!vk.frame_open)
         return;
     pass_end();
+    gpu_recording_end();
     if (!DPT_VKC(DPT_COMMAND, vkEndCommandBuffer(vk.cmd_up)) ||
         !DPT_VKC(DPT_COMMAND, vkEndCommandBuffer(vk.cmd)))
         return;
@@ -1089,6 +1387,7 @@ static void frame_enqueue(VkSemaphore wait,VkSemaphore signal)
             submit_fences[vk.work - vk.slots] = vk.work->fence;
             vk.work->serial = ++g_submits_issued;
             pc_pipeline_submitted(&vk.pipelines);
+            gpu_submitted();
             vk.frame_open = 0;
         }
     }
@@ -1098,6 +1397,7 @@ static void frame_enqueue(VkSemaphore wait,VkSemaphore signal)
 
 static void frame_finish(FrameSlot *slot)
 {
+    uint64_t wait_ns = PC_VK_NS_UNKNOWN;
     if (!slot->serial || vk.device_failed) return;
     {
         LARGE_INTEGER a, b;
@@ -1109,6 +1409,7 @@ static void frame_finish(FrameSlot *slot)
         if (dpt_a_ok && dpt_b_ok) {
             g_fence_wait_ticks += (uint64_t)(b.QuadPart - a.QuadPart);
             frame_fence_ticks += (uint64_t)(b.QuadPart - a.QuadPart);
+            wait_ns = ticks_ns(b.QuadPart - a.QuadPart);
         }
     }
     pthread_mutex_lock(&submit_lock);
@@ -1116,6 +1417,7 @@ static void frame_finish(FrameSlot *slot)
     pthread_mutex_unlock(&submit_lock);
     g_submits_done = slot->serial;
     slot->serial = 0;
+    gpu_retired(slot, wait_ns);
     pc_pipeline_retire(&vk.pipelines,PC_PIPE_RESIDENT,pipeline_drop);
     for (int i = 0; i < slot->retired_n; ++i) {
         vkDestroyImageView(vk.dev, slot->retired[i].view, NULL);
@@ -1142,12 +1444,18 @@ static void frame_submit_wait(VkSemaphore wait)
 
 /* A timeout closes recording but does not retire the submitted work. Only
  * this positive result lets a caller release or reuse its resources. */
-static int frame_submit(void)
+static int frame_flush(unsigned reason)
 {
     if (vk.device_failed) return 0;
+    if (vk.frame_open) {
+        gpu_work.flushes[reason]++;
+        gpu_total.flushes++;
+    }
     frame_submit_wait(VK_NULL_HANDLE);
     return !vk.device_failed && g_submits_done == g_submits_issued;
 }
+
+static int frame_submit(void) { return frame_flush(FLUSH_OTHER); }
 
 int pc_vk_guest_complete(void)
 {
@@ -1428,7 +1736,9 @@ static int rt_evict(const RtColor *keep,const RtDepth *keep_depth)
     }
     if(best_tier==3) return 0;
     vsj_backend_untracked(); /* a scene capture cannot follow a lost target */
-    if (!frame_submit()) return 0; /* The GPU may still be using this target. */
+    if (!frame_flush(FLUSH_EVICT)) return 0; /* The GPU may still be using this target. */
+    gpu_work.evictions++;
+    gpu_total.evictions++;
     {
         static unsigned reclaimed;
         if(reclaimed++<8 || !(reclaimed&(reclaimed-1)))
@@ -1464,6 +1774,7 @@ static int rt_select_failure(const D3D8VkTarget *d,const char *reason,int result
 static void rt_clear_new(RtColor *c,RtDepth *z)
 {
     if (!rt_transfer_begin()) return;
+    gpu_work.clears+=(unsigned)(c && !c->depth_only)+(z!=NULL);
     if(c && !c->depth_only) {
         VkClearColorValue zero;
         VkImageSubresourceRange r={VK_IMAGE_ASPECT_COLOR_BIT,0,1,0,1};
@@ -1536,12 +1847,14 @@ static void rt_migrate(RtColor *from,RtColor *to)
         rt_layout(from,VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
         rt_layout(to,VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
         rt_copy(from->tex.img,to->tex.img,VK_IMAGE_ASPECT_COLOR_BIT,w,h);
+        gpu_work.copies[COPY_MIGRATE]++;
         to->life.written=from->life.written;
     }
     if(a && b && a!=b && a->life.written>b->life.written && !rt_reused(a->addr,&a->life)) {
         rt_depth_layout(a,VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
         rt_depth_layout(b,VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
         rt_copy(a->img,b->img,VK_IMAGE_ASPECT_DEPTH_BIT|VK_IMAGE_ASPECT_STENCIL_BIT,w,h);
+        gpu_work.copies[COPY_MIGRATE]++;
         b->life.written=a->life.written;
     }
     /* A stage still naming the smaller images would sample them in a transfer
@@ -1594,6 +1907,7 @@ static void rt_feedback_resolve(void)
     image_layout(vk.cmd,c->feedback.img,VK_IMAGE_ASPECT_COLOR_BIT,
                  VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
     rt_copy(c->tex.img,c->feedback.img,VK_IMAGE_ASPECT_COLOR_BIT,c->raster_width,c->raster_height);
+    gpu_work.copies[COPY_FEEDBACK]++;
     image_layout(vk.cmd,c->feedback.img,VK_IMAGE_ASPECT_COLOR_BIT,
                  VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
     rt_layout(c,VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
@@ -1884,9 +2198,11 @@ int d3d8_vk_rt_bind_pitched(unsigned stage,uint32_t addr,uint32_t w,uint32_t h,u
     RtDepth *active_depth=rt_active?rt_active->depth:NULL;
     if(fmt==D3DFMT_LIN_A8B8G8R8 && active_depth && active_depth->addr==addr
        && !rt_reused(addr,&active_depth->life)) {
+        const uint64_t packed=active_depth->packed?active_depth->packed->written:UINT64_MAX;
         if(active_depth->zformat!=2 || (rt_active->desc.format&0xf000u)
            || active_depth->w!=w || active_depth->h!=h || active_depth->pitch!=pitch
            || pitch!=w*4u || !rt_snapshot_packed_depth(active_depth)) return -1;
+        gpu_work.copies[COPY_PACK]+=active_depth->packed->written!=packed;
         vsj_backend_untracked();
         vk.tex[stage]=&active_depth->packed->tex;
         vk.bound_set=VK_NULL_HANDLE;
@@ -1979,7 +2295,8 @@ int d3d8_vk_rt_readback(uint32_t addr,void *rgba,uint32_t pitch)
     cp.imageExtent.width=c->raster_width;cp.imageExtent.height=c->raster_height;cp.imageExtent.depth=1;
     vkCmdCopyImageToBuffer(vk.cmd,c->tex.img,VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,tmp.buf,1,&cp);
     rt_layout(c,old);
-    frame_submit();
+    gpu_work.copies[COPY_READ]++;
+    frame_flush(FLUSH_READ);
     /* A timed-out transfer can still be writing this memory. The worker
      * exits on device failure. Never publish its pixels or retire a buffer
      * while the device might still reference it. */
@@ -2012,7 +2329,7 @@ static VkDeviceSize ring_take(Ring *r, VkDeviceSize bytes, VkDeviceSize align)
 {
     VkDeviceSize at = (r->at + align - 1) / align * align;
     if (at + bytes > r->size) {
-        frame_submit();
+        frame_flush(FLUSH_RING);
         frame_begin();
         at = 0;
     }
@@ -2031,7 +2348,7 @@ static int draw_reserve(VkDeviceSize vtx, VkDeviceSize idx, VkDeviceSize ubo)
     frame_begin();
     if (vk.work->vtx.at + vtx > vk.work->vtx.size || vk.work->idx.at + idx > vk.work->idx.size
             || vk.work->ubo.at + ubo > vk.work->ubo.size || vk.sets_used >= DPOOL_SETS) {
-        frame_submit();
+        frame_flush(FLUSH_RESERVE);
         frame_begin();
     }
     return vk.frame_open && !vk.device_failed;
@@ -2133,6 +2450,7 @@ static uint32_t shader_module(const char *hlsl,size_t len,int vertex,const char 
                 vk.spv_hits++;
                 vk.spv_load_us += usec_now() - t0;
             }
+            gpu_build_us += usec_now() - t0;
             if (seen)
                 seen->id = id;
             return id;
@@ -2171,6 +2489,7 @@ static uint32_t shader_module(const char *hlsl,size_t len,int vertex,const char 
     shaderc_result_release(res);
     vk.spv_misses++;
     vk.spv_compile_us += usec_now() - t0;
+    gpu_build_us += usec_now() - t0;
     return id;
 }
 
@@ -2373,9 +2692,12 @@ static VkStencilOp stencil_op(DWORD op)
 static pthread_mutex_t cache_lock = PTHREAD_MUTEX_INITIALIZER;
 static int cache_online, cache_closed;
 static unsigned cache_failures;
+static unsigned cache_snapshots;    /* taken on the calling thread, not the disk writes */
+static uint64_t cache_snapshot_us;
 
 static VkResult create_cached_pipeline(const VkGraphicsPipelineCreateInfo *ci, VkPipeline *pipe)
 {
+    const uint64_t t0 = usec_now();
     pthread_mutex_lock(&cache_lock);
     VkPipelineCache cache = cache_closed ? VK_NULL_HANDLE : vk.pcache;
     VkResult result = vkCreateGraphicsPipelines(vk.dev, cache, 1, ci, NULL, pipe);
@@ -2385,6 +2707,7 @@ static VkResult create_cached_pipeline(const VkGraphicsPipelineCreateInfo *ci, V
         vk.pcache_last_new = GetTickCount64();
     }
     pthread_mutex_unlock(&cache_lock);
+    gpu_build_us += usec_now() - t0;
     return result;
 }
 
@@ -2501,8 +2824,10 @@ static VkPipeline pipeline_make(const PipeKey *k)
          * Limit allocation pressure to one retry per submission. */
         vk.pipelines.retried=1;
         size_t prior=vk.pipelines.count;
+        const uint64_t again=usec_now();
         pc_pipeline_trim_idle(&vk.pipelines,prior>128 ? prior-128 : 0,pipeline_drop);
         status=vkCreateGraphicsPipelines(vk.dev,VK_NULL_HANDLE,1,&ci,NULL,&pipe);
+        gpu_build_us+=usec_now()-again;
         static unsigned attempts;
         if(attempts++<4) LOG("pipeline memory retry: released %zu idle, result %d",
                             prior-vk.pipelines.count,(int)status);
@@ -2624,6 +2949,8 @@ static void cache_snapshot(int final)
     CacheWrite *job = &cache_write;
     if (cache_writing || !vk.pcache_new || atomic_load(&cache_device_failed))
         return;
+    const uint64_t t0 = usec_now();
+    ++cache_snapshots;
     job->size = 0;
     if (!vkc_pipeline_path(job->path, sizeof job->path) ||
         vkGetPipelineCacheData(vk.dev, vk.pcache, &job->size, NULL) != VK_SUCCESS || !job->size)
@@ -2644,9 +2971,11 @@ static void cache_snapshot(int final)
     }
     cache_writing = 1;
     vk.pcache_new = 0;
+    cache_snapshot_us += usec_now() - t0;
     return;
 failed:
     /* Snapshot and launch failures also stop recurring work on the executor. */
+    cache_snapshot_us += usec_now() - t0;
     ++cache_failures;
 }
 
@@ -2676,15 +3005,18 @@ static void cache_tick(ULONGLONG now)
 /* The cost of shaders and pipelines so far, when it changed. */
 static void cache_perf_line(void)
 {
-    uint32_t n = vk.spv_builtin + vk.spv_hits + vk.spv_misses + vk.spv_reused + vk.pipes_made;
+    uint32_t n = vk.spv_builtin + vk.spv_hits + vk.spv_misses + vk.spv_reused + vk.pipes_made
+               + cache_snapshots;
     if (n == vk.perf_printed)
         return;
     vk.perf_printed = n;
     fprintf(stderr, "  [VKCACHE] shaders: %u from cache (%.1f ms), %u compiled (%.1f ms), %u reused; "
-                    "pipelines: %u made (%.1f ms), %u built-in shaders, %u prepared vertex programs\n",
+                    "pipelines: %u made (%.1f ms), %u built-in shaders, %u prepared vertex programs, "
+                    "%u cache snapshots (%.1f ms)\n",
             vk.spv_hits, (double)vk.spv_load_us / 1000.0, vk.spv_misses,
             (double)vk.spv_compile_us / 1000.0, vk.spv_reused, vk.pipes_made,
-            (double)vk.pipes_us / 1000.0,vk.spv_builtin,vk.prepared_vertices);
+            (double)vk.pipes_us / 1000.0,vk.spv_builtin,vk.prepared_vertices,
+            cache_snapshots, (double)cache_snapshot_us / 1000.0);
 }
 
 /* ── Texture formats ───────────────────────────────────────────────────── */
@@ -3227,7 +3559,8 @@ static int canvas_readback(void)
                            vk.readback.buf, 1, &region);
     image_layout(vk.cmd, vk.color, VK_IMAGE_ASPECT_COLOR_BIT,
                  VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
-    frame_submit();
+    gpu_work.copies[COPY_READ]++;
+    frame_flush(FLUSH_READ);
     if (vk.device_failed || !device_ok(ring_invalidate(&vk.readback), "invalidate canvas readback"))
         return 0;
     vk.canvas_read_submission = vk.frame;
@@ -3324,6 +3657,7 @@ int d3d8_readback_begin(uint64_t tag)
                            s_rb[slot].buf.buf, 1, &region);
     image_layout(vk.cmd, vk.color, VK_IMAGE_ASPECT_COLOR_BIT,
                  VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
+    gpu_work.copies[COPY_READ]++;
     s_rb[slot].state = RB_FLIGHT;
     s_rb[slot].after = g_submits_issued;
     vk.work->capture = 1;
@@ -3368,7 +3702,7 @@ void d3d8_readback_reset(void)
             flight = 1;
     /* A copy still in the open command buffer names its buffer: finish it
      * before the buffer goes. */
-    if (flight && !frame_submit()) return;
+    if (flight && !frame_flush(FLUSH_READ)) return;
     frame_drain();
     if (vk.device_failed) return;
     for (i = 0; i < D3D8_READBACK_SLOTS; i++) {
@@ -3616,7 +3950,10 @@ static int bind_draw(uint32_t vs, uint8_t layout, uint8_t instanced, VkPrimitive
     pipe = pipeline_get(&k);
     if (!pipe)
         return 0;
+    gpu_work.draws++;
+    gpu_work.verified += (unsigned)draws_verified();
     if (pipe != vk.bound_pipe) {
+        gpu_work.pipeline_binds++;
         vkCmdBindPipeline(vk.cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipe);
         vk.bound_pipe = pipe;
     }
@@ -3655,6 +3992,7 @@ static int bind_draw(uint32_t vs, uint8_t layout, uint8_t instanced, VkPrimitive
         if (vkAllocateDescriptorSets(vk.dev, &ai, &set) != VK_SUCCESS)
             return 0;                       /* draw_reserve keeps the pool from filling */
         vk.sets_used++;
+        gpu_work.set_writes++;
         memset(w, 0, sizeof w);
         memset(ii, 0, sizeof ii);
         for (i = 0; i < 3; i++) {
@@ -3691,6 +4029,7 @@ static int bind_draw(uint32_t vs, uint8_t layout, uint8_t instanced, VkPrimitive
         vkUpdateDescriptorSets(vk.dev, 3 + 2 * STAGES, w, 0, NULL);
         vk.bound_set = set;
     }
+    gpu_work.set_binds++;
     vkCmdBindDescriptorSets(vk.cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, vk.pl, 0, 1,
                             &vk.bound_set, 3, vk.dyn_off);
 
@@ -4571,6 +4910,8 @@ static void rt_present_copy(void)
     if(!c) return;
     VkImageLayout old=c->layout;
     VkImageBlit b={0};
+    gpu_work.copies[COPY_STAGE]++;
+    gpu_span_begin(PC_VK_GPU_STAGED_COPY);
     rt_layout(c,VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
     image_layout(vk.cmd,vk.color,VK_IMAGE_ASPECT_COLOR_BIT,
                  VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
@@ -4588,6 +4929,7 @@ static void rt_present_copy(void)
     image_layout(vk.cmd,vk.color,VK_IMAGE_ASPECT_COLOR_BIT,
                  VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
     rt_layout(c,old);
+    gpu_span_end();
 }
 
 /* Move the existing resolve forward in the same command stream. This is
@@ -4647,6 +4989,7 @@ static PcVkResult canvas_present(void)
     int have = 0, shot = 0, suboptimal = 0;
 
     PcVkResult result = vk.window_requested ? PC_VK_SKIPPED : PC_VK_OFFSCREEN;
+    PcVkFrameEvent *event = &gpu_frames[gpu_frame % GPU_FRAMES].event;
     if (!vk.ready)
         return PC_VK_FAILED;
     {
@@ -4677,6 +5020,7 @@ static PcVkResult canvas_present(void)
                     perf.queued, perf.skipped, perf.samples, perf.low * ms, perf.p50 * ms,
                     perf.p95 * ms, perf.p99 * ms, perf.high * ms);
             }
+            gpu_work_lines();
             cache_perf_line();
             cache_tick(now);
             fflush(stderr);
@@ -4724,6 +5068,7 @@ static PcVkResult canvas_present(void)
         dpt_ticks(DPT_ACQUIRE,dpt_a_ok&&dpt_b_ok,dpt_a_ok?qa.QuadPart:0,dpt_b_ok?qb.QuadPart:0);
         if (dpt_a_ok && dpt_b_ok)
             g_acquire_ticks += (uint64_t)(qb.QuadPart - qa.QuadPart);
+        event->acquire_ns = dpt_a_ok && dpt_b_ok ? ticks_ns(qb.QuadPart - qa.QuadPart) : PC_VK_NS_UNKNOWN;
         if (r == VK_SUCCESS || r == VK_SUBOPTIMAL_KHR) {
             if (image >= vk.swap_n) {
                 device_ok(VK_ERROR_INITIALIZATION_FAILED,"acquired image index outside chain");
@@ -4742,7 +5087,9 @@ static PcVkResult canvas_present(void)
     if (vk.device_failed) return PC_VK_FAILED;
     /* Also without a swap image (minimised or occluded window): capturing this
      * present must give the colours of a shown frame. djultra64. */
+    if (s_gamma_on) gpu_span_begin(PC_VK_GPU_COMPOSE);
     const int ramped = gamma_draw();
+    gpu_span_end();
     if (vk.device_failed) return PC_VK_FAILED;
     if (ramped) display_effect = vk.final;
     if (have) {
@@ -4761,9 +5108,11 @@ static PcVkResult canvas_present(void)
         image_layout(vk.cmd, vk.swap_img[image], VK_IMAGE_ASPECT_COLOR_BIT,
                      VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
         if (plane) {
+            gpu_span_begin(PC_VK_GPU_COMPOSE);
             video_compose(from);
             from = video.out;
         }
+        gpu_span_begin(PC_VK_GPU_OUTPUT);
         memset(&blit, 0, sizeof blit);
         blit.srcSubresource.aspectMask = blit.dstSubresource.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
         blit.srcSubresource.layerCount = blit.dstSubresource.layerCount = 1;
@@ -4806,7 +5155,9 @@ static PcVkResult canvas_present(void)
         if (!ramped)
             image_layout(vk.cmd, vk.color, VK_IMAGE_ASPECT_COLOR_BIT,
                          VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
+        gpu_span_end();
     } else if (plane) {
+        gpu_span_begin(PC_VK_GPU_COMPOSE);
         if (!ramped)
             image_layout(vk.cmd, vk.color, VK_IMAGE_ASPECT_COLOR_BIT,
                          VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
@@ -4814,6 +5165,7 @@ static PcVkResult canvas_present(void)
         if (!ramped)
             image_layout(vk.cmd, vk.color, VK_IMAGE_ASPECT_COLOR_BIT,
                          VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
+        gpu_span_end();
     }
     VkSemaphore ready = have ? vk.swap_ready[image] : VK_NULL_HANDLE;
     frame_enqueue(have ? vk.work->acquired : VK_NULL_HANDLE,ready);
@@ -4838,6 +5190,8 @@ static PcVkResult canvas_present(void)
         dpt_ticks(DPT_QUEUE_PRESENT,dpt_a_ok&&dpt_b_ok,dpt_a_ok?qa.QuadPart:0,dpt_b_ok?qb.QuadPart:0);
         if (dpt_a_ok && dpt_b_ok)
             g_present_ticks += (uint64_t)(qb.QuadPart - qa.QuadPart);
+        event->queue_ns = dpt_a_ok && dpt_b_ok ? ticks_ns(qb.QuadPart - qa.QuadPart) : PC_VK_NS_UNKNOWN;
+        event->time_ns = dpt_b_ok ? ticks_ns(qb.QuadPart) : PC_VK_NS_UNKNOWN;
         if (r == VK_ERROR_DEVICE_LOST) {
             device_ok(r,"present");
             return PC_VK_FAILED;
@@ -4845,8 +5199,11 @@ static PcVkResult canvas_present(void)
         /* Host overlays can own single-buffered resources. Explicit
          * snapshots/WSI leases and captures require a fully fenced cut. */
         if (ready && (vk.slot_count == 1 || shot || vk.work->capture || sn_enabled ||
-                      s_have_overlay || (r != VK_SUCCESS && r != VK_SUBOPTIMAL_KHR)))
+                      s_have_overlay || (r != VK_SUCCESS && r != VK_SUBOPTIMAL_KHR))) {
+            gpu_work.drains[vk.slot_count == 1 ? DRAIN_ONE_SLOT : shot || vk.work->capture ? DRAIN_CAPTURE :
+                            sn_enabled ? DRAIN_SNAPSHOT : s_have_overlay ? DRAIN_OVERLAY : DRAIN_WINDOW]++;
             frame_drain();
+        }
         if (vk.device_failed) return PC_VK_FAILED;
         if (shot && s_shot_pending) {
             shot_write();
@@ -4892,7 +5249,7 @@ static PcVkResult canvas_present(void)
 PcVkResult pc_vk_present(PcVkFrame *frame)
 {
     if (frame) *frame = (PcVkFrame){ .result = PC_VK_FAILED };
-    if (!vk.ready) return PC_VK_FAILED;
+    if (!vk.ready) return gpu_present_close(PC_VK_FAILED);
     dpt_begin_present();
     vsj_backend_boundary(VSJ_HOST_ENTER, 0, 0);
     PcVkResult result = canvas_present();
@@ -4902,7 +5259,7 @@ PcVkResult pc_vk_present(PcVkFrame *frame)
         vk.canvas_present_submission = vk.frame;
         if (frame) *frame = (PcVkFrame){rt_presents, vk.tw, vk.th, result};
     }
-    return result;
+    return gpu_present_close(result);
 }
 
 static HRESULT __stdcall dev_Present(IDirect3DDevice8 *s, const RECT *src, const RECT *dst,
@@ -4969,6 +5326,7 @@ static HRESULT canvas_clear(DWORD count, const D3DRECT *rects,
     rect.rect.extent.height = rt_active?rt_active->raster_height:vk.th;
     rect.layerCount = 1;
     if (!count) {
+        gpu_work.clears++;
         vkCmdClearAttachments(vk.cmd, n, att, 1, &rect);
         sn_targets(((flags&D3DCLEAR_TARGET)?1u:0)|((flags&(D3DCLEAR_ZBUFFER|D3DCLEAR_STENCIL))?2u:0));
     } else {
@@ -4989,6 +5347,7 @@ static HRESULT canvas_clear(DWORD count, const D3DRECT *rects,
             if(left>=right || top>=bottom)continue;
             rect.rect.offset=(VkOffset2D){(int32_t)left,(int32_t)top};
             rect.rect.extent=(VkExtent2D){right-left,bottom-top};
+            gpu_work.clears++;
             vkCmdClearAttachments(vk.cmd,n,att,1,&rect);
             sn_targets(((flags&D3DCLEAR_TARGET)?1u:0)|((flags&(D3DCLEAR_ZBUFFER|D3DCLEAR_STENCIL))?2u:0));
         }
@@ -5859,6 +6218,17 @@ static int device_make(void)
     vk.ubo_align = props.limits.minUniformBufferOffsetAlignment;
     if (vk.ubo_align < 16)
         vk.ubo_align = 16;
+    /* RECOMP_GPU_TIMING=0 records no timestamps. */
+    const char *timing = getenv("RECOMP_GPU_TIMING");
+    if ((!timing || strcmp(timing, "0")) && isfinite(props.limits.timestampPeriod)
+            && props.limits.timestampPeriod > 0) {
+        VkQueueFamilyProperties families[32];
+        uint32_t count = 32;
+        vkGetPhysicalDeviceQueueFamilyProperties(vk.phys, &count, families);
+        const uint32_t bits = vk.qfam < count ? families[vk.qfam].timestampValidBits : 0;
+        vk.stamp_mask = bits >= 64 ? UINT64_MAX : bits ? (UINT64_C(1) << bits) - 1u : 0;
+        vk.stamp_ns = props.limits.timestampPeriod;
+    }
 
     if (want_surface)
         dev_ext[n_dev++] = VK_KHR_SWAPCHAIN_EXTENSION_NAME;
@@ -6065,6 +6435,12 @@ static int resources_make(void)
 
         if (vkCreateDescriptorPool(vk.dev, &dpci, NULL, &slot->dpool) != VK_SUCCESS)
             return 0;
+        if (vk.stamp_mask) {
+            const VkQueryPoolCreateInfo qpci = { .sType = VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO,
+                .queryType = VK_QUERY_TYPE_TIMESTAMP, .queryCount = GPU_QUERIES };
+            if (vkCreateQueryPool(vk.dev, &qpci, NULL, &slot->queries) != VK_SUCCESS)
+                slot->queries = VK_NULL_HANDLE;     /* counted as lost, never fatal */
+        }
 
         if (!ring_make(&slot->vtx, 48u << 20, VK_BUFFER_USAGE_VERTEX_BUFFER_BIT)
                 || !ring_make(&slot->idx, 4u << 20, VK_BUFFER_USAGE_INDEX_BUFFER_BIT)
@@ -6140,6 +6516,7 @@ int pc_vk_open_canvas(uint32_t width, uint32_t height)
     if (g_device_made) return vk.ready && vk.lw == width && vk.lh == height;
     if (vk.device_failed) return 0;
     memset(&vk, 0, sizeof vk);
+    memset(gpu_frames, 0, sizeof gpu_frames);
     vk.lw = width;
     vk.lh = height;
     vk.scale = s_scaling ? s_render_scale : 1;
