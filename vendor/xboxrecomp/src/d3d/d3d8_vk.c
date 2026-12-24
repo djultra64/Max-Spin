@@ -1022,6 +1022,16 @@ static int draws_body(void)
     return draw_tag.version == PC_FRAME_TAG_VERSION && (draw_tag.valid & PC_TAG_HAS_ACTOR);
 }
 
+/* Whether a draw without an actor is known to be no player's. Only the images
+ * of a match name their bodies, and those also name their phase. The same
+ * bodies in Training and Online have no tag at all. Neither has a stretch of
+ * commands whose tag was lost, and a mixed one may have lost its actor. */
+static int names_bodies(void)
+{
+    return draw_tag.version == PC_FRAME_TAG_VERSION && (draw_tag.valid & PC_TAG_HAS_PHASE)
+        && !(draw_tag.flags & PC_TAG_MIXED);
+}
+
 /* The reset comes first in the submission. Every stamp waits for the commands
  * before it, so with two slots the first one excludes the previous frame. */
 static void gpu_recording_begin(void)
@@ -2972,15 +2982,16 @@ static uint32_t combiner_shader(void)
  * the program is chosen for a draw, so a draw without an alpha test keeps its
  * own. RECOMP_CUTOUT_AA=0 turns both off. The players are left out unless it
  * is 2: their hair comes before the scene behind it, so its borders would get
- * thinner. Own work: djultra64. */
+ * thinner. Where nothing tells the players apart, as in Training and Online,
+ * every draw is left as it is. Own work: djultra64. */
 enum { CUT_COVER, CUT_FRINGE, CUT_MODES };
 /* The programs of these modes: one for the first, two for the second. */
 enum { CUT_PS_COVER, CUT_PS_SOLID, CUT_PS_REST, CUT_PROGRAMS };
-enum { CUT_APPLIED, CUT_OFF, CUT_RATIO, CUT_SHADER, CUT_PLAYER, CUT_VERTICES, CUT_TARGET, CUT_DEPTH,
-       CUT_TEST, CUT_BLEND, CUT_TEXTURE, CUT_SMOOTH, CUT_ALPHA, CUT_KEY, CUT_PLAIN, CUT_RESULTS };
+enum { CUT_APPLIED, CUT_OFF, CUT_RATIO, CUT_SHADER, CUT_UNNAMED, CUT_PLAYER, CUT_VERTICES, CUT_TARGET,
+       CUT_DEPTH, CUT_TEST, CUT_BLEND, CUT_TEXTURE, CUT_SMOOTH, CUT_ALPHA, CUT_KEY, CUT_PLAIN, CUT_RESULTS };
 static const char *const cut_names[CUT_RESULTS] = {
-    "applied", "off", "ratio", "shader", "player", "vertices", "target", "depth",
-    "test", "blend", "texture", "smooth", "alpha", "key", "plain" };
+    "applied", "off", "ratio", "shader", "unnamed", "player", "vertices", "target",
+    "depth", "test", "blend", "texture", "smooth", "alpha", "key", "plain" };
 static struct {
     uint64_t results[CUT_RESULTS];
     uint64_t modes[CUT_MODES];              /* applied ones */
@@ -3143,6 +3154,7 @@ static int cut_choose(uint32_t ps, VkPrimitiveTopology topo, int ordinary, unsig
     *result = cut_check(topo, ordinary, st, program, mode);
     if (*result == CUT_APPLIED) {
         if (draws_body() && cut_setting() != 2) *result = CUT_PLAYER;
+        else if (!names_bodies() && cut_setting() != 2) *result = CUT_UNNAMED;
         else if (!cut_setting()) *result = CUT_OFF;
         else if (!cut_half()) *result = CUT_RATIO;
     }
@@ -3178,7 +3190,8 @@ static int cut_choose(uint32_t ps, VkPrimitiveTopology topo, int ordinary, unsig
  * whatever happened to them. The other names are the reason each remaining
  * alpha-tested draw was left as it is; "key" and "plain" have no alpha test.
  * "player" counts only draws that would have been changed, and players_live
- * those of them outside replays and scenes. */
+ * those of them outside replays and scenes. "unnamed" counts the ones that
+ * would have been changed if anything told whether they are a player's. */
 static void cut_line(void)
 {
     static uint64_t next_draws = 1;

@@ -38,9 +38,12 @@ These are flat cards, so more pixels alone do not smooth them.
 - With 2×2 antialiasing, the edges of trees, seats and fences mix their
   texture's transparency into the four canvas pixels of each output pixel.
   Soft-edged cards such as flowers look the same, but their almost invisible
-  border no longer hides what is drawn later behind them. The players are not
-  included, in play or in replays. This applies only when the window shows
-  exactly half the canvas size. Set `RECOMP_CUTOUT_AA=0` to turn it off.
+  border no longer hides what is drawn later behind them. This applies only in
+  Exhibition and Career matches, and only when the window shows exactly half
+  the canvas size. The players are not included, in play or in replays. The
+  umpire, line judges and ball kids are not told apart, so the border of their
+  hair may change. In Training and Online the edges stay as they were. Set
+  `RECOMP_CUTOUT_AA=0` to turn it off.
 
 ## Settings file
 
