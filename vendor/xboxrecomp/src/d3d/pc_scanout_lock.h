@@ -86,8 +86,9 @@ static inline int64_t pc_scanout_off(uint64_t grid, uint64_t time, int64_t refre
 
 /* The refresh that showed an image. A driver was seen to report one image in
  * eight 1/2 or 1/3 of a refresh too early at 30 images per second, most of them
- * before the image was even finished. The next refresh is the only one that
- * fits those. *wrong tells such a time from a good one. Without a fixed refresh
+ * before the image was even finished, and fewer up to 1/3 too late. The
+ * refresh meant is the one just before if the image was ready for it, and
+ * otherwise the next. *wrong tells such a time from a good one. Without a fixed refresh
  * most times are off any grid. Then they are taken as they are, and the clock
  * is left alone until that is over. */
 static inline uint64_t pc_scanout_grid(PcScanoutLock *lock, uint64_t flip, uint64_t ready, int *wrong)
@@ -125,6 +126,7 @@ static inline uint64_t pc_scanout_grid(PcScanoutLock *lock, uint64_t flip, uint6
     } else if (count <= 4 && lock->state == PC_SCANOUT_VARIABLE) lock->state = PC_SCANOUT_WAITING;
     if (!away || lock->state == PC_SCANOUT_VARIABLE) return flip;
     *wrong = 1;
+    if (off > 0 && off < lock->refresh * 2 / 5 && flip - (uint64_t)off >= ready) return flip - (uint64_t)off;
     return flip + (uint64_t)(off < 0 ? -off : lock->refresh - off);
 }
 

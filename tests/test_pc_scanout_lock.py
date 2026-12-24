@@ -16,13 +16,13 @@ SOURCE = r'''
 
 /* scene: 0 one image too many in the queue, 1 images that take a time of their
  * own after a refresh, 2 no fixed refresh, 3 images shown as soon as they are ready,
- * 4 half the rate for a while, with some times reported too early, as a driver did */
+ * 4 half the rate for a while, with some times reported too early or late, as a driver did */
 int main(int argc, char **argv) {
     const int scene = atoi(argv[1]), depth = atoi(argv[3]);
     const double refresh = atof(argv[2]);
     (void)argc;
     enum { IMAGES = 3600, LATE = 3 };
-    static struct { double flip; uint64_t ready; int64_t shift; } image[IMAGES];
+    static struct { double flip, real; uint64_t ready; int64_t shift; } image[IMAGES];
     PcScanoutLock lock;
     PcFrameClock clock;
     pc_scanout_begin(&lock, (uint64_t)refresh, 0);
@@ -48,6 +48,8 @@ int main(int argc, char **argv) {
         last = flip;
         image[i].flip = flip;
         if (scene == 4 && i > 200 && i < 1990 && i % 4 < 2) image[i].flip -= refresh / (i % 4 ? 2 : 3);
+        else if (scene == 4 && i > 200 && i < 1990 && i % 8 == 7) image[i].flip += refresh / 5;
+        image[i].real = flip;
         image[i].ready = ready;
         image[i].shift = shift;
         slack = (int64_t)flip - (int64_t)ready;
@@ -56,6 +58,8 @@ int main(int argc, char **argv) {
         if (i >= LATE) {
             int wrong;
             const uint64_t shown = pc_scanout_grid(&lock, (uint64_t)image[i - LATE].flip, image[i - LATE].ready, &wrong);
+            const double error = (double)shown - image[i - LATE].real;
+            if (scene == 4 && (error > 1e5 || error < -1e5)) return 1;
             if (!wrong || lock.state == PC_SCANOUT_VARIABLE)
                 pc_frame_shift_wanted = pc_scanout_flip(&lock, shown, image[i - LATE].ready, image[i - LATE].shift, shift);
         }
