@@ -26,6 +26,7 @@ int d3d8_vk_scene_provider(VfpProvider*out,uint64_t*device){
  if(!out||!device||!scene_ready())return 0;
  if(!scene_context){
   VksAccess a={NULL,scene_lock,sn_unlock,sn_resolve,scene_generation};
+  if(!queue_client_enter())return 0; /* never leaves */
   scene_context=vks_create(vk.phys,vk.dev,vk.queue,vk.qfam,&a,64u*1024u*1024u);
   if(!scene_context)return 0;
  }

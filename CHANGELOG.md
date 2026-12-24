@@ -103,9 +103,10 @@ Notable changes to Max Spin. Dates are GitHub publication dates (UTC).
   It did not happen in 59 passes through the main menu with the correction, 28 on
   Linux and 31 on Windows. That cannot prove that such a rare fault is gone.
 - On Windows, a change of game mode no longer shows a white window, or the
-  desktop in fullscreen, for about a second. A window keeps the last image
-  until the next mode has one. In fullscreen the screen is black meanwhile. The
-  change itself still takes a little over a second.
+  desktop in fullscreen, for about a second. The last image now stays until the
+  next mode has one, in a window and in fullscreen. If that image cannot be
+  kept, the game shows black instead, and `MaxSpin.log` says why. The change
+  itself still takes a little over a second.
 - Closing the window on Windows ends every part of the game, and waits for the
   graphics driver on exit have a limit.
 - Disc errors name the last file that could not be read.

@@ -275,6 +275,13 @@ unsigned pc_vk_frame_events(PcVkFrameEvent *out, unsigned capacity, uint64_t *lo
 /* Optional and synchronous. A stale frame can never return newer pixels. */
 int pc_vk_read_rgba(const PcVkFrame *frame, PcVkPixels *pixels);
 
+/* After pc_vk_shutdown, on any one thread, with no pc_vk_present in progress
+ * and none to follow. The last picture queued for the window: B,G,R,X rows from
+ * the top, width * 4 bytes each, valid until the process ends. NULL if there is
+ * none, if it was drawn over since, if it needs more than max_bytes, or if
+ * anything else can still use the device. The driver decides how long it takes. */
+const void *pc_vk_last_picture(uint64_t max_bytes, uint32_t *width, uint32_t *height);
+
 /* A packed 4:2:2 picture mixed over the canvas at presentation, like the NV2A
  * video overlay. The canvas itself is never modified, so hiding the plane
  * leaves nothing behind. Readback after a composed present returns the mix. */

@@ -17,8 +17,10 @@
 extern void guest_turn_set_code(const void*,size_t);
 static HWND drawable;
 static HWND presentation_view;
-static int view_shown;
+static volatile LONG view_shown;
 static ULONGLONG view_ready;
+static SessionPicturePage *picture_page;
+static DWORD picture_generation;
 static wchar_t *wide(const char *s) {
  if(!s)return NULL;int n=MultiByteToWideChar(CP_UTF8,MB_ERR_INVALID_CHARS,s,-1,NULL,0);
  if(!n)return NULL;wchar_t *w=malloc((size_t)n*sizeof*w);if(w&&!MultiByteToWideChar(CP_UTF8,MB_ERR_INVALID_CHARS,s,-1,w,n)){free(w);w=NULL;}return w;
@@ -109,6 +111,16 @@ static LRESULT CALLBACK view_proc(HWND view, UINT message, WPARAM w, LPARAM l)
  return DefWindowProcW(view,message,w,l);
 }
 
+/* The page that the supervisor made for the picture, and this worker's number.
+ * Without them the window goes black between modes. */
+static void open_picture_page(void)
+{
+ const char *text=getenv(SESSION_PICTURE_PAGE),*number=getenv(SESSION_PICTURE_GENERATION);
+ HANDLE section=text?(HANDLE)(uintptr_t)strtoull(text,NULL,10):NULL;
+ picture_generation=number?(DWORD)strtoul(number,NULL,10):0;
+ if(section&&picture_generation)picture_page=MapViewOfFile(section,FILE_MAP_WRITE,0,0,sizeof *picture_page);
+}
+
 int topspin_windows_attach_drawable(uintptr_t hwnd,int*w,int*h)
 {
  drawable=(HWND)hwnd;
@@ -125,64 +137,107 @@ int topspin_windows_attach_drawable(uintptr_t hwnd,int*w,int*h)
   fprintf(stderr,"[WINDOW] Cannot create a local presentation view, Win32 %lu\n",GetLastError());
   return 0;
  }
+ open_picture_page();
  return 1;
 }
 
 /* Main-thread only, on every pass once an image has been queued. The desktop
  * needs a moment to take over that image. A view shown at once can be black
- * for one refresh. */
+ * for one refresh. Other threads may only read view_shown. */
 void topspin_windows_show_drawable(void)
 {
- if(!presentation_view||view_shown)return;
- if(!view_ready)view_ready=GetTickCount64();
- if(GetTickCount64()-view_ready<40)return;
- view_shown=1;
- ShowWindow(presentation_view,SW_SHOWNA);
- PostMessageW(drawable,MAXSPIN_PICTURE_SHOWN,0,0);
+ static int told;
+ if(!presentation_view||told)return;
+ if(!InterlockedCompareExchange(&view_shown,0,0)){
+  if(!view_ready)view_ready=GetTickCount64();
+  if(GetTickCount64()-view_ready<40)return;
+  ShowWindow(presentation_view,SW_SHOWNA);
+  if(!(GetWindowLongPtrW(presentation_view,GWL_STYLE)&WS_VISIBLE))return;
+  InterlockedExchange(&view_shown,1);
+  if(picture_page)InterlockedExchange(&picture_page->shown,(LONG)picture_generation);
+ }
+ /* A full queue is tried again on the next pass. */
+ told=PostMessageW(drawable,MAXSPIN_PICTURE_SHOWN,picture_generation,0)!=0;
 }
 
-static int covers_screen(HWND window)
+static int closing(void)
 {
- RECT client;
- MONITORINFO info={.cbSize=sizeof info};
- return GetClientRect(window,&client)&&
-     GetMonitorInfoW(MonitorFromWindow(window,MONITOR_DEFAULTTONEAREST),&info)&&
-     client.right>=info.rcMonitor.right-info.rcMonitor.left&&
-     client.bottom>=info.rcMonitor.bottom-info.rcMonitor.top;
+ wchar_t name[128];
+ HANDLE quit=GetEnvironmentVariableW(L"MAX_SPIN_QUIT_EVENT",name,128)?OpenEventW(SYNCHRONIZE,FALSE,name):NULL;
+ const int set=quit&&WaitForSingleObject(quit,0)==WAIT_OBJECT_0;
+ if(quit)CloseHandle(quit);
+ return set;
 }
 
-/* Call after the last image, before this process and its view end. The wait
- * lets the images already queued reach the screen, so none of them is newer
- * than the one kept. A window that covers the screen goes black instead: the
- * driver may show its images without the desktop, and a copy is then black or
- * minutes old. A supervisor that does not answer is left alone. */
-void topspin_windows_hold_image(void)
-{
- if(!presentation_view||!view_shown)return;
- const int keep=!covers_screen(drawable);
- if(keep)Sleep(50);
- DWORD_PTR kept=0;
- ULONGLONG start=GetTickCount64();
- if(!SendMessageTimeoutW(drawable,MAXSPIN_PICTURE_HOLD,keep,0,SMTO_ABORTIFHUNG,1000,&kept))kept=0;
- fprintf(stderr,"[WINDOW] between modes: %s ms=%llu\n",kept?"last image":"black",(unsigned long long)(GetTickCount64()-start));
-}
+/* From the driver to the supervisor's answer. Nothing of it may keep a mode
+ * from ending, so it has a thread of its own and one limit for everything. */
+enum { HANDOVER_MS=1500, ANSWER_MS=1250 }; /* both from the start */
+static struct {
+ TopspinLastPicture read;
+ ULONGLONG deadline;
+ const char *failure;
+ uint32_t width,height;
+} handover;
 
-/* Loading the driver takes over 100 ms. Do it while the main thread looks for
- * controllers. The instance stays, or the driver would be unloaded again. The
- * renderer makes its own and reports any fault. */
-static DWORD WINAPI load_driver(void *unused)
+static DWORD WINAPI hand_over(void *unused)
 {
  (void)unused;
- VkApplicationInfo app={.sType=VK_STRUCTURE_TYPE_APPLICATION_INFO,.apiVersion=VK_API_VERSION_1_1};
- VkInstanceCreateInfo info={.sType=VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO,.pApplicationInfo=&app};
- VkInstance kept;
- return vkCreateInstance(&info,NULL,&kept)==VK_SUCCESS?0:1;
+ const void *pixels=handover.read(SESSION_PICTURE_MAX_BYTES,&handover.width,&handover.height);
+ const uint64_t bytes=(uint64_t)handover.width*handover.height*4;
+ handover.failure="no last image from the renderer";
+ if(!pixels||!bytes||bytes>SESSION_PICTURE_MAX_BYTES)return 0;
+ handover.failure="no memory for the last image";
+ HANDLE section=CreateFileMappingW(INVALID_HANDLE_VALUE,NULL,PAGE_READWRITE,0,(DWORD)bytes,NULL);
+ void *view=section?MapViewOfFile(section,FILE_MAP_WRITE,0,0,(SIZE_T)bytes):NULL;
+ if(!view){if(section)CloseHandle(section);return 0;}
+ memcpy(view,pixels,(size_t)bytes);
+ UnmapViewOfFile(view);
+ picture_page->width=handover.width;
+ picture_page->height=handover.height;
+ picture_page->section=(uintptr_t)section;
+ InterlockedExchange(&picture_page->ready,(LONG)picture_generation);
+ /* The section stays this process's own. The supervisor copies out of it
+  * before it answers. Without an answer it goes with this process. */
+ const ULONGLONG now=GetTickCount64();
+ DWORD_PTR kept=0;
+ handover.failure="the window did not answer";
+ if(now>=handover.deadline||!SendMessageTimeoutW(drawable,MAXSPIN_PICTURE_HOLD,picture_generation,0,
+     SMTO_ABORTIFHUNG,(UINT)(handover.deadline-now),&kept))return 0;
+ CloseHandle(section);
+ handover.failure=kept?NULL:"the window did not take the image";
+ return 0;
 }
 
-void topspin_windows_load_driver(void)
+/* Call once, after the last image, before this process and its view end. The
+ * picture is B,G,R,X rows from the top. Without `read`, or without a picture,
+ * the window goes black. Returns 0 when a driver or the supervisor did not come
+ * back in time. This process must then be ended without a normal exit, which
+ * would wait for the same driver. */
+int topspin_windows_hold_image(TopspinLastPicture read,const char *unavailable)
 {
- HANDLE thread=CreateThread(NULL,0,load_driver,NULL,0,NULL);
- if(thread)CloseHandle(thread);
+ if(!presentation_view||!InterlockedCompareExchange(&view_shown,0,0))return 1;
+ const char *failure=read?NULL:unavailable;
+ const ULONGLONG start=GetTickCount64();
+ if(!failure&&closing())failure="the game is closing";
+ if(!failure&&!picture_page)failure="no page from the launcher";
+ if(!failure){
+  handover.read=read;
+  handover.deadline=start+ANSWER_MS;
+  HANDLE thread=CreateThread(NULL,0,hand_over,NULL,0,NULL);
+  if(thread){
+   const DWORD ended=WaitForSingleObject(thread,HANDOVER_MS);
+   CloseHandle(thread);
+   if(ended!=WAIT_OBJECT_0){
+    fprintf(stderr,"[WINDOW] between modes: black, the last image took more than %d ms\n",HANDOVER_MS);
+    return 0;
+   }
+   failure=handover.failure;
+  }else failure="no thread for the last image";
+ }
+ if(failure)fprintf(stderr,"[WINDOW] between modes: black, %s\n",failure);
+ else fprintf(stderr,"[WINDOW] between modes: last image %ux%u ms=%llu\n",handover.width,handover.height,
+              (unsigned long long)(GetTickCount64()-start));
+ return 1;
 }
 
 /* Main-thread only. Resizing the child automatically invalidates the swap

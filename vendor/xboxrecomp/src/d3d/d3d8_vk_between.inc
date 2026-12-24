@@ -113,6 +113,7 @@ static void between_frames_drop(void)
 static void twin_drop(Twin *t)
 {
     if (display_effect && display_effect == t->img) display_effect = VK_NULL_HANDLE;
+    if (window_picture.from == t->img) last_picture_overwritten();
     for (unsigned i = 0; i < FRAME_SLOTS; ++i)
         if (reduce.slot[i].source == t->view) reduce.slot[i].source = VK_NULL_HANDLE;
     if (t->sample && t->sample != t->view) vkDestroyImageView(vk.dev, t->sample, NULL);
@@ -1074,7 +1075,10 @@ static int between_submit(void)
     }
     VkResult result = vkResetFences(vk.dev, 1, &between.fence);
     if (result == VK_SUCCESS) result = vkQueueSubmit(vk.queue, 1, &si, between.fence);
-    if (result == VK_SUCCESS) submit_fences[FRAME_SLOTS] = between.fence;
+    if (result == VK_SUCCESS) {
+        submit_fences[FRAME_SLOTS] = between.fence;
+        last_picture_overwritten();     /* the window can have shown a twin last */
+    }
     pthread_mutex_unlock(&submit_lock);
     return device_ok(result, "submit the second picture");
 }
@@ -1228,7 +1232,8 @@ PcVkResult pc_vk_present_between(PcVkFrame *frame)
                  VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
     gpu_span_begin(PC_VK_GPU_OUTPUT);
     const OutputKind kind = output_kind;
-    if (!window_blit(t->img, t->view, image)) return between_skip("commands");
+    WindowPicture picture;
+    if (!window_blit(t->img, t->view, image, &picture)) return between_skip("commands");
     if (output_kind == OUTPUT_AREA) ++between.generation, reduce_between = 1;
     output_kind = kind;
     image_layout(draw_cmd(), vk.swap_img[image], VK_IMAGE_ASPECT_COLOR_BIT,
@@ -1253,6 +1258,7 @@ PcVkResult pc_vk_present_between(PcVkFrame *frame)
         if (r != VK_ERROR_OUT_OF_DATE_KHR) wsi_error("present", r);
         return between_skip("window refused it");
     }
+    last_picture_shown(&picture);
     between.shown = NULL;
     between.unshown = reduce_between = 0;
     if (frame) *frame = (PcVkFrame){ rt_presents, vk.tw, vk.th, PC_VK_QUEUED };

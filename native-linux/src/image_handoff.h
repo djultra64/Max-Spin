@@ -7,4 +7,8 @@ enum { TOPSPIN_HANDOFF_IO_ERROR = 74, TOPSPIN_VULKAN_STARTUP_ERROR = 123 };
  * Optional TOPSPIN_LAUNCH_PAGE_IN/OUT contain raw 4096-byte snapshots.
  * Returns 1 on success, 0 for invalid input or failed output preparation. */
 int topspin_image_handoff_init(void);
+#ifdef _WIN32
+/* 1 once this image has left a complete page, so another one follows. */
+int topspin_image_handoff_saved(void);
+#endif
 #endif
