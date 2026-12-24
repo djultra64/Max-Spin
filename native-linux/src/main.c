@@ -452,6 +452,7 @@ static void trace_miniport(uint64_t total_frames) {
  * then take over only when no present/drain is in progress. In particular
  * the SDL thread must never wait for an executor requesting a surface. */
 static pthread_mutex_t present_lock = PTHREAD_MUTEX_INITIALIZER;
+enum { FRAME_RUNNING, FRAME_CLOSING, FRAME_REPORTED };
 static atomic_int frame_closing;
 static uint32_t worker_number(const char *key);
 
@@ -491,11 +492,24 @@ static void drain_frame_events(void) {
 }
 
 static void report_frame_stats(void) {
-    if(atomic_exchange(&frame_closing,1)) return;
+    int state=FRAME_RUNNING;
+    if(!atomic_compare_exchange_strong(&frame_closing,&state,FRAME_CLOSING)) {
+        /* Firmware exit and window close can race to terminate the process.
+         * Let the first caller publish the endpoints, with a bounded grace
+         * period in case the owner is blocked in the driver. */
+        uint64_t start=SDL_GetTicks();
+        while(atomic_load(&frame_closing)!=FRAME_REPORTED && SDL_GetTicks()-start<250)
+            SDL_Delay(1);
+        return;
+    }
     uint64_t shutdown=pc_frame_clock_ns();
     pc_vk_shutdown();
     for(unsigned retry=0; pthread_mutex_trylock(&present_lock); ++retry) {
-        if(retry==50) { fputs("[FRAME-PACING] shutdown=owner-busy\n",stderr); return; }
+        if(retry==50) {
+            fputs("[FRAME-PACING] shutdown=owner-busy\n",stderr);
+            atomic_store(&frame_closing,FRAME_REPORTED);
+            return;
+        }
         SDL_Delay(1);
     }
     drain_frame_events();
@@ -511,6 +525,7 @@ static void report_frame_stats(void) {
     uint64_t times[2];
     pc_frame_worker_finish(shutdown,times);
     publish_endpoints(times);
+    atomic_store(&frame_closing,FRAME_REPORTED);
 }
 
 static void present(void) {
