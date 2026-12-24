@@ -3577,6 +3577,18 @@ static void bridge_write_iostatus(uint32_t ios_va, NTSTATUS status, uint32_t inf
 #define BRIDGE_HANDLE_MAX  16384
 static HANDLE s_handle_table[BRIDGE_HANDLE_MAX];
 
+/* Named events: see bridge_NtCreateNamedEvent. s_handle_event holds the entry
+ * of a handle slot plus one. */
+#define BRIDGE_NAMED_EVENTS  64
+static struct {
+    HANDLE   object;
+    uint32_t root;
+    uint32_t handles;
+    char     name[256];
+} s_named_events[BRIDGE_NAMED_EVENTS];
+static uint8_t s_handle_event[BRIDGE_HANDLE_MAX];
+static void bridge_named_event_closed(uint32_t slot);
+
 static uint32_t bridge_handle_token(HANDLE h)
 {
     int i;
@@ -3647,10 +3659,113 @@ static HANDLE bridge_take_handle(uint32_t token)
         if (i > 0 && i < BRIDGE_HANDLE_MAX) {
             HANDLE h = s_handle_table[i];
             s_handle_table[i] = NULL;
+            bridge_named_event_closed(i);
             return h;
         }
     }
     return NULL;   /* untagged -> not a table handle, do not close */
+}
+
+/* ── Named events ─────────────────────────────────────────
+ *
+ * The XDK's CreateEvent(name) and OpenEvent(name) meet in the kernel's object
+ * directory. Host events have no names here, so keep the directory: one entry
+ * per name, with a host reference of its own. Every handle gets its own table
+ * slot, and the name goes when the last of them is closed, as on the console.
+ * Names compare without case, as the kernel's do. Own work: djultra64. */
+#define BRIDGE_STATUS_OBJECT_NAME_EXISTS  0x40000000u
+#define BRIDGE_OBJ_OPENIF                 0x80u
+
+static int bridge_named_event_find(uint32_t root, const char* name)
+{
+    int i;
+    for (i = 0; i < BRIDGE_NAMED_EVENTS; i++) {
+        const char *a = s_named_events[i].name, *b = name;
+        if (!s_named_events[i].object || s_named_events[i].root != root) continue;
+        while (*a && (*a | ((*a >= 'A' && *a <= 'Z') ? 0x20 : 0)) ==
+                     (*b | ((*b >= 'A' && *b <= 'Z') ? 0x20 : 0))) { a++; b++; }
+        if (!*a && !*b) return i;
+    }
+    return -1;
+}
+
+/* One more guest handle for entry e. Returns its token, or 0. */
+static uint32_t bridge_named_event_handle(int e)
+{
+    int i;
+    HANDLE h = NULL;
+    for (i = 1; i < BRIDGE_HANDLE_MAX; i++)
+        if (s_handle_table[i] == NULL) break;
+    if (i == BRIDGE_HANDLE_MAX ||
+        !DuplicateHandle(GetCurrentProcess(), s_named_events[e].object,
+                         GetCurrentProcess(), &h, 0, FALSE, DUPLICATE_SAME_ACCESS))
+        return 0;
+    s_handle_table[i] = h;
+    s_handle_event[i] = (uint8_t)(e + 1);
+    s_named_events[e].handles++;
+    return BRIDGE_HANDLE_TAG | (uint32_t)i;
+}
+
+static void bridge_named_event_closed(uint32_t slot)
+{
+    int e = s_handle_event[slot] - 1;
+    if (e < 0) return;
+    s_handle_event[slot] = 0;
+    if (--s_named_events[e].handles == 0) {
+        CloseHandle(s_named_events[e].object);
+        s_named_events[e].object = NULL;
+    }
+}
+
+/* NtCreateEvent (ordinal 189) with a name in its OBJECT_ATTRIBUTES. */
+static void bridge_NtCreateNamedEvent(void)
+{
+    uint32_t handle_ptr = STACK_ARG(0);
+    uint32_t attributes = STACK_ARG(1);
+    const char* name = attributes ? bridge_get_xbox_path(attributes) : NULL;
+    uint32_t root, token;
+    int e;
+
+    if (!name || !*name) {
+        bridge_NtCreateEvent();
+        return;
+    }
+    root = BRIDGE_MEM32(attributes);
+    e = bridge_named_event_find(root, name);
+    if (e >= 0) {
+        if (!(BRIDGE_MEM32(attributes + 8) & BRIDGE_OBJ_OPENIF)) {
+            g_eax = (uint32_t)STATUS_OBJECT_NAME_COLLISION;
+            return;
+        }
+        token = bridge_named_event_handle(e);
+        g_eax = token ? BRIDGE_STATUS_OBJECT_NAME_EXISTS
+                      : (uint32_t)STATUS_INSUFFICIENT_RESOURCES;
+    } else {
+        HANDLE object = NULL;
+        for (e = 0; e < BRIDGE_NAMED_EVENTS; e++)
+            if (!s_named_events[e].object) break;
+        if (e == BRIDGE_NAMED_EVENTS || strlen(name) >= sizeof s_named_events[e].name) {
+            fprintf(stderr, "  [BRIDGE] NtCreateEvent: no room for the name \"%s\"\n", name);
+            g_eax = (uint32_t)STATUS_INSUFFICIENT_RESOURCES;
+            return;
+        }
+        g_eax = (uint32_t)xbox_NtCreateEvent(&object, NULL, STACK_ARG(2), (BOOLEAN)STACK_ARG(3));
+        if (g_eax) return;
+        s_named_events[e].object = object;
+        s_named_events[e].root = root;
+        s_named_events[e].handles = 0;
+        strcpy(s_named_events[e].name, name);
+        token = bridge_named_event_handle(e);
+        if (!token) {
+            CloseHandle(object);
+            s_named_events[e].object = NULL;
+            g_eax = (uint32_t)STATUS_INSUFFICIENT_RESOURCES;
+        }
+    }
+    if (token && handle_ptr) BRIDGE_MEM32(handle_ptr) = token;
+    if (KERNEL_LOG_ON())
+        fprintf(stderr, "  [BRIDGE] NtCreateEvent: name=\"%s\" → status=0x%08X handle=0x%08X\n",
+                name, g_eax, token);
 }
 
 /* Build a native OBJECT_ATTRIBUTES wrapping the translated Xbox path. */
@@ -8823,14 +8938,36 @@ static void bridge_ObMakeTemporaryObject(void)
     g_eax = 0;
 }
 
-/* --- ObOpenObjectByName (ordinal 243, 4 args = 16 bytes) --- */
+/* --- ObOpenObjectByName (ordinal 243, 4 args = 16 bytes) ---
+ * NTSTATUS ObOpenObjectByName(POBJECT_ATTRIBUTES ObjectAttributes,
+ *                             POBJECT_TYPE ObjectType, PVOID ParseContext,
+ *                             PHANDLE Handle);
+ * The XDK's OpenEvent reads the handle from the stack slot that held the name.
+ * Success without a handle therefore gave Top Spin's Career the address of the
+ * name as an event, and it crashed on it when a tournament opened. Only events
+ * have names here. Any other object is reported as not found. */
 static void bridge_ObOpenObjectByName(void)
 {
-    (void)STACK_ARG(0);
-    (void)STACK_ARG(1);
-    (void)STACK_ARG(2);
-    (void)STACK_ARG(3);
-    g_eax = 0;
+    uint32_t attributes = STACK_ARG(0);
+    uint32_t type       = STACK_ARG(1);
+    uint32_t handle_ptr = STACK_ARG(3);
+    const char* name = attributes ? bridge_get_xbox_path(attributes) : NULL;
+    uint32_t token = 0;
+    int e = -1;
+
+    if (name && type == XBOX_KERNEL_DATA_BASE + KDATA_EVENT_OBJ_TYPE)
+        e = bridge_named_event_find(BRIDGE_MEM32(attributes), name);
+    if (e < 0) {
+        g_eax = (uint32_t)STATUS_OBJECT_NAME_NOT_FOUND;
+    } else {
+        token = bridge_named_event_handle(e);
+        g_eax = token ? 0 : (uint32_t)STATUS_INSUFFICIENT_RESOURCES;
+    }
+    if (handle_ptr) BRIDGE_MEM32(handle_ptr) = token;
+    static unsigned missing;
+    if ((g_eax && missing++ < 16) || KERNEL_LOG_ON())
+        fprintf(stderr, "  [BRIDGE] ObOpenObjectByName: name=\"%s\" type=0x%08X → status=0x%08X handle=0x%08X\n",
+                name ? name : "", type, g_eax, token);
 }
 
 /* --- ObOpenObjectByPointer (ordinal 244, 5 args = 20 bytes) --- */
@@ -9944,7 +10081,7 @@ static bridge_func_t bridge_for_ordinal(ULONG ordinal)
     case 168: return bridge_MmClaimGpuInstanceMemory;
 
     /* Synchronization */
-    case 189: return bridge_NtCreateEvent;
+    case 189: return bridge_NtCreateNamedEvent;
     case 145: return bridge_KeSetEvent;
     case 159: return bridge_KeWaitForSingleObject;
     case  99: return bridge_KeDelayExecutionThread;
