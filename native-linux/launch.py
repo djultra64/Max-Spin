@@ -185,9 +185,35 @@ def freeze_render_preferences(environment, session):
     environment['TOPSPIN_SESSION_RENDER_INI'] = str(path)
 
 
+def review_route(environment):
+    if environment.get('TOPSPIN_REVIEW_ROUTE') != '1':
+        return False
+    conflicts = (
+        'TOPSPIN_SCENE_RATE', 'TOPSPIN_SCENE_RATE_INTRO', 'TOPSPIN_INTERNAL_HEIGHT',
+        'TOPSPIN_RENDER_SCALE', 'TOPSPIN_SESSION_INTERNAL_HEIGHT', 'TOPSPIN_REVIEW_LEG',
+        'RECOMP_TEXTURE_EPOCH', 'RECOMP_VBLANK_HZ', 'RECOMP_FRAMES_IN_FLIGHT',
+        'RECOMP_PRESENT_HOST_WAIT', 'RECOMP_RT_BUDGET_MB', 'RECOMP_TIMER_DEADLINE_WAIT',
+        'TOPSPIN_FLIP_SYNC', 'TOPSPIN_NATIVE_SCANOUT', 'TOPSPIN_NATIVE_FRAME_REQUESTS',
+        'TOPSPIN_NATIVE_VBLANK', 'TOPSPIN_COMMAND_WAIT', 'TOPSPIN_NATIVE_SUBMIT',
+        'TOPSPIN_MANUAL_DIAGNOSTICS', 'RECOMP_HEADLESS', 'RECOMP_PAD_SCRIPT', 'RECOMP_PAD_PRESS',
+        'RECOMP_PAD_LIVE', 'RECOMP_INPUT_VIRTUAL_PADS', 'TOPSPIN_DIAGNOSTIC_VIRTUAL_PAD',
+        'RECOMP_WINDOW_SHOT', 'TOPSPIN_CAPTURE_PREFIX', 'TOPSPIN_BLACK_WATCH_PREFIX',
+        'TOPSPIN_REPLAY_SAMPLE_PREFIX', 'TOPSPIN_CROWD_CAPTURE_PREFIX',
+        'RECOMP_POINT_CAPTURE_PREFIX', 'RECOMP_HAIR_CAPTURE_PREFIX', 'TOPSPIN_FRAME_CSV',
+        'TOPSPIN_DRIVER_PRESENT_TIMING',
+    )
+    for name in conflicts:
+        if environment.get(name):
+            raise ValueError(f'Owner review conflicts with {name}')
+    if environment.get('TOPSPIN_REVIEW_1080') == '1':
+        print('[LAUNCH] review 1080 client is Windows-only', flush=True)
+    return True
+
+
 def supervise(image, build_dir, assets, saves, *, lock_fd=None):
     # Never import caller-supplied IN/OUT, including snapshots from a past run.
     child_env = os.environ.copy()
+    review = review_route(child_env)
     select_prompt_cache(build_dir, child_env)
     child_env.pop('TOPSPIN_LAUNCH_PAGE_IN', None)
     child_env.pop('TOPSPIN_LAUNCH_PAGE_OUT', None)
@@ -205,7 +231,7 @@ def supervise(image, build_dir, assets, saves, *, lock_fd=None):
     with tempfile.TemporaryDirectory(prefix='topspin-launch-', dir=session_root) as directory:
         freeze_render_preferences(child_env, Path(directory))
         return _supervise_session(image, build_dir, assets, saves, child_env, initial_command,
-                                  directory, initial_family, csv_prefix, lock_fd)
+                                  directory, initial_family, csv_prefix, lock_fd, review)
 
 def run_worker(window, command, env, image, number, previous):
     """Exchange only two monotonic timestamps, outside the guest launch page."""
@@ -242,7 +268,7 @@ def run_worker(window, command, env, image, number, previous):
 
 
 def _supervise_session(image, build_dir, assets, saves, child_env, initial_command, directory,
-                       initial_family, csv_prefix, lock_fd):
+                       initial_family, csv_prefix, lock_fd, review=False):
     imported = None
     with PersistentWindow(build_dir, child_env, video_executable=Path(initial_command[0]),
                           lock_fd=lock_fd) as window:
@@ -260,6 +286,7 @@ def _supervise_session(image, build_dir, assets, saves, child_env, initial_comma
         child_env['TOPSPIN_CONTROLLER_SESSION_FILE'] = str(family_path)
         generation = 0
         last_queue = 0
+        game_starts = 0
         while True:
             closing = window.close_status()
             if closing is not None:
@@ -296,6 +323,16 @@ def _supervise_session(image, build_dir, assets, saves, child_env, initial_comma
                     live.write_text('')
                     env['RECOMP_PAD_LIVE'] = str(live)
                     print(f'[LAUNCH] fresh live input: {live}', flush=True)
+            if review:
+                if image == 'game':
+                    game_starts += 1
+                leg = game_starts if image == 'game' and game_starts <= 3 else 0
+                env['TOPSPIN_REVIEW_LEG'] = str(leg)
+                if leg == 3:
+                    env['TOPSPIN_SCENE_RATE'] = 'original'
+                rate = 'original' if leg == 3 else 'saved'
+                print(f'[LAUNCH] review gen={generation + 1} image={image} leg={leg} '
+                      f'game_starts={game_starts} rate={rate} height=saved', flush=True)
             print(f'[LAUNCH] {generation}: {image} ({filename})', flush=True)
             # No shell, pipes, backgrounding, display/focus or console overrides.
             status, last_queue = run_worker(window, command, env, image, generation + 1, last_queue)
