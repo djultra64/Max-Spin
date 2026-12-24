@@ -7,8 +7,8 @@
       "files": [
         {
           "path": "src/kernel/kernel_bridge.c",
-          "baseline_sha256": "0f8218db1715b56686714357cf21e2ca44990f886a7dd3a11e1c37d4da57d458",
-          "result_sha256": "2bcb39de7253e773fc351c3d06b05f48a8b3fc9b342bcf41905becd2b0359e21"
+          "baseline_sha256": "1424e8019b28e592583a3070cc700d8f0aa3cc2d590e03436bce8538cb73faf3",
+          "result_sha256": "07120a18257c1a6401c304425340f8e52aab09f9ebffb019486a4680a03a7f55"
         },
         {
           "path": "src/kernel/kernel_rtl.c",
@@ -53,8 +53,8 @@
       "files": [
         {
           "path": "src/kernel/kernel_bridge.c",
-          "baseline_sha256": "2bcb39de7253e773fc351c3d06b05f48a8b3fc9b342bcf41905becd2b0359e21",
-          "result_sha256": "a323e4503a6c738643cde7cd391a502acaddf6415d6ddcfa7f0db073d067d8a5"
+          "baseline_sha256": "07120a18257c1a6401c304425340f8e52aab09f9ebffb019486a4680a03a7f55",
+          "result_sha256": "9ef5085e78c46951f20c4fe251352828061cfac7ba9a6d6a50b34db65eb6c28a"
         },
         {
           "path": "src/kernel/kernel_file.c",
