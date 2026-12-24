@@ -445,10 +445,11 @@ static uint32_t disputed;
 /* How the draws of a worker joined into images. The executor counts in one and
  * leaves a copy with each image, which is what the host may read. */
 static struct JoinCounts {
-    uint64_t draws, neutral, unmarked, split, images, silent, other;
+    uint64_t draws, neutral, unmarked, split, images, silent, partial, other;
     uint64_t disputed[6];               /* images: phase, sequence, update, shot, views, step */
     struct { uint32_t w, h; uint64_t n; } target[JOIN_TARGETS]; /* of the neutral draws */
 } joined, joined_seen;
+static int lost_tag;                    /* a draw of the current image named nothing */
 /* One state clock, independent of the periodic legacy stall counters.
  * Exclude the synchronous host presentation itself. Only the portion of a
  * command wait beyond its one-millisecond bound moves from idle to late. */
@@ -856,7 +857,8 @@ static void finish_cost(const PcFrameTag *tag)
 
 /* neutral: draws that name their update and no phase. unmarked: neither. split:
  * primitives whose own commands disagreed. disputed: images in which two draws
- * claimed different values, by field. silent: images whose phase nobody told. */
+ * claimed different values, by field. silent: images whose phase nobody told.
+ * partial: images with unmarked draws, whose fields come from the others. */
 static void join_report(const PcFrameTag *worker)
 {
     char targets[JOIN_TARGETS*48] = " none";
@@ -870,7 +872,7 @@ static void join_report(const PcFrameTag *worker)
     fprintf(stderr, "[REPLAY-TRACE] pb=join generation=%u image=%u leg=%u images=%llu silent=%llu draws=%llu"
             " neutral=%llu unmarked=%llu split=%llu disputed_phase=%llu disputed_sequence=%llu"
             " disputed_update=%llu disputed_shot=%llu disputed_views=%llu disputed_step=%llu"
-            " neutral_targets%s other=%llu\n",
+            " neutral_targets%s other=%llu partial=%llu\n",
             worker->generation, worker->image, worker->leg,
             (unsigned long long)joined_seen.images, (unsigned long long)joined_seen.silent,
             (unsigned long long)joined_seen.draws, (unsigned long long)joined_seen.neutral,
@@ -878,7 +880,7 @@ static void join_report(const PcFrameTag *worker)
             (unsigned long long)joined_seen.disputed[0], (unsigned long long)joined_seen.disputed[1],
             (unsigned long long)joined_seen.disputed[2], (unsigned long long)joined_seen.disputed[3],
             (unsigned long long)joined_seen.disputed[4], (unsigned long long)joined_seen.disputed[5],
-            targets, (unsigned long long)joined_seen.other);
+            targets, (unsigned long long)joined_seen.other, (unsigned long long)joined_seen.partial);
 }
 
 void nv2a_pb_cost_report(void)
@@ -1065,6 +1067,7 @@ static void count_draw(const PcFrameTag *tag)
     if (tag->valid & PC_TAG_HAS_PHASE) return;
     if (!(tag->valid & PC_TAG_HAS_UPDATE)) {
         ++joined.unmarked;
+        lost_tag = 1;
         return;
     }
     ++joined.neutral;
@@ -1085,6 +1088,8 @@ static void count_image(void)
                                      PC_TAG_HAS_SHOT, PC_TAG_HAS_VIEW_COUNT, JOIN_STEP};
     ++joined.images;
     joined.silent += !((drawing.valid | disputed) & PC_TAG_HAS_PHASE);
+    joined.partial += lost_tag;
+    lost_tag = 0;
     for (unsigned i = 0; i < sizeof field/sizeof *field; ++i)
         joined.disputed[i] += (disputed & field[i]) != 0;
 }
