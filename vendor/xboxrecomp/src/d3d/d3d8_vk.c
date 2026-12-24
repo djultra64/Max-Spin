@@ -3800,12 +3800,36 @@ static void color_to_float(DWORD argb, float out[4])
     out[3] = ((argb >> 24) & 0xFF) / 255.0f;
 }
 
+/* Uniforms equal to the last ones of the same kind in this recording keep
+ * their place in the ring. The comparison uses a CPU copy: mapped memory can
+ * be uncached. Nothing rewrites a place before the recording retires. */
+typedef struct {
+    uint64_t recording;
+    uint32_t at;
+    uint8_t bytes[sizeof(NV2APSConstants)];
+} UniformCopy;
+
+static uint32_t uniform_place(UniformCopy *last, const void *data, size_t size)
+{
+    if (vk.frame_open && last->recording == vk.frame && !memcmp(last->bytes, data, size)) {
+        gpu_work.constant_hits++;
+        return last->at;
+    }
+    const VkDeviceSize at = ring_take(&vk.work->ubo, size, vk.ubo_align);
+    memcpy(vk.work->ubo.map + at, data, size);
+    /* ring_take may have started another recording. */
+    last->recording = vk.frame_open ? vk.frame : 0;
+    last->at = (uint32_t)at;
+    memcpy(last->bytes, data, size);
+    return last->at;
+}
+
 /* The pixel shaders' constants for this draw, into the ring. */
 static uint32_t ps_constants(void)
 {
     NV2APSConstants c;
     const NV2ACombinerState *st = d3d8_combiners_binding(NULL);
-    VkDeviceSize at;
+    static UniformCopy last;
     int i;
 
     memset(&c, 0, sizeof c);
@@ -3824,15 +3848,13 @@ static uint32_t ps_constants(void)
     c.alpha_ref = (float)(vk.rs[D3DRS_ALPHAREF] & 0xFF) / 255.0f;
     c.alpha_func = vk.rs[D3DRS_ALPHAFUNC];
     c.alpha_test_enable = vk.rs[D3DRS_ALPHATESTENABLE] ? 1 : 0;
-    at = ring_take(&vk.work->ubo, sizeof c, vk.ubo_align);
-    memcpy(vk.work->ubo.map + at, &c, sizeof c);
-    return (uint32_t)at;
+    return uniform_place(&last, &c, sizeof c);
 }
 
 static uint32_t frame_constants(float zscale, const float texscale[2])
 {
     float f[12];
-    VkDeviceSize at;
+    static UniformCopy last;
 
     /* Widescreen placement (d3d8_SetDrawPlacement): clip x becomes x * kx + bx, as the
      * epilogue computes x * Screen.x - TexScale.w; TexScale.z keeps point sprites square
@@ -3846,9 +3868,8 @@ static uint32_t frame_constants(float zscale, const float texscale[2])
     f[5] = texscale ? texscale[1] : 1.0f;
     f[6] = rt_active ? 1.0f : d3d8_GetCanvasScaleY() / d3d8_GetCanvasScaleX();
     f[7] = rt_active ? 1.0f : s_place_kx - s_place_bx;
-    at = ring_take(&vk.work->ubo, sizeof f, vk.ubo_align);
-    memcpy(vk.work->ubo.map + at, f, sizeof f);
-    return (uint32_t)at;
+    _Static_assert(sizeof f <= sizeof last.bytes, "frame constants fit the copy");
+    return uniform_place(&last, f, sizeof f);
 }
 
 /* Memory layout is not texture-coordinate layout: block-compressed and
