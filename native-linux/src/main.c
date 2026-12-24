@@ -322,7 +322,10 @@ static void present(void) {
         nv2a_pb_request_dump_next();
     PcVkFrame canvas;
     PcVkResult result=pc_vk_present(&canvas);
-    if(result==PC_VK_FAILED){fputs("[PRESENT] Vulkan frame failed\n",stderr);return;}
+    if(result==PC_VK_FAILED) {
+        if(!pc_vk_stopping()) fputs("[PRESENT] Vulkan frame failed\n",stderr);
+        return;
+    }
     uint64_t now=SDL_GetTicksNS();
     uint64_t frame=atomic_fetch_add(&frames,1)+1;
     uint64_t exec_ns;

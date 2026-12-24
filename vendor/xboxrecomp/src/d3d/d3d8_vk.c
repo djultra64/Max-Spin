@@ -809,9 +809,9 @@ static int device_ok(VkResult result, const char *operation)
         /* Device loss is terminal in this worker. Attempt a bounded drain
          * of accepted work before the host callback exits. Never reset or
          * destroy a slot on this path, or wait twice after a timeout. */
-        stop_submissions(result != VK_TIMEOUT);
         LOG("[GPU] %s failed (%d). Stopping device before reusing frame resources.",
             operation, (int)result);
+        stop_submissions(result != VK_TIMEOUT);
         if (s_have_host && s_host.device_error)
             s_host.device_error(operation, (int32_t)result, s_host.user);
     }
@@ -982,10 +982,32 @@ static pthread_mutex_t submit_lock = PTHREAD_MUTEX_INITIALIZER;
 static VkDevice submit_device;
 static VkFence submit_fences[FRAME_SLOTS];
 static int submit_closed;
+static atomic_int host_stopping;
+
+int pc_vk_stopping(void)
+{
+    return atomic_load(&host_stopping);
+}
+
+/* An executor blocked inside a driver call can still own the mutex.
+ * Charge acquisition and the subsequent wait to the same deadline. */
+static int shutdown_lock_until(pthread_mutex_t *lock, ULONGLONG deadline)
+{
+    while (pthread_mutex_trylock(lock) != 0) {
+        if (GetTickCount64() >= deadline) return 0;
+        Sleep(1);
+    }
+    return 1;
+}
 
 static void stop_submissions(int wait)
 {
-    pthread_mutex_lock(&submit_lock);
+    const ULONGLONG deadline = GetTickCount64() + 1500;
+    if (!shutdown_lock_until(&submit_lock, deadline)) {
+        atomic_store(&cache_device_failed, 1);
+        LOG("timed out waiting for submission lock at shutdown");
+        return;
+    }
     if (!submit_closed) {
         submit_closed = 1;
         VkFence fences[FRAME_SLOTS];
@@ -993,8 +1015,9 @@ static void stop_submissions(int wait)
         for (unsigned i = 0; i < FRAME_SLOTS; ++i)
             if (submit_fences[i]) fences[count++] = submit_fences[i];
         if (wait && count) {
-            VkResult r = vkWaitForFences(submit_device, count, fences, VK_TRUE,
-                                         MAXSPIN_FENCE_TIMEOUT_NS);
+            const ULONGLONG now = GetTickCount64();
+            const uint64_t ns = now < deadline ? (deadline - now) * UINT64_C(1000000) : 0;
+            VkResult r = vkWaitForFences(submit_device, count, fences, VK_TRUE, ns);
             if (r != VK_SUCCESS) {
                 atomic_store(&cache_device_failed, 1);
                 LOG("shutdown fence wait failed (%d)", (int)r);
@@ -1006,6 +1029,7 @@ static void stop_submissions(int wait)
 
 void pc_vk_shutdown(void)
 {
+    atomic_store(&host_stopping, 1);
     stop_submissions(1);
     cache_shutdown();
 }
@@ -1036,7 +1060,7 @@ static void frame_enqueue(VkSemaphore wait,VkSemaphore signal)
         si.pSignalSemaphores = &signal;
     }
     pthread_mutex_lock(&submit_lock);
-    if (submit_closed) {
+    if (submit_closed || pc_vk_stopping()) {
         pthread_mutex_unlock(&submit_lock);
         vk.ready = vk.frame_open = 0;
         vk.device_failed = 1;
