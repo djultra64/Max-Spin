@@ -102,7 +102,7 @@ static VkCommandBuffer last_picture_commands(VkImage image, VkBuffer buffer)
     return vkEndCommandBuffer(cmd) == VK_SUCCESS ? cmd : VK_NULL_HANDLE;
 }
 
-const void *pc_vk_last_picture(uint32_t *width, uint32_t *height)
+const void *pc_vk_last_picture(uint64_t max_bytes, uint32_t *width, uint32_t *height)
 {
     /* A queue takes one caller at a time. Admission is closed for all others by
      * now. Go on only when what they had submitted has provably finished. */
@@ -110,7 +110,8 @@ const void *pc_vk_last_picture(uint32_t *width, uint32_t *height)
     const char *why = !pc_vk_stopping() || !stop_submissions(0) ? "unfinished work"
         : atomic_load(&cache_device_failed) ? "the device failed"
         : !queue_clients_gone(250) ? "another user of the queue"
-        : !window_picture.from ? "none was shown, or it was drawn over" : NULL;
+        : !window_picture.from ? "none was shown, or it was drawn over"
+        : (uint64_t)size.width * size.height * 4 > max_bytes ? "too large" : NULL;
     if (why) {
         LOG("no last picture: %s", why);
         return NULL;

@@ -14,6 +14,9 @@
 
 static wchar_t *handoff_output;
 static LONG temporary_serial;
+static volatile LONG handoff_saved;
+
+int topspin_image_handoff_saved(void){return InterlockedCompareExchange(&handoff_saved,0,0);}
 
 /* Absent/empty is optional. A present value must fit the native path bound. */
 static int environment_path(const wchar_t *name,wchar_t **out)
@@ -71,7 +74,7 @@ static int capture_page(uint32_t routine,const void *page,size_t size)
         /* Delete only the sibling this invocation successfully created. */
         if(!ok)DeleteFileW(temporary);
     }
-    if(ok)fputs("[HANDOFF] saved exact 4096-byte launch page\n",stderr);
+    if(ok){InterlockedExchange(&handoff_saved,1);fputs("[HANDOFF] saved exact 4096-byte launch page\n",stderr);}
     else fprintf(stderr,"[HANDOFF] failed to publish launch page: Win32 %lu\n",(unsigned long)error);
     free(temporary);
     return ok ? 0 : TOPSPIN_HANDOFF_IO_ERROR;

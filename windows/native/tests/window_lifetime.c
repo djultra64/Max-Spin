@@ -1,6 +1,7 @@
 /* Real Vulkan workers take turns in one persistent window, as the modes of the
  * game do. Until the next one has an image, the screen may show only the last
  * worker's, in a window and in fullscreen, or black if that worker left none.
+ * First the same messages in the wrong order, late, or about nothing.
  * A window/driver contract, never a game claim: the workers draw and hand over
  * their own test picture, not the renderer's. djultra64. */
 #define VK_USE_PLATFORM_WIN32_KHR
@@ -21,10 +22,11 @@
 #define CHECK(x) do { if (!(x)) { fprintf(stderr, "FAIL line %d: %s\n", __LINE__, #x); return 1; } } while (0)
 #define VK(x) CHECK((x) == VK_SUCCESS)
 
-enum { WORKERS = 5, WITHOUT_PICTURE = 2, KILLED = 3, SAMPLES = 4096, MAX_IMAGES = 16, GAP_MS = 600,
+enum { WORKERS = 6, WITHOUT_PICTURE = 2, KILLED = 3, STUCK = 5, SAMPLES = 4096, MAX_IMAGES = 16, GAP_MS = 600,
        PROBES = 3, SKIPPED = 77 };
 static const COLORREF colors[WORKERS] = {
-    RGB(51, 51, 204), RGB(26, 179, 51), RGB(51, 153, 179), RGB(204, 102, 26), RGB(153, 26, 153)
+    RGB(51, 51, 204), RGB(26, 179, 51), RGB(51, 153, 179), RGB(204, 102, 26), RGB(153, 26, 153),
+    RGB(128, 128, 26)
 };
 /* The first and the last quarter of the diagonal have other colors, so a
  * picture that is turned, shifted or at another scale is found out. */
@@ -35,6 +37,7 @@ static COLORREF color_at(unsigned number, unsigned point)
         RGB(255 - GetRValue(color), 255 - GetGValue(color), 255 - GetBValue(color));
 }
 static unsigned created, destroyed, deactivated;
+static DWORD generation;
 
 void xbox_HostInputFocus(int focus) { (void)focus; }
 void xbox_HostInputKey(int key, int down) { (void)key; (void)down; }
@@ -58,6 +61,28 @@ static VkImageMemoryBarrier barrier(VkImage image, VkImageLayout from, VkImageLa
         .oldLayout = from, .newLayout = to, .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
         .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED, .image = image,
         .subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1}};
+}
+
+/* The renderer's part of the handover. */
+static uint32_t *picture;
+static int picture_side[2];
+static const void *read_picture(uint64_t max_bytes, uint32_t *width, uint32_t *height)
+{
+    *width = (uint32_t)picture_side[0];
+    *height = (uint32_t)picture_side[1];
+    return (uint64_t)*width * *height * 4 <= max_bytes ? picture : NULL;
+}
+static const void *read_nothing(uint64_t max_bytes, uint32_t *width, uint32_t *height)
+{
+    (void)max_bytes; (void)width; (void)height;
+    return NULL;
+}
+/* A driver that never comes back. */
+static const void *read_forever(uint64_t max_bytes, uint32_t *width, uint32_t *height)
+{
+    (void)max_bytes; (void)width; (void)height;
+    Sleep(INFINITE);
+    return NULL;
 }
 
 /* Start as a mode does: attach, open the swap chain, load for a while, and
@@ -146,8 +171,10 @@ static int worker(uintptr_t owner, unsigned number)
     VK(vkBindBufferMemory(device, buffer, memory, 0));
     void *upload;
     VK(vkMapMemory(device, memory, 0, VK_WHOLE_SIZE, 0, &upload));
-    uint32_t *picture = malloc((size_t)bytes);
+    picture = malloc((size_t)bytes);
     CHECK(picture);
+    picture_side[0] = width;
+    picture_side[1] = height;
     for (int y = 0; y < height; y++) for (int x = 0; x < width; x++) {
         const COLORREF c = color_at(number, x < width / 4 && y < height / 4 ? 0 :
                                     x >= width - width / 4 && y >= height - height / 4 ? 2 : 1);
@@ -193,8 +220,12 @@ static int worker(uintptr_t owner, unsigned number)
     printf("PASS worker %u real Vulkan present in a local view\n", number);
     fflush(stdout);
     if (number == KILLED) TerminateProcess(GetCurrentProcess(), 7);
-    topspin_windows_hold_image(number == WITHOUT_PICTURE ? NULL : picture, (uint32_t)width, (uint32_t)height);
+    const ULONGLONG asked = GetTickCount64();
+    const int ended = topspin_windows_hold_image(number == STUCK ? read_forever :
+        number == WITHOUT_PICTURE ? read_nothing : read_picture, "");
+    CHECK(ended == (number != STUCK) && GetTickCount64() - asked < 2500);
     fflush(NULL);
+    if (!ended) TerminateProcess(GetCurrentProcess(), 0);
     _exit(0);
 }
 
@@ -258,13 +289,180 @@ static int near_color(COLORREF a, COLORREF b)
 
 /* What the screen may show, in this order. NONE is black. */
 enum { NONE = -1 };
-static const int expected[] = {NONE, 0, 1, 2, NONE, 3, NONE, 4};
+static const int expected[] = {NONE, 0, 1, 2, NONE, 3, NONE, 4, 5, NONE};
 static int shows(const COLORREF color[PROBES], unsigned state)
 {
     for (unsigned i = 0; i < PROBES; i++)
         if (!near_color(color[i], expected[state] == NONE ? RGB(0, 0, 0) : color_at((unsigned)expected[state], i)))
             return 0;
     return 1;
+}
+
+static void pump(double time)
+{
+    for (double end = seconds() + time; seconds() < end; Sleep(5)) {
+        MSG message;
+        while (PeekMessageW(&message, NULL, 0, 0, PM_REMOVE)) DispatchMessageW(&message);
+    }
+}
+
+/* What the window's own surface holds, whatever is in front of it. */
+static int painted(HWND owner, COLORREF color)
+{
+    RECT client;
+    if (!GetClientRect(owner, &client)) return 0;
+    HDC surface = GetDC(owner);
+    const COLORREF found = GetPixel(surface, client.right / 2, client.bottom / 2);
+    ReleaseDC(owner, surface);
+    if (near_color(found, color)) return 1;
+    fprintf(stderr, "painted #%06lx, not #%06lx (BGR)\n", found, color);
+    return 0;
+}
+
+/* This process plays the worker as well. */
+static SessionPicturePage *page;
+static HANDLE offer(COLORREF color, UINT32 width, UINT32 height, DWORD bytes)
+{
+    HANDLE section = CreateFileMappingW(INVALID_HANDLE_VALUE, NULL, PAGE_READWRITE, 0, bytes, NULL);
+    UINT32 *rows = section ? MapViewOfFile(section, FILE_MAP_WRITE, 0, 0, bytes) : NULL;
+    if (!rows) return NULL;
+    for (DWORD i = 0; i < bytes / 4; i++)
+        rows[i] = (UINT32)GetRValue(color) << 16 | (UINT32)GetGValue(color) << 8 | GetBValue(color);
+    UnmapViewOfFile(rows);
+    page->width = width;
+    page->height = height;
+    page->section = (uintptr_t)section;
+    InterlockedExchange(&page->ready, (LONG)generation);
+    return section;
+}
+static void next_worker(HWND owner, HANDLE process)
+{
+    session_picture_ended(owner);
+    session_picture_started(process, ++generation);
+}
+static int hold_color(HWND owner, COLORREF color)
+{
+    HANDLE section = offer(color, 64, 32, 64 * 32 * 4);
+    CHECK(section && SendMessageW(owner, MAXSPIN_PICTURE_HOLD, generation, 0) == 1);
+    CloseHandle(section); /* The picture may not need it any more. */
+    CHECK(painted(owner, color));
+    return 0;
+}
+
+static int orderings(const wchar_t *program)
+{
+    const COLORREF black = RGB(0, 0, 0);
+    HANDLE self = GetCurrentProcess();
+    char inherited[32]; /* the CRT's copy of the environment is older */
+    CHECK(GetEnvironmentVariableA(SESSION_PICTURE_PAGE, inherited, sizeof inherited));
+    page = MapViewOfFile((HANDLE)(uintptr_t)strtoull(inherited, NULL, 10), FILE_MAP_READ | FILE_MAP_WRITE,
+                         0, 0, sizeof *page);
+    CHECK(page);
+    HWND owner = CreateWindowExW(WS_EX_TOPMOST, L"MaxSpinWindowContract", L"Max Spin window contract",
+        WS_CLIPCHILDREN | WS_POPUP, 50, 50, 640, 360, NULL, NULL, GetModuleHandleW(NULL), NULL);
+    CHECK(owner);
+    ShowWindow(owner, SW_SHOWNOACTIVATE);
+    pump(.1);
+    CHECK(painted(owner, black));
+
+    /* The next mode's timer, first with nothing wrong. */
+    next_worker(owner, self);
+    CHECK(!hold_color(owner, colors[0]));
+    next_worker(owner, self);
+    CHECK(painted(owner, colors[0]));
+    SendMessageW(owner, MAXSPIN_PICTURE_SHOWN, generation, 0);
+    CHECK(painted(owner, colors[0]));
+    pump(.4);
+    CHECK(painted(owner, black));
+
+    /* SHOWN is posted and HOLD is sent, so a short mode's SHOWN can come last. */
+    next_worker(owner, self);
+    CHECK(PostMessageW(owner, MAXSPIN_PICTURE_SHOWN, generation, 0));
+    CHECK(!hold_color(owner, colors[1]));
+    pump(.4);
+    CHECK(painted(owner, colors[1]));
+    next_worker(owner, self);
+    SendMessageW(owner, MAXSPIN_PICTURE_SHOWN, generation - 1, 0);
+    pump(.4);
+    CHECK(painted(owner, colors[1]));
+
+    /* The timer for the old picture is in the queue when a new one comes. */
+    SendMessageW(owner, MAXSPIN_PICTURE_SHOWN, generation, 0);
+    CHECK(PostMessageW(owner, WM_TIMER, SESSION_PICTURE_TIMERS + 2, 0));
+    Sleep(300);
+    CHECK(!hold_color(owner, colors[2]));
+    pump(.4);
+    CHECK(painted(owner, colors[2]));
+    next_worker(owner, self);
+    SendMessageW(owner, MAXSPIN_PICTURE_SHOWN, generation, 0);
+    SendMessageW(owner, WM_TIMER, SESSION_PICTURE_TIMERS + 2, 0);
+    CHECK(painted(owner, colors[2]));
+    SendMessageW(owner, WM_TIMER, SESSION_PICTURE_TIMERS + 3, 0); /* that was the right number */
+    CHECK(painted(owner, black));
+
+    /* Messages about nothing change nothing. */
+    CHECK(!hold_color(owner, colors[3]));
+    CHECK(!SendMessageW(owner, MAXSPIN_PICTURE_HOLD, generation, 0));
+    next_worker(owner, self);
+    HANDLE section = offer(colors[4], 64, 32, 64 * 32 * 4);
+    CHECK(section && !SendMessageW(owner, MAXSPIN_PICTURE_HOLD, generation - 1, 0));
+    CHECK(!SendMessageW(owner, MAXSPIN_PICTURE_HOLD, 0, 0));
+    CHECK(painted(owner, colors[3]));
+    session_picture_ended(owner);
+    CHECK(!SendMessageW(owner, MAXSPIN_PICTURE_HOLD, generation, 0));
+    CHECK(painted(owner, colors[3]));
+    CloseHandle(section);
+
+    /* A mode that covered the picture and then left nothing: SHOWN was lost. */
+    session_picture_started(self, ++generation);
+    InterlockedExchange(&page->shown, (LONG)generation);
+    session_picture_ended(owner);
+    CHECK(painted(owner, black));
+
+    /* Offers that cannot be true, and a worker killed after its offer. Black,
+     * and no handle or GDI object stays. The first round warms up. */
+    STARTUPINFOW startup = {.cb = sizeof startup};
+    PROCESS_INFORMATION killed;
+    wchar_t command[33000];
+    swprintf(command, 33000, L"\"%ls\" --end", program);
+    CHECK(CreateProcessW(program, command, NULL, NULL, FALSE, 0, NULL, NULL, &startup, &killed));
+    CloseHandle(killed.hThread);
+    CHECK(WaitForSingleObject(killed.hProcess, 30000) == WAIT_OBJECT_0);
+    static const struct { UINT32 width, height; } sizes[] = {
+        {0, 32}, {64, 0}, {64, 1025}, {0xffffffffu, 0xffffffffu}, {0x80000000u, 2}, {16385, 1}, {16384, 16384}};
+    HANDLE event = CreateEventW(NULL, TRUE, FALSE, NULL);
+    CHECK(event);
+    DWORD handles = 0, objects = 0;
+    for (unsigned round = 0; round < 20; round++) {
+        for (unsigned i = 0; i < sizeof sizes / sizeof *sizes + 4; i++) {
+            const unsigned known = sizeof sizes / sizeof *sizes;
+            next_worker(owner, self);
+            CHECK(!hold_color(owner, colors[round % 5]));
+            next_worker(owner, i == known + 3 ? killed.hProcess : self);
+            section = offer(colors[5], i < known ? sizes[i].width : 64, i < known ? sizes[i].height : 32, 64 * 1024 * 4);
+            CHECK(section);
+            if (i == known) page->section = 0;
+            if (i == known + 1) page->section = (uintptr_t)event;
+            if (i == known + 2) page->section = UINT64_MAX; /* a process, as Windows sees it */
+            CHECK(!SendMessageW(owner, MAXSPIN_PICTURE_HOLD, generation, 0));
+            CHECK(painted(owner, black));
+            CHECK(CloseHandle(section) && !WaitForSingleObject(killed.hProcess, 0) && SetEvent(event));
+        }
+        const DWORD drawn = GetGuiResources(self, GR_GDIOBJECTS);
+        DWORD open;
+        CHECK(GetProcessHandleCount(self, &open));
+        if (!round) handles = open, objects = drawn;
+        if (round == 19) printf("HANDLES %lu then %lu, GDI objects %lu then %lu\n", handles, open, objects, drawn);
+        CHECK(open <= handles && drawn <= objects);
+    }
+    session_picture_ended(owner);
+    CloseHandle(event);
+    CloseHandle(killed.hProcess);
+    UnmapViewOfFile(page);
+    DestroyWindow(owner);
+    pump(.05);
+    puts("PASS late, repeated and impossible messages about the picture");
+    return 0;
 }
 
 static int session(const wchar_t *program, int fullscreen)
@@ -306,8 +504,12 @@ static int session(const wchar_t *program, int fullscreen)
         swprintf(command, 33000, L"\"%ls\" --worker %llu %u", program, (unsigned long long)(uintptr_t)owner, i);
         STARTUPINFOW startup = {.cb = sizeof startup};
         PROCESS_INFORMATION child;
-        CHECK(CreateProcessW(program, command, NULL, NULL, FALSE, 0, NULL, NULL, &startup, &child));
+        char number[16];
+        snprintf(number, sizeof number, "%lu", ++generation);
+        CHECK(SetEnvironmentVariableA(SESSION_PICTURE_GENERATION, number));
+        CHECK(CreateProcessW(program, command, NULL, NULL, TRUE, 0, NULL, NULL, &startup, &child));
         CloseHandle(child.hThread);
+        session_picture_started(child.hProcess, generation);
         for (;;) {
             DWORD result = MsgWaitForMultipleObjects(1, &child.hProcess, FALSE, 30000, QS_ALLINPUT);
             if (result == WAIT_OBJECT_0) break;
@@ -316,6 +518,7 @@ static int session(const wchar_t *program, int fullscreen)
             while (PeekMessageW(&message, NULL, 0, 0, PM_REMOVE)) DispatchMessageW(&message);
         }
         ended[i] = seconds();
+        session_picture_ended(owner);
         DWORD code;
         CHECK(GetExitCodeProcess(child.hProcess, &code) && code == (i == KILLED ? 7u : 0u));
         CloseHandle(child.hProcess);
@@ -324,16 +527,13 @@ static int session(const wchar_t *program, int fullscreen)
         /* One kept picture each time, and nothing else that stays. */
         const DWORD objects = kept_objects();
         if (!i) bitmaps = objects;
-        if (i == 1 || i == WORKERS - 1) if (objects > bitmaps) {
+        if (i == 1 || i == 4) if (objects > bitmaps) {
             printf("FAIL %lu GDI objects after worker %u, %lu after the first\n", objects, i, bitmaps);
             return 1;
         }
     }
     /* Nobody draws any more. */
-    for (double end = seconds() + .3; seconds() < end; Sleep(5)) {
-        MSG message;
-        while (PeekMessageW(&message, NULL, 0, 0, PM_REMOVE)) DispatchMessageW(&message);
-    }
+    pump(.3);
     InterlockedExchange(&stop_sampling, 1);
     CHECK(WaitForSingleObject(watcher, 5000) == WAIT_OBJECT_0);
     CloseHandle(watcher);
@@ -362,6 +562,7 @@ int wmain(int argc, wchar_t **argv)
 {
     if (argc == 4 && !wcscmp(argv[1], L"--worker"))
         return worker((uintptr_t)wcstoull(argv[2], NULL, 10), (unsigned)wcstoul(argv[3], NULL, 10) % WORKERS);
+    if (argc == 2 && !wcscmp(argv[1], L"--end")) return 0;
     maxspin_display_dpi();
     WNDCLASSW klass = {.lpfnWndProc = procedure, .hInstance = GetModuleHandleW(NULL),
                        .lpszClassName = L"MaxSpinWindowContract"};
@@ -369,8 +570,11 @@ int wmain(int argc, wchar_t **argv)
     wchar_t program[32768];
     CHECK(GetModuleFileNameW(NULL, program, 32768));
     int only = argc == 2 ? !wcscmp(argv[1], L"fullscreen") : -1;
-    int result = only == 1 ? 0 : session(program, 0);
+    CHECK(session_picture_open());
+    int result = orderings(program);
+    if (!result && only != 1) result = session(program, 0);
     if (!result && only != 0) result = session(program, 1);
+    session_picture_close();
     if (result) return result;
     puts("PASS one window, and nothing foreign between the images of successive Vulkan workers");
     return 0;

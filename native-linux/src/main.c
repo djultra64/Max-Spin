@@ -523,18 +523,21 @@ static void drain_frame_events(void) {
 
 /* Windows destroys this mode's view with the process. Leave its last image,
  * or black, in the window that the next mode will use. The render owner must
- * be out of present for an image. */
+ * be out of present for an image. Without a next mode there is nothing to do. */
 static void keep_last_image(int readable) {
 #ifdef _WIN32
-    uint32_t width=0,height=0;
-    const void *pixels=readable && foreign_window ? pc_vk_last_picture(&width,&height) : NULL;
-    topspin_windows_hold_image(pixels,width,height);
+    if(!foreign_window || !topspin_image_handoff_saved()) return;
+    if(topspin_windows_hold_image(readable ? pc_vk_last_picture : NULL,"the renderer was busy")) return;
+    /* A thread is still inside the driver. The launch page is complete and the
+     * log is all that is left, so do not run the driver's own exit code. */
+    topspin_windows_log_flush();
+    TerminateProcess(GetCurrentProcess(),0);
 #else
     (void)readable;
 #endif
 }
 
-static void report_frame_stats(void) {
+static void report_frame_stats(int leaving) {
     int state=FRAME_RUNNING;
     if(!atomic_compare_exchange_strong(&frame_closing,&state,FRAME_CLOSING)) {
         /* Firmware exit and window close can race to terminate the process.
@@ -551,7 +554,7 @@ static void report_frame_stats(void) {
     for(unsigned retry=0; pthread_mutex_trylock(&present_lock); ++retry) {
         if(retry==50) {
             fputs("[FRAME-PACING] shutdown=owner-busy\n",stderr);
-            keep_last_image(0);
+            if(leaving) keep_last_image(0);
             atomic_store(&frame_closing,FRAME_REPORTED);
             return;
         }
@@ -570,9 +573,11 @@ static void report_frame_stats(void) {
     uint64_t times[2];
     pc_frame_worker_finish(shutdown,vk_done,times);
     publish_endpoints(times);
-    keep_last_image(1);
+    if(leaving) keep_last_image(1);
     atomic_store(&frame_closing,FRAME_REPORTED);
 }
+/* The title itself ends this image. Every other end closes the game. */
+static void report_leaving(void) { report_frame_stats(1); }
 
 static void present(void) {
     uint8_t rgb[768];
@@ -794,7 +799,7 @@ static void *run_guest(void *unused) {
         host_fatal("Invalid image handoff configuration");
         atomic_store(&worker_error,2); return NULL;
     }
-    xbox_SetPreExitCallback(report_frame_stats);
+    xbox_SetPreExitCallback(report_leaving);
     xbox_kernel_bridge_init();
     g_esp=XBOX_STACK_TOP;
     if(!recomp_dispatch_init()) host_fatal("Flat dispatch unavailable; using generated fallback");
@@ -807,7 +812,7 @@ static void *run_guest(void *unused) {
 /* Flush diagnostic output on both a user quit and a failed worker. The
  * supervisor must receive the failure before it can start another image. */
 static void host_stop(int status) {
-    report_frame_stats();
+    report_frame_stats(0);
 #ifdef TOPSPIN_TAGGED_EXECUTOR
     /* _exit bypasses both firmware return and normal executor teardown. */
     nv2a_pb_cost_report();

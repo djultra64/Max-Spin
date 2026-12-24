@@ -123,7 +123,7 @@ static int error(const wchar_t*s){
   if(n>0){text[n-1]='\n';WriteFile(session_log.write?session_log.write:GetStdHandle(STD_ERROR_HANDLE),text,n,&written,NULL);}
  }else{fwprintf(stderr,L"[Max Spin] %ls\n",s);fflush(stderr);
   /* Black behind the message, not the image of a mode that has ended. */
-  if(window)SendMessageW(window,MAXSPIN_PICTURE_HOLD,0,0);
+  if(window)session_picture_clear(window);
   MessageBoxW(window,s,L"Max Spin",MB_OK|MB_ICONERROR);}
  OutputDebugStringW(s);return 1;
 }
@@ -486,6 +486,7 @@ int WINAPI wWinMain(HINSTANCE instance,HINSTANCE previous,PWSTR command,int show
  wchar_t channel[32];
  swprintf(channel,32,L"%llu",(unsigned long long)(uintptr_t)clock_page);
  SetEnvironmentVariableW(L"TOPSPIN_HANDOFF_CLOCK",times?channel:NULL);
+ if(!session_picture_open())log_text(log,"[WINDOW] no page for the last image; black between modes\r\n");
  int has_input=0;for(unsigned transitions=0;!closing;transitions++){
   if(!trace_worker(transitions,image,portable)){result=error(L"Cannot set diagnostic output for the next mode.");break;}
   wchar_t exe[32768],name[64],original[32768],cmd[65536];swprintf(name,64,L"topspin_%ls.exe",keys[image]);if(!path(exe,32768,root,name)||!path(original,32768,assets,files[image])){result=error(L"Game path too long");break;}
@@ -538,6 +539,7 @@ int WINAPI wWinMain(HINSTANCE instance,HINSTANCE previous,PWSTR command,int show
    result=error(L"Cannot start game worker. Check that runtime libraries are installed.");break;
   }
   CloseHandle(child.hThread);
+  session_picture_started(child.hProcess,transitions+1);
   if(review){
    if(image==2)++game_starts;
    char line[192];
@@ -565,7 +567,8 @@ int WINAPI wWinMain(HINSTANCE instance,HINSTANCE previous,PWSTR command,int show
   }
   /* A message-wait failure can leave the worker running. Its frozen files
    * remain owned until process completion is confirmed independently. */
-  if(WaitForSingleObject(child.hProcess,deadline?5000:INFINITE)!=WAIT_OBJECT_0){preserve_session=1;result=error(L"Cannot confirm that the game worker stopped. Temporary session files have been preserved.");CloseHandle(child.hProcess);break;}
+  if(WaitForSingleObject(child.hProcess,deadline?5000:INFINITE)!=WAIT_OBJECT_0){session_picture_ended(window);preserve_session=1;result=error(L"Cannot confirm that the game worker stopped. Temporary session files have been preserved.");CloseHandle(child.hProcess);break;}
+  session_picture_ended(window);
   DWORD status=1;GetExitCodeProcess(child.hProcess,&status);CloseHandle(child.hProcess);
   log_handoff(log,transitions+1,image,spawn,previous_queue,times?times[0]:0,times?times[1]:0);
   previous_queue=times?times[1]:0;
@@ -592,6 +595,7 @@ int WINAPI wWinMain(HINSTANCE instance,HINSTANCE previous,PWSTR command,int show
 cleanup:
  if(times)UnmapViewOfFile(times);
  if(clock_page)CloseHandle(clock_page);
+ session_picture_close();
  for(size_t i=0;i<sizeof outputs/sizeof outputs[0];i++)free(outputs[i].base);
  session_log_end(&session_log);if(window)DestroyWindow(window);if(quit_event)CloseHandle(quit_event);
  if(!preserve_session){topspin_windows_characters_end(session);DeleteFileW(input);DeleteFileW(output);DeleteFileW(frozen);DeleteFileW(family_path);RemoveDirectoryW(session);}
