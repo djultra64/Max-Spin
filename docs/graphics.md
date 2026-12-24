@@ -20,7 +20,8 @@ Texture updates are grouped across the four texture slots. Use
 | Sprite filter | Original, Super-xBR 2x, or Super-xBR 4x where the prepared sprite resources are available. It applies to selected 2D sprites, not all textures or the whole scene. |
 | Window mode | Windowed or desktop fullscreen. Save and restart to apply. |
 | Controller prompts | Auto, Xbox, PlayStation, or Nintendo. |
-| Frame limit | Fixed at 60 FPS. |
+| Frame limit | Capped at 60 FPS. The original game requests 30 FPS for replays, match intros and scenes between points. |
+| Replays and cutscenes | Choose the rate in RecompLauncher or the [settings file](#settings-file). |
 | Game language | English, French or German. Set it in RecompLauncher or in the [settings file](#settings-file). It has no entry in Graphics Options. |
 
 The default configuration is 1280 × 720, the game's antialiasing, original 2D filtering, a 60 FPS host cap, and windowed output. A frame cap is an upper bound; it does not guarantee that frame rate or prove correct gameplay timing.
@@ -44,10 +45,32 @@ Leave `Saves` alone.
 | `frame_cap` | `60` |
 | `window_mode` | `windowed` or `fullscreen` |
 | `language` | `english`, `french` or `german`. Optional. Without it the game uses English. |
+| `cinematic_fps` | `60` (default if omitted) or `original` (30 FPS). |
 
-The `language` key needs v0.3.0 or newer. Older versions reject a file that
-contains it and use default graphics settings, so delete the line if you go
-back. Saving Graphics Options keeps the language you chose.
+The `language` and `cinematic_fps` keys need v0.3.0 or newer. Saving Graphics
+Options preserves both choices. Older versions reject an INI with either
+key and use default graphics settings. Back up the file and remove both
+lines before using it with an older version.
+
+## Replays and cutscenes
+
+In Exhibition and Career matches, Max Spin can present replays and scenes
+between points at 60 FPS with the original speed and duration. Max Spin
+uses the game's replay interpolation between samples. Crowd motion
+and cutscene actors and cameras still advance in 30 steps per second.
+
+Max Spin chooses a rate when each sequence starts. It uses recent rendering
+times and returns to 30 FPS if the PC cannot keep up. The first replay
+starts at 30 FPS while Max Spin collects timings. Multi-view replays may
+stay at 30 FPS on mid-range CPUs. Match intros and scenes in Training and
+Online stay at 30 FPS. Set `cinematic_fps=original` to keep 30 FPS throughout
+these sequences. Live play keeps its 60 FPS target.
+
+For diagnostics, `TOPSPIN_SCENE_RATE=original` or `60` overrides the file.
+`TOPSPIN_SCENE_RATE=force60` bypasses the performance check and can slow
+playback on a busy PC. The experimental match intro requires the separate
+`TOPSPIN_SCENE_RATE_INTRO=1` override with a 60 FPS setting. Remove these
+overrides after diagnosis. See the [frame summary](troubleshooting.md#frame-summary).
 
 ## Menus and loading screens
 

@@ -32,12 +32,20 @@ through all mode switches.
 | --- | --- |
 | Resolution and antialiasing | One list with only the combinations Max Spin supports. |
 | Display mode | Windowed or desktop fullscreen. |
+| Replays and cutscenes | **60 FPS** (default) or **30 FPS (original)**. |
 | 2D sprite filter | Original, Super-xBR 2× or Super-xBR 4×. |
 | Game language | English, French or German. Menus added for PC stay in English. |
 | Keyboard | Keys for the ten game actions. Movement keys are fixed. |
 | Vibration strength | From 0 (off) to 100%. |
 | Left and right stick deadzone | How far each stick must move before it counts. Raise it if a stick drifts. |
 | Button prompts | Auto, Xbox, PlayStation or Nintendo Switch. |
+
+Under **Video**, **Replays and cutscenes** applies to Exhibition and Career
+matches. Replays and scenes between points can run at 60 FPS at the original
+speed and duration. Max Spin returns to 30 FPS if the PC cannot keep up.
+Multi-view replays may stay at 30 FPS on mid-range CPUs. Match intros and
+scenes in Training and Online stay at 30 FPS. Selecting **30 FPS (original)**
+sets [`cinematic_fps=original`](graphics.md#replays-and-cutscenes).
 
 The first time you play from Big Picture after a new Easy Setup, Max Spin
 starts in desktop fullscreen. After that it uses your saved display mode. In
@@ -72,7 +80,7 @@ to the main menu. The update keeps saves, settings and athlete packages.
 | --- | --- | --- |
 | `Saves/UserData` | Players, Career, the active generation marker and its files | Yes |
 | `Saves/TitleData` | Title data | Yes |
-| `Settings/graphics.ini` | Graphics settings and game language | Yes |
+| `Settings/graphics.ini` | Graphics settings, replay and cutscene rate, and game language | Yes |
 | `Settings/controls.ini` | Keyboard keys, vibration strength and stick dead zones | Yes |
 | `Saves/Imported` | Local fallback copies from an import | No |
 | `game` | Retained game files and `source.json` | No |

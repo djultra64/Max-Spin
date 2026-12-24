@@ -147,6 +147,18 @@ scene appears, or after clearing the shader cache, while shaders are prepared.
 If it continues, include the [`[FRAME-SUMMARY]` lines](#frame-summary) in your
 report and say which scene was slow.
 
+### Replays or scenes between points run at 30 FPS
+
+The original game requests 30 FPS for these sequences. In Exhibition and
+Career matches, Max Spin can present them at 60 FPS with the same speed and
+duration. It starts the first replay at 30 FPS to collect timings and returns
+to 30 FPS if the PC cannot keep up. Multi-view replays may stay at 30 FPS on
+mid-range CPUs. Match intros and scenes in Training and Online stay at 30 FPS.
+
+If the action speeds up, a camera cut repeats or you hear a hit twice, set
+`cinematic_fps=original` in `Settings/graphics.ini` and restart. Include the
+rate decisions and [frame summaries](#frame-summary) with your report.
+
 ### A graphics or language setting does not apply
 
 Save and restart the whole application. Unsupported combinations are skipped
@@ -154,10 +166,9 @@ or rejected. If a previous configuration prevents startup, close Max Spin and
 rename `Settings/graphics.ini`. The next start uses the defaults. Leave
 `Saves` alone.
 
-The `language` line was added in v0.3.0. Older versions reject a
-`graphics.ini` that contains it and use default graphics settings. Delete the
-line if you go back to an older version. Menus added for PC stay in English
-in every language.
+Older versions reject a `graphics.ini` containing `language` or `cinematic_fps`
+and use default graphics settings. Back up the file and remove both lines
+if you go back to an older version. Menus added for PC stay in English.
 
 ### Controller prompts use the wrong layout
 
@@ -195,7 +206,7 @@ no such line.
 ### Frame summary
 
 ```text
-[FRAME-SUMMARY] mode=<image> phase=<live|scene30|replay|startup> requested_ms=<x> n=<frames> p50=<ms> p95=<ms> p99=<ms> max=<ms> late=<count> over50ms=<count> ...
+[FRAME-SUMMARY] mode=<image> phase=<live|scene|replay|intro|scene30|startup> requested_ms=<x> n=<frames> p50=<ms> p95=<ms> p99=<ms> max=<ms> late=<count> over50ms=<count> ...
 ```
 
 Max Spin records how long frames took and writes a summary for each part of
@@ -205,7 +216,7 @@ part started, so the last one is the most complete. A separate
 
 | Field | Meaning |
 | --- | --- |
-| `phase` | `live` is normal play, `scene30` covers scenes where the game asks for 30 FPS, `replay` is a replay and `startup` is the first seconds of a mode. |
+| `phase` | `live` covers normal play. In Game, `scene` covers scenes between points and `replay` covers replays. `intro` identifies the experimental intro. `startup` covers the first seconds of a mode and `scene30` covers other 30 FPS requests. |
 | `requested_ms` | Time per frame the game asked for. 16.67 is 60 FPS and 33.33 is 30 FPS. |
 | `n` | Number of frames measured. |
 | `p50`, `p95`, `p99`, `max` | 50%, 95% and 99% of frames took this long or less. `max` is the slowest frame. |
@@ -214,6 +225,14 @@ part started, so the last one is the most complete. A separate
 | `exec_p95` | Elapsed time from the end of one frame wait to the start of the next. It includes GPU waits and time without work, so it is not CPU usage. 95% of frames took this long or less. |
 | `fence_p95` | Time spent waiting for the GPU. 95% of frames took this long or less. |
 | `shaders`, `pipelines` | Graphics programs that had to be prepared while playing. High numbers can explain stutter on a first run. |
+
+The Game worker logs a decision such as `[SCENE-RATE] replay 60 reason=headroom`
+at the start of a sequence. A later `30 reason=overload` means it returned
+to 30 FPS for the rest of that sequence. `reason=history` means it needs
+more samples. The summary groups frames by phase and requested interval.
+Look for `phase=replay requested_ms=16.67` or `phase=scene requested_ms=16.67`.
+Check `n`, `p50`, `p95` and `late` to see how closely the frame times followed
+that request. These times measure presentation on the host.
 
 ## Reporting a problem
 

@@ -15,19 +15,31 @@ con una sola. Ahora se rechaza una reserva pura de más de 1 MiB que dejaría
 menos de 8 MiB libres, salvo que quepa en un bloque liberado. El juego
 reintenta con la mitad y continúa. No era específico de Steam Deck.
 
-**0.3.0 · Decisión sobre las repeticiones.** Hasta 0.2.2 se mantenía el ritmo
-de 30 Hz que el título solicita en las repeticiones. El propietario ha
-revertido esa decisión y exige 60 FPS en todas partes. El juego también
-solicita 30 Hz en las introducciones y entre puntos. En esas escenas compensa
-algunos subsistemas con dos actualizaciones por fotograma, pero el cursor de la
-repetición avanza un paso fijo por llamada. Cambiar solo el intervalo la
-aceleraría, por lo que ambos ajustes deben ir juntos.
+**0.3.0 · Repeticiones y escenas entre puntos.** En los partidos de Exhibición
+y Carrera que ejecuta Game USA, ambas secuencias pueden presentarse a 60 FPS
+con la velocidad y duración originales. Se reduce a la mitad el avance del
+cursor de repetición y se usa la interpolación del juego. El público y las
+actualizaciones de actores y cámara de las escenas entre puntos mantienen
+30 pasos por segundo. Falta comprobar el ritmo, los cortes y el sonido en
+Windows y Linux.
 
-**0.3.0 · Rendimiento.** Se reduce el trabajo de texturas, sombreadores y
-esperas por fotograma. Cada modo escribe `[FRAME-SUMMARY]` con los percentiles
-de tiempo por fase. En la referencia previa a los cambios (RTX 2060, Ryzen 5
-5600X, 1440p) el hilo de dibujo empleaba 8,15 ms de mediana en juego, 18,67 ms en
-repeticiones de una vista y 24,65 ms en las de dos.
+El ajuste predeterminado es `cinematic_fps=60`. La primera repetición empieza
+a 30 FPS para recoger tiempos. El motor decide al inicio de cada secuencia y
+vuelve a 30 FPS si el equipo no puede sostener 60. Con varias cámaras puede
+mantener 30 FPS en CPU de gama media. `cinematic_fps=original` conserva los
+30 FPS. La introducción y las escenas de Training y Online siguen a 30 FPS.
+La introducción a 60 solo se habilita para diagnóstico con
+`TOPSPIN_SCENE_RATE_INTRO=1` y el ajuste de 60 FPS.
+
+**0.3.0 · Rendimiento.** Se evita repetir trabajo de texturas y materiales.
+El uso de dos fotogramas en vuelo requiere `RECOMP_FRAMES_IN_FLIGHT=2`.
+Game registra cada decisión en `[SCENE-RATE]`. Cada modo escribe
+`[FRAME-SUMMARY]` con los percentiles por fase e intervalo solicitado.
+En Game, `replay` y `scene` distinguen repeticiones y escenas entre puntos
+tanto a 16,67 como a 33,33 ms. En la referencia previa a los cambios
+(RTX 2060, Ryzen 5 5600X, 1440p) el hilo de dibujo empleaba 8,15 ms de
+mediana en juego, 18,67 ms en repeticiones de una vista y 24,65 ms en las
+de dos.
 
 **0.3.0 · Idioma y controles.** `language` en `graphics.ini` elige inglés,
 francés o alemán, los tres idiomas del disco USA. La consulta del idioma
@@ -66,7 +78,7 @@ adapta durante la preparación a partir del texto inglés, francés o alemán
 de la copia local. Los recursos de la interfaz se regeneran después de
 actualizar. Los programas de vértices independientes reciben sus atributos
 por columnas, con los índices y la precisión de la entrada original.
-Se mantuvo el ritmo solicitado por el título para las repeticiones (revertido en 0.3.0).
+Se mantuvo el ritmo original de las repeticiones. En 0.3.0 se añadió la selección automática para Game.
 
 **0.2.0 · Golpes fuertes.** El saque de riesgo mostraba rectángulos
 morados al presentar como color la textura que describe la distorsión.

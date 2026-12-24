@@ -21,7 +21,11 @@ package, see [Getting started](#getting-started).
 
 - **Player Creator:** looking through many DNA samples no longer makes the
   game close or freeze.
-- **Performance:** frame pacing is smoother and replays take less work to draw.
+- **Replays and scenes between points** in Exhibition and Career matches can
+  run at 60 FPS with the original speed and duration. Max Spin returns to
+  30 FPS if your PC cannot keep up. Set [`cinematic_fps=original`](docs/graphics.md#replays-and-cutscenes)
+  to keep the original rate.
+- The renderer does less repeated texture and material work per frame.
 - **Languages:** play in English, French or German, the three languages on
   the USA disc.
 - **Controls:** remap the keyboard and adjust vibration and stick dead zones
@@ -34,8 +38,8 @@ The [changelog](CHANGELOG.md) has the full list, including earlier versions.
 
 - On Linux, Exhibition can show stretched triangles on the integrated Radeon
   in AMD Raphael processors. Use a dedicated GPU if you have one.
-- 60 FPS is the target, not a guarantee. Replays with several camera views are
-  the heaviest scenes and can drop below it, especially on slower hardware.
+- Match intros and scenes in Training and Online stay at 30 FPS. Replays with
+  several camera views may stay at 30 FPS on mid-range CPUs.
 - French and German have had little testing. Menus added for PC, such as
   Graphics Options, stay in English.
 - Online play and a full Career season have not been verified.
