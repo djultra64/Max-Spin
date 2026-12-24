@@ -314,8 +314,9 @@ typedef struct {
 /* For the second picture: the recording whose passes into this surface are
  * drawn once more, the look through its commands that last saw it drawn into,
  * sampled by a draw that is drawn once more, and drawn into by a figure as a
- * shadow map, and which of its aspects have been written completely. */
-typedef struct { uint64_t recording; uint32_t drawn, sampled, light; VkImageAspectFlags ready; } RtAgain;
+ * shadow map, which of its aspects have been written completely, whether it
+ * begins as a copy of the title's, and whether something has read it. */
+typedef struct { uint64_t recording; uint32_t drawn, sampled, light; VkImageAspectFlags ready; uint8_t copied, read; } RtAgain;
 typedef struct {
     VkTex tex;
     VkImageView stencil_view;
@@ -5144,6 +5145,8 @@ static VkDescriptorSet set_make(VkDescriptorPool pool, const VkImageView views[S
     return set;
 }
 
+static int kept_log;
+
 /* Whether these two triangles are a rectangle over every pixel centre of the
  * target. In the title's pixels, with one w for all. */
 static int kept_covers(const float p[6][4])
@@ -5168,8 +5171,13 @@ static int kept_covers(const float p[6][4])
     }
     if (missing[0] > 3 || missing[1] > 3 || (missing[0] ^ missing[1]) != 3) return 0;
     const float sx = (float)c->raster_width / (float)c->desc.width, sy = (float)c->raster_height / (float)c->desc.height;
-    return x0 * sx <= 0.5f && y0 * sy <= 0.5f && x1 * sx > (float)c->raster_width - 0.5f &&
-           y1 * sy > (float)c->raster_height - 0.5f;
+    const int all = x0 * sx <= 0.5f && y0 * sy <= 0.5f && x1 * sx > (float)c->raster_width - 0.5f &&
+                    y1 * sy > (float)c->raster_height - 0.5f;
+    static unsigned said;
+    if (kept_log && !all && x1 - x0 > 0.9f * (float)c->desc.width && said < 24)
+        LOG("[BETWEEN] rectangle %u: %g..%g x %g..%g of %ux%u, raster %ux%u", ++said, x0, x1, y0, y1, c->desc.width,
+            c->desc.height, c->raster_width, c->raster_height);
+    return all;
 }
 
 /* What a kept draw does with its target. */

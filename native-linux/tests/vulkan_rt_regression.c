@@ -1011,7 +1011,8 @@ static void second_picture_copies(void)
 
 /* A second picture is drawn into images that hold nothing. Each step of this
  * leaves something out that a draw then reads, or changes something after the
- * picture was finished: none of them may have a second one. */
+ * picture was finished. Without the depth or the stencil there is no second
+ * one. Without all of the color, what no draw reaches is as in the title's. */
 static void second_picture_unwritten(void)
 {
     static const char vs[] =
@@ -1026,14 +1027,15 @@ static void second_picture_unwritten(void)
     enum { WHOLE, PART, ONLY_DEPTH, NO_STENCIL, RECTANGLE, SHORT_RECTANGLE, SHARED_DEPTH, CLEARED_LATER, DRAWN_LATER,
            STEPS };
     static const struct { const char *name, *refusal; } expected[STEPS] = {
-        {"everything cleared", NULL}, {"a part of the color cleared", "color not cleared"},
-        {"only the depth cleared", "color not cleared"}, {"stencil kept from before", "stencil not cleared"},
-        {"a rectangle over everything", NULL}, {"a rectangle over almost everything", "color not cleared"},
+        {"everything cleared", NULL}, {"a part of the color cleared", NULL},
+        {"only the depth cleared", NULL}, {"stencil kept from before", "stencil not cleared"},
+        {"a rectangle over everything", NULL}, {"a rectangle over almost everything", NULL},
         {"depth of another surface", "shared depth"}, {"cleared after it was finished", "changed after it was finished"},
         {"drawn into after it was finished", "changed after it was finished"}};
     PcVkMesh mesh = {PC_VK_TRIANGLES, 0xA5510006, 1, vs, moving, 1, 1, {1,1}, square, 4, indices, 6, 7, NULL};
     const uint32_t color = 0x80100000u, zeta = 0x80500000u, other = 0x80900000u;
     const D3DRECT part = {0, 0, 640, 479};
+    uint32_t edge[2] = {0};             /* the last row, that a part and a short rectangle leave out */
     PcVkFrame frame;
     PcVkBetweenCost cost;
     if (!device(1, 1)) { CHECK(0, "no Vulkan device"); return; }
@@ -1086,13 +1088,86 @@ static void second_picture_unwritten(void)
             CHECK(pc_vk_present_between(&frame) == PC_VK_OFFSCREEN, "present the second one");
             CHECK(canvas_pixel(&frame, 320, 240) == 0xFF0000u, "%s: moved", expected[step].name);
             CHECK(canvas_pixel(&frame, 600, 20) == 0x000030u, "%s: background", expected[step].name);
+            edge[0] = canvas_pixel(&frame, 200, 479);
         }
         CHECK(pc_vk_select_display(color) == 1, "select the title's picture");
         CHECK(pc_vk_present(&frame) == PC_VK_OFFSCREEN, "present the title's picture");
+        edge[1] = canvas_pixel(&frame, 200, 479);
+        if (result == PC_VK_BETWEEN_DRAWN)
+            CHECK(edge[0] == edge[1], "%s: the last row is %06x, not %06x", expected[step].name, edge[0], edge[1]);
         CHECK(canvas_pixel(&frame, 480, 240) == 0xFF0000u, "%s: the title's draw", expected[step].name);
         CHECK(canvas_pixel(&frame, 320, 240) == 0x000030u, "%s: nothing of the second one", expected[step].name);
         /* Reading the canvas divided the next recording. */
         CHECK(pc_vk_present(&frame) == PC_VK_OFFSCREEN, "an extra present");
+    }
+    pc_vk_keep_draws(0);
+}
+
+/* A secondary surface that is never cleared. Written once and then sampled, its
+ * finished content is what the title sampled, also where nothing was drawn. If
+ * its other half follows after that, it is not. */
+static void second_picture_parts(void)
+{
+    static const char vs[] =
+        VS_OUT_DECL
+        "cbuffer C : register(b1) { float4 c[192]; };\n"
+        "VS_OUT main(float4 pos : ATTR0) {\n"
+        "    VS_OUT o = (VS_OUT)0; o.pos = float4(pos.xy + c[97].xy, 0.25, 1); o.diffuse = c[98];\n"
+        "    return o;\n}";
+    static const float square[] = {-0.1f,-0.1f,0,1, 0.1f,-0.1f,0,1, 0.1f,0.1f,0,1, -0.1f,0.1f,0,1};
+    static const uint16_t indices[] = {0,1,2,0,2,3};
+    static float moving[192 * 4];
+    PcVkMesh mesh = {PC_VK_TRIANGLES, 0xA551000A, 1, vs, moving, 1, 1, {1,1}, square, 4, indices, 6, 7, NULL};
+    const uint32_t color = 0x80100000u, other = 0x80900000u;
+    PcVkFrame frame;
+    PcVkBetweenCost cost;
+    if (!device(1, 1)) { CHECK(0, "no Vulkan device"); return; }
+    moving[97 * 4] = 0.5f; moving[98 * 4] = 1; moving[98 * 4 + 3] = 1;
+    memcpy(g_half, moving, sizeof g_half);
+    g_half[97 * 4] = 0;
+    CHECK(select_surface(surface(other, 0, 64, 64, 0x128)) == 1, "select the other one");
+    clear(0xFF0000FFu);                                                                 /* long before */
+    pc_vk_keep_draws(1);
+    for (unsigned step = 0; step < 4; ++step) {
+        const int parts = step & 1;
+        CHECK(select_surface(surface(color, 0x80500000u, 640, 480, 0x128)) == 1, "select");
+        combiner(NV2A_REG_V0, 0);
+        g_dev->lpVtbl->Clear(g_dev, 0, NULL, D3DCLEAR_TARGET | D3DCLEAR_ZBUFFER | D3DCLEAR_STENCIL, 0xFF000030u, 1.0f, 0);
+        mesh.constant_revision = step + 1;
+        CHECK(pc_vk_draw_mesh(&mesh) == PC_VK_MESH_DRAWN, "moving draw");
+        /* It shows the picture so far in its left half, so it is drawn again. */
+        g_dev->lpVtbl->SetTextureStageState(g_dev, 0, D3DTSS_COLOROP, D3DTOP_MODULATE);
+        for (unsigned use = 0; use <= (unsigned)parts; ++use) {
+            CHECK(select_surface(surface(other, 0, 64, 64, 0x128)) == 1, "select the other one");
+            CHECK(d3d8_vk_rt_bind(0, color, 640, 480, D3DFMT_LIN_A8R8G8B8) == 1, "sample the picture");
+            CHECK(rectangle(use ? 32.f : 0.f, 0, use ? 64.f : 32.f, 64, 0xFFFFFFFFu), "draw one half");
+            g_dev->lpVtbl->SetTexture(g_dev, 0, NULL);
+            CHECK(select_surface(surface(color, 0x80500000u, 640, 480, 0x128)) == 1, "select again");
+            CHECK(d3d8_vk_rt_bind(0, other, 64, 64, D3DFMT_LIN_A8R8G8B8) == 1, "sample the other one");
+            quad(use ? 64.f : 0.f, 0, use ? 128.f : 64.f, 64, 0, 0xFFFFFFFFu, 0, 0, 1, 1);
+            g_dev->lpVtbl->SetTexture(g_dev, 0, NULL);
+        }
+        pc_vk_stage_display(color);
+        const PcVkBetweenResult result = pc_vk_draw_between(half_bank, 0, &cost);
+        if (step > 1) {
+            if (parts) CHECK(result == PC_VK_BETWEEN_REFUSED && !strcmp(pc_vk_between_refusal(), "written in parts"),
+                             "two halves: %s", result == PC_VK_BETWEEN_DRAWN ? "drawn" : pc_vk_between_refusal());
+            else {
+                CHECK(result == PC_VK_BETWEEN_DRAWN, "one half: %s", pc_vk_between_refusal());
+                CHECK(pc_vk_present_between(&frame) == PC_VK_OFFSCREEN, "present the second one");
+                CHECK(canvas_pixel(&frame, 320, 240) == 0xFF0000u, "the draw");
+                CHECK(canvas_pixel(&frame, 48, 32) == canvas_pixel(&frame, 56, 8), "the half without a draw");
+                CHECK((canvas_pixel(&frame, 48, 32) & 0xFFu) > 0xC0u, "is what it was: %06x", canvas_pixel(&frame, 48, 32));
+            }
+        }
+        CHECK(pc_vk_select_display(color) == 1, "select the title's picture");
+        CHECK(pc_vk_present(&frame) == PC_VK_OFFSCREEN, "present the title's picture");
+        CHECK(pc_vk_present(&frame) == PC_VK_OFFSCREEN, "an extra present");
+        if (parts) {                    /* as at first */
+            CHECK(select_surface(surface(other, 0, 64, 64, 0x128)) == 1, "select the other one");
+            clear(0xFF0000FFu);
+            CHECK(pc_vk_present(&frame) == PC_VK_OFFSCREEN, "an extra present");
+        }
     }
     pc_vk_keep_draws(0);
 }
@@ -1251,6 +1326,7 @@ static const struct { const char *name; void (*run)(void); } g_cases[] = {
     CASE(second_picture_shadow),
     CASE(second_picture_copies),
     CASE(second_picture_unwritten),
+    CASE(second_picture_parts),
     CASE(second_picture_keeps_state),
     CASE(second_picture_gives_way),
 };

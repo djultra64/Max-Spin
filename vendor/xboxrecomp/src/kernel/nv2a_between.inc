@@ -79,6 +79,7 @@ static struct {
     int ended;                          /* the title's picture was delayed: none for the rest of it */
     uint64_t slot;                      /* of the title's picture that an attempt was made before, or 0 */
     unsigned waits;                     /* pc_vk_between_delayed before it */
+    int drawn;                          /* and the second one went to the GPU, after the title's had finished */
     uint64_t cpu_sum, title_sum, second_sum;
     const char *why, *limit_why;
     struct { unsigned pairs, fit; double move; } camera_of;    /* of the last search */
@@ -704,6 +705,7 @@ static void between_try(BetweenStep *old, BetweenStep *now)
     }
     mid.slot = slot;
     mid.waits = pc_vk_between_delayed();
+    mid.drawn = 0;
     const int left = guest_turn_leave();
     mid.last_how = 0;
     between_pair(old, now);
@@ -741,6 +743,7 @@ static void between_try(BetweenStep *old, BetweenStep *now)
         mid.redone += pc_vk_between_redone();
         if (spent / 1000 > mid.most_us) mid.most_us = (uint32_t)(spent / 1000);
     }
+    mid.drawn = result == PC_VK_BETWEEN_DRAWN || result == PC_VK_BETWEEN_LATE;
     /* Whatever comes of it, the title's own picture is not to wait. */
     int held_up = pc_commands_now() > slot || (result != PC_VK_BETWEEN_REFUSED && !nv2a_flip_stalled());
     if (result == PC_VK_BETWEEN_REFUSED) {
@@ -778,7 +781,7 @@ static void between_presented(void)
     mid.slot = 0;
     if (now > slot && (now - slot) / 1000 > mid.after_us) mid.after_us = (uint32_t)((now - slot) / 1000);
     if (pc_vk_between_delayed() != mid.waits) between_delayed("its work was waited for");
-    else if (now > slot + BT_LATE) between_delayed("the next present was late");
+    else if (mid.drawn && now > slot + BT_LATE) between_delayed("the next present was late");
 }
 
 /* The line of one step: what was done, and everything against it. room_us is

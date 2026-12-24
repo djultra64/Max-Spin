@@ -26,7 +26,14 @@
  * A twin holds nothing at first. So everything that a repeated draw reads, be
  * it color, depth or stencil, must have been written completely before it in
  * this same picture: by a clear of all of it, or by an opaque rectangle over
- * all of it. Where that is not certain there is no second picture. */
+ * all of it. Where that is not certain there is no second picture.
+ *
+ * But the title never clears its displayed color: the scene covers what is
+ * left of an older picture. Its twin begins as a copy of the picture that the
+ * title has just finished. A pixel that no draw reaches then looks as in that
+ * one, instead of undefined. The same is done for another color only if it is
+ * not drawn into after it was sampled: just then the finished content is also
+ * what the title sampled. */
 
 enum { TWINS = 64, TWIN_FRAMES = 96, TWIN_SETS = 1024,
        TWIN_REST = 120,                 /* pictures without twins after the title's targets took their memory */
@@ -70,6 +77,7 @@ static struct {
     int unshown;
     int log;
     char detail[200];                   /* for the log: the draw that spoke against it */
+    char also[600];                     /* and one for each kind of reason */
     const char *refusal;
 } between = { .share = 256 };
 
@@ -352,6 +360,28 @@ static const char *between_against_draw(const char *why, const RtColor *c, unsig
     return why;
 }
 
+/* One more reason, of which the log gets each kind once a picture. */
+static void between_note(const char **first, const char *why, const RtColor *c, unsigned draw, uint32_t state,
+                         const char *what, const BetweenOwner *from)
+{
+    static uint64_t picture;
+    static const char *said[8];
+    static unsigned n;
+    if (!*first) {
+        between_against_draw(why, c, draw, state, what, from);
+        *first = why;
+    }
+    if (!between.log) return;
+    if (picture != vk.frame) picture = vk.frame, n = 0;
+    for (unsigned i = 0; i < n; ++i) if (said[i] == why) return;
+    if (n == 8) return;
+    said[n++] = why;
+    const size_t at = strlen(between.also);
+    snprintf(between.also + at, sizeof between.also - at, "%s%s (%08x %ux%u draw %u state %x%s%s)", at ? "; " : "", why,
+             c->desc.color ? c->desc.color : c->depth ? c->depth->addr : 0, c->raster_width, c->raster_height, draw,
+             state, from ? " " : "", from ? from->what : "");
+}
+
 #define BETWEEN_DEPTH (VK_IMAGE_ASPECT_DEPTH_BIT | VK_IMAGE_ASPECT_STENCIL_BIT)
 
 /* Marks every other surface that has to be drawn again (RtAgain.recording).
@@ -453,14 +483,24 @@ static const char *between_mark(RtColor *shown)
 }
 
 /* Whether every repeated draw finds complete what it reads. Each aspect by
- * itself: a clear of the depth says nothing about the color or the stencil. */
-static const char *between_prove(const RtColor *shown, unsigned *sets)
+ * itself: a clear of the depth says nothing about the color or the stencil.
+ * Returns the first reason against it. With the log on it goes on from there
+ * as if that was right, and each other reason is written to it. */
+static const char *between_prove(RtColor *shown, unsigned *sets)
 {
-    const RtColor *c = NULL;
+    RtColor *c = NULL;
     uint32_t state = 0;
     unsigned draws = 0, passes = 0;
+    const char *first = NULL;
+#define AGAINST(why_, what_, from_) do {                                                                        \
+        between_note(&first, why_, c ? c : shown, draws, state, what_, from_);                                  \
+        if (!between.log) return first;                                                                         \
+    } while (0)
     *sets = 0;
-    for (unsigned i = 0; i < rt_color_n; ++i) rt_colors[i]->again.ready = rt_colors[i]->feedback_again.ready = 0;
+    for (unsigned i = 0; i < rt_color_n; ++i) {
+        rt_colors[i]->again.ready = rt_colors[i]->feedback_again.ready = 0;
+        rt_colors[i]->again.copied = rt_colors[i]->again.read = 0;
+    }
     for (unsigned i = 0; i < rt_depth_n; ++i) {
         rt_depths[i]->again.ready = 0;
         if (rt_depths[i]->packed) rt_depths[i]->packed->again.ready = 0;
@@ -476,8 +516,8 @@ static const char *between_prove(const RtColor *shown, unsigned *sets)
             c = NULL;
             if (!between_again(to)) continue;
             if ((from->ready & all) != all)
-                return between_against_draw("copy of an unfinished surface", color ? color : shown, draws, 0,
-                                            color ? "color" : "depth or stencil", NULL);
+                AGAINST("copy of an unfinished surface", color ? "color" : "depth or stencil", NULL);
+            from->read = 1;
             to->ready = VK_IMAGE_ASPECT_COLOR_BIT;
             continue;
         }
@@ -497,30 +537,32 @@ static const char *between_prove(const RtColor *shown, unsigned *sets)
                 const BetweenOwner *o = &between.owner[k->u.set.use - 1][st];
                 if (!o->again || !between_again(o->again)) continue;
                 if (o->again == &c->again || (c->depth && o->again == &c->depth->again))
-                    return between_against_draw("sampled while drawn", c, draws + 1, state, "surface", o);
+                    AGAINST("sampled while drawn", "surface", o);
                 const VkImageAspectFlags need = o->depth && o->again == &o->depth->again ? VK_IMAGE_ASPECT_DEPTH_BIT :
                                                                                            VK_IMAGE_ASPECT_COLOR_BIT;
-                if (!(o->again->ready & need))
-                    return between_against_draw("sampled before written", c, draws + 1, state, "content", o);
+                if (!(o->again->ready & need)) AGAINST("sampled before written", "content", o);
+                o->again->read = 1;
             }
-        } else if (k->kind == HELD_CLEAR) {
-            const VkImageAspectFlags all = between_cleared(c, k, 1);
-            ++draws;
-            if (!c->depth_only) ((RtColor *)c)->again.ready |= all & VK_IMAGE_ASPECT_COLOR_BIT;
-            if (c->depth) c->depth->again.ready |= all & BETWEEN_DEPTH;
-        } else if (k->kind == HELD_DRAW || k->kind == HELD_DRAW_INDEXED) {
-            ++draws;
-            if (state & KEPT_ZTEST && !(c->depth && c->depth->again.ready & VK_IMAGE_ASPECT_DEPTH_BIT))
-                return between_against_draw("depth not cleared", c, draws, state, "depth", NULL);
-            if (state & KEPT_STENCIL && !(c->depth && c->depth->again.ready & VK_IMAGE_ASPECT_STENCIL_BIT))
-                return between_against_draw("stencil not cleared", c, draws, state, "stencil", NULL);
-            if (state & KEPT_WHOLE) ((RtColor *)c)->again.ready |= VK_IMAGE_ASPECT_COLOR_BIT;
-            else if (state & KEPT_COLOR && !(c->again.ready & VK_IMAGE_ASPECT_COLOR_BIT))
-                return between_against_draw("color not cleared", c, draws, state, "color", NULL);
+            continue;
         }
+        const int clear = k->kind == HELD_CLEAR;
+        if (!clear && k->kind != HELD_DRAW && k->kind != HELD_DRAW_INDEXED) continue;
+        ++draws;
+        const VkImageAspectFlags all = clear ? between_cleared(c, k, 1) : state & KEPT_WHOLE ? VK_IMAGE_ASPECT_COLOR_BIT : 0;
+        if (!clear && state & KEPT_ZTEST && !(c->depth && c->depth->again.ready & VK_IMAGE_ASPECT_DEPTH_BIT))
+            AGAINST("depth not cleared", "depth", NULL);
+        if (!clear && state & KEPT_STENCIL && !(c->depth && c->depth->again.ready & VK_IMAGE_ASPECT_STENCIL_BIT))
+            AGAINST("stencil not cleared", "stencil", NULL);
+        if (c->depth) c->depth->again.ready |= all & BETWEEN_DEPTH;
+        if (c->depth_only || !(clear ? between_cleared(c, k, 0) & VK_IMAGE_ASPECT_COLOR_BIT : state & KEPT_COLOR)) continue;
+        if (c != shown && c->again.copied && c->again.read) AGAINST("written in parts", "color", NULL);
+        if (!((all | c->again.ready) & VK_IMAGE_ASPECT_COLOR_BIT)) c->again.copied = 1;
+        c->again.ready |= VK_IMAGE_ASPECT_COLOR_BIT;
     }
+#undef AGAINST
+    if (first) return first;
     if (!passes || !*sets) return "no draws";
-    return shown->again.ready & VK_IMAGE_ASPECT_COLOR_BIT ? NULL : "color not cleared";
+    return shown->again.ready & VK_IMAGE_ASPECT_COLOR_BIT ? NULL : "color not written";
 }
 
 /* Everything the title did after it had finished the picture. What it only
@@ -556,7 +598,7 @@ static int between_uses(void)
 /* What of the title's picture stops a second one, or NULL. Changes nothing. */
 static const char *between_against(RtColor *c, unsigned *sets)
 {
-    between.detail[0] = 0;
+    between.detail[0] = between.also[0] = 0;
     if (!vk.ready || vk.device_failed || !vk.frame_open || !rt_display_resolved || !c || !c->depth || c->depth_only)
         return "no picture";
     if (sn_enabled || vsj_backend_enabled()) return "observers";
@@ -575,7 +617,7 @@ static const char *between_against(RtColor *c, unsigned *sets)
     return NULL;
 }
 
-void pc_vk_between_log(int on) { between.log = on; }
+void pc_vk_between_log(int on) { between.log = kept_log = on; }
 
 /* Each surface that was sampled and then drawn into, with its runs: d draws
  * into it, s and o draws that sample it in the displayed surface and in
@@ -641,7 +683,7 @@ const char *pc_vk_between_check(char *surfaces, uint32_t size)
     if (kept.on && between_uses()) between_runs(surfaces, size);
     return why ? why : "ok";
 }
-const char *pc_vk_between_detail(void) { return between.detail; }
+const char *pc_vk_between_detail(void) { return between.also[0] ? between.also : between.detail; }
 
 /* ── Drawing it ────────────────────────────────────────────────────────── */
 
@@ -824,6 +866,24 @@ static void between_borrow(int back)
 #undef BORROW
 }
 
+/* What the title's picture left in the surfaces that are not cleared. */
+static int between_begin(void)
+{
+    for (unsigned i = 0; i < rt_color_n; ++i) {
+        const RtColor *c = rt_colors[i];
+        Twin *to;
+        if (!between_again(&c->again) || !c->again.copied) continue;
+        if (!(to = twin_of(c->tex.img))) return 0;
+        if (c->layout != VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL)
+            image_layout(vk.cmd, c->tex.img, VK_IMAGE_ASPECT_COLOR_BIT, c->layout, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
+        twin_layout(to, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
+        rt_copy(c->tex.img, to->img, VK_IMAGE_ASPECT_COLOR_BIT, to->w, to->h);
+        if (c->layout != VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL)
+            image_layout(vk.cmd, c->tex.img, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, c->layout);
+    }
+    return 1;
+}
+
 /* The same copy, of the twin. 0 if it cannot be made. */
 static int between_copy(const RtColor *color, const RtDepth *depth)
 {
@@ -905,6 +965,7 @@ static int between_record(const RtColor *c, PcVkBetweenBank bank, const Twin **s
     vkCmdPipelineBarrier(vk.cmd, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
                          0, 1, &after, 0, NULL, 0, NULL);
     between_borrow(0);
+    if (!between_begin()) return -1;
     const RtColor *target = NULL;
     int inside = 0, again = 0;           /* inside: the displayed target */
     uint32_t place = 0;
