@@ -600,6 +600,11 @@ Usar una copia de desarrollo y los programas sintéticos de CMake.
   auxiliares con la grabada directamente. Ejecutar también
   `topspin_dxt_decode_test`, que compara el decodificador por bloques con el
   de texeles.
+- Imagen intermedia. `topspin_vulkan_rt_regression second_picture` comprueba
+  que solo se mueve el dibujo pedido, que la superficie del título no cambia y
+  que su imagen vuelve después. `native-linux/tests/pc_flip_wait.c` cubre la
+  espera con plazo. En partida, `TOPSPIN_INTERP=1` escribe líneas `[BETWEEN]`
+  con las imágenes mostradas y las descartadas.
 - V09. `tests/check_native_mode_supervisor.py` con `--present`,
   `--wsi-recovery` y las dos variantes de gestión de datos. El primer envío
   debe corresponder al primer cuadro pintado. El programa solo instala sus

@@ -160,7 +160,7 @@ typedef struct {
         VkViewport viewport;
         VkRect2D scissor;
         VkPipeline pipeline;
-        struct { VkPipelineLayout layout; VkDescriptorSet set; uint32_t count, offsets[3]; } set;
+        struct { VkPipelineLayout layout; VkDescriptorSet set; uint32_t count, offsets[3], id; } set;
         struct { float constant, slope; } bias;
         float blend[4];
         uint32_t stencil[3];            /* reference, compare mask, write mask */
@@ -181,6 +181,43 @@ static struct {
     size_t count, cap;
     int active;
 } held;
+
+/* The commands of the current picture, kept for a second picture halfway to
+ * the previous one (d3d8_vk_between.inc). Off unless the host asks for it. */
+static struct {
+    HeldCommand *list;
+    size_t count, cap, end;             /* end: where the title's picture was finished */
+    int wanted, begun, on, broken;
+    int canvas;                         /* the canvas holds the second picture */
+    uint32_t id;                        /* PcVkMesh.replay_id of the draw being recorded */
+} kept;
+
+static void kept_add(const HeldCommand *c)
+{
+    if (kept.count == kept.cap) {
+        const size_t cap = kept.cap ? kept.cap * 2 : 8192;
+        HeldCommand *grown = realloc(kept.list, cap * sizeof *grown);
+        if (!grown) {
+            kept.on = 0;
+            kept.broken = 1;
+            return;
+        }
+        kept.list = grown;
+        kept.cap = cap;
+    }
+    kept.list[kept.count++] = *c;
+}
+
+/* A picture has to fit in one recording to be drawn again from it. */
+static void kept_recording(void)
+{
+    kept.on = kept.wanted && !kept.begun;
+    if (kept.on) {
+        kept.count = kept.end = 0;
+        kept.broken = 0;
+    } else kept.broken = 1;
+    kept.begun = 1;
+}
 
 static void draws_release(void);
 
@@ -283,6 +320,7 @@ static void held_record(const HeldCommand *c)
         const int held_ = c_ != NULL;                               \
         if (!held_) { c_ = &now_; c_->kind = name; }                \
         __VA_ARGS__                                                 \
+        if (kept.on) kept_add(c_);                                  \
         if (!held_) held_record(c_);                                \
     } while (0)
 
@@ -294,7 +332,7 @@ static void put_scissor(const VkRect2D *r) { DRAW_PUT(HELD_SCISSOR, c_->u.scisso
 static void put_pipeline(VkPipeline p) { DRAW_PUT(HELD_PIPELINE, c_->u.pipeline = p;); }
 static void put_set(VkPipelineLayout layout, VkDescriptorSet set, uint32_t count, const uint32_t *offsets)
 {
-    DRAW_PUT(HELD_SET, c_->u.set.layout = layout; c_->u.set.set = set; c_->u.set.count = count;
+    DRAW_PUT(HELD_SET, c_->u.set.layout = layout; c_->u.set.set = set; c_->u.set.count = count; c_->u.set.id = kept.id;
              for (uint32_t i = 0; i < count; ++i) c_->u.set.offsets[i] = offsets[i];);
 }
 static void put_bias(float constant, float slope)

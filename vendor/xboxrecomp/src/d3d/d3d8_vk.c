@@ -327,6 +327,7 @@ typedef struct {
     VkTex sample; /* borrowed image, depth-only view for sampler2D */
     RtPackedDepth *packed;
     RtLife life;
+    uint64_t sampled, sampled_state; /* recording that last sampled it, and what it held then */
 } RtDepth;
 typedef struct {
     D3D8VkTarget desc;
@@ -342,6 +343,7 @@ typedef struct {
     VkFramebuffer fb;
     RtDepth *depth;
     RtLife life;
+    uint64_t sampled, sampled_state; /* as in RtDepth */
     /* A copy that a draw into this target samples, as the NV2A reads the
      * surface it is writing. Refreshed only after the target changed. */
     VkTex feedback, feedback_normalized;
@@ -1449,6 +1451,7 @@ static void frame_begin(void)
     vk.bound_set = VK_NULL_HANDLE;
     vk.consts_frame_valid = 0;
     vk.frame++;
+    kept_recording();
 }
 
 /* Dynamic state recorded in the current pass by bind_draw, the only place
@@ -2516,6 +2519,7 @@ int d3d8_vk_rt_present_vsj_body(uint32_t addr)
     const uint32_t missing=rt_missing_at_completion;
     rt_missing_at_completion=0;
     if(addr && addr==missing) return 0;
+    if(kept.canvas) kept.canvas=rt_display_resolved=0; /* take the title's picture again */
     if(rt_display_resolved && rt_presented && rt_presented->desc.color==addr) return 1;
     rt_display_resolved=0;
     if(!addr) { rt_presented=NULL;return 1; }
@@ -2567,6 +2571,7 @@ int d3d8_vk_rt_bind_pitched(unsigned stage,uint32_t addr,uint32_t w,uint32_t h,u
             if(z->zformat!=1 || z->w!=w || z->h!=h)continue;
             rt_depth_layout(z,VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
             if(vk.device_failed) return -1;
+            z->sampled=vk.frame;z->sampled_state=z->life.written;
             vk.tex[stage]=&z->sample;vk.bound_set=VK_NULL_HANDLE;
             rt_note_use(&z->life);
             return 1;
@@ -2589,6 +2594,7 @@ int d3d8_vk_rt_bind_pitched(unsigned stage,uint32_t addr,uint32_t w,uint32_t h,u
     } else {
         rt_layout(c,VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
         if(vk.device_failed) return -1;
+        c->sampled=vk.frame;c->sampled_state=c->life.written;
         vk.tex[stage]=fmt==D3DFMT_A8R8G8B8?&c->normalized:&c->tex;
     }
     vk.bound_set=VK_NULL_HANDLE;
@@ -2854,6 +2860,7 @@ static uint32_t shader_later(const char *hlsl, size_t len, const char *name, Sha
     j->id = seen->id = ++vk.shader_n;
     vk.shaders[j->id - 1] = VK_NULL_HANDLE;
     held.active = 1;
+    kept.broken = 1;                    /* names pipelines that do not exist yet */
     help_add(&j->job);
     return j->id;
 }
@@ -3755,6 +3762,7 @@ static VkPipeline pipeline_make(const PipeKey *k)
     j->shader = shader;
     j->status = VK_ERROR_UNKNOWN;
     held.active = 1;
+    kept.broken = 1;                    /* names pipelines that do not exist yet */
     help_add(&j->job);
     return (VkPipeline)(uintptr_t)j;
 }
@@ -5466,8 +5474,10 @@ static PcVkMeshResult record_mesh(const PcVkMesh *m)
     rt_feedback_resolve();
     if(!vk.frame_open) return PC_VK_MESH_FAILED;
     pass_begin();
-    if (!bind_draw(e->shader, (uint8_t)nattr, (uint8_t)points, topo))
-        return PC_VK_MESH_FAILED;
+    kept.id = m->replay_id;
+    const int bound = bind_draw(e->shader, (uint8_t)nattr, (uint8_t)points, topo);
+    kept.id = 0;
+    if (!bound) return PC_VK_MESH_FAILED;
     put_vertices(vk.work->vtx.buf, vat);
     if (points) {
         put_draw(4, nidx);
@@ -6124,9 +6134,12 @@ void pc_vk_stage_display(uint32_t color)
     c->displayed=1;
     rt_missing_at_completion=0;
     rt_note_use(&c->life);
+    kept.end=kept.count;
     rt_present_copy();
     rt_display_resolved=1;
 }
+
+#include "d3d8_vk_between.inc"
 
 #include "d3d8_vk_reduce.inc"
 
@@ -6470,6 +6483,7 @@ PcVkResult pc_vk_present(PcVkFrame *frame)
     vsj_backend_boundary(VSJ_HOST_ENTER, 0, 0);
     PcVkResult result = canvas_present();
     dpt_end_present(result == PC_VK_FAILED ? (int32_t)D3DERR_INVALIDCALL : 0);
+    if (!kept.canvas) kept.begun = 0;
     vsj_backend_boundary(VSJ_HOST_LEAVE, 0, 0);
     if (result != PC_VK_FAILED) {
         vk.canvas_present_submission = vk.frame;
@@ -7577,6 +7591,7 @@ static int canvas_parts_make(void)
 /* Before any command: nothing is in use. */
 static void canvas_parts_drop(void)
 {
+    between_drop();
     ring_destroy(&vk.readback);
     if (vk.fb) vkDestroyFramebuffer(vk.dev, vk.fb, NULL);
     rt_image_destroy(vk.depth, vk.depth_mem, vk.depth_view);

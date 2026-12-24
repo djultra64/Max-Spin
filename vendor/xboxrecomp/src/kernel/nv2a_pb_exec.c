@@ -556,6 +556,7 @@ static uint32_t previous_revision;
 static int rejected_reason;
 static uint32_t attempted_vertices;
 #include "nv2a_interp_probe.inc"
+#include "nv2a_between.inc"
 
 static void observe_batch(PcReplay *r, uint64_t accepted, uint64_t meshes, uint64_t masked, uint64_t alias,
                           uint64_t stale, uint32_t revision)
@@ -3413,6 +3414,7 @@ prepare_screen_vertices:
                 if (n >= minimum) rejected_reason = PB_BACKEND;
                 if (n >= minimum && gpu) {
                     if (probe.open) probe_take_mesh(gv, gnv, used, gtri, gnt);
+                    if (between_on) between_draw(gv, gnv, used, gnt);
                     /* Uniform pre-RCP homogeneous rebasing only on the
                      * owned packed copy. Capture that same GPU input truth. */
                     int rhw_rebase_exponent = 0;
@@ -4496,6 +4498,7 @@ void nv2a_pb_exec_method(uint32_t subch, uint32_t method, uint32_t param)
             xbox_Nv2aReleasePump(1);
             frame_stage(PC_FRAME_STAGE_STALLED, 0);
             flip_wait_enter();
+            if (between_mode()) between_show(&staged, &flip_left);
             nv2a_flip_wait();
             s_gpu.flip_read=(nv2a_flip_surface()>>24)&7u;
         } else {

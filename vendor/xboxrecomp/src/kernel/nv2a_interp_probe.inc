@@ -851,6 +851,34 @@ static void probe_finish(void)
     atomic_store(&cost_owner, COST_FREE);
 }
 
+/* The signature of the batch about to be drawn. No addresses: dynamic streams
+ * and targets rotate. The counts are left out, so the same object with another
+ * count is known. */
+static uint64_t probe_signature(unsigned list, unsigned actor, unsigned inlined, uint32_t *textures)
+{
+    uint32_t word[48], n = 0;
+    word[n++] = list | actor << 8 | inlined << 16;
+    word[n++] = s_gpu.prim;
+    word[n++] = nv2a_vsh_active() ? nv2a_vsh_program_hash() : 0;
+    word[n++] = s_gpu.clip_w | s_gpu.clip_h << 16;
+    word[n++] = s_gpu.format;
+    word[n++] = s_gpu.blend_enable | s_gpu.depth_test << 1 | s_gpu.depth_mask << 2 | s_gpu.alpha_test << 3;
+    word[n++] = s_gpu.blend_sfactor | s_gpu.blend_dfactor << 16;
+    word[n++] = s_gpu.blend_equation;
+    word[n++] = s_gpu.depth_func | s_gpu.alpha_func << 16;
+    word[n++] = s_gpu.color_mask;
+    for (unsigned i = 0; i < 4; ++i) {
+        const Texture *x = &s_gpu.texs[i];
+        word[n++] = x->valid ? x->width | x->height << 16 : 0;
+        word[n++] = x->valid ? x->color : 0;
+        *textures = (uint32_t)probe_mix(*textures, x->valid ? x->offset : 0);
+    }
+    for (unsigned a = 0; a < NV_VERTEX_ATTRS; ++a)
+        word[n++] = s_gpu.attr[a].size ? a << 28 | s_gpu.attr[a].type << 24 | s_gpu.attr[a].size << 16 |
+                                         (s_gpu.attr[a].stride & 0xffffu) : 0;
+    return probe_hash(n, word, n * sizeof *word);
+}
+
 /* Before a draw: open a record for it if its image can be compared. */
 static void probe_begin(void)
 {
@@ -902,29 +930,7 @@ static void probe_begin(void)
     if (t->view_count > s->views) s->views = t->view_count;
     s->flags |= t->flags;
 
-    /* The signature. No addresses: dynamic streams and targets rotate. The
-     * counts are added last, so the same object with another count is known. */
-    uint32_t word[48], n = 0;
-    word[n++] = (uint32_t)d->list | (uint32_t)d->actor << 8 | (uint32_t)d->inlined << 16;
-    word[n++] = s_gpu.prim;
-    word[n++] = nv2a_vsh_active() ? nv2a_vsh_program_hash() : 0;
-    word[n++] = s_gpu.clip_w | s_gpu.clip_h << 16;
-    word[n++] = s_gpu.format;
-    word[n++] = s_gpu.blend_enable | s_gpu.depth_test << 1 | s_gpu.depth_mask << 2 | s_gpu.alpha_test << 3;
-    word[n++] = s_gpu.blend_sfactor | s_gpu.blend_dfactor << 16;
-    word[n++] = s_gpu.blend_equation;
-    word[n++] = s_gpu.depth_func | s_gpu.alpha_func << 16;
-    word[n++] = s_gpu.color_mask;
-    for (unsigned i = 0; i < 4; ++i) {
-        const Texture *x = &s_gpu.texs[i];
-        word[n++] = x->valid ? x->width | x->height << 16 : 0;
-        word[n++] = x->valid ? x->color : 0;
-        d->textures = (uint32_t)probe_mix(d->textures, x->valid ? x->offset : 0);
-    }
-    for (unsigned a = 0; a < NV_VERTEX_ATTRS; ++a)
-        word[n++] = s_gpu.attr[a].size ? a << 28 | s_gpu.attr[a].type << 24 | s_gpu.attr[a].size << 16 |
-                                         (s_gpu.attr[a].stride & 0xffffu) : 0;
-    d->soft = probe_hash(n, word, n * sizeof *word);
+    d->soft = probe_signature(d->list, d->actor, d->inlined, &d->textures);
     d->key = probe_mix(d->soft, (uint64_t)s_gpu.idx_count << 32 | (s_gpu.imm_count + s_gpu.inline_count));
     probe.open = d;
 }

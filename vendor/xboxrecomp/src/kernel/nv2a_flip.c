@@ -95,3 +95,29 @@ void nv2a_flip_wait(void) {
 #endif
     }
 }
+
+int nv2a_flip_wait_until(uint64_t deadline_ns) {
+    for (;;) {
+        uint32_t seen = atomic_load_explicit(&frame_sequence, memory_order_acquire);
+        if (!nv2a_flip_stalled()) return 0;
+        LARGE_INTEGER count, hz;
+        QueryPerformanceCounter(&count);
+        QueryPerformanceFrequency(&hz);
+        const uint64_t now = (uint64_t)count.QuadPart / (uint64_t)hz.QuadPart * UINT64_C(1000000000) +
+            (uint64_t)count.QuadPart % (uint64_t)hz.QuadPart * UINT64_C(1000000000) / (uint64_t)hz.QuadPart;
+        if (now >= deadline_ns) return 1;
+        uint64_t left = deadline_ns - now;
+        if (left > 8000000) left = 8000000;
+#ifdef _WIN32
+        const DWORD ms = (DWORD)(left / 1000000);
+        if (!ms) SwitchToThread();
+        else WaitOnAddress((volatile void *)&frame_sequence, &seen, sizeof seen, ms);
+#elif defined(__linux__)
+        const struct timespec bound = {0, (long)left};
+        syscall(SYS_futex, &frame_sequence, FUTEX_WAIT_PRIVATE, seen, &bound, NULL, 0);
+#else
+        (void)seen;
+        Sleep(1);
+#endif
+    }
+}

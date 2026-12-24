@@ -35,6 +35,8 @@ LONG InterlockedCompareExchange(volatile LONG *p, LONG x, LONG old) {
     return old;
 }
 void Sleep(DWORD ms) { pause_ms(ms); }
+BOOL QueryPerformanceCounter(LARGE_INTEGER *count) { count->QuadPart = now_ns(); return 1; }
+BOOL QueryPerformanceFrequency(LARGE_INTEGER *hz) { hz->QuadPart = 1000000000; return 1; }
 #endif
 
 enum { ROUNDS = 160 };
@@ -78,10 +80,15 @@ int main(void)
     pthread_t thread;
     assert(!pthread_create(&thread, NULL, consumer, NULL));
 #endif
+    /* With a deadline: nobody acknowledges yet, so the time decides. */
+    const int64_t due = now_ns() + 12000000;
+    assert(nv2a_flip_wait_until((uint64_t)due) == 1 && now_ns() >= due && now_ns() < due + 50000000);
+    assert(nv2a_flip_wait_until(0) == 1);
     for (int i=0; i<ROUNDS; i++) {
         assert(nv2a_flip_stalled());
         atomic_store(&start, i+1);
-        nv2a_flip_wait();
+        if (i & 1) nv2a_flip_wait();
+        else assert(!nv2a_flip_wait_until((uint64_t)now_ns() + 5000000000ull));
         assert(!nv2a_flip_stalled());
         latency[i] = now_ns() - acknowledged[i];
         assert(acknowledged[i] > 0 && latency[i] >= 0);

@@ -79,6 +79,7 @@ typedef struct {
     uint32_t vertex_count;
     const uint16_t *indices;
     uint32_t index_count;
+    uint32_t replay_id;            /* the caller's number for pc_vk_draw_between, 0 for none */
 } PcVkMesh;
 
 typedef enum {
@@ -93,6 +94,19 @@ PcVkMeshResult pc_vk_prepared_vertex(uint32_t hash,uint32_t attributes,
                                     const uint32_t (*program)[4],uint32_t capacity);
 void pc_vk_set_point_mode(int enabled,float size);
 PcVkMeshResult pc_vk_draw_mesh(const PcVkMesh *mesh);
+
+/* A second picture from the draws of the one just finished, with other vertex
+ * constants. It is drawn into images of its own and then replaces the canvas
+ * until the next pc_vk_select_display and present, which show the title's
+ * picture as always. Render thread only.
+ *
+ * keep: whether the following pictures keep their draws. The bank function
+ * gives the 192 float4 for a replay_id: 0 leaves the draw as it was, 1 is a
+ * new bank and 2 is the same one as in the previous call. */
+typedef int (*PcVkBetweenBank)(uint32_t replay_id, const float **bank);
+void pc_vk_keep_draws(int keep);
+int pc_vk_draw_between(PcVkBetweenBank bank);   /* 1 if the canvas now holds the second picture */
+const char *pc_vk_between_refusal(void);        /* why the last one was not drawn */
 
 typedef struct VkTex PcVkTexture;
 PcVkTexture *pc_vk_texture_create(uint32_t width,uint32_t height,uint32_t format,uint32_t levels);
