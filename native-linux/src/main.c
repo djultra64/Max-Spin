@@ -263,6 +263,15 @@ void host_fatal(const char *message) { fprintf(stderr, "[HOST] %s\n", message); 
 /* The Vulkan backend uploads coherent host RAM through its own mapped-buffer
  * flushes. Publish guest stores here; never execute privileged host WBINVD. */
 void recomp_cache_writeback(void) { atomic_thread_fence(memory_order_seq_cst); }
+/* Ends the process with its log written, while all threads still run. */
+static void stop_process(int status) {
+#ifdef _WIN32
+    topspin_windows_log_flush();
+#else
+    fflush(stderr);
+#endif
+    _exit(status);
+}
 recomp_func_t recomp_lookup_manual(uint32_t va) { (void)va; return NULL; }
 void recomp_icall_fail_log(uint32_t va) {
     fprintf(stderr,"[ICALL] unresolved guest target %08x esp=%08x\n",va,g_esp);
@@ -275,7 +284,7 @@ void recomp_icall_fail_log(uint32_t va) {
     void *trace[20]; int count=backtrace(trace,20);
     backtrace_symbols_fd(trace,count,STDERR_FILENO);
 #endif
-    _exit(126);
+    stop_process(126);
 }
 void recomp_icall_not_code_log(uint32_t va) {
     fprintf(stderr,"[ICALL] target outside guest code %08x\n",va);
@@ -286,7 +295,7 @@ void recomp_unimpl(const char *text, uint32_t va) {
     if(!strcmp(text,"cli")) { guest_turn_interrupts_disable(); return; }
     if(!strcmp(text,"sti")) { guest_turn_interrupts_enable(); return; }
     fprintf(stderr,"[UNIMPLEMENTED] guest %08x: %s; stopping instead of ignoring it\n",va,text);
-    _exit(125);
+    stop_process(125);
 }
 
 static int handle_fault(uintptr_t host,void *context) {
@@ -649,8 +658,7 @@ static void device_failure(const char *operation,int32_t result,void *user) {
      * or publishing a partially completed save after a terminal GPU failure. */
     fprintf(stderr,"[HOST] Vulkan stopped in %s (result %d), image %s\n",
             operation,(int)result,TOPSPIN_XBE_NAME);
-    fflush(stderr);
-    _exit(124);
+    stop_process(124);
 }
 
 static void start_compatibility_hub(void) {
@@ -806,8 +814,7 @@ static void host_stop(int status) {
     topspin_replay_sample_capture_poll(elapsed,1);
 #endif
     if(frame_csv) fflush(frame_csv);
-    fflush(stderr);
-    _exit(status);
+    stop_process(status);
 }
 static void host_quit(void) { host_stop(0); }
 

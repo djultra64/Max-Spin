@@ -12,7 +12,6 @@
 #include <errno.h>
 #include <stdarg.h>
 #include <aclapi.h>
-#include <signal.h>
 #undef getenv /* the forced include maps it; this file needs the CRT one */
 extern void guest_turn_set_code(const void*,size_t);
 static HWND drawable;
@@ -25,110 +24,6 @@ FILE *topspin_windows_fopen(const char *p,const char *m) {
  wchar_t *path=wide(p),*mode=wide(m);FILE *f=path&&mode?_wfopen(path,mode):NULL;free(path);free(mode);return f;
 }
 int topspin_windows_setenv(const char*n,const char*v,int overwrite) {if(!overwrite&&getenv(n))return 0;return _putenv_s(n,v);}
-/* A redirected stderr is unbuffered here, and the C runtime then writes it one
- * character at a time: a report of a few lines held its thread for milliseconds.
- * The file itself can also stop a writer, for a tenth of a second when the disk
- * is busy, and the timer, the renderer and the title's threads all write.
- *
- * So stdout and stderr are buffered and lead into a pipe, and two threads of the
- * log's own move the text on: one flushes the buffers ten times a second, the
- * other copies the pipe to the file. They are separate because a flush holds the
- * stream while it writes. A process that ends copies the rest itself. */
-enum { LOG_BUFFER = 1 << 16, LOG_PIPE = 1 << 20 };
-static HANDLE log_file, log_read;
-static SRWLOCK log_lock = SRWLOCK_INIT;     /* the read end and the file */
-
-static void log_copy(void) {
-    static char text[LOG_BUFFER];           /* under log_lock */
-    DWORD ready, got, put;
-    while (PeekNamedPipe(log_read, NULL, 0, NULL, &ready, NULL) && ready &&
-           ReadFile(log_read, text, ready < sizeof text ? ready : sizeof text, &got, NULL) && got)
-        if (!WriteFile(log_file, text, got, &put, NULL)) break;
-}
-static DWORD WINAPI log_flusher(LPVOID unused) {
-    (void)unused;
-    for (;;) {
-        Sleep(100);
-        fflush(stdout);
-        fflush(stderr);
-    }
-}
-static DWORD WINAPI log_writer(LPVOID unused) {
-    (void)unused;
-    for (;;) {
-        Sleep(50);
-        AcquireSRWLockExclusive(&log_lock);
-        log_copy();
-        ReleaseSRWLockExclusive(&log_lock);
-    }
-}
-/* For a failing process, whose other threads still run. */
-void topspin_windows_log_flush(void) {
-    fflush(stdout);
-    fflush(stderr);
-    if (!log_read) return;
-    AcquireSRWLockExclusive(&log_lock);
-    log_copy();
-    ReleaseSRWLockExclusive(&log_lock);
-}
-static void log_abort(int number) {
-    (void)number;
-    topspin_windows_log_flush();
-}
-static LONG WINAPI log_failure(EXCEPTION_POINTERS *exception) {
-    (void)exception;
-    topspin_windows_log_flush();
-    return EXCEPTION_CONTINUE_SEARCH;
-}
-/* Every orderly exit comes here last: the runtime has flushed its streams and
- * this thread is the only one left, so the lock may have died with its owner. */
-static void NTAPI log_exit(PVOID module, DWORD reason, PVOID reserved) {
-    (void)module;
-    (void)reserved;
-    if (reason == DLL_PROCESS_DETACH && log_read) log_copy();
-}
-__attribute__((section(".CRT$XLY"), used)) static const PIMAGE_TLS_CALLBACK log_exit_entry = log_exit;
-
-void topspin_windows_buffer_log(void) {
-    HANDLE process = GetCurrentProcess(), output = (HANDLE)_get_osfhandle(2);
-    HANDLE file = NULL, read = NULL, write = NULL, flusher = NULL, writer = NULL;
-    int pipe = -1;
-    /* The launcher gives both streams the same file. */
-    const int same = (HANDLE)_get_osfhandle(1) == output;
-    if (output == INVALID_HANDLE_VALUE || output == (HANDLE)(intptr_t)-2 ||
-        GetFileType(output) == FILE_TYPE_CHAR)
-        return;                             /* no log, or a console */
-    if (!DuplicateHandle(process, output, process, &file, 0, FALSE, DUPLICATE_SAME_ACCESS)) return;
-    if (!CreatePipe(&read, &write, NULL, LOG_PIPE)) goto fail;
-    flusher = CreateThread(NULL, 0, log_flusher, NULL, CREATE_SUSPENDED, NULL);
-    writer = CreateThread(NULL, 0, log_writer, NULL, CREATE_SUSPENDED, NULL);
-    if (!flusher || !writer) goto fail;
-    pipe = _open_osfhandle((intptr_t)write, _O_TEXT);
-    if (pipe < 0) goto fail;
-    write = NULL;                           /* pipe owns it now */
-    if (_dup2(pipe, 2)) goto fail;
-    log_file = file;
-    log_read = read;
-    if (same && !_dup2(pipe, 1)) setvbuf(stdout, NULL, _IOFBF, LOG_BUFFER);
-    _close(pipe);
-    setvbuf(stderr, NULL, _IOFBF, LOG_BUFFER);
-    SetThreadDescription(flusher, L"Log flush");
-    SetThreadDescription(writer, L"Log writer");
-    ResumeThread(flusher);
-    ResumeThread(writer);
-    CloseHandle(flusher);
-    CloseHandle(writer);
-    signal(SIGABRT, log_abort);
-    SetUnhandledExceptionFilter(log_failure);
-    return;
-fail:
-    if (flusher) { TerminateThread(flusher, 0); CloseHandle(flusher); }
-    if (writer) { TerminateThread(writer, 0); CloseHandle(writer); }
-    if (pipe >= 0) _close(pipe);
-    if (write) CloseHandle(write);
-    if (read) CloseHandle(read);
-    CloseHandle(file);
-}
 /* MaxSpin.exe passes the workers their paths as UTF-16. The CRT's getenv answers
  * in the ANSI code page, but argv, the path wrappers and wide() expect UTF-8, so
  * an install folder outside ASCII stopped the title at startup. Intern each
