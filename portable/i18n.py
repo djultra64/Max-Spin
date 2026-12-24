@@ -243,6 +243,9 @@ _EXACT['European edition detected. Select Top Spin USA (MS-053).'] = (
 _EXACT['Xbox ISO must be a regular file'] = TEXT['error_bad_iso']
 _EXACT['Checking the saved copy'] = ('Checking the saved copy', 'Comprobando la copia guardada')
 _EXACT['Max Spin is already running.'] = ('Max Spin is already running.', 'Max Spin ya está en ejecución.')
+_EXACT['Session locking unavailable'] = (
+    'Warning: file locking unavailable. Run only one Max Spin game or setup at a time.',
+    'Aviso: no se pueden bloquear archivos. Ejecuta solo una partida o instalación de Max Spin a la vez.')
 _EXACT['The prepared game is missing. Run Easy Setup again.'] = (
     'The prepared game is missing. Run Easy Setup again.',
     'Falta el juego preparado. Vuelve a ejecutar la instalación sencilla (Easy Setup).')

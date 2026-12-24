@@ -407,38 +407,47 @@ def write_log_header(log):
     log.flush()
 
 
-@contextmanager
-def standalone_lock(root, inherited=None):
-    """Share a Linux lock with the supervisor, window host and workers.
-
-    Yield None on filesystems without flock. The supervisor logs that once.
-    """
+def try_session_lock(fd):
+    """Return the locked descriptor, or None only where flock is unavailable."""
     import fcntl
-    path = Path(root)/'Cache/MaxSpin.lock'
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError as error:
+        if error.errno not in (errno.ENOLCK, errno.EOPNOTSUPP, errno.ENOTSUP, errno.ENOSYS):
+            raise
+        return None
+    return fd
+
+
+@contextmanager
+def session_lock_descriptor(path, inherited):
+    """Own the supervisor's copy of the descriptor until the session ends."""
     _plain_parents(path)
-    path.parent.mkdir(mode=0o700, exist_ok=True)
     if inherited is None:
+        path.parent.mkdir(mode=0o700, exist_ok=True)
         fd = os.open(path, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600)
     else:
         fd = int(inherited)
-        if fd < 3 or not os.path.samestat(os.fstat(fd), path.lstat()):
+        if not 3 <= fd <= 0x7fffffff or not os.path.samestat(os.fstat(fd), path.lstat()):
             raise ValueError('La instalación está incompleta.')
     try:
         if not stat.S_ISREG(os.fstat(fd).st_mode):
             raise ValueError(f'Expected a regular file at {path}')
-        try:
-            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except BlockingIOError as error:
-            raise ValueError('Max Spin is already running.') from error
-        except OSError as error:
-            if error.errno not in (errno.ENOLCK, errno.EOPNOTSUPP, errno.ENOTSUP, errno.ENOSYS):
-                raise
-            yield None
-            return
         yield fd
     finally:
         # Do not LOCK_UN here. The child's inherited descriptor keeps the lock.
         os.close(fd)
+
+
+@contextmanager
+def standalone_lock(root, inherited=None):
+    """Share a Linux lock with the supervisor, window host and workers."""
+    with session_lock_descriptor(Path(root)/'Cache/MaxSpin.lock', inherited) as fd:
+        try:
+            locked = try_session_lock(fd)
+        except BlockingIOError as error:
+            raise ValueError('Max Spin is already running.') from error
+        yield locked
 
 
 def launch_command(root, platform=None, *, data=None, assets=None):

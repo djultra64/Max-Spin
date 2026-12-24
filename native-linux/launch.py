@@ -260,11 +260,10 @@ def _supervise_session(image, build_dir, assets, saves, child_env, initial_comma
                     print(f'[LAUNCH] fresh live input: {live}', flush=True)
             print(f'[LAUNCH] {generation}: {image} ({filename})', flush=True)
             # No shell, pipes, backgrounding, display/focus or console overrides.
-            status = window.run(command, env)
+            status = window.run(command, env, image=image)
             if status == 123:  # TOPSPIN_VULKAN_STARTUP_ERROR in image_handoff.h
                 print('Could not start Vulkan. Max Spin needs a discrete or integrated GPU with Vulkan 1.1 or newer. Check the graphics driver and MaxSpin.log.', file=sys.stderr, flush=True)
             if status != 0:
-                print(f'[LAUNCH] {image} exited with status {status}', file=sys.stderr, flush=True)
                 return status if status > 0 else 128 - status
             try:
                 fd = os.open(output, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
@@ -307,11 +306,18 @@ def main(argv=None):
     try:
         lock = nullcontext()
         root = os.environ.get('MAX_SPIN_PORTABLE_ROOT')
-        standalone = root and not os.environ.get('RECOMPLAUNCHER_DATA')
-        if standalone:
+        data = os.environ.get('RECOMPLAUNCHER_DATA')
+        inherited = os.environ.pop('MAX_SPIN_LOCK_FD', None)
+        standalone = root and not data
+        if standalone or (data and inherited is not None):
             sys.path.insert(0, str(HERE.parent))
-            from portable.install import standalone_lock
-            lock = standalone_lock(root, os.environ.pop('MAX_SPIN_LOCK_FD', None))
+            from portable.install import session_lock_descriptor, standalone_lock
+            if data:
+                # Managed Play already acquired the lock. Validate the inherited
+                # descriptor against the managed path before passing it on.
+                lock = session_lock_descriptor(Path(data)/'cache/MaxSpin.lock', inherited)
+            else:
+                lock = standalone_lock(root, inherited)
         with lock as lock_fd:
             if standalone and lock_fd is None:
                 print('[LAUNCH] Warning: file locking unavailable. Avoid running multiple copies of Max Spin.',

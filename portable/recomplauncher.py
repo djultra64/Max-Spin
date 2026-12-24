@@ -17,7 +17,7 @@ from portable import shader_cache
 from portable.install import (
     _payload_files, _plain_parents, _relocatable_layout, _remove_owned,
     _state_directories, launch_command, prepare_resources, require_space, session_log,
-    verify_game, write_initial_graphics, write_log_header,
+    try_session_lock, verify_game, write_initial_graphics, write_log_header,
 )
 from portable.xdvdfs import InvalidXboxISO, XboxFolder, open_game
 from portable.i18n import translate_message
@@ -91,21 +91,25 @@ def atomic_json(path, value):
 
 @contextmanager
 def exclusive(data):
-    """Kernel-owned lock. Even a killed setup or session releases it."""
+    """On POSIX, Play shares this lock with the supervisor and its children."""
     lock = data/'cache/MaxSpin.lock'
     _plain_parents(lock)
     with lock.open('a+b') as stream:
+        fd = stream.fileno()
         try:
             if os.name == 'nt':
                 import msvcrt
                 stream.seek(0)
-                msvcrt.locking(stream.fileno(), msvcrt.LK_NBLCK, 1)
+                msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
             else:
-                import fcntl
-                fcntl.flock(stream, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                fd = try_session_lock(fd)
         except OSError as error:
+            if os.name != 'nt' and not isinstance(error, BlockingIOError):
+                raise
             raise ValueError('Max Spin is already running or preparing this folder.') from error
-        yield
+        if fd is None:
+            line(translate_message('en', 'Session locking unavailable'), error=True)
+        yield fd
 
 
 def discard_cache(path):
@@ -381,12 +385,17 @@ def filter_keyboard_bindings(data, log):
         log.flush()
 
 
-def play(root, data, family):
+def play(root, data, family, lock_fd):
     assets = read_source(data)
     if not ready(data/'cache/resources', assets):
         raise ValueError('Run Easy Setup again to finish preparing Max Spin.')
     apply_first_play_mode(data)
     command, env, working = launch_command(root, PLATFORM, data=data, assets=assets)
+    env.pop('MAX_SPIN_LOCK_FD', None)
+    options = {}
+    if os.name == 'posix' and lock_fd is not None:
+        env['MAX_SPIN_LOCK_FD'] = str(lock_fd)
+        options['pass_fds'] = (lock_fd,)
     protect_restored_saves(data/'Saves')
     if family is not None:
         env['TOPSPIN_CONTROLLER_FAMILY'] = family
@@ -399,7 +408,7 @@ def play(root, data, family):
         write_log_header(log)
         filter_keyboard_bindings(data, log)
         code = subprocess.run(command, cwd=working, env=env, stdout=log, stderr=log,
-                              stdin=subprocess.DEVNULL).returncode
+                              stdin=subprocess.DEVNULL, **options).returncode
     return 128-code if code < 0 and os.name == 'posix' else code
 
 
@@ -422,11 +431,11 @@ def main(root, args):
         if opts.game and opts.game.is_dir() and data.is_relative_to(opts.game.resolve()):
             raise InvalidXboxISO('Choose an extracted folder separate from the installation.')
         _state_directories(data, managed=True)
-        with exclusive(data):
+        with exclusive(data) as lock_fd:
             if opts.prepare or opts.game:
                 prepare(root, data, opts.game)
             if not opts.prepare:
-                return play(root, data, opts.controller_family)
+                return play(root, data, opts.controller_family, lock_fd)
             return 0
     except InvalidXboxISO as error:
         detail = translate_message('en', str(error))

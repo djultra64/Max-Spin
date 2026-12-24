@@ -295,10 +295,15 @@ class Launcher(unittest.TestCase):
         self.assertNotEqual(self.entry('--prepare', '--game='+str(self.iso)), 0)
         self.assertEqual(item.read_bytes(), b'unrelated')
         (scratch/'.maxspin-cache').write_bytes(OWNER)
-        with exclusive(self.data):
-            self.assertNotEqual(self.entry('--prepare', '--game='+str(self.iso)), 0)
-            self.assertIn('already running', self.err.getvalue())
-            self.assertTrue(item.exists())
+        warning = StringIO()
+        with redirect_stderr(warning), exclusive(self.data) as lock_fd:
+            if lock_fd is None:
+                self.assertEqual(os.name, 'posix')
+                self.assertEqual(warning.getvalue().count('file locking unavailable'), 1)
+            else:
+                self.assertNotEqual(self.entry('--prepare', '--game='+str(self.iso)), 0)
+                self.assertIn('already running', self.err.getvalue())
+                self.assertTrue(item.exists())
         self.prepare(self.iso)
         self.assertFalse(scratch.exists())
 
@@ -415,6 +420,13 @@ class Launcher(unittest.TestCase):
         observed = self.base/'observation.json'
         original = subprocess.run
         def run(cmd, **kw):
+            if os.name == 'posix' and 'file locking unavailable' not in self.err.getvalue():
+                fd = int(kw['env']['MAX_SPIN_LOCK_FD'])
+                self.assertEqual(kw['pass_fds'], (fd,))
+                self.assertTrue(os.path.samestat(os.fstat(fd), (self.data/'cache/MaxSpin.lock').stat()))
+            else:
+                self.assertNotIn('MAX_SPIN_LOCK_FD', kw['env'])
+                self.assertNotIn('pass_fds', kw)
             if self.platform == 'linux':
                 self.assertEqual(kw['env']['LD_LIBRARY_PATH'], str(self.root/'bin'))
                 # The stand-in runs the test interpreter. A shared libpython

@@ -364,13 +364,11 @@ class InstallWindow(QWidget):
             directory = Path(current).parent
         elif destination:
             # An AppImage's mount and its parent can both be temporary.
-            image = os.environ.get('APPIMAGE')
-            if image:
-                directory = Path(image).parent.resolve()
-            elif os.environ.get('APPDIR'):
-                directory = Path.home()
-            else:
-                directory = self.payload.parent
+            directory = self.payload.parent
+            appdir = os.environ.get('APPDIR')
+            if appdir and self.payload.is_relative_to(Path(appdir).resolve()):
+                image = os.environ.get('APPIMAGE')
+                directory = Path(image).parent.resolve() if image else Path.home()
             if (directory.is_relative_to(Path(tempfile.gettempdir()).resolve())
                     or not directory.is_dir() or not os.access(directory, os.W_OK)):
                 directory = Path.home()
