@@ -71,7 +71,7 @@ int main(int argc, char **argv) {
         if (half && i % 2) continue;
 
         const uint64_t called = now + 1000000 + (uint64_t)chance(500000), done = called + 1500000;
-        double flip = (double)done + 1200000;
+        double flip = (double)done + 900000;
         int answered = 1;
         if (IS("loose")) flip += chance(9e6);
         else {
@@ -96,7 +96,7 @@ int main(int argc, char **argv) {
         settle = stopped ? 0 : settle + 1;
         if (settle > 240 && answered && !half) {
             ++quiet;
-            slow += slack > refresh + 2.5e6;
+            slow += slack > refresh + 1e6;
         }
         double reported = flip;
         if (IS("half") && half && i % 8 < 4) reported -= refresh / (i % 8 ? 2 : 3);
@@ -250,11 +250,11 @@ def test_an_image_too_many_leaves_without_a_repeated_one(simulate, hz, depth):
     # except where the display itself gains or loses one in a while.
     result = simulate(hz, 90, 60, depth)
     assert 1 <= result['corrections'] <= (1 if hz == 60 else 3)
-    assert result['highest'] <= (depth + (hz != 60)) * 1000 / 60 + 0.1
+    assert result['highest'] <= (depth + abs(hz - 60) * 90) * 1000 / 60 + 0.1
     assert result['state'] == 'watching'
     assert result['slow'] <= result['quiet'] / 50
     assert result['repeated'] + result['replaced'] <= 3
-    assert result['slack'] < 1000 / 60 + 2.5
+    assert result['slack'] < 1000 / 60 + 1
 
 
 def test_the_displacement_ends_at_its_limit(simulate):

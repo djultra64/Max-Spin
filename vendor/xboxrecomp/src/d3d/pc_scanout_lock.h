@@ -10,7 +10,7 @@
  * This is not a lock to the display. Without such an image the clock is left
  * alone. How far it may be from its own schedule is limited here and, whatever
  * is asked, by the timer (pc_frame_clock.h). The delay is given back during
- * scenes at half the rate, where the driver holds no image for long.
+ * scenes at half the rate, where each image has a refresh to spare.
  *
  * Only arithmetic here, in nanoseconds. No device, clock or thread. */
 #ifndef MAXSPIN_PC_SCANOUT_LOCK_H
@@ -22,7 +22,7 @@ enum {
     PC_SCANOUT_RUN = 24,            /* images in a row before a judgement */
     PC_SCANOUT_HALF_RUN = 8,        /* images at half the rate before giving back */
     PC_SCANOUT_NEAR = 4000000,      /* the shortest wait that a correction leaves */
-    PC_SCANOUT_EXTRA = 2500000,     /* over a whole refresh: an image waited for no use */
+    PC_SCANOUT_EXTRA = 1000000,     /* ready so long before a refresh that did not show it */
     PC_SCANOUT_FRESH = 250000000    /* age of the last good time while the clock moves */
 };
 #define PC_SCANOUT_LIMIT (INT64_C(1000000000) / 60 * 6)
@@ -133,7 +133,8 @@ static inline int64_t pc_scanout_off(uint64_t grid, uint64_t time, int64_t refre
 }
 
 /* Whether a reported time can be true. A driver was seen to report images at 30
- * per second up to half a refresh too early, some before they were presented.
+ * per second up to half a refresh off, some before they were presented, and to
+ * tell another length of the refresh for a moment then.
  * called is when the present call began, done when the work had finished at the
  * latest, now when the report was read. With a fixed refresh, times also have
  * to fall on it. Nothing is corrected. */

@@ -78,8 +78,8 @@ static void scanout_tell(void)
     if (scanout.told == scanout.lock.changes) return;
     scanout.told = scanout.lock.changes;
     if (!scanout.steer || scanout.lines >= 400) return;
-    LOG("[SCANOUT-CLOCK] %s: %s, clock moved %.2f ms%s", pc_scanout_state(scanout.lock.state),
-        scanout.lock.reason ? scanout.lock.reason : "", (double)scanout.shift / 1e6,
+    LOG("[SCANOUT-CLOCK] %s: %s, clock moved %.2f ms, refresh %.3f ms%s", pc_scanout_state(scanout.lock.state),
+        scanout.lock.reason ? scanout.lock.reason : "", (double)scanout.shift / 1e6, (double)scanout.lock.refresh / 1e6,
         ++scanout.lines == 400 ? " (no more of these lines)" : "");
 }
 

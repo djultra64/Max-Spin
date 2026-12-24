@@ -298,7 +298,7 @@ say so. The first is a line every two seconds:
 | `unasked`, `pending` | Images without a request, because too many answers are missing, and images still waiting for one. |
 | `screen_interval_ms` | Time between two images on the display. |
 | `delay_ms` | From handing over an image to the refresh that shows it. Late images make the game feel slow to react even at 60 FPS. |
-| `waited_extra` | Images that were finished and still waited for longer than a whole refresh. |
+| `waited_extra` | Images that were finished 1 ms or more before a refresh and were shown at a later one. |
 | `clock` | What the 60 Hz clock of the game does about that, see below. |
 | `moved_ms` | How far the clock is behind its own schedule now. Never more than 100 ms. |
 | `corrections`, `returns` | How often it was moved, and how often a part of that was given back. |
