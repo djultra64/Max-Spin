@@ -4000,6 +4000,121 @@ int pc_material_state_execute(PcMaterialStateGroup group,uint32_t first,
     return 1;
 }
 
+/* ── 2D copies ─────────────────────────────────────────────────────────
+ * Direct3D's CopyRects does not draw. It describes two surfaces to the 2D
+ * surface class (NV062, subchannel 3) and starts one copy per rectangle on
+ * the blit class (NV09F, subchannel 2). A compressed or swizzled surface is
+ * sent as plain runs of bytes, so the copy never needs its texture format.
+ *
+ * The bytes move here, in command order: a fence behind the copy completes
+ * after it, and the title waits for that fence before it reuses either
+ * surface. Only memory from the contiguous window is read or written.
+ *
+ * A source that was drawn on the GPU keeps its pixels in a host image, and
+ * guest memory does not have them. Such a copy is left out and counted.
+ * RECOMP_PB_BLIT_TRACE=1 lists the copies. Own work: djultra64. */
+#define NV062_SET_COLOR_FORMAT                         0x0300
+#define     NV062_SET_COLOR_FORMAT_LE_Y8               0x01
+#define     NV062_SET_COLOR_FORMAT_LE_R5G6B5           0x04
+#define     NV062_SET_COLOR_FORMAT_LE_X8R8G8B8_Z8R8G8B8 0x06
+#define     NV062_SET_COLOR_FORMAT_LE_X8R8G8B8         0x07
+#define     NV062_SET_COLOR_FORMAT_LE_A8R8G8B8         0x0A
+#define     NV062_SET_COLOR_FORMAT_LE_Y32              0x0B
+#define NV062_SET_PITCH                                0x0304
+#define NV062_SET_OFFSET_SOURCE                        0x0308
+#define NV062_SET_OFFSET_DESTIN                        0x030C
+#define NV09F_SET_OPERATION                            0x02FC
+#define     NV09F_SET_OPERATION_SRCCOPY                3
+#define NV09F_CONTROL_POINT_IN                         0x0300
+#define NV09F_CONTROL_POINT_OUT                        0x0304
+#define NV09F_SIZE                                     0x0308
+
+static struct {
+    uint32_t format, pitch, source, target;     /* NV062 */
+    uint32_t operation, from, to;               /* NV09F */
+    uint32_t done, refused;
+} s_blit = { .operation = NV09F_SET_OPERATION_SRCCOPY };
+
+static uint32_t blit_pixel_bytes(uint32_t format)
+{
+    switch (format) {
+    case NV062_SET_COLOR_FORMAT_LE_Y8:     return 1;
+    case NV062_SET_COLOR_FORMAT_LE_R5G6B5: return 2;
+    case NV062_SET_COLOR_FORMAT_LE_X8R8G8B8_Z8R8G8B8:
+    case NV062_SET_COLOR_FORMAT_LE_X8R8G8B8:
+    case NV062_SET_COLOR_FORMAT_LE_A8R8G8B8:
+    case NV062_SET_COLOR_FORMAT_LE_Y32:    return 4;
+    default:                               return 0;
+    }
+}
+
+/* First byte of a rectangle, or 0 unless all of it is contiguous memory. */
+static uint32_t blit_span(uint32_t offset, uint32_t pitch, uint32_t point,
+                          uint32_t bytes, uint32_t rows)
+{
+    uint32_t base = dma_resolve(offset);
+    uint64_t first = (uint64_t)base + (uint64_t)(point >> 16) * pitch
+                   + (uint64_t)(point & 0xFFFFu) * blit_pixel_bytes(s_blit.format);
+    uint64_t end = first + (uint64_t)(rows - 1u) * pitch + bytes;
+    if (base < XBOX_CONTIG_BASE ||
+        end > (uint64_t)XBOX_CONTIG_BASE + XBOX_CONTIG_SIZE)
+        return 0;
+    return (uint32_t)first;
+}
+
+static void blit_run(uint32_t size)
+{
+    static int trace = -1;
+    const uint32_t width = size & 0xFFFFu, rows = size >> 16;
+    const uint32_t bytes = width * blit_pixel_bytes(s_blit.format);
+    const uint32_t source_pitch = s_blit.pitch & 0xFFFFu, target_pitch = s_blit.pitch >> 16;
+    uint32_t from, to;
+    int drawn = 0;
+
+    if (!width || !rows) return;
+    from = bytes ? blit_span(s_blit.source, source_pitch, s_blit.from, bytes, rows) : 0;
+    to = bytes ? blit_span(s_blit.target, target_pitch, s_blit.to, bytes, rows) : 0;
+#ifdef XBOXRECOMP_VISUAL_EXPORT
+    drawn = from && d3d8_vk_rt_holds(dma_resolve(s_blit.source));
+#endif
+    if (trace < 0) trace = getenv("RECOMP_PB_BLIT_TRACE") != NULL;
+    if (trace)
+        fprintf(stderr, "  [BLIT] %08X -> %08X, %u bytes x %u rows, pitch %u -> %u, "
+                "format %u, operation %u, drawn source %d%c",
+                from, to, bytes, rows, source_pitch, target_pitch,
+                s_blit.format, s_blit.operation, drawn, 10);
+    if (!from || !to || drawn || s_blit.operation != NV09F_SET_OPERATION_SRCCOPY) {
+        s_blit.refused++;
+        return;
+    }
+    {
+        uint8_t *mem = (uint8_t *)xbox_GetMemoryOffset();
+        uint32_t row;
+        for (row = 0; row < rows; row++)
+            memmove(mem + to + (size_t)row * target_pitch,
+                    mem + from + (size_t)row * source_pitch, bytes);
+    }
+    s_blit.done++;
+    nv2a_pb_texture_boundary();     /* the target may be a texture seen before */
+}
+
+/* 1 when the word belongs to a 2D copy. */
+static int blit_method(uint32_t subch, uint32_t method, uint32_t param)
+{
+    if (subch == 3) switch (method) {
+    case NV062_SET_COLOR_FORMAT:  s_blit.format = param; return 1;
+    case NV062_SET_PITCH:         s_blit.pitch = param; return 1;
+    case NV062_SET_OFFSET_SOURCE: s_blit.source = param; return 1;
+    case NV062_SET_OFFSET_DESTIN: s_blit.target = param; return 1;
+    } else if (subch == 2) switch (method) {
+    case NV09F_SET_OPERATION:     s_blit.operation = param; return 1;
+    case NV09F_CONTROL_POINT_IN:  s_blit.from = param; return 1;
+    case NV09F_CONTROL_POINT_OUT: s_blit.to = param; return 1;
+    case NV09F_SIZE:              blit_run(param); return 1;
+    }
+    return 0;
+}
+
 void nv2a_pb_exec_method(uint32_t subch, uint32_t method, uint32_t param)
 {
     if (!method_initialized) {
@@ -4112,7 +4227,8 @@ void nv2a_pb_exec_method(uint32_t subch, uint32_t method, uint32_t param)
         return;
     }
     if (subch != 0) {                      /* 3D class lives on subchannel 0 */
-        note_unhandled(method, param);
+        if (!blit_method(subch, method, param))
+            note_unhandled(method, param);
         return;
     }
     /* Vertex programs, their constants and the transform mode. */

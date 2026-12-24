@@ -101,3 +101,8 @@ int d3d8_vk_coherence_source(const RjpQuery*q,void*out,uint32_t bytes,D3D8VkCohe
  return d3d8_vk_coherence_read(q,out,bytes,proof)?1:-1;
 }
 #undef CD_REQUIRE
+
+int d3d8_vk_rt_holds(uint32_t address){
+ const RtColor*c=vk.ready?rt_find(address):NULL;
+ return c&&c->life.written&&!rt_color_reused(c);
+}

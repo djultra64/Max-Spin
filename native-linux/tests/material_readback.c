@@ -26,6 +26,7 @@ typedef struct {
     struct { uint32_t width, height, color_pitch, format; } desc;
     int depth_only;
     struct { VkImage img; } tex;
+    struct { uint64_t written; } life;
 } RtColor;
 typedef struct { uint64_t content_version, storage_identity; } VksSource;
 static struct { int ready; } vk = {1};
@@ -42,6 +43,7 @@ static int sn_accessible(void) { return 1; }
 static int completed = 1;
 static int frame_submit(void) { return completed; }
 static RtColor *rt_find(uint32_t address) { (void)address; return &target; }
+static int rt_color_reused(const RtColor *color) { (void)color; return 0; }
 static VksSource *vkr_image(int *versions, VkImage image)
 {
     (void)versions;

@@ -14,6 +14,10 @@ int d3d8_vk_coherence_configure(void);
  * 1 exact validated GPU copy; -1 UNKNOWN/reject. No query miss is CPU-only. */
 int d3d8_vk_coherence_source(const RjpQuery*,void*,uint32_t,D3D8VkCoherenceProof*);
 int d3d8_vk_coherence_read(const RjpQuery*,void*rgba,uint32_t bytes,D3D8VkCoherenceProof*);
+/* Executor owner thread. 1 when the pixels at this address were drawn into a
+ * host image and guest memory does not have them. A target whose memory the
+ * title has since given to another allocation does not count. */
+int d3d8_vk_rt_holds(uint32_t address);
 /* Private first rejection. Scope points ONLY at current owner-job output;
  * caller copies it to HOST BSS only after executor DONE. djultra64. */
 enum {
