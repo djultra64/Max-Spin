@@ -475,9 +475,11 @@ static uint32_t generation, leg;
 static uint64_t worker_start, first_queue, first_draw, last_queue, last_post, last_display;
 static uint64_t repeated, unexplained;
 static uint64_t no_time, group_loss, anomalies, transitions, sequences_done, truncated_total;
-static JoinedFrame context[2*OUTLIER_RADIUS+1];
-static unsigned context_next, context_count, following;
-static int triggered;
+typedef struct {
+    JoinedFrame context[2*OUTLIER_RADIUS+1];
+    unsigned next, count, following, triggered;
+} OutlierRing;
+static OutlierRing played_ring, replay_ring;
 static struct {
     uint64_t origin, ticks;
     uint32_t phase, sequence, interval, update;
@@ -725,6 +727,18 @@ static void observe_queue(JoinedFrame *f)
     if (f->group<GROUPS) add_queue(&groups[f->group].stats,f);
 }
 
+/* Keep neighbors across phase boundaries, but reserve the trigger itself
+ * for the first anomaly in the requested class of play. */
+static void remember_frame(OutlierRing *ring, const JoinedFrame *f, int trigger)
+{
+    if (ring->triggered && !ring->following) return;
+    if (ring->triggered) --ring->following;
+    else if (trigger) { ring->triggered=1; ring->following=OUTLIER_RADIUS; }
+    ring->context[ring->next]=*f;
+    ring->next=(ring->next+1)%(2*OUTLIER_RADIUS+1);
+    if (ring->count<(ring->triggered ? 2*OUTLIER_RADIUS+1 : OUTLIER_RADIUS)) ++ring->count;
+}
+
 static void observe_retirement(JoinedFrame *f)
 {
     PcFrameSample *p=&f->sample;
@@ -733,15 +747,16 @@ static void observe_retirement(JoinedFrame *f)
     add_retirement(&totals,f);
     add_retirement(&phases[p->phase][p->interval],f);
     if (f->group<GROUPS) add_retirement(&groups[f->group].stats,f);
+    uint64_t limit=p->interval ? period(p->interval)+1500000 : 20000000;
+    int replay=p->phase==PC_TAG_PHASE_REPLAY;
+    int played=p->phase==PC_TAG_PHASE_LIVE || p->phase==PC_TAG_PHASE_REACTION ||
+               p->phase==PC_TAG_PHASE_WIPE || p->phase==PC_TAG_PHASE_INTRO;
     int anomaly=p->result!=PC_VK_QUEUED || (p->missed & PC_FRAME_MISS_SERVICE) ||
-        (f->queue_gap!=UINT64_MAX && f->queue_gap>20000000) ||
-        (f->post_gap!=UINT64_MAX && f->post_gap>20000000);
-    anomalies+=anomaly;
-    if (triggered && !following) return;
-    if (triggered) --following;
-    else if (anomaly) { triggered=1; following=OUTLIER_RADIUS; }
-    context[context_next++ % (2*OUTLIER_RADIUS+1)]=*f;
-    if (context_count<(triggered ? 2*OUTLIER_RADIUS+1 : OUTLIER_RADIUS)) ++context_count;
+        (f->queue_gap!=UINT64_MAX && f->queue_gap>limit) ||
+        (f->post_gap!=UINT64_MAX && f->post_gap>limit);
+    anomalies+=anomaly && (played || replay);
+    remember_frame(&played_ring,f,played && anomaly);
+    remember_frame(&replay_ring,f,replay && anomaly);
 }
 
 static void publish_sample(JoinedFrame *f)
@@ -874,7 +889,7 @@ void pc_frame_drain_done(uint64_t lost)
         current = (HostPresent){0};
     }
 }
-static void print_outlier(const JoinedFrame *f)
+static void print_outlier(const JoinedFrame *f, const char *ring)
 {
     const PcFrameTag *t=&f->host.tag;
     const PcFrameSample *p=&f->sample;
@@ -886,7 +901,7 @@ static void print_outlier(const JoinedFrame *f)
             " exec_ns=%"PRIu64" busy_ns=%"PRIu64" idle_ns=%"PRIu64" wait_ns=%"PRIu64
             " software_ns=%"PRIu64" wake_ns=%"PRIu64" acquire_ns=%"PRIu64" present_ns=%"PRIu64
             " compile_ns=%"PRIu64" fence_ns=%"PRIu64" gpu_ns=%"PRIu64" retire_ns=%"PRIu64
-            " recording=%"PRIu64" submission=%"PRIu64" slot=%u\n",
+            " recording=%"PRIu64" submission=%"PRIu64" slot=%u ring=%s\n",
             worker_image,generation,leg,t->sequence,phase_names[p->phase],t->view_count,p->update,
             p->present_id,p->result,p->interval,p->flags,f->queue_gap,f->post_gap,
             f->queue.time_ns,f->tick,p->deadline_ns,p->debt_ns,p->missed,
@@ -894,7 +909,15 @@ static void print_outlier(const JoinedFrame *f)
             f->host.exec,c->busy_ns,c->idle_ns,c->stall_ns,c->software_ns,c->wake_late_ns,
             f->queue.acquire_ns,f->queue.queue_ns,f->queue.compile_ns,
             f->retire.kind?f->retire.fence_ns:UINT64_MAX,p->gpu_ns,
-            f->retire.kind?f->retire.time_ns:UINT64_MAX,f->queue.recording,f->queue.submission,f->queue.slot);
+            f->retire.kind?f->retire.time_ns:UINT64_MAX,f->queue.recording,f->queue.submission,f->queue.slot,ring);
+}
+
+static void print_context(const OutlierRing *ring, const char *name)
+{
+    const unsigned capacity=2*OUTLIER_RADIUS+1;
+    if (!ring->triggered) return;
+    for (unsigned i=0; i<ring->count; ++i)
+        print_outlier(&ring->context[(ring->next+capacity-ring->count+i)%capacity],name);
 }
 
 void pc_frame_stats_report(const char *image)
@@ -904,8 +927,8 @@ void pc_frame_stats_report(const char *image)
     print_pacing(&totals,"all",0,0,0,"worker");
     for (unsigned i=0; i<PC_TAG_PHASES; ++i) for (unsigned j=0; j<8; ++j)
         if (phases[i][j].count) print_pacing(&phases[i][j],phase_names[i],j,0,0,"phase");
-    if (triggered) for (unsigned i=0; i<context_count; ++i)
-        print_outlier(&context[(context_next-context_count+i)%(2*OUTLIER_RADIUS+1)]);
+    print_context(&played_ring,"played");
+    print_context(&replay_ring,"replay");
     for (unsigned i=1; i<SPAN_BUCKETS; ++i) {
         uint64_t n=atomic_load(&spans[i].count);
         if (n) fprintf(stderr,"[FRAME-PACING] gen=%u span=%u stage=%u n=%"PRIu64
