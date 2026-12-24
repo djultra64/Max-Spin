@@ -3,15 +3,18 @@
 Own work: djultra64. No guest assets are modified.
 """
 import argparse
+import fcntl
 from contextlib import nullcontext
 import json
 import os
 from pathlib import Path
 import re
 import stat
+import struct
 import subprocess
 import sys
 import tempfile
+import time
 from window_owner import PersistentWindow
 
 HERE = Path(__file__).resolve().parent
@@ -204,6 +207,40 @@ def supervise(image, build_dir, assets, saves, *, lock_fd=None):
         return _supervise_session(image, build_dir, assets, saves, child_env, initial_command,
                                   directory, initial_family, csv_prefix, lock_fd)
 
+def run_worker(window, command, env, image, number, previous):
+    """Exchange only two monotonic timestamps, outside the guest launch page."""
+    env.pop('TOPSPIN_HANDOFF_CLOCK', None)
+    env['TOPSPIN_WORKER_GENERATION'] = str(number)
+    clock = None
+    try:
+        clock = os.memfd_create('frame-clock', os.MFD_CLOEXEC | os.MFD_ALLOW_SEALING)
+        os.ftruncate(clock, 16)
+        fcntl.fcntl(clock, fcntl.F_ADD_SEALS,
+                   fcntl.F_SEAL_SHRINK | fcntl.F_SEAL_GROW | fcntl.F_SEAL_SEAL)
+        env['TOPSPIN_HANDOFF_CLOCK'] = str(clock)
+    except (OSError, AttributeError):
+        if clock is not None:
+            os.close(clock)
+        clock = None
+    first = last = 0
+    try:
+        spawn = time.monotonic_ns()
+        status = window.run(command, env, image=image, clock_fd=clock)
+        exit_time = time.monotonic_ns()
+        if clock is not None:
+            try:
+                first, last = struct.unpack('=QQ', os.pread(clock, 16, 0))
+            except (OSError, struct.error):
+                pass
+    finally:
+        if clock is not None:
+            os.close(clock)
+    gap = first - previous if first >= previous > 0 else 'unknown'
+    print(f'[HANDOFF] gen={number} image={image} spawn_ns={spawn} exit_ns={exit_time} '
+          f'previous_ns={previous} first_ns={first} last_ns={last} gap_ns={gap}', flush=True)
+    return status, last
+
+
 def _supervise_session(image, build_dir, assets, saves, child_env, initial_command, directory,
                        initial_family, csv_prefix, lock_fd):
     imported = None
@@ -222,6 +259,7 @@ def _supervise_session(image, build_dir, assets, saves, child_env, initial_comma
             stream.write((initial_family + '\n').encode('ascii'))
         child_env['TOPSPIN_CONTROLLER_SESSION_FILE'] = str(family_path)
         generation = 0
+        last_queue = 0
         while True:
             closing = window.close_status()
             if closing is not None:
@@ -260,7 +298,7 @@ def _supervise_session(image, build_dir, assets, saves, child_env, initial_comma
                     print(f'[LAUNCH] fresh live input: {live}', flush=True)
             print(f'[LAUNCH] {generation}: {image} ({filename})', flush=True)
             # No shell, pipes, backgrounding, display/focus or console overrides.
-            status = window.run(command, env, image=image)
+            status, last_queue = run_worker(window, command, env, image, generation + 1, last_queue)
             if status == 123:  # TOPSPIN_VULKAN_STARTUP_ERROR in image_handoff.h
                 print('Could not start Vulkan. Max Spin needs a discrete or integrated GPU with Vulkan 1.1 or newer. Check the graphics driver and MaxSpin.log.', file=sys.stderr, flush=True)
             if status != 0:

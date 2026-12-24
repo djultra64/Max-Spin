@@ -96,6 +96,10 @@ void pc_frame_post_return(uint64_t sdl_ns, uint64_t exec_ns, uint32_t shaders,
                           uint32_t pipelines, int result);
 void pc_frame_drain_done(uint64_t lost);
 uint64_t pc_frame_clock_ns(void);
+void pc_frame_worker_start(const char *image, uint32_t generation, uint32_t leg,
+                           uint64_t start_ns);
+void pc_frame_worker_finish(uint64_t shutdown_ns, uint64_t endpoints[2]);
+void pc_frame_visible(int visible);
 #endif
 
 int topspin_frame_queue_init(int verified);

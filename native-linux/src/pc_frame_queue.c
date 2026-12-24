@@ -8,6 +8,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <inttypes.h>
 #ifdef TOPSPIN_PC_COMMANDS
 #include "kernel/pc_frame_tag.h"
 #include "d3d/pc_vulkan.h"
@@ -24,18 +25,20 @@
  * (including loading) must not train the between-point governor. */
 enum { OVERFLOW = 400 };
 typedef struct {
-    uint64_t bins[OVERFLOW+1], n;
+    uint64_t bins[OVERFLOW+1], n, maximum;
 } FrameHistogram;
+#ifndef TOPSPIN_PC_COMMANDS
 typedef struct {
     FrameHistogram frame, exec, fence;
     uint64_t maximum, late, over50, shaders, pipelines;
 } FrameSummary;
 
 static FrameSummary summary[PC_FRAME_PHASES][8];
-static pthread_mutex_t summary_lock = PTHREAD_MUTEX_INITIALIZER;
 /* Serializes reports and owns the copy they print. Taken before summary_lock. */
 static pthread_mutex_t report_lock = PTHREAD_MUTEX_INITIALIZER;
 static FrameSummary reported_summary[PC_FRAME_PHASES][8];
+#endif
+static pthread_mutex_t summary_lock = PTHREAD_MUTEX_INITIALIZER;
 static atomic_int current_phase;
 static PcExecHistory history[PC_FRAME_SCENE+1];
 
@@ -66,6 +69,7 @@ static void observe_duration(FrameHistogram *h, uint64_t ns)
     uint64_t index = ns ? (ns-1)/250000 : 0;
     ++h->bins[index < OVERFLOW ? index : OVERFLOW];
     ++h->n;
+    if (ns > h->maximum) h->maximum = ns;
 }
 
 static double percentile(const FrameHistogram *h, unsigned pct)
@@ -79,6 +83,7 @@ static double percentile(const FrameHistogram *h, unsigned pct)
     return 100.25; /* overflow sentinel, max remains exact */
 }
 
+#ifndef TOPSPIN_PC_COMMANDS
 static void print_summary(const char *image)
 {
     static const char *const phase[] = {
@@ -156,6 +161,24 @@ void pc_frame_stats_present(const char *image, uint64_t now, uint32_t interval,
     }
 }
 
+#else
+/* Legacy hooks read only this history. Keep it independent of the tagged
+ * timeline so an untagged present never acquires the guest's latest label. */
+void pc_frame_stats_present(const char *image, uint64_t now, uint32_t interval,
+                            uint64_t exec_ns, uint64_t fence_ns, uint32_t shaders,
+                            uint32_t pipelines, int accepted)
+{
+    (void)image; (void)now; (void)interval; (void)fence_ns; (void)shaders; (void)pipelines;
+    unsigned phase = atomic_load_explicit(&current_phase, memory_order_relaxed);
+    if (!accepted || !exec_ns || exec_ns == UINT64_MAX || phase > PC_FRAME_SCENE) return;
+    pthread_mutex_lock(&summary_lock);
+    PcExecHistory *h = &history[phase];
+    h->ns[h->total++ % PC_EXEC_HISTORY] = exec_ns;
+    if (h->count < PC_EXEC_HISTORY) ++h->count;
+    pthread_mutex_unlock(&summary_lock);
+}
+#endif
+
 #ifdef TOPSPIN_PC_COMMANDS
 uint64_t pc_frame_clock_ns(void)
 {
@@ -175,7 +198,7 @@ uint64_t pc_frame_clock_ns(void)
 enum { SEQUENCES = 16, IN_FLIGHT = 64, SPAN_BUCKETS = 16 };
 typedef struct {
     uint32_t id, last, retired, omitted[PC_EXEC_HISTORY];
-    unsigned closed, complete, head, count;
+    unsigned closed, complete, reported, head, count;
     uint64_t total, deadline_omits, held_omits;
     PcFrameSample samples[PC_EXEC_HISTORY];
 } Sequence;
@@ -183,6 +206,8 @@ static Sequence sequences[SEQUENCES];
 static unsigned next_sequence;
 static pthread_mutex_t sequence_lock = PTHREAD_MUTEX_INITIALIZER;
 static uint64_t refused, untracked, omission_loss;
+static atomic_int closed_pending;
+static uint64_t omitted_totals[3];
 
 static Sequence *find_sequence(uint32_t id)
 {
@@ -205,7 +230,10 @@ static void check_end(Sequence *s)
         s->head = (s->head+1)%PC_EXEC_HISTORY;
         --s->count;
     }
-    if (s->closed && s->retired == s->last) s->complete = 1;
+    if (s->closed && s->last && s->retired == s->last) {
+        s->complete = 1;
+        atomic_store(&closed_pending,1);
+    }
 }
 
 int pc_frame_sequence_begin(const PcFrameTag *tag)
@@ -216,7 +244,7 @@ int pc_frame_sequence_begin(const PcFrameTag *tag)
     if (!find_sequence(tag->sequence)) {
         for (unsigned i=0; i<SEQUENCES; ++i) {
             Sequence *s = &sequences[next_sequence++ % SEQUENCES];
-            if (s->id && !s->complete) continue;
+            if (s->id && !s->reported) continue;
             *s = (Sequence){.id=tag->sequence};
             pthread_mutex_unlock(&sequence_lock);
             return 1;
@@ -264,6 +292,7 @@ void pc_frame_omitted(const PcFrameTag *tag, PcFrameOmission reason)
     if (!s || s->closed || (reason != PC_FRAME_OMIT_DEADLINE && reason != PC_FRAME_OMIT_HELD))
         ++untracked;
     else {
+        ++omitted_totals[reason];
         if (reason == PC_FRAME_OMIT_DEADLINE) ++s->deadline_omits;
         else ++s->held_omits;
         if (s->count == PC_EXEC_HISTORY) ++omission_loss;
@@ -291,6 +320,8 @@ typedef struct {
     HostPresent host;
     PcFrameSample sample;
     PcVkFrameEvent queue, retire;
+    uint64_t tick, queue_gap, post_gap;
+    unsigned group;
     int ready;
 } JoinedFrame;
 
@@ -301,9 +332,20 @@ static _Thread_local HostPresent incoming;
 static HostPresent current;
 static JoinedFrame pending_frames[IN_FLIGHT];
 static unsigned first_frame, frame_count;
-static struct { uint64_t id, time; } feedback[PC_EXEC_HISTORY];
+static struct { uint64_t id, time; unsigned phase, interval; } feedback[PC_EXEC_HISTORY];
 static uint64_t lost_events, unknown_ids, unmatched, mixed, overflow, missing_queue;
 static _Atomic uint64_t stage_loss, span_loss;
+static _Atomic int hidden;
+void pc_frame_visible(int visible) { atomic_store(&hidden, !visible); }
+
+/* The timer owner dispatches one request while the executor still holds
+ * it (pc_frame_dispatch.inc). Publish by id before dispatch. A bypassed
+ * request can never match a later reuse of the same buffer address. */
+static struct {
+    _Atomic uint64_t id, tick;
+    _Atomic uint32_t detail;
+} requests[IN_FLIGHT];
+static _Atomic uint64_t dispatch_id;
 static struct { _Atomic uint64_t count, elapsed, bytes; } spans[SPAN_BUCKETS];
 
 static uint64_t present_id(const PcFrameTag *tag)
@@ -322,7 +364,16 @@ static void frame_stage(const PcFrameTag *tag, uint32_t stage, uint32_t detail, 
         *s = (Stages){.id=id};
     }
     switch (stage) {
-    case PC_FRAME_STAGE_REQUESTED: s->requested=now; s->detail=detail; break;
+    case PC_FRAME_STAGE_REQUESTED: {
+        s->requested=now;
+        s->detail=detail;
+        unsigned i=id%IN_FLIGHT;
+        atomic_store(&requests[i].tick,0);
+        atomic_store(&requests[i].detail,detail);
+        atomic_store(&requests[i].id,id);
+        atomic_store_explicit(&dispatch_id,id,memory_order_release);
+        break;
+    }
     case PC_FRAME_STAGE_COMPLETED: s->completed=now; break;
     case PC_FRAME_STAGE_STALLED: s->stalled=now; break;
     case PC_FRAME_STAGE_RELEASED: s->released=now; break;
@@ -383,6 +434,297 @@ void pc_frame_post_return(uint64_t sdl_ns, uint64_t exec_ns, uint32_t shaders,
     current.result = result;
 }
 
+/* Render-owner statistics. The two last-success timestamps deliberately
+ * survive every phase change, omission, skip and interval change. */
+typedef struct {
+    FrameHistogram h;
+    uint64_t late, over20, over50;
+} Intervals;
+typedef struct {
+    Intervals post, queue;
+    FrameHistogram exec, fence, service, gpu, wake, retirement, display;
+    uint64_t outcomes[5], shaders, pipelines, misses, unknown, gpu_misses;
+    uint64_t whole, half, no_tick, retired, displayed, first_id, last_id, count;
+    int64_t debt, peak;
+    uint64_t debt_samples;
+} Pacing;
+enum { GROUPS = 64, OUTLIER_RADIUS = 8 };
+typedef struct {
+    uint32_t sequence, phase, interval, views;
+    Pacing stats;
+} Group;
+static Group groups[GROUPS];
+static Pacing totals, phases[PC_TAG_PHASES][8];
+static const char *const phase_names[PC_TAG_PHASES] = {
+    "unknown", "startup", "load", "input_wait", "intro", "live",
+    "reaction", "wipe", "replay", "paused", "transition", "suspended"
+};
+static const char *worker_image;
+static uint32_t generation, leg;
+static uint64_t worker_start, first_queue, first_draw, last_queue, last_post, last_display;
+static uint64_t repeated, unexplained;
+static uint64_t no_time, group_loss, anomalies, transitions, sequences_done;
+static JoinedFrame context[2*OUTLIER_RADIUS+1];
+static unsigned context_next, context_count, following;
+static int triggered;
+static struct {
+    uint64_t origin, ticks;
+    uint32_t phase, sequence, interval, update;
+} grid;
+
+void pc_frame_worker_start(const char *image, uint32_t number, uint32_t route, uint64_t start)
+{
+    worker_image=image;
+    generation=number;
+    leg=route;
+    worker_start=start;
+}
+
+static uint64_t period(uint64_t ticks)
+{
+    return ticks/60*UINT64_C(1000000000) + ticks%60*UINT64_C(1000000000)/60;
+}
+
+static int valid_time(uint64_t ns) { return ns && ns!=UINT64_MAX; }
+
+static uint64_t difference(uint64_t now, uint64_t prev)
+{
+    return valid_time(now) && valid_time(prev) && now>=prev ? now-prev : UINT64_MAX;
+}
+
+static void duration(FrameHistogram *h, uint64_t ns)
+{
+    if (ns!=UINT64_MAX) observe_duration(h,ns);
+}
+
+static void interval_sample(Intervals *s, uint64_t gap, uint32_t interval)
+{
+    if (gap==UINT64_MAX) return;
+    observe_duration(&s->h,gap);
+    s->late += interval && gap>period(interval)+1500000;
+    s->over20 += gap>20000000;
+    s->over50 += gap>50000000;
+}
+
+static void print_pacing(const Pacing *s, const char *phase, unsigned interval,
+                         uint32_t sequence, unsigned views, const char *scope)
+{
+    const Intervals *a=&s->post, *b=&s->queue;
+    fprintf(stderr,"[FRAME-SUMMARY] mode=%s phase=%s requested_ms=%.2f n=%"PRIu64
+            " p50=%.2f p95=%.2f p99=%.2f max=%.2f late=%"PRIu64" over50ms=%"PRIu64
+            " exec_p95=%.2f fence_p95=%.2f shaders=%"PRIu64" pipelines=%"PRIu64
+            " over20ms=%"PRIu64" max_ns=%"PRIu64" scope=%s gen=%u leg=%u seq=%u views=%u"
+            " first=%"PRIu64" last=%"PRIu64"\n",
+            worker_image,phase,interval*1000.0/60,a->h.n,percentile(&a->h,50),
+            percentile(&a->h,95),percentile(&a->h,99),a->h.maximum/1e6,a->late,a->over50,
+            percentile(&s->exec,95),percentile(&s->fence,95),s->shaders,s->pipelines,
+            a->over20,a->h.maximum,scope,generation,leg,sequence,views,s->first_id,s->last_id);
+    fprintf(stderr,"[FRAME-PACING] mode=%s phase=%s interval=%u scope=%s gen=%u leg=%u seq=%u views=%u"
+            " n=%"PRIu64" p50=%.2f p95=%.2f p99=%.2f max=%.2f max_ns=%"PRIu64
+            " late=%"PRIu64" over20ms=%"PRIu64" over50ms=%"PRIu64
+            " queued=%"PRIu64" skipped=%"PRIu64" offscreen=%"PRIu64" failed=%"PRIu64" deferred=%"PRIu64
+            " whole=%"PRIu64" half=%"PRIu64" misses=%"PRIu64" ready_unknown=%"PRIu64
+            " no_tick=%"PRIu64" debt_n=%"PRIu64" debt_ns=%"PRId64" peak_ns=%"PRId64
+            " service_n=%"PRIu64" service_p95=%.2f gpu_n=%"PRIu64" gpu_p95=%.2f gpu_misses=%"PRIu64
+            " wake_n=%"PRIu64" wake_p95=%.2f wake_max_ns=%"PRIu64" fence_n=%"PRIu64
+            " retired=%"PRIu64" retire_p95=%.2f scanout=%s displayed=%"PRIu64" display_n=%"PRIu64
+            " display_p95=%.2f display_max_ns=%"PRIu64"\n",
+            worker_image,phase,interval,scope,generation,leg,sequence,views,
+            b->h.n,percentile(&b->h,50),percentile(&b->h,95),percentile(&b->h,99),
+            b->h.maximum/1e6,b->h.maximum,b->late,b->over20,b->over50,
+            s->outcomes[PC_VK_QUEUED+1],s->outcomes[PC_VK_SKIPPED+1],s->outcomes[PC_VK_OFFSCREEN+1],
+            s->outcomes[PC_VK_FAILED+1],s->outcomes[PC_VK_DEFERRED+1],s->whole,s->half,s->misses,
+            s->unknown,s->no_tick,s->debt_samples,s->debt,s->peak,
+            s->service.n,percentile(&s->service,95),s->gpu.n,percentile(&s->gpu,95),s->gpu_misses,
+            s->wake.n,percentile(&s->wake,95),s->wake.maximum,s->fence.n,s->retired,
+            percentile(&s->retirement,95),s->displayed?"feedback":"unknown",s->displayed,
+            s->display.n,percentile(&s->display,95),s->display.maximum);
+}
+
+static unsigned sequence_group(const PcFrameTag *t, const PcFrameSample *p)
+{
+    if (!(t->valid & PC_TAG_HAS_SEQUENCE) || !t->sequence) return GROUPS;
+    unsigned views=(t->valid & PC_TAG_HAS_VIEW_COUNT) ? t->view_count : 0;
+    unsigned vacant=GROUPS;
+    for (unsigned i=0; i<GROUPS; ++i) {
+        Group *g=groups+i;
+        if (g->sequence==t->sequence && g->phase==p->phase &&
+            g->interval==p->interval && g->views==views) return i;
+        if (!g->sequence && vacant==GROUPS) vacant=i;
+    }
+    if (vacant==GROUPS) ++group_loss;
+    else groups[vacant]=(Group){.sequence=t->sequence,.phase=p->phase,.interval=p->interval,.views=views};
+    return vacant;
+}
+
+/* The last tagged update must have retired, including a possible omitted
+ * tail. Never hold the guest lock over a write to the log. */
+static void report_closed(void)
+{
+    if (!atomic_exchange(&closed_pending,0)) return;
+    for (unsigned i=0; i<SEQUENCES; ++i) {
+        pthread_mutex_lock(&sequence_lock);
+        Sequence *s=sequences+i;
+        if (!s->complete || s->reported) {
+            pthread_mutex_unlock(&sequence_lock);
+            continue;
+        }
+        uint32_t id=s->id, last=s->last;
+        uint64_t total=s->total, omitted=s->deadline_omits, held=s->held_omits;
+        s->reported=1;
+        pthread_mutex_unlock(&sequence_lock);
+        int emit=++sequences_done<=128;
+        if (emit)
+            fprintf(stderr,"[FRAME-PACING] gen=%u leg=%u seq=%u end=%u samples=%"PRIu64
+                    " omitted_deadline=%"PRIu64" omitted_held=%"PRIu64"\n",
+                    generation,leg,id,last,total,omitted,held);
+        for (unsigned j=0; j<GROUPS; ++j) {
+            Group *g=groups+j;
+            if (g->sequence!=id) continue;
+            if (emit) print_pacing(&g->stats,phase_names[g->phase],g->interval,id,g->views,"sequence");
+            g->sequence=0;
+        }
+    }
+}
+
+static void add_queue(Pacing *s, const JoinedFrame *f)
+{
+    const PcFrameSample *p=&f->sample;
+    if (!s->count++) s->first_id=p->present_id;
+    s->last_id=p->present_id;
+    ++s->outcomes[p->result+1];
+    s->whole += !!(p->flags & PC_TAG_WHOLE);
+    s->half += !!(p->flags & PC_TAG_INTERMEDIATE);
+    s->shaders += f->host.shaders;
+    s->pipelines += f->host.pipelines;
+    s->misses += !!(p->missed & PC_FRAME_MISS_SERVICE);
+    s->unknown += !!(p->missed & PC_FRAME_READY_UNKNOWN);
+    s->no_tick += !valid_time(f->tick);
+    if (p->deadline_ns!=UINT64_MAX && valid_time(f->queue.time_ns)) {
+        s->debt=p->debt_ns;
+        if (!s->debt_samples++ || s->debt>s->peak) s->peak=s->debt;
+    }
+    interval_sample(&s->post,f->post_gap,p->interval);
+    interval_sample(&s->queue,f->queue_gap,p->interval);
+    duration(&s->exec,f->host.exec);
+    duration(&s->service,p->service_ns);
+    duration(&s->wake,f->host.cost.wake_late_ns);
+}
+
+static void add_retirement(Pacing *s, const JoinedFrame *f)
+{
+    if (!f->retire.kind) return;
+    ++s->retired;
+    duration(&s->fence,f->retire.fence_ns);
+    duration(&s->retirement,difference(f->retire.time_ns,f->queue.time_ns));
+    duration(&s->gpu,f->sample.gpu_ns);
+    s->gpu_misses += !!(f->sample.missed & PC_FRAME_MISS_GPU);
+}
+
+/* The first observed target tick fixes the grid. Subsequent due requests
+ * cannot move that origin. Missing ticks remain invalid even when the
+ * requested period is known. Omitted intermediate updates consume one tick. */
+static void schedule_frame(JoinedFrame *f)
+{
+    PcFrameSample *p=&f->sample;
+    const PcFrameTag *t=&f->host.tag;
+    const PcFrameCost *cost=&f->host.cost;
+    uint32_t seq=(t->valid & PC_TAG_HAS_SEQUENCE) ? t->sequence : 0;
+    if (cost->busy_ns!=UINT64_MAX && cost->software_ns<UINT64_MAX-cost->busy_ns)
+        p->service_ns=cost->busy_ns+cost->software_ns;
+    unsigned i=p->present_id%IN_FLIGHT;
+    if (p->present_id && atomic_load(&requests[i].id)==p->present_id &&
+        ((f->host.stages.detail>>5)&7u)==p->interval)
+        f->tick=atomic_load_explicit(&requests[i].tick,memory_order_acquire);
+    if (p->phase!=grid.phase || seq!=grid.sequence || (p->flags & PC_TAG_DISCONTINUITY)) {
+        if (grid.phase && ++transitions<=64) {
+            const Pacing *s=&phases[grid.phase][grid.interval];
+            print_pacing(s,phase_names[grid.phase],grid.interval,0,0,"transition");
+        }
+        grid.origin=0;
+    }
+    grid.phase=p->phase;
+    grid.sequence=seq;
+    grid.interval=p->interval;
+    if (!p->phase || !p->interval || p->phase==PC_TAG_PHASE_SUSPENDED ||
+        p->phase==PC_TAG_PHASE_PAUSED || (p->flags & PC_TAG_MIXED)) {
+        grid.origin=0;
+        return;
+    }
+    if (grid.origin) {
+        grid.ticks+=p->interval;
+        if (seq && grid.update && p->update && grid.update==p->update) ++repeated;
+        else if (seq && grid.update && p->update && next_update(grid.update)!=p->update) {
+            unsigned omits=0;
+            pthread_mutex_lock(&sequence_lock);
+            Sequence *s=find_sequence(seq);
+            if (s) for (unsigned n=0; n<PC_EXEC_HISTORY; ++n) {
+                uint32_t u=s->omitted[n];
+                if (u && (uint32_t)(u-grid.update)<(uint32_t)(p->update-grid.update) && u!=grid.update)
+                    ++omits;
+            }
+            pthread_mutex_unlock(&sequence_lock);
+            grid.ticks+=omits;
+            uint32_t distance=p->update-grid.update-(p->update<grid.update);
+            if (distance!=1+omits) ++unexplained;
+        }
+    } else if (valid_time(f->tick)) {
+        grid.origin=f->tick;
+        grid.ticks=0;
+    }
+    grid.update=p->update;
+    if (!valid_time(f->tick)) return;
+    p->deadline_ns=grid.origin+period(grid.ticks);
+    if (valid_time(f->queue.time_ns))
+        p->debt_ns=(int64_t)f->queue.time_ns-(int64_t)p->deadline_ns;
+    /* COMPLETED is the executor's readiness boundary before pacing. A
+     * late fence observation alone cannot prove work was pending then. */
+    if (valid_time(f->host.stages.completed))
+        p->missed=f->host.stages.completed>p->deadline_ns ? PC_FRAME_MISS_SERVICE : 0;
+}
+
+static void observe_queue(JoinedFrame *f)
+{
+    PcFrameSample *p=&f->sample;
+    if (atomic_load(&hidden)) p->phase=PC_TAG_PHASE_SUSPENDED;
+    f->queue_gap=f->post_gap=UINT64_MAX;
+    if (p->result==PC_VK_QUEUED) {
+        uint64_t q=f->queue.time_ns;
+        f->post_gap=difference(f->host.post,last_post);
+        last_post=f->host.post;
+        if (valid_time(q)) {
+            if (!first_queue) first_queue=q;
+            if (p->present_id && !first_draw) first_draw=q;
+            f->queue_gap=difference(q,last_queue);
+            last_queue=q;
+        } else ++no_time;
+    }
+    schedule_frame(f);
+    f->group=sequence_group(&f->host.tag,p);
+    add_queue(&totals,f);
+    add_queue(&phases[p->phase][p->interval],f);
+    if (f->group<GROUPS) add_queue(&groups[f->group].stats,f);
+}
+
+static void observe_retirement(JoinedFrame *f)
+{
+    PcFrameSample *p=&f->sample;
+    if (p->interval && p->gpu_ns!=UINT64_MAX && p->gpu_ns>period(p->interval))
+        p->missed|=PC_FRAME_MISS_GPU;
+    add_retirement(&totals,f);
+    add_retirement(&phases[p->phase][p->interval],f);
+    if (f->group<GROUPS) add_retirement(&groups[f->group].stats,f);
+    int anomaly=p->result!=PC_VK_QUEUED || (p->missed & PC_FRAME_MISS_SERVICE) ||
+        (f->queue_gap!=UINT64_MAX && f->queue_gap>20000000) ||
+        (f->post_gap!=UINT64_MAX && f->post_gap>20000000);
+    anomalies+=anomaly;
+    if (triggered && !following) return;
+    if (triggered) --following;
+    else if (anomaly) { triggered=1; following=OUTLIER_RADIUS; }
+    context[context_next++ % (2*OUTLIER_RADIUS+1)]=*f;
+    if (context_count<(triggered ? 2*OUTLIER_RADIUS+1 : OUTLIER_RADIUS)) ++context_count;
+}
+
 static void publish_sample(JoinedFrame *f)
 {
     const PcFrameTag *t = &f->host.tag;
@@ -404,6 +746,7 @@ static void publish_sample(JoinedFrame *f)
 static void publish_ready(void)
 {
     while (frame_count && pending_frames[first_frame].ready) {
+        observe_retirement(&pending_frames[first_frame]);
         publish_sample(&pending_frames[first_frame]);
         first_frame = (first_frame+1)%IN_FLIGHT;
         --frame_count;
@@ -421,7 +764,8 @@ static JoinedFrame *pending_id(uint64_t id)
 
 void pc_frame_gpu_event(const PcVkFrameEvent *e)
 {
-    if (!e || e->version != PC_VK_FRAME_EVENT_VERSION) { ++unmatched; return; }
+    if (!e || e->version != PC_VK_FRAME_EVENT_VERSION ||
+        e->result<PC_VK_FAILED || e->result>PC_VK_DEFERRED) { ++unmatched; return; }
     if (e->kind == PC_VK_EVENT_QUEUED) {
         if (!e->present_id) ++unknown_ids;
         if (!current.post || e->present_id != current.tag.present_id ||
@@ -448,10 +792,13 @@ void pc_frame_gpu_event(const PcVkFrameEvent *e)
             .phase=(t->valid & PC_TAG_HAS_PHASE) && t->phase < PC_TAG_PHASES ? t->phase : 0,
             .interval=(t->valid & PC_TAG_HAS_INTERVAL) && t->interval <= 7 ? t->interval : 0
         };
+        observe_queue(f);
         if (e->present_id && e->result == PC_VK_QUEUED) {
             unsigned i = e->present_id % PC_EXEC_HISTORY;
             feedback[i].id = e->present_id;
             feedback[i].time = PC_VK_NS_UNKNOWN;
+            feedback[i].phase = f->sample.phase;
+            feedback[i].interval = f->sample.interval;
         }
         /* No join is possible for an anonymous submission. */
         f->ready = !e->present_id || (!e->submissions && !e->submission);
@@ -465,8 +812,17 @@ void pc_frame_gpu_event(const PcVkFrameEvent *e)
     } else if (e->kind == PC_VK_EVENT_DISPLAYED && e->present_id) {
         unsigned i = e->present_id % PC_EXEC_HISTORY;
         if (feedback[i].id != e->present_id || feedback[i].time != PC_VK_NS_UNKNOWN ||
-            e->time_ns == PC_VK_NS_UNKNOWN) ++unmatched;
-        else feedback[i].time = e->time_ns;
+            !valid_time(e->time_ns)) ++unmatched;
+        else {
+            feedback[i].time=e->time_ns;
+            Pacing *s=&phases[feedback[i].phase][feedback[i].interval];
+            ++s->displayed;
+            ++totals.displayed;
+            uint64_t gap=difference(e->time_ns,last_display);
+            duration(&s->display,gap);
+            duration(&totals.display,gap);
+            last_display=e->time_ns;
+        }
     } else {
         ++unmatched;
         return;
@@ -477,12 +833,88 @@ void pc_frame_gpu_event(const PcVkFrameEvent *e)
 void pc_frame_drain_done(uint64_t lost)
 {
     lost_events = lost;
+    report_closed();
     if (current.post) {
         ++missing_queue;
         if (!current.tag.present_id) ++unknown_ids;
+        /* No renderer event (including the SDK stub). The host result and
+         * SDL return still exist, but retirement and queue time do not. */
+        JoinedFrame f={.host=current,.queue={.time_ns=PC_VK_NS_UNKNOWN},
+            .sample={.deadline_ns=UINT64_MAX,.debt_ns=-1,.service_ns=UINT64_MAX,
+                     .gpu_ns=UINT64_MAX,.missed=PC_FRAME_READY_UNKNOWN,.result=current.result}};
+        f.host.tag=(PcFrameTag){0};
+        observe_queue(&f);
         current = (HostPresent){0};
     }
 }
+static void print_outlier(const JoinedFrame *f)
+{
+    const PcFrameTag *t=&f->host.tag;
+    const PcFrameSample *p=&f->sample;
+    const PcFrameCost *c=&f->host.cost;
+    fprintf(stderr,"[FRAME-OUTLIER] mode=%s gen=%u leg=%u seq=%u phase=%s views=%u update=%u"
+            " id=%"PRIu64" result=%d interval=%u flags=%u queue_gap_ns=%"PRIu64" post_gap_ns=%"PRIu64
+            " queue_ns=%"PRIu64" tick_ns=%"PRIu64" deadline_ns=%"PRIu64" debt_ns=%"PRId64" missed=%u"
+            " request_ns=%"PRIu64" complete_ns=%"PRIu64" stall_ns=%"PRIu64" release_ns=%"PRIu64
+            " exec_ns=%"PRIu64" busy_ns=%"PRIu64" idle_ns=%"PRIu64" wait_ns=%"PRIu64
+            " software_ns=%"PRIu64" wake_ns=%"PRIu64" acquire_ns=%"PRIu64" present_ns=%"PRIu64
+            " compile_ns=%"PRIu64" fence_ns=%"PRIu64" gpu_ns=%"PRIu64" retire_ns=%"PRIu64
+            " recording=%"PRIu64" submission=%"PRIu64" slot=%u\n",
+            worker_image,generation,leg,t->sequence,phase_names[p->phase],t->view_count,p->update,
+            p->present_id,p->result,p->interval,p->flags,f->queue_gap,f->post_gap,
+            f->queue.time_ns,f->tick,p->deadline_ns,p->debt_ns,p->missed,
+            f->host.stages.requested,f->host.stages.completed,f->host.stages.stalled,f->host.stages.released,
+            f->host.exec,c->busy_ns,c->idle_ns,c->stall_ns,c->software_ns,c->wake_late_ns,
+            f->queue.acquire_ns,f->queue.queue_ns,f->queue.compile_ns,
+            f->retire.kind?f->retire.fence_ns:UINT64_MAX,p->gpu_ns,
+            f->retire.kind?f->retire.time_ns:UINT64_MAX,f->queue.recording,f->queue.submission,f->queue.slot);
+}
+
+void pc_frame_stats_report(const char *image)
+{
+    worker_image=image;
+    report_closed();
+    print_pacing(&totals,"all",0,0,0,"worker");
+    for (unsigned i=0; i<PC_TAG_PHASES; ++i) for (unsigned j=0; j<8; ++j)
+        if (phases[i][j].count) print_pacing(&phases[i][j],phase_names[i],j,0,0,"phase");
+    if (triggered) for (unsigned i=0; i<context_count; ++i)
+        print_outlier(&context[(context_next-context_count+i)%(2*OUTLIER_RADIUS+1)]);
+    for (unsigned i=1; i<SPAN_BUCKETS; ++i) {
+        uint64_t n=atomic_load(&spans[i].count);
+        if (n) fprintf(stderr,"[FRAME-PACING] gen=%u span=%u stage=%u n=%"PRIu64
+                       " elapsed_ns=%"PRIu64" bytes=%"PRIu64"\n",generation,
+                       i<PC_FRAME_SPAN_SAVE?i:PC_FRAME_SPAN_SAVE,
+                       i<PC_FRAME_SPAN_SAVE?0:i-PC_FRAME_SPAN_SAVE,
+                       n,atomic_load(&spans[i].elapsed),atomic_load(&spans[i].bytes));
+    }
+    pthread_mutex_lock(&sequence_lock);
+    unsigned incomplete=0;
+    for (unsigned i=0; i<SEQUENCES; ++i)
+        incomplete+=sequences[i].id && !sequences[i].complete;
+    uint64_t denied=refused, unknown=untracked, lost=omission_loss;
+    uint64_t skipped=omitted_totals[PC_FRAME_OMIT_DEADLINE], held=omitted_totals[PC_FRAME_OMIT_HELD];
+    pthread_mutex_unlock(&sequence_lock);
+    fprintf(stderr,"[FRAME-PACING] gen=%u outcomes=%"PRIu64" unknown_id=%"PRIu64" mixed=%"PRIu64
+            " missing_queue=%"PRIu64" missing_time=%"PRIu64" unmatched=%"PRIu64" pending=%u"
+            " overflow=%"PRIu64" events_lost=%"PRIu64" stage_loss=%"PRIu64" span_loss=%"PRIu64
+            " seq_refused=%"PRIu64" seq_unknown=%"PRIu64" incomplete=%u omitted_deadline=%"PRIu64
+            " omitted_held=%"PRIu64" omission_loss=%"PRIu64" group_loss=%"PRIu64
+            " sequences=%"PRIu64" transitions=%"PRIu64" anomalies=%"PRIu64
+            " repeated=%"PRIu64" unexplained_gaps=%"PRIu64"\n",
+            generation,totals.count,unknown_ids,mixed,missing_queue,no_time,unmatched,frame_count,
+            overflow,lost_events,atomic_load(&stage_loss),atomic_load(&span_loss),denied,unknown,
+            incomplete,skipped,held,lost,group_loss,sequences_done,transitions,anomalies,repeated,unexplained);
+}
+
+void pc_frame_worker_finish(uint64_t shutdown, uint64_t endpoints[2])
+{
+    endpoints[0]=first_queue;
+    endpoints[1]=last_queue;
+    fprintf(stderr,"[HANDOFF] mode=%s gen=%u leg=%u start_ns=%"PRIu64" first_ns=%"PRIu64
+            " first_draw_ns=%"PRIu64" last_ns=%"PRIu64" shutdown_ns=%"PRIu64" finish_ns=%"PRIu64"\n",
+            worker_image,generation,leg,worker_start,first_queue,first_draw,last_queue,shutdown,pc_frame_clock_ns());
+}
+
 #else
 int pc_frame_sequence_begin(const struct PcFrameTag *tag)
 {
@@ -641,6 +1073,43 @@ int topspin_complete_frames(uint32_t displayed_address)
 #include "kernel/pc_display.h"
 extern uint64_t xbox_ReadTimeStampCounter(void);
 static uint32_t device_owner;
+#ifdef TOPSPIN_PC_COMMANDS
+/* Only the timer thread touches slot metadata. A due request can use the
+ * last observed tick of this same serial, never a synthetic 'now'. */
+static struct { uint64_t id; uint32_t target, cursor, context; } scheduled[2];
+static uint32_t tick_context, tick_serial;
+static uint64_t tick_time;
+
+static void schedule_request(uint32_t context, uint32_t cursor, uint32_t target, uint32_t raw)
+{
+    unsigned slot=cursor&1u;
+    uint64_t id=atomic_exchange_explicit(&dispatch_id,0,memory_order_acquire);
+    unsigned i=id%IN_FLIGHT;
+    if (!id || atomic_load(&requests[i].id)!=id || atomic_load(&requests[i].detail)!=raw) {
+        ++stage_loss;
+        id=0;
+    }
+    scheduled[slot].id=id;
+    scheduled[slot].target=target;
+    scheduled[slot].cursor=cursor;
+    scheduled[slot].context=context;
+}
+
+static void stamp_due(uint32_t context, const volatile uint32_t *q)
+{
+    if (!tick_time || tick_context!=context || tick_serial!=q[SERIAL]) return;
+    uint32_t cursor=q[READ_INDEX];
+    for (unsigned n=0; n<2; ++n,++cursor) {
+        unsigned slot=cursor&1u, at=FIRST_SLOT+SLOT_WORDS*slot;
+        if (!q[at] || q[at+1]!=tick_serial) break;
+        uint64_t id=scheduled[slot].id;
+        if (id && scheduled[slot].context==context && scheduled[slot].cursor==cursor &&
+            scheduled[slot].target==tick_serial && atomic_load(&requests[id%IN_FLIGHT].id)==id)
+            atomic_store_explicit(&requests[id%IN_FLIGHT].tick,tick_time,memory_order_release);
+        scheduled[slot].id=0;
+    }
+}
+#endif
 
 /* PC output is progressive. Keep the field identifier seen by the original
  * observers, including the reversed convention of one display mode. */
@@ -700,6 +1169,10 @@ static int display_submit(uint32_t object, uint32_t handler,
     slot[2] = (request >> 5) & ~15u;
     slot[0] = 1;
     q[WRITER] = cursor + 1u;
+#ifdef TOPSPIN_PC_COMMANDS
+    schedule_request(context,cursor,target,request);
+    stamp_due(context,q);
+#endif
     consume(q, words(TOPSPIN_DISPLAY_ADDRESS));
     return 1;
 }
@@ -729,6 +1202,12 @@ static int display_tick(uint32_t object, uint32_t handler, uint32_t context)
     if (q[LAST_TICK]) q[PERIOD] = now - q[LAST_TICK];
     q[LAST_TICK] = now;
     ++q[SERIAL];
+#ifdef TOPSPIN_PC_COMMANDS
+    tick_time=pc_frame_clock_ns();
+    tick_context=context;
+    tick_serial=q[SERIAL];
+    stamp_due(context,q);
+#endif
     if (!consume(q, displayed).count && q[SERIAL] == q[EXPECTED]) ++q[EXPECTED];
     if (!(mode & 0x01000000u)) q[FIELD] = field;
     pc_display_acknowledge(context + EVENT);

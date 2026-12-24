@@ -201,16 +201,17 @@ class PersistentWindow:
         if status:
             print(f'[LAUNCH] {name} exited with status {status}', file=sys.stderr, flush=True)
 
-    def run(self, command, environment, *, image='worker'):
+    def run(self, command, environment, *, image='worker', clock_fd=None):
+        inherited = self.pass_fds if clock_fd is None else (*self.pass_fds, clock_fd)
         if not self.enabled:
-            status = subprocess.run(command, env=environment, pass_fds=self.pass_fds).returncode
+            status = subprocess.run(command, env=environment, pass_fds=inherited).returncode
             self.report_exit(image, status)
             return status
         # This close comes from the user's owner window, not an image handoff.
         closing = self.close_status()
         if closing is not None:
             return closing
-        child = subprocess.Popen(command, env=environment, pass_fds=self.pass_fds)
+        child = subprocess.Popen(command, env=environment, pass_fds=inherited)
         try:
             while True:
                 try:

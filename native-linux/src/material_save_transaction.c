@@ -19,6 +19,26 @@
 #include <strings.h>
 #include <errno.h>
 #include <limits.h>
+#ifdef TOPSPIN_PC_COMMANDS
+#include "pc_frame_queue.h"
+#include "kernel/pc_frame_tag.h"
+/* Preserve short circuiting, errno and the single exchange commit point.
+ * Only title targets link the timing sink. Standalone save clients do not. */
+static int save_span(unsigned stage,uint64_t start,int result){
+ int saved=errno;
+ const PcFrameCallbacks *callbacks=pc_frame_host_callbacks();
+ PcFrameSpan span={start,pc_frame_clock_ns(),0,PC_FRAME_SPAN_SAVE,stage};
+ if(callbacks&&callbacks->span)callbacks->span(&span);
+ errno=saved;
+ return result;
+}
+#define SAVE_CLOCK uint64_t stage_start
+#define SAVE_STAGE(stage,expression) \
+ (stage_start=pc_frame_clock_ns(),save_span(stage,stage_start,(expression)))
+#else
+#define SAVE_CLOCK ((void)0)
+#define SAVE_STAGE(stage,expression) (expression)
+#endif
 extern int xbox_SaveTransactionIOVersion(void);
 #define MAX_ENTRIES 4096u
 #define MAX_BYTES (128u*1024u*1024u)
@@ -165,13 +185,14 @@ static void retain_import(void){
  fprintf(stderr,"[CREATOR-MATERIAL] could not move imported snapshot; preserved at %s\n",tx.stage);
 }
 int mc_save_transaction_begin(void){pthread_mutex_lock(&tx.mutex);int ok=0,created=0;
+ SAVE_CLOCK;
  if(!tx.configured||tx.active||(!tx.normal&&tx.attempts>=MAX_TRANSACTIONS)||
     !selected_title_unchanged()||!import_destination_ready())goto done;
  unsigned copied_entries=0;size_t copied_bytes=0;
  if(tx.attempts<UINT_MAX)tx.attempts++;
  if(!scratch_path(tx.stage,"save")||!mkdtemp(tx.stage))goto done;
  created=1;
- if(!inspect_budget(tx.root,tx.stage,&tx.before,&copied_entries,&copied_bytes))goto done;
+ if(!SAVE_STAGE(1,inspect_budget(tx.root,tx.stage,&tx.before,&copied_entries,&copied_bytes)))goto done;
  /* Original11A2D0 moves source files to Z:\\TmpStorage BEFORE writing Pack.
   * A distinct empty workspace supplies that exact temporary namespace without
   * modifying the original cache or packing temporary files into UserData. */
@@ -186,7 +207,7 @@ int mc_save_transaction_begin(void){pthread_mutex_lock(&tx.mutex);int ok=0,creat
  if(!lstat(tx.runtime,&runtime_stat)){
   char actual[PATH_MAX];uint64_t ignored;
   if(!S_ISDIR(runtime_stat.st_mode)||!realpath(tx.runtime,actual)||strcmp(actual,tx.runtime)||
-     !inspect_budget(tx.runtime,tx.runtime_workspace,&ignored,&copied_entries,&copied_bytes))goto done;
+     !SAVE_STAGE(2,inspect_budget(tx.runtime,tx.runtime_workspace,&ignored,&copied_entries,&copied_bytes)))goto done;
  }else if(errno!=ENOENT)goto done;
  if(!selected_title_unchanged())goto done;
  tx.failed=0;tx.active=1;ok=1;
@@ -225,21 +246,22 @@ int xbox_save_mutation_transaction(int fd,const char*path){pthread_mutex_lock(&t
 static int open_stage_handles(void){DIR*d=opendir("/proc/self/fd");if(!d)return 1;struct dirent*e;int found=0;while((e=readdir(d))){char p[PATH_MAX],link[PATH_MAX];int n=snprintf(link,sizeof link,"/proc/self/fd/%s",e->d_name);if(n<0||n>=PATH_MAX){found=1;break;}ssize_t size=readlink(link,p,sizeof p-1);if(size<0)continue;p[size]=0;if(child(p,tx.stage)||child(p,tx.workspace)||child(p,tx.runtime_workspace)){found=1;break;}}closedir(d);return found;}
 int mc_save_transaction_failed(void){pthread_mutex_lock(&tx.mutex);int failed=tx.failed;pthread_mutex_unlock(&tx.mutex);return failed;}
 int mc_save_transaction_end(int success){pthread_mutex_lock(&tx.mutex);int ok=0;if(!tx.active)goto done;
+ SAVE_CLOCK;
  unsigned final_entries=0;size_t final_bytes=0;uint64_t now,stage_digest,runtime_digest;
- if(success&&!tx.failed&&!open_stage_handles()&&
-    inspect_budget(tx.stage,"",&stage_digest,&final_entries,&final_bytes)&&
-    inspect_budget(tx.runtime_workspace,"",&runtime_digest,&final_entries,&final_bytes)&&
-    inspect(tx.root,NULL,&now)&&now==tx.before){
+ if(success&&!tx.failed&&SAVE_STAGE(3,!open_stage_handles())&&
+    SAVE_STAGE(4,inspect_budget(tx.stage,"",&stage_digest,&final_entries,&final_bytes))&&
+    SAVE_STAGE(5,inspect_budget(tx.runtime_workspace,"",&runtime_digest,&final_entries,&final_bytes))&&
+    SAVE_STAGE(6,inspect(tx.root,NULL,&now))&&now==tx.before){
   /* Linux exchange is the single commit point. No remove-then-rename gap, no
    * per-file partial publication, no fallback that could discard the old save. */
   char parent[PATH_MAX];strcpy(parent,tx.root);char*slash=strrchr(parent,'/');*slash=0;
   int directory=open(parent,O_RDONLY|O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC);
   if(directory>=0){
    const char *live_name=strrchr(tx.root,'/')+1,*stage_name=strrchr(tx.stage,'/')+1;
-   if(!fsync(directory)&&selected_title_unchanged()&&import_destination_ready()&&
-      !syscall(SYS_renameat2,directory,live_name,directory,stage_name,RENAME_EXCHANGE)){
+   if(SAVE_STAGE(7,!fsync(directory))&&SAVE_STAGE(8,selected_title_unchanged()&&import_destination_ready())&&
+      SAVE_STAGE(9,!syscall(SYS_renameat2,directory,live_name,directory,stage_name,RENAME_EXCHANGE))){
     ok=1;/* Publication already occurred. Never report a rollback after commit. */
-    if(fsync(directory))fputs("[CREATOR-MATERIAL] committed Save; parent durability sync failed\n",stderr);
+    if(SAVE_STAGE(10,fsync(directory)))fputs("[CREATOR-MATERIAL] committed Save; parent durability sync failed\n",stderr);
    }
    close(directory);
   }

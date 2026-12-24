@@ -179,6 +179,26 @@ static void log_text(HANDLE log,const char *text)
  DWORD written;
  if(log!=INVALID_HANDLE_VALUE)WriteFile(log,text,(DWORD)strlen(text),&written,NULL);
 }
+static uint64_t monotonic_ns(void)
+{
+ LARGE_INTEGER counter,frequency;
+ if(!QueryPerformanceFrequency(&frequency)||frequency.QuadPart<=0||!QueryPerformanceCounter(&counter))return 0;
+ uint64_t ticks=counter.QuadPart,hz=frequency.QuadPart;
+ return ticks/hz*UINT64_C(1000000000)+ticks%hz*UINT64_C(1000000000)/hz;
+}
+
+static void log_handoff(HANDLE log,unsigned number,int image,uint64_t spawn,
+                        uint64_t previous,uint64_t first,uint64_t last)
+{
+ char line[320],gap[32]="unknown";
+ if(previous&&first>=previous)snprintf(gap,sizeof gap,"%llu",(unsigned long long)(first-previous));
+ snprintf(line,sizeof line,"[HANDOFF] gen=%u image=%ls spawn_ns=%llu exit_ns=%llu "
+          "previous_ns=%llu first_ns=%llu last_ns=%llu gap_ns=%s\r\n",
+          number,keys[image],(unsigned long long)spawn,(unsigned long long)monotonic_ns(),
+          (unsigned long long)previous,(unsigned long long)first,(unsigned long long)last,gap);
+ log_text(log,line);
+}
+
 static DWORD time_left(ULONGLONG deadline)
 {
  ULONGLONG now=GetTickCount64();
@@ -321,6 +341,8 @@ int WINAPI wWinMain(HINSTANCE instance,HINSTANCE previous,PWSTR command,int show
  wchar_t session[32768];int session_length=swprintf(session,32768,L"%ls/MaxSpin-%lu-%llu",sessions,(unsigned long)GetCurrentProcessId(),(unsigned long long)GetTickCount64());if(session_length<=0||session_length>=32768||!CreateDirectoryW(session,NULL))return error(L"Cannot create private session directory");path(input,32768,session,L"launch-in.bin");path(output,32768,session,L"launch-out.bin");
  int result=0,preserve_session=0;HANDLE log=INVALID_HANDLE_VALUE;
 #define SESSION_ERROR(text) do{result=error(text);goto cleanup;}while(0)
+ HANDLE clock_page=NULL;
+ uint64_t *times=NULL,previous_queue=0;
  wchar_t frozen[32768],family_path[32768],family[32]=L"auto";path(frozen,32768,session,L"render-startup.ini");path(family_path,32768,session,L"controller-family");
  HANDLE source=CreateFileW(graphics,GENERIC_READ,FILE_SHARE_READ,NULL,OPEN_EXISTING,FILE_FLAG_OPEN_REPARSE_POINT,NULL);unsigned char preferences[4096];DWORD preference_bytes=0;if(source!=INVALID_HANDLE_VALUE){LARGE_INTEGER bytes;BY_HANDLE_FILE_INFORMATION info;if(!GetFileInformationByHandle(source,&info)||(info.dwFileAttributes&(FILE_ATTRIBUTE_DIRECTORY|FILE_ATTRIBUTE_REPARSE_POINT))||!GetFileSizeEx(source,&bytes)||bytes.QuadPart>4096||!ReadFile(source,preferences,(DWORD)bytes.QuadPart,&preference_bytes,NULL)||preference_bytes!=bytes.QuadPart){CloseHandle(source);SESSION_ERROR(L"Cannot freeze graphics preferences");}CloseHandle(source);}HANDLE frozen_file=CreateFileW(frozen,GENERIC_WRITE,0,NULL,CREATE_NEW,FILE_ATTRIBUTE_NORMAL,NULL);DWORD frozen_bytes;if(frozen_file==INVALID_HANDLE_VALUE)SESSION_ERROR(L"Cannot freeze graphics preferences");int frozen_ok=WriteFile(frozen_file,preferences,preference_bytes,&frozen_bytes,NULL)&&frozen_bytes==preference_bytes;CloseHandle(frozen_file);if(!frozen_ok)SESSION_ERROR(L"Cannot freeze graphics preferences");SetEnvironmentVariableW(L"TOPSPIN_SESSION_RENDER_INI",frozen);
  if(GetEnvironmentVariableW(L"TOPSPIN_CONTROLLER_FAMILY",family,32)>=32)SESSION_ERROR(L"Invalid controller family");if(!wcscmp(family,L"switch"))wcscpy(family,L"nintendo");if(wcscmp(family,L"auto")&&wcscmp(family,L"xbox")&&wcscmp(family,L"playstation")&&wcscmp(family,L"nintendo"))SESSION_ERROR(L"Invalid controller family");char family_text[32];int family_bytes=WideCharToMultiByte(CP_UTF8,0,family,-1,family_text,31,NULL,NULL)-1;family_text[family_bytes++]='\n';HANDLE family_file=CreateFileW(family_path,GENERIC_WRITE,0,NULL,CREATE_NEW,FILE_ATTRIBUTE_NORMAL,NULL);DWORD family_written;if(family_file==INVALID_HANDLE_VALUE)SESSION_ERROR(L"Cannot create controller preference");int family_ok=WriteFile(family_file,family_text,(DWORD)family_bytes,&family_written,NULL)&&family_written==(DWORD)family_bytes;CloseHandle(family_file);if(!family_ok)SESSION_ERROR(L"Cannot create controller preference");SetEnvironmentVariableW(L"TOPSPIN_CONTROLLER_SESSION_FILE",family_path);
@@ -340,6 +362,14 @@ int WINAPI wWinMain(HINSTANCE instance,HINSTANCE previous,PWSTR command,int show
  swprintf(event_name,96,L"Local\\MaxSpinQuit-%lu",(unsigned long)GetCurrentProcessId());quit_event=CreateEventW(NULL,TRUE,FALSE,event_name);if(!quit_event)SESSION_ERROR(L"Cannot create window control");SetEnvironmentVariableW(L"MAX_SPIN_QUIT_EVENT",event_name);SetEnvironmentVariableW(L"TOPSPIN_LAUNCH_PAGE_OUT",output);
  if(!create_owner(instance,show,preferences,preference_bytes))SESSION_ERROR(L"Cannot create the game window. Check graphics.ini and the display size.");
  if(!trace_paths(state,portable))SESSION_ERROR(L"Diagnostic paths must be valid and stay inside the portable data folder.");
+ /* Sequential workers inherit one anonymous pair of timestamps. Neither
+  * launch pages nor the frozen preferences contain session diagnostics. */
+ SECURITY_ATTRIBUTES inherit_clock={sizeof inherit_clock,NULL,TRUE};
+ clock_page=CreateFileMappingW(INVALID_HANDLE_VALUE,&inherit_clock,PAGE_READWRITE,0,16,NULL);
+ if(clock_page)times=MapViewOfFile(clock_page,FILE_MAP_WRITE,0,0,16);
+ wchar_t channel[32];
+ swprintf(channel,32,L"%llu",(unsigned long long)(uintptr_t)clock_page);
+ SetEnvironmentVariableW(L"TOPSPIN_HANDOFF_CLOCK",times?channel:NULL);
  int has_input=0;for(unsigned transitions=0;!closing;transitions++){
   if(!trace_worker(transitions,image,portable)){result=error(L"Cannot set diagnostic output for the next mode.");break;}
   wchar_t exe[32768],name[64],original[32768],cmd[65536];swprintf(name,64,L"topspin_%ls.exe",keys[image]);if(!path(exe,32768,root,name)||!path(original,32768,assets,files[image])){result=error(L"Game path too long");break;}
@@ -352,7 +382,22 @@ int WINAPI wWinMain(HINSTANCE instance,HINSTANCE previous,PWSTR command,int show
    result=error(L"Cannot prepare the next mode.");break;
   }
   HANDLE family_read=CreateFileW(family_path,GENERIC_READ,FILE_SHARE_READ,NULL,OPEN_EXISTING,FILE_FLAG_OPEN_REPARSE_POINT,NULL);DWORD family_got=0;if(family_read==INVALID_HANDLE_VALUE||!ReadFile(family_read,family_text,31,&family_got,NULL)||family_got<2||family_text[family_got-1]!='\n'){if(family_read!=INVALID_HANDLE_VALUE)CloseHandle(family_read);result=error(L"Invalid controller session");break;}CloseHandle(family_read);family_text[family_got-1]=0;if(!MultiByteToWideChar(CP_UTF8,MB_ERR_INVALID_CHARS,family_text,-1,family,32)){result=1;break;}SetEnvironmentVariableW(L"TOPSPIN_CONTROLLER_FAMILY",family);
-  STARTUPINFOW startup={.cb=sizeof startup};if(log!=INVALID_HANDLE_VALUE){startup.dwFlags=STARTF_USESTDHANDLES;startup.hStdOutput=log;startup.hStdError=log;startup.hStdInput=GetStdHandle(STD_INPUT_HANDLE);}PROCESS_INFORMATION child={0};if(!CreateProcessW(exe,cmd,NULL,NULL,log!=INVALID_HANDLE_VALUE,CREATE_UNICODE_ENVIRONMENT|CREATE_NO_WINDOW,NULL,managed?NULL:root,&startup,&child)){result=error(L"Cannot start game worker. Check that runtime libraries are installed.");break;}CloseHandle(child.hThread);
+  wchar_t number[16];
+  swprintf(number,16,L"%u",transitions+1);
+  SetEnvironmentVariableW(L"TOPSPIN_WORKER_GENERATION",number);
+  if(times)times[0]=times[1]=0;
+  STARTUPINFOW startup={.cb=sizeof startup};
+  if(log!=INVALID_HANDLE_VALUE){
+   startup.dwFlags=STARTF_USESTDHANDLES;
+   startup.hStdOutput=log;startup.hStdError=log;startup.hStdInput=GetStdHandle(STD_INPUT_HANDLE);
+  }
+  PROCESS_INFORMATION child={0};
+  uint64_t spawn=monotonic_ns();
+  if(!CreateProcessW(exe,cmd,NULL,NULL,log!=INVALID_HANDLE_VALUE,CREATE_UNICODE_ENVIRONMENT|CREATE_NO_WINDOW,
+                     NULL,managed?NULL:root,&startup,&child)){
+   result=error(L"Cannot start game worker. Check that runtime libraries are installed.");break;
+  }
+  CloseHandle(child.hThread);
   /* Without a close request this waits without a limit. After one, messages
    * that keep arriving cannot postpone the deadline or hide the worker's exit. */
   ULONGLONG deadline=0;int more=0;
@@ -375,6 +420,8 @@ int WINAPI wWinMain(HINSTANCE instance,HINSTANCE previous,PWSTR command,int show
    * remain owned until process completion is confirmed independently. */
   if(WaitForSingleObject(child.hProcess,deadline?5000:INFINITE)!=WAIT_OBJECT_0){preserve_session=1;result=error(L"Cannot confirm that the game worker stopped. Temporary session files have been preserved.");CloseHandle(child.hProcess);break;}
   DWORD status=1;GetExitCodeProcess(child.hProcess,&status);CloseHandle(child.hProcess);
+  log_handoff(log,transitions+1,image,spawn,previous_queue,times?times[0]:0,times?times[1]:0);
+  previous_queue=times?times[1]:0;
   if(status){char line[96];snprintf(line,sizeof line,"[LAUNCH] %ls exited with status %lu\r\n",keys[image],(unsigned long)status);log_text(log,line);}
   if(closing)break;if(status){
    if(status==TOPSPIN_VULKAN_STARTUP_ERROR){
@@ -394,6 +441,8 @@ int WINAPI wWinMain(HINSTANCE instance,HINSTANCE previous,PWSTR command,int show
   unsigned char page[4096];if(!page_read(output,page)||(image=destination(page))<0||!page_write(input,page)){result=error(L"The game returned an invalid launch request.");break;}has_input=1;
  }
 cleanup:
+ if(times)UnmapViewOfFile(times);
+ if(clock_page)CloseHandle(clock_page);
  for(size_t i=0;i<sizeof outputs/sizeof outputs[0];i++)free(outputs[i].base);
  if(log!=INVALID_HANDLE_VALUE)CloseHandle(log);if(window)DestroyWindow(window);if(quit_event)CloseHandle(quit_event);
  if(!preserve_session){topspin_windows_characters_end(session);DeleteFileW(input);DeleteFileW(output);DeleteFileW(frozen);DeleteFileW(family_path);RemoveDirectoryW(session);}
