@@ -4437,8 +4437,10 @@ static int gamma_make(void)
         return 0;
     tried = 1;
 
+    /* Above 1080 lines the area reduction may sample this image. */
     if (!image_make(vk.tw, vk.th, VK_FORMAT_R8G8B8A8_UNORM,
-                    VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT,
+                    VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT
+                    | (vk.th > 1080u ? VK_IMAGE_USAGE_SAMPLED_BIT : 0),
                     VK_IMAGE_ASPECT_COLOR_BIT, &vk.final, &vk.final_mem, &vk.final_view))
         return 0;
     memset(&att, 0, sizeof att);
@@ -4961,6 +4963,8 @@ void pc_vk_stage_display(uint32_t color)
     rt_display_resolved=1;
 }
 
+#include "d3d8_vk_reduce.inc"
+
 /* Log a change in the *displayed* source, independent of attachments that
  * happen to be active when the title flips. No readback or GPU query.
  * Rotating back buffers and camera clips do not constitute changes. */
@@ -4984,11 +4988,11 @@ static void trace_raster(int queued)
     if (++changes > 64 && rt_presents - last_report < 300) return;
     last_report = rt_presents;
     LOG("[RASTER] frame=%llu source=%s logical=%ux%u raster=%ux%u canvas=%ux%u "
-        "window=%ux%u viewport=%ux%u+%u+%u changes=%llu targets_mib=%llu/%llu",
+        "window=%ux%u viewport=%ux%u+%u+%u changes=%llu targets_mib=%llu/%llu output=%s",
         (unsigned long long)rt_presents, c ? "target" : "main", logical_w, logical_h,
         rw, rh, vk.tw, vk.th, ww, wh, rect.width, rect.height, rect.x, rect.y,
         (unsigned long long)changes, (unsigned long long)(rt_gpu_bytes >> 20),
-        (unsigned long long)(rt_budget >> 20));
+        (unsigned long long)(rt_budget >> 20), output_names[queued ? output_kind : OUTPUT_NONE]);
 }
 
 static PcVkResult canvas_present(void)
@@ -5129,6 +5133,19 @@ static PcVkResult canvas_present(void)
         blit.srcOffsets[1].y = (int32_t)vk.th;
         blit.srcOffsets[1].z = 1;
         present_rect(vk.swap_ext.width, vk.swap_ext.height, blit.dstOffsets);
+        const uint32_t out_width = (uint32_t)(blit.dstOffsets[1].x - blit.dstOffsets[0].x);
+        const uint32_t out_height = (uint32_t)(blit.dstOffsets[1].y - blit.dstOffsets[0].y);
+        output_kind = output_choose(out_width, out_height);
+        if (output_kind == OUTPUT_AREA) {
+            const VkImageView view = plane ? video.out_view : ramped ? vk.final_view : vk.color_view;
+            if (reduce_draw(from, view, out_width, out_height)) {
+                from = reduce.image;
+                blit.srcOffsets[1] = (VkOffset3D){(int32_t)out_width, (int32_t)out_height, 1};
+            } else {
+                output_kind = OUTPUT_LINEAR;
+            }
+            if (vk.device_failed) return PC_VK_FAILED;
+        }
         /* A full-extent blit overwrites every pixel. Only letterboxing or
          * pillarboxing needs a black background and the extra barrier. */
         if (blit.dstOffsets[0].x || blit.dstOffsets[0].y ||

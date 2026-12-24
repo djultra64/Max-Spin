@@ -97,6 +97,28 @@ static const char s_gamma_ps[] =
     "    return float4(ramp[i.r].r, ramp[i.g].g, ramp[i.b].b, c.a);\n"
     "}\n";
 
+/* Mean of the canvas area under one output pixel. Edges are exact integers in
+ * units of 1/(canvas*output), so the weights always add up to size.x*size.y. */
+static const char s_reduce_ps[] =
+    "Texture2D pixels : register(t0);\n"
+    "cbuffer Reduce : register(b0) { uint4 size; };\n"
+    "float4 main(float4 p : SV_Position) : SV_Target {\n"
+    "    uint2 low = (uint2)p.xy * size.xy;\n"
+    "    uint2 high = low + size.xy;\n"
+    "    uint2 first = low / size.zw;\n"
+    "    float3 sum = float3(0, 0, 0);\n"
+    "    for (uint y = first.y; y * size.w < high.y; ++y) {\n"
+    "        float3 row = float3(0, 0, 0);\n"
+    "        for (uint x = first.x; x * size.z < high.x; ++x) {\n"
+    "            uint wx = min(high.x, (x + 1) * size.z) - max(low.x, x * size.z);\n"
+    "            row += pixels.Load(int3(x, y, 0)).rgb * (float)wx;\n"
+    "        }\n"
+    "        uint wy = min(high.y, (y + 1) * size.w) - max(low.y, y * size.w);\n"
+    "        sum += row * (float)wy;\n"
+    "    }\n"
+    "    return float4(sum / ((float)size.x * (float)size.y), 1);\n"
+    "}\n";
+
 static const char packed_depth_ps[] =
     "Texture2D<float> zeta : register(t0);\n"
     "Texture2D<uint> stencil : register(t1);\n"
@@ -118,5 +140,6 @@ static const char packed_depth_ps[] =
     X(s_ps_notex, 0, "ps_notex") \
     X(s_gamma_vs, 1, "gamma_vs") \
     X(s_gamma_ps, 0, "gamma_ps") \
+    X(s_reduce_ps, 0, "reduce_ps") \
     X(packed_depth_ps, 0, "packed_depth_ps")
 #endif
