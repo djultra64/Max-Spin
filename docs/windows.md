@@ -1,6 +1,6 @@
 # Max Spin on Windows
 
-Windows and Linux builds have the same features. On Windows, Exhibition points and replays have been played, and a new Career player has been created, saved and loaded again after a restart. A full Career season and online play have not been verified. The [validation record](native-port/VALIDATION.md) (in Spanish) lists what was checked for each version.
+Windows and Linux builds have the same features. On Windows, Exhibition points and replays have been played at a steady 60 images per second (30 in replays, as in the original), and a new Career player has been created, saved and loaded again after a restart. A full Career season and online play have not been verified. The [validation record](native-port/VALIDATION.md) (in Spanish) lists what was checked for each version.
 
 For downloaded packages, use the [portable ISO installer](install.md). Select the **Top Spin USA ISO** for the original Xbox, MS-053. [RecompLauncher](recomplauncher.md) can also prepare it through Easy Setup.
 

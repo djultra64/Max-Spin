@@ -1,9 +1,13 @@
 # Estado de la conversión nativa
 
-**0.3.0 · Alcance.** {{VALIDATION_RESULT}} Por indicación del propietario, en
-esta versión no se ejecutó una campaña de pruebas automáticas. La
-comprobación en juego le corresponde a él.
-[Lo que queda por comprobar](VALIDATION.md#versión-030).
+**0.3.0 · Alcance.** Dos sesiones de juego automáticas por sistema, con
+versiones de desarrollo, cubrieron Exhibición, repeticiones, el Creador de
+jugadores, el guardado con recarga tras reiniciar y la entrada al mapa de
+Carrera. En Linux se usó una Radeon RX 9070 XT y en Windows una GeForce
+RTX 2060 de 6 GB. Los tres últimos cambios (la imagen repetida al final de
+escenas y repeticiones, el contorno de los recortes ampliados y el orden de la
+posición de lectura de la GPU) son posteriores a esas sesiones.
+[Resultados y lo que queda por comprobar](VALIDATION.md#versión-030).
 
 **0.3.0 · Memoria del Creador de jugadores (#5).** El montón del juego
 duplica cada reserva de direcciones, de 1 a 16 MiB, y el runtime la
@@ -15,34 +19,55 @@ con una sola. Ahora se rechaza una reserva pura de más de 1 MiB que dejaría
 menos de 8 MiB libres, salvo que quepa en un bloque liberado. El juego
 reintenta con la mitad y continúa. No era específico de Steam Deck.
 
-**0.3.0 · Repeticiones y escenas entre puntos.** En los partidos de Exhibición
-y Carrera que ejecuta Game USA, ambas secuencias pueden presentarse a 60 FPS.
-El cambio está diseñado para conservar la velocidad original y todavía no se
-ha probado en juego. Se reduce a la mitad el avance del cursor de repetición
-y se usa la interpolación del juego. El público, los efectos de la pista, las
-cortinillas y los actores y cámaras de las escenas entre puntos mantienen
-30 pasos por segundo, así que esas escenas no se ven más fluidas. Los dígitos
-y parpadeos del marcador usan el ritmo del juego en vivo. Falta comprobar el
-ritmo, los cortes y el sonido en Windows y Linux.
+**0.3.0 · Repeticiones y escenas entre puntos.** Se presentan a las 30
+imágenes por segundo del original y el juego en vivo a 60. La ruta de 60 que
+se probó durante el desarrollo se retiró: todos los pasos originales quedan en
+manos del título. `cinematic_fps` se conserva en los ajustes, pero en un
+partido solo cambia el motivo que escribe `[SCENE-RATE]` (`hold` u
+`original`). La introducción a 60 sigue siendo un diagnóstico que requiere
+`TOPSPIN_SCENE_RATE_INTRO=1` y el ajuste de 60. Está planificada una
+interpolación en el lado del PC para subir el ritmo de las repeticiones.
 
-El ajuste predeterminado es `cinematic_fps=60`. La primera repetición de cada
-partido va a 30 FPS para recoger tiempos. El motor decide al inicio de cada
-secuencia y vuelve a 30 FPS si el equipo no puede sostener 60. Las
-repeticiones pueden quedarse a 30 FPS en equipos de gama media, sobre todo
-con varias cámaras. `cinematic_fps=original` conserva los 30 FPS. La
-introducción y las escenas de Training y Online siguen a 30 FPS.
-La introducción a 60 solo se habilita para diagnóstico con
-`TOPSPIN_SCENE_RATE_INTRO=1` y el ajuste de 60 FPS.
+**0.3.0 · Jugadores en los cambios de cámara.** En algunos cortes el título
+oculta o mueve a los jugadores una o dos imágenes antes de mover la cámara. El
+presentador repite la imagen anterior en las escenas entre puntos y al terminar
+una escena o repetición. En una repetición que llega a su fin deja fuera las dos
+últimas imágenes, y siempre la primera del juego en vivo. No deja fuera más de
+tres imágenes en vivo ni retrasa el juego o la entrada.
+`TOPSPIN_SCENE_HOLD=0` lo desactiva y `[SCENE-HOLD]` lo cuenta.
 
-**0.3.0 · Rendimiento.** Se evita repetir trabajo de texturas y materiales.
-El uso de dos fotogramas en vuelo requiere `RECOMP_FRAMES_IN_FLIGHT=2`.
-Game registra cada decisión en `[SCENE-RATE]`. Cada modo escribe
-`[FRAME-SUMMARY]` con los percentiles por fase e intervalo solicitado.
-En Game, `replay` y `scene` distinguen repeticiones y escenas entre puntos
-tanto a 16,67 como a 33,33 ms. En la referencia previa a los cambios
-(RTX 2060, Ryzen 5 5600X, 1440p) el hilo de dibujo empleaba 8,15 ms de
-mediana en juego, 18,67 ms en repeticiones de una vista y 24,65 ms en las
-de dos.
+**0.3.0 · Imagen.** SSAA 2×2 se admite en las seis resoluciones, hasta un
+lienzo de 7680 × 4320 con su propio presupuesto de memoria, y la reducción usa
+un filtro de área. Las figuras del público se dibujan con la densidad del
+lienzo, hasta 6×. En los partidos y con SSAA, los recortes de plantas, asientos
+y vallas mezclan su transparencia y, donde la textura se amplía, siguen la
+dirección del borde. El pelo de los jugadores, Training y Online quedan como
+estaban. Los bordes de los asientos y algunas flores conservan los escalones
+pintados en la textura.
+
+**0.3.0 · Mapa de Carrera y ventanas de repetición.** Se corrigió la proyección
+del mapa a 16:9, la lámina negra de entrada cubre toda la pantalla y el título
+de la región recupera su ancho. La página de ayuda del mapa sigue clara y con
+los avisos superpuestos, igual que en el original. Las ventanas de repetición
+ya no pasan a la mitad de su tamaño al tocar el borde del lienzo.
+
+**0.3.0 · Parada permanente de la imagen.** El ejecutor de comandos publicaba
+tarde su posición de lectura y el título podía dormirse esperando un aviso que
+ya había pasado. El defecto existía desde la primera versión nativa. Se observó
+una vez, en el menú principal. Ahora la posición avanza con la lectura y las
+escrituras compartidas están ordenadas. Una prueba del modelo de orden pasa,
+pero el fallo es demasiado raro para demostrar su ausencia jugando.
+
+**0.3.0 · Rendimiento.** Se evita repetir trabajo de texturas y materiales. Con
+versiones de desarrollo, en Linux (RX 9070 XT, salida de 3840 × 2160 sin
+pantalla real y lienzo de 7680 × 4320) llegó tarde el 0,08 % de 3868 imágenes en
+vivo. En Windows (RTX 2060 de 6 GB, Ryzen 5 5600X, salida de 1920 × 1080 y
+lienzo de 3840 × 2160) fue el 0,72 % de 11 072. La primera escena de una sesión
+se detuvo 0,35 s en Linux y 0,79 s en Windows mientras se compilaban
+sombreadores. El uso de dos fotogramas en vuelo requiere
+`RECOMP_FRAMES_IN_FLIGHT=2`. En un partido, `[FRAME-SUMMARY]` separa `live`,
+`reaction` (escenas entre puntos) y `replay`. Los demás modos escriben
+`unknown`.
 
 **0.3.0 · Idioma y controles.** `language` en `graphics.ini` elige inglés,
 francés o alemán, los tres idiomas del disco USA. La consulta del idioma
@@ -81,7 +106,7 @@ adapta durante la preparación a partir del texto inglés, francés o alemán
 de la copia local. Los recursos de la interfaz se regeneran después de
 actualizar. Los programas de vértices independientes reciben sus atributos
 por columnas, con los índices y la precisión de la entrada original.
-Se mantuvo el ritmo original de las repeticiones. En 0.3.0 se añadió la selección automática para Game.
+Se mantuvo el ritmo original de las repeticiones, que 0.3.0 también conserva.
 
 **0.2.0 · Golpes fuertes.** El saque de riesgo mostraba rectángulos
 morados al presentar como color la textura que describe la distorsión.

@@ -268,6 +268,6 @@ Durante la transición, cada adaptador debe tener un punto observable de entrada
 
 ## Opciones gráficas que debe conservar el diseño
 
-Partir de un modo de fidelidad con filtros, mezcla y cadencia del original. Ofrecer bilineal, trilineal, anisotropía y AA según capacidades y tipo de recurso. Mantener direccionamiento de texeles y filtrado puntual en UI o arte que lo requiera. En el menú actual Super-xBR 2×/4× afecta a sprites seleccionados. La configuración actual acepta SSAA 2×2 en tamaños nominales de hasta 1080p. Medir nitidez y coste antes de ofrecer otra combinación.
+Partir de un modo de fidelidad con filtros, mezcla y cadencia del original. Ofrecer bilineal, trilineal, anisotropía y AA según capacidades y tipo de recurso. Mantener direccionamiento de texeles y filtrado puntual en UI o arte que lo requiera. En el menú actual Super-xBR 2×/4× afecta a sprites seleccionados. La configuración actual acepta SSAA 2×2 en los seis tamaños nominales, hasta 2160p. Medir nitidez y coste antes de ofrecer otra combinación.
 
 16:9 y resoluciones internas hasta 3840 × 2160 son el objetivo común. Ultrawide queda como ampliación opcional tras validar proyección, HUD, zonas seguras, repeticiones y paneles de vídeo. Evaluar Steam Deck por separado con el mismo binario Linux y anotar dispositivo, resolución y frecuencia probados. El resultado de la consola portátil Linux corresponde al hardware de esa captura.

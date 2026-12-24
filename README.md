@@ -21,13 +21,14 @@ package, see [Getting started](#getting-started).
 
 - **Player Creator:** looking through many DNA samples no longer makes the
   game close or freeze.
-- **Replays:** in Exhibition and Career matches, replays can run at 60 FPS
-  when your PC keeps up. The first replay of each match runs at 30 FPS.
-  Scenes between points can be shown at 60 FPS, but their characters and
-  cameras keep the original 30 steps per second, so they do not look
-  smoother. The change is designed to keep the original speed and has not
-  been play-tested yet. Set [`cinematic_fps=original`](docs/graphics.md#replays-and-cutscenes)
-  to keep the original rate.
+- **Sharper picture:** SSAA 2×2 now works at every resolution, up to a
+  7680 × 4320 canvas for a 4K screen. Spectators are drawn in more detail, and
+  in matches the edges of plants and fences look smoother.
+- **Career world map:** the map, its title and its opening transition now fit
+  a 16:9 screen.
+- **Scenes and replays:** at some camera changes the original game hides or
+  moves the players a moment too early. Max Spin now keeps the previous image
+  on instead. Inset views in replays keep their size at the edge of the screen.
 - The renderer does less repeated texture and material work per frame.
 - **Languages:** play in English, French or German, the three languages on
   the USA disc.
@@ -41,10 +42,16 @@ The [changelog](CHANGELOG.md) has the full list, including earlier versions.
 
 - On Linux, Exhibition can show stretched triangles on the integrated Radeon
   in AMD Raphael processors. Use a dedicated GPU if you have one.
-- Match intros and scenes in Training and Online stay at 30 FPS.
-- Replays may stay at 30 FPS on mid-range PCs, especially with several camera
-  views.
-- French and German have had little testing. Menus added for PC, such as
+- Live play runs at 60 images per second. Replays, match intros and scenes
+  between points play at the original 30. A higher rate for replays is planned.
+- SSAA 2×2 at 4K needs more memory than a 6 GB graphics card can give it.
+  Max Spin then uses 4K with the game's antialiasing.
+- Some edges still look stepped, such as seat rims and some flowers, because
+  the steps are painted in the original textures. The players' hair, Training
+  and Online keep their original edges.
+- The first scene of a match can pause for several tenths of a second while
+  shaders are prepared.
+- French and German have not been verified in play. Menus added for PC, such as
   Graphics Options, stay in English.
 - Online play and a full Career season have not been verified.
 
@@ -56,8 +63,8 @@ keep your previous installation until your player loads in the new one.
 - **Native Windows and Linux builds** using SDL3 and Vulkan. You need an integrated or discrete GPU with Vulkan 1.1 or newer.
 - **Setup from your own disc image**, with a wizard in English and Spanish. It accepts a full ISO, an XISO or an extracted folder, and needs no other downloads.
 - **RecompLauncher support**, including Easy Setup, game settings, save backups and shortcuts to the saves, logs and athlete folders.
-- **4K rendering and 16:9 widescreen**, including full-width loading artwork and corrected menu spacing.
-- **60 FPS frame cap.**
+- **Rendering up to 4K, or 7680 × 4320 with supersampling, in 16:9 widescreen**, including full-width loading artwork and corrected menu spacing.
+- **Live play at 60 images per second.** Replays and scenes between points keep their original 30.
 - **Antialiasing and sprite filtering**, with Original, Super-xBR 2x and Super-xBR 4x options for supported 2D sprites.
 - **In-game Graphics Options** for resolution, antialiasing, sprite filtering, display mode and controller prompts.
 - **Windowed and fullscreen output** with shared preferences across mode transitions. Windows and X11 keep the same window. Native Wayland opens a surface for each mode.

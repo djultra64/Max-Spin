@@ -14,15 +14,18 @@ Notable changes to Max Spin. Dates are GitHub publication dates (UTC).
   on the game page.
 - `Settings/controls.ini` for keyboard bindings, vibration strength and dead
   zones. It also works in standalone copies on Windows and Linux.
-- **Replays and cutscenes** in RecompLauncher. In Exhibition and Career
-  matches, replays can run at 60 FPS when your PC keeps up. The first replay
-  of each match runs at 30 FPS. Scenes between points can be shown at 60 FPS,
-  but their characters and cameras keep the original 30 steps per second, so
-  they do not look smoother. The change is designed to keep the original
-  speed and has not been play-tested yet. Use `cinematic_fps=original` in
-  `Settings/graphics.ini` to keep 30 FPS.
-- `MaxSpin.log` records the rate choice and separate frame summaries for
-  live play, scenes between points, replays and startup.
+- SSAA 2×2 at 1440p, 1800p and 2160p. At 2160p the game draws on a
+  7680 × 4320 canvas. RecompLauncher and Graphics Options offer SSAA at all
+  six resolutions. If the graphics card does not have enough memory, Max Spin
+  drops SSAA first and then lowers the resolution for that session.
+- Smoother edges on plants, fences and similar flat cards in Exhibition and
+  Career matches, with SSAA 2×2. Set `RECOMP_CUTOUT_AA=0` for the old look.
+- `cinematic_fps` in `Settings/graphics.ini`, shown as **Replays and
+  cutscenes** in RecompLauncher. It has no visible effect in a match. Replays
+  and scenes between points play at the original 30 images per second with
+  either value.
+- `MaxSpin.log` has separate frame summaries for live play, scenes between
+  points and replays, GPU times, and a line for each scene and replay.
 - The release version appears in the setup window and in `MaxSpin.log`.
 - Bug report form on GitHub.
 
@@ -30,7 +33,15 @@ Notable changes to Max Spin. Dates are GitHub publication dates (UTC).
 
 - The renderer does less repeated texture and material work per frame and
   saves pipeline cache snapshots in the background.
-- {{PERF_RESULT}}
+- In automated play sessions with development builds of this version, live
+  play stayed at 60 images per second. On Linux with a Radeon RX 9070 XT, at
+  3840 × 2160 with SSAA 2×2, 0.08% of the images were late. On Windows with a
+  GeForce RTX 2060 6 GB, at 1920 × 1080 with SSAA 2×2, 0.72% were late. Each
+  figure comes from one PC. The Linux session ran without a real display.
+- Spectators are drawn with the density of the canvas, up to six times larger
+  than before. Set `RECOMP_FIGURE_DENSITY=0` for the old look.
+- A canvas larger than the window is reduced with an area filter, so every
+  pixel counts.
 - Max Spin starts in fullscreen in Steam Deck Game Mode.
 - Big Picture starts Max Spin in fullscreen the first time you play. After
   that, your saved display mode is used.
@@ -39,6 +50,24 @@ Notable changes to Max Spin. Dates are GitHub publication dates (UTC).
 
 - The Player Creator no longer closes or freezes after you look through many
   DNA samples ([#5]).
+- The Career world map is drawn with the right 16:9 projection. Its black
+  opening sheet covers the whole screen, and the region title is no longer
+  too wide.
+- Inset views in replays no longer jump to half their size when they reach the
+  edge of the screen.
+- At some camera changes the original game hides or moves the players one or
+  two images before it moves the camera. In scenes between points, and when a
+  scene or replay ends, Max Spin now repeats the previous image instead. Set
+  `TOPSPIN_SCENE_HOLD=0` to turn this off.
+- Corrected the order in which the renderer reports its progress to the game.
+  In rare cases the game could miss it and the picture stopped for good. This
+  was seen once, in the main menu, and all earlier versions have the same code.
+  It is too rare for play sessions to show that it is gone.
+- Closing the window on Windows ends every part of the game, and waits for the
+  graphics driver on exit have a limit.
+- Disc errors name the last file that could not be read.
+- `MaxSpin.log` records where a crash happened, which controller is in use and
+  why a created player was not saved.
 - Setup explains a wrong ISO path, a full disk (with the space needed and
   available), OneDrive folders and paths that are too long.
 - Setup accepts paths pasted with quotation marks, and the folder picker no
@@ -52,10 +81,18 @@ Notable changes to Max Spin. Dates are GitHub publication dates (UTC).
 
 - Exhibition can show stretched triangles on the integrated Radeon in AMD
   Raphael processors under Linux.
-- Match intros and scenes in Training and Online stay at 30 FPS.
-- Replays may stay at 30 FPS on mid-range PCs, especially with several camera
-  views.
-- Online play and a full Career season have not been verified.
+- A 6 GB graphics card cannot hold the 7680 × 4320 canvas. With 2160p and
+  SSAA 2×2 selected, it uses 2160p with the game's antialiasing.
+- Seat rims and some flowers still look stepped, because the steps are painted
+  in the original textures. The players' hair, Training and Online keep their
+  original edges.
+- The first scene of a match can pause for several tenths of a second while
+  shaders are prepared.
+- The help page opened from the Career world map stays bright and its prompts
+  overlap, as in the original game.
+- 120 Hz screens and Steam Deck Game Mode have not been checked with this
+  version.
+- French, German, online play and a full Career season have not been verified.
 
 ## [0.2.2] - 2026-12-16
 
