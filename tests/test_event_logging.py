@@ -18,7 +18,7 @@ def test_menu_event_successes_obey_diagnostic_budget_and_errors_always_survive(t
     # Keep the actual logging policy and guest adapter. Replace only the OS
     # event allocator and the four register arguments.
     budget = source[source.index('static long kernel_log_budget(void)'):source.index('/* Read Xbox stack arg')]
-    start = source.index('static void bridge_NtCreateEvent(void)')
+    start = source.index('static void bridge_create_unnamed_event(void)')
     event = source[start:source.index('\n}', start) + 2]
     unit = tmp_path / 'events.c'
     unit.write_text(r'''
@@ -47,11 +47,11 @@ static NTSTATUS xbox_NtCreateEvent(HANDLE *out, void *obj, uint32_t type, uint32
 int main(void) {
     if (kernel_log_budget() < 0) return 2;
     for (g_kernel_call_count = 1; g_kernel_call_count <= 14700; ++g_kernel_call_count) {
-        bridge_NtCreateEvent();
+        bridge_create_unnamed_event();
         if (stored != 99 || g_eax) return 1;
     }
     fail = 1;
-    bridge_NtCreateEvent();
+    bridge_create_unnamed_event();
     return stored || g_eax != 0xC000009Au;
 }
 ''', encoding='utf-8')
