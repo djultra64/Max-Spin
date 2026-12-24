@@ -296,6 +296,10 @@ typedef struct {
 #define RT_DEPTH_LIMIT 1024u
 #define RT_BUDGET_MIN (UINT64_C(256)*1024u*1024u)
 #define RT_BUDGET_MAX (UINT64_C(1536)*1024u*1024u)
+/* A raster above 2160 lines (the 2x2 supersampled ones) may take a quarter of
+ * the heap up to 2 GiB. The title policy decides whether that is enough. */
+#define RT_BUDGET_EXTENDED_MAX (UINT64_C(2048)*1024u*1024u)
+#define RT_ORDINARY_LINES 2160u
 #define RT_COMMON_USAGE (VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT)
 #define RT_COLOR_USAGE (RT_COMMON_USAGE | VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT)
 #define RT_DEPTH_USAGE (RT_COMMON_USAGE | VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT)
@@ -343,13 +347,15 @@ typedef struct {
 } RtColor;
 /* The index may grow, but objects and embedded borrowed interfaces never move.
  * The budget covers RT allocations only (actual VkMemoryRequirements.size):
- * a quarter of the device-local heap within 256..1536MiB, or
+ * a quarter of the device-local heap within 256..1536MiB (2048MiB above 2160
+ * lines), or
  * RECOMP_RT_BUDGET_MB. It is not reported physical VRAM; guest memory,
  * ordinary textures and the host swapchain are separate accounting domains. */
 static RtDepth **rt_depths;
 static RtColor **rt_colors;
 static unsigned rt_color_n,rt_depth_n,rt_color_cap,rt_depth_cap;
 static uint64_t rt_gpu_bytes,rt_budget,rt_serial,rt_presents;
+static uint64_t rt_budget_extended;
 static void **rt_index_prepare(void **old,unsigned cap,unsigned n,unsigned limit,unsigned *next_cap)
 {
     *next_cap=cap;
@@ -1631,8 +1637,10 @@ static uint64_t rt_available(void)
                && vk.memprops.memoryHeaps[i].size>heap) heap=vk.memprops.memoryHeaps[i].size;
         rt_budget=heap/4u;
         if(rt_budget<RT_BUDGET_MIN) rt_budget=RT_BUDGET_MIN;
+        rt_budget_extended=rt_budget;
         if(rt_budget>RT_BUDGET_MAX) rt_budget=RT_BUDGET_MAX;
-        if(mb>=16 && mb<=65536) rt_budget=(uint64_t)mb<<20;
+        if(rt_budget_extended>RT_BUDGET_EXTENDED_MAX) rt_budget_extended=RT_BUDGET_EXTENDED_MAX;
+        if(mb>=16 && mb<=65536) rt_budget=rt_budget_extended=(uint64_t)mb<<20;
         LOG("render-target budget %llu MiB (device-local heap %llu MiB)",
             (unsigned long long)(rt_budget>>20),(unsigned long long)(heap>>20));
     }
@@ -4976,10 +4984,11 @@ static void trace_raster(int queued)
     if (++changes > 64 && rt_presents - last_report < 300) return;
     last_report = rt_presents;
     LOG("[RASTER] frame=%llu source=%s logical=%ux%u raster=%ux%u canvas=%ux%u "
-        "window=%ux%u viewport=%ux%u+%u+%u changes=%llu",
+        "window=%ux%u viewport=%ux%u+%u+%u changes=%llu targets_mib=%llu/%llu",
         (unsigned long long)rt_presents, c ? "target" : "main", logical_w, logical_h,
         rw, rh, vk.tw, vk.th, ww, wh, rect.width, rect.height, rect.x, rect.y,
-        (unsigned long long)changes);
+        (unsigned long long)changes, (unsigned long long)(rt_gpu_bytes >> 20),
+        (unsigned long long)(rt_budget >> 20));
 }
 
 static PcVkResult canvas_present(void)
@@ -6291,17 +6300,97 @@ static int measure_targets(uint32_t width,uint32_t height,uint64_t *color,uint64
         && attachment_bytes(width,height,vk.depth_fmt,RT_DEPTH_USAGE,depth);
 }
 
-static int choose_device_raster(void)
+/* below: admit fewer lines than this, zero for the whole adapter limit. */
+static int choose_device_raster(uint32_t below)
 {
+    static uint32_t request[2];     /* what the host asked for, before any fit */
     VkFormatProperties fp;
     vk.depth_fmt = VK_FORMAT_D24_UNORM_S8_UINT;
     vkGetPhysicalDeviceFormatProperties(vk.phys, vk.depth_fmt, &fp);
     if (!(fp.optimalTilingFeatures & VK_FORMAT_FEATURE_DEPTH_STENCIL_ATTACHMENT_BIT))
         vk.depth_fmt = VK_FORMAT_D32_SFLOAT_S8_UINT;
     if (!s_pc_raster.width || !s_fit_raster) return 1;
-    const PcVkRasterCaps caps = {vk.max_raster_width,vk.max_raster_height,rt_available(),measure_targets,0};
+    const uint64_t budget = rt_available();
+    const PcVkRasterCaps caps = {vk.max_raster_width,
+                                 below && below <= vk.max_raster_height ? below - 1u : vk.max_raster_height,
+                                 budget,measure_targets,
+                                 rt_budget_extended > rt_gpu_bytes ? rt_budget_extended - rt_gpu_bytes : 0};
+    if (!below) {
+        request[0] = s_pc_raster.width;
+        request[1] = s_pc_raster.height;
+    } else {
+        s_pc_raster.width = request[0];
+        s_pc_raster.height = request[1];
+    }
     return s_fit_raster(&caps,&s_pc_raster.width,&s_pc_raster.height)
         && !vk.device_failed && s_pc_raster.width && s_pc_raster.height;
+}
+
+static int canvas_images_make(void)
+{
+    return image_make(vk.tw, vk.th, VK_FORMAT_R8G8B8A8_UNORM,
+                      VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT
+                      | VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT,
+                      VK_IMAGE_ASPECT_COLOR_BIT, &vk.color, &vk.color_mem, &vk.color_view)
+        && image_make(vk.tw, vk.th, vk.depth_fmt, VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT,
+                      VK_IMAGE_ASPECT_DEPTH_BIT | VK_IMAGE_ASPECT_STENCIL_BIT,
+                      &vk.depth, &vk.depth_mem, &vk.depth_view);
+}
+
+/* Reserve once, and give back, what a frame above 2160 lines keeps at the same
+ * time: six color and two depth targets and the double-width menu pair. The
+ * canvas itself is already allocated. A driver that refuses this now would
+ * refuse a target in the middle of a frame. Own work: djultra64. */
+static int extended_targets_fit(uint64_t *need)
+{
+    uint64_t color, depth, wide_color, wide_depth;
+    *need = 0;
+    if (vk.tw > vk.max_raster_width / 2u || !measure_targets(vk.tw, vk.th, &color, &depth)
+        || !measure_targets(vk.tw * 2u, vk.th, &wide_color, &wide_depth)) return 0;
+    const uint64_t sizes[] = {color,color,color,color,color,color,depth,depth,wide_color,wide_depth};
+    enum { COUNT = sizeof sizes / sizeof sizes[0] };
+    VkDeviceMemory blocks[COUNT];
+    unsigned n = 0;
+    for (; n < COUNT; ++n) {
+        const VkMemoryAllocateInfo ai = { .sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO,
+            .allocationSize = sizes[n],
+            .memoryTypeIndex = mem_type(UINT32_MAX, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT) };
+        const VkResult result = vkAllocateMemory(vk.dev, &ai, NULL, &blocks[n]);
+        if (result == VK_ERROR_DEVICE_LOST) (void)device_ok(result, "reserve render targets");
+        if (result != VK_SUCCESS) break;
+        *need += sizes[n];
+    }
+    const int complete = n == COUNT;
+    while (n) vkFreeMemory(vk.dev, blocks[--n], NULL);
+    return complete && *need <= rt_budget_extended;
+}
+
+/* Allocate the canvas before any guest work. A raster above 2160 lines that
+ * the adapter cannot hold goes back to the title policy with a lower limit.
+ * Every other failure ends device creation, as it always did. */
+static int canvas_make(void)
+{
+    for (;;) {
+        const uint32_t lines = vk.th;
+        const int extended = lines > RT_ORDINARY_LINES && s_pc_raster.width && s_fit_raster;
+        uint64_t need = 0;
+        if (canvas_images_make() && (!extended || extended_targets_fit(&need))) {
+            if (!extended) return 1;
+            rt_budget = rt_budget_extended;
+            LOG("[CANVAS] %ux%u admitted: %llu MiB for its targets, budget %llu MiB",
+                vk.tw, vk.th, (unsigned long long)(need >> 20), (unsigned long long)(rt_budget >> 20));
+            return 1;
+        }
+        rt_image_destroy(vk.color, vk.color_mem, vk.color_view);
+        rt_image_destroy(vk.depth, vk.depth_mem, vk.depth_view);
+        vk.color = vk.depth = VK_NULL_HANDLE;
+        vk.color_mem = vk.depth_mem = VK_NULL_HANDLE;
+        vk.color_view = vk.depth_view = VK_NULL_HANDLE;
+        if (!extended || vk.device_failed) return 0;
+        LOG("[CANVAS] %ux%u cannot be allocated, trying fewer lines", vk.tw, vk.th);
+        if (!choose_device_raster(lines) || !raster_size(vk.lw, vk.lh, 1, 0, &vk.tw, &vk.th)
+            || vk.th >= lines) return 0;
+    }
 }
 
 static int resources_make(void)
@@ -6327,12 +6416,7 @@ static int resources_make(void)
     VkSubmitInfo si = { VK_STRUCTURE_TYPE_SUBMIT_INFO };
     int i;
 
-    if (!image_make(vk.tw, vk.th, VK_FORMAT_R8G8B8A8_UNORM,
-                    VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT
-                    | VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT,
-                    VK_IMAGE_ASPECT_COLOR_BIT, &vk.color, &vk.color_mem, &vk.color_view)
-            || !image_make(vk.tw, vk.th, vk.depth_fmt, VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT,
-                           daspect, &vk.depth, &vk.depth_mem, &vk.depth_view)
+    if (!canvas_make()
             || !image_make(1, 1, VK_FORMAT_R8G8B8A8_UNORM,
                            VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT,
                            VK_IMAGE_ASPECT_COLOR_BIT, &vk.dummy, &vk.dummy_mem, &vk.dummy_view))
@@ -6523,7 +6607,7 @@ int pc_vk_open_canvas(uint32_t width, uint32_t height)
     vk.tw = s_scaling ? d3d8_canvas_width(vk.lw, vk.lh, vk.scale, s_canvas_num, s_canvas_den)
                       : vk.lw * vk.scale;
     vk.th = vk.lh * vk.scale;
-    if (!device_make() || !choose_device_raster()
+    if (!device_make() || !choose_device_raster(0)
         || ((s_guest_raster_explicit || s_pc_raster.width)
             && !raster_size(vk.lw,vk.lh,1,0,&vk.tw,&vk.th))
         || !resources_make()) {
