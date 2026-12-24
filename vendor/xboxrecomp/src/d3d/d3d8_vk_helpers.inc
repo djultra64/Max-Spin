@@ -27,7 +27,8 @@ static struct {
     HelpJob *head, *tail;               /* first in, first out: a job may wait for an earlier one */
     unsigned threads, running;
     int stopping;
-} help = { PTHREAD_MUTEX_INITIALIZER, PTHREAD_COND_INITIALIZER, PTHREAD_COND_INITIALIZER, 0 };
+} help = { .lock = PTHREAD_MUTEX_INITIALIZER, .work = PTHREAD_COND_INITIALIZER,
+           .done = PTHREAD_COND_INITIALIZER };
 
 /* With help.lock held. */
 static HelpJob *help_take(void)

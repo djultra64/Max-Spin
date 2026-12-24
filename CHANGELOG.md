@@ -54,7 +54,6 @@ Notable changes to Max Spin. Dates are GitHub publication dates (UTC).
 - Max Spin starts in fullscreen in Steam Deck Game Mode.
 - Big Picture starts Max Spin in fullscreen the first time you play. After
   that, your saved display mode is used.
-
 - Shaders, pipelines and textures that a scene needs for the first time are made
   by up to six threads while the game draws. When the players walk on, the
   picture used to stand still for up to half a second the first time, and for
