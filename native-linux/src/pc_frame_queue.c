@@ -1034,13 +1034,15 @@ void pc_frame_stats_report(const char *image)
             truncated_total,reports_lost);
 }
 
-void pc_frame_worker_finish(uint64_t shutdown, uint64_t endpoints[2])
+void pc_frame_worker_finish(uint64_t shutdown, uint64_t vk_done, uint64_t endpoints[2])
 {
     endpoints[0]=first_queue;
     endpoints[1]=last_queue;
     fprintf(stderr,"[HANDOFF] mode=%s gen=%u leg=%u start_ns=%"PRIu64" first_ns=%"PRIu64
-            " first_draw_ns=%"PRIu64" last_ns=%"PRIu64" shutdown_ns=%"PRIu64" finish_ns=%"PRIu64"\n",
-            worker_image,generation,leg,worker_start,first_queue,first_draw,last_queue,shutdown,pc_frame_clock_ns());
+            " first_draw_ns=%"PRIu64" last_ns=%"PRIu64" shutdown_ns=%"PRIu64" finish_ns=%"PRIu64
+            " vk_shutdown_ns=%"PRIu64"\n",
+            worker_image,generation,leg,worker_start,first_queue,first_draw,last_queue,shutdown,
+            pc_frame_clock_ns(),difference(vk_done,shutdown));
 }
 
 #else

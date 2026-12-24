@@ -504,6 +504,7 @@ static void report_frame_stats(void) {
     }
     uint64_t shutdown=pc_frame_clock_ns();
     pc_vk_shutdown();
+    uint64_t vk_done=pc_frame_clock_ns();
     for(unsigned retry=0; pthread_mutex_trylock(&present_lock); ++retry) {
         if(retry==50) {
             fputs("[FRAME-PACING] shutdown=owner-busy\n",stderr);
@@ -523,7 +524,7 @@ static void report_frame_stats(void) {
             (unsigned long long)counts.ambiguous);
     pc_frame_stats_report(TOPSPIN_XBE_NAME);
     uint64_t times[2];
-    pc_frame_worker_finish(shutdown,times);
+    pc_frame_worker_finish(shutdown,vk_done,times);
     publish_endpoints(times);
     atomic_store(&frame_closing,FRAME_REPORTED);
 }
