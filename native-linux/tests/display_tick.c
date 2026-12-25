@@ -286,6 +286,33 @@ static void check_shown_late(void)
     for (unsigned i = 0; i < BETWEEN_USUAL; ++i) between_usual_add(&usual, 2*ms);
     CHECK(!between_shown_late(&usual,3*ms,refresh) && between_shown_late(&usual,18*ms,refresh));
 }
+
+/* What a step without a picture in between costs the ones after it. */
+static void check_pause(void)
+{
+    const uint64_t ms = 1000000, end = 100*ms;
+    const uint32_t least[] = {0,1,2,4,8,16,16};
+    BetweenPause p = {0};
+    for (unsigned i = 0; i < 7; ++i) {
+        between_pause_failed(&p,16);
+        CHECK(p.left == least[i]);
+    }
+    /* One step in four too tight: never a pause. */
+    p = (BetweenPause){0};
+    for (unsigned i = 0; i < 40; ++i) {
+        if (i % 4) between_pause_shown(&p); else between_pause_failed(&p,16);
+        CHECK(!p.left);
+    }
+    /* A long pause is worked off by pictures shown. */
+    p.next = 16;
+    for (unsigned i = 0; i < 5; ++i) between_pause_shown(&p);
+    CHECK(!p.next);
+    /* 5 ms left and 3 to draw the title's: it is not behind. */
+    CHECK(!between_behind(end-5*ms,0,3*ms,end));
+    CHECK(between_behind(end-5*ms,0,6*ms,end));
+    CHECK(!between_behind(end-1*ms,end-9*ms,6*ms,end)); /* submitted long ago */
+    CHECK(between_behind(end-1*ms,end-3*ms,6*ms,end) && between_behind(end+1,0,0,end));
+}
 #endif
 
 int main(void)
@@ -300,6 +327,7 @@ int main(void)
     check_next_flip();
     check_late_cause();
     check_shown_late();
+    check_pause();
 #endif
     check_requests();
     unsigned long long legacy = 0;

@@ -18,9 +18,9 @@
  * longest times of recent ones, it will be ready for the refresh before that
  * slot. That is asked before the search for what moves, after it, and by the
  * renderer once the new picture is finished and before the GPU gets any of the
- * second. Its present waits for nothing. A failure costs its own step, and if
- * more follow, the pauses after them grow until eight pictures in a row are
- * shown. But if the title's picture ever had to wait for one of these, there
+ * second. Its present waits for nothing. A failure costs its own step. If
+ * nothing comes of the next ones either the pauses after them grow, and each
+ * picture shown makes them shorter again. But if the title's picture ever had to wait for one of these, there
  * is none in the rest of that passage.
  *
  * A replay takes too long to draw for that: several views, and the picture is
@@ -52,7 +52,6 @@ enum { BT_DRAWS = 2560, BT_BANKS = 2048, BT_VIEWS = 32, BT_WINDOW = 32, BT_NONE 
        BT_PAUSE = 16,                   /* most steps left out after failed attempts */
        BT_CALM = 6,                     /* steps left out after the title or the clock was late by itself */
        BT_FORGIVEN = 3,                 /* a replay, where nobody plays, ends at this delay and not at the first */
-       BT_STEADY = 8,                   /* pictures shown in a row that forget them */
        BT_TIMES = 8,
        BT_NEAR = 30, BT_FAR = 150,      /* cm that a draw can move in a step, see between_settle */
        BT_LATE = 4000000,               /* ns from its slot until the title's present must be done */
@@ -87,7 +86,8 @@ static struct {
     /* Beside the GPU's work, of the second picture on the GPU, and of its
      * present. */
     BetweenTimes cpu, title, second, present;
-    uint32_t calm, pause, next_pause, steady, empty;
+    uint32_t calm, empty;
+    BetweenPause pause;
     /* For the line of the current passage. */
     uint32_t phase, sequence, steps, attempted, shown, limited, other, overran, redone, again, lone, cast;
     uint32_t own, camera, failed, timed, most_us, present_us, delayed, stiff, after_us, clock;
@@ -732,9 +732,7 @@ static void between_limit(const char *why)
 static void between_failed(const char *why)
 {
     between_limit(why);
-    mid.steady = 0;
-    mid.pause = mid.next_pause;
-    mid.next_pause = !mid.next_pause ? 1 : mid.next_pause * 2 < BT_PAUSE ? mid.next_pause * 2 : BT_PAUSE;
+    between_pause_failed(&mid.pause, BT_PAUSE);
 }
 
 /* The title's own picture was late. If that was the attempt's doing, the rest
@@ -867,8 +865,8 @@ static void between_try(BetweenStep *old, BetweenStep *now)
             between_limit("title's image perhaps late");
             return;
         }
-    if (mid.pause) {
-        --mid.pause;
+    if (mid.pause.left) {
+        --mid.pause.left;
         between_limit("pause after failures");
         return;
     }
@@ -894,7 +892,7 @@ static void between_try(BetweenStep *old, BetweenStep *now)
     }
     if (between_ready_ns(recent) + between_expect(&mid.cpu, 1000000) > latest) {
         between_limit("no room");
-        mid.calm = BT_CALM;
+        if (between_behind(pc_commands_now(), mid.submitted, between_expect(&mid.title, recent), end)) mid.calm = BT_CALM;
         between_forget(&mid.cpu);
         between_forget(&mid.title);
         between_forget(&mid.second);
@@ -968,7 +966,7 @@ static void between_try(BetweenStep *old, BetweenStep *now)
             if (shown <= 0) between_failed(shown < 0 ? "the host is busy" : pc_vk_between_refusal());
             else {
                 ++mid.shown;
-                if (++mid.steady >= BT_STEADY) mid.next_pause = 0;
+                between_pause_shown(&mid.pause);
             }
         }
     }
@@ -1020,7 +1018,7 @@ static void between_presented(uint64_t id)
         if (mid.later) {
             ++mid.shown;
             ++mid.held_back;
-            if (++mid.steady >= BT_STEADY) mid.next_pause = 0;
+            between_pause_shown(&mid.pause);
         } else between_failed(pc_vk_between_refusal());
         mid.paired = 0;
     }
@@ -1138,7 +1136,7 @@ static void between_show(const PcFrameTag *tag)
                 mid.cpu.n = mid.title.n = mid.second.n = 0;
             mid.phase = now->phase;
             mid.sequence = now->sequence;
-            mid.pause = mid.next_pause = mid.steady = 0;
+            mid.pause = (BetweenPause){0};
             mid.ended = mid.placed = mid.adrift = 0;
         }
         if (now->cut || now->placed) mid.adrift = 0;

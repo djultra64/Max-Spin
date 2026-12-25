@@ -56,4 +56,24 @@ static inline int between_shown_late(const BetweenUsual *u, int64_t ns, int64_t 
     }
     return ns > sorted[n / 2] + refresh / 2;
 }
+
+/* Steps left out after failed attempts. The first failure costs only its own
+ * step. While nothing comes of them the pauses double, up to the most. Each
+ * picture shown halves the next one, so a scene where one step in four is too
+ * tight loses that one and not those around it. */
+typedef struct { uint32_t left, next; } BetweenPause;
+static inline void between_pause_failed(BetweenPause *p, uint32_t most)
+{
+    p->left = p->next;
+    p->next = !p->next ? 1 : p->next * 2 < most ? p->next * 2 : most;
+}
+static inline void between_pause_shown(BetweenPause *p) { p->next /= 2; }
+
+/* No room for a picture in between. If the title's own would hardly be ready
+ * in time either, it is behind and gets some steps for itself. Otherwise only
+ * this step was too tight, and the next one is asked again. */
+static inline int between_behind(uint64_t now, uint64_t submitted, uint64_t title, uint64_t end)
+{
+    return now > end || (submitted ? submitted : now) + title > end;
+}
 #endif
