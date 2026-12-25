@@ -295,12 +295,14 @@ static inline void pc_scanout_image(PcScanoutLock *lock, int certain, uint64_t q
     lock->low = !lock->run || wait_ns < lock->low ? wait_ns : lock->low;
     lock->run++;
     const int64_t least = lock->low;
-    const int extra = least > lock->refresh + PC_SCANOUT_EXTRA, slow = extra || (!lock->placed && least > PC_SCANOUT_LONG);
     if (lock->judging && lock->run == PC_SCANOUT_RUN) {
         lock->judging = 0;
         const int64_t moved = lock->target - lock->origin;
-        if (least <= lock->before - moved / 2) lock->failures = 0;
-        else {
+        if (least <= lock->before - moved / 2) {
+            lock->failures = 0;
+            /* One image that took long can hide how long the others waited. */
+            lock->placed = least <= PC_SCANOUT_LONG;
+        } else {
             /* The clock has moved and the wait has not. The next one would not
              * do better by itself. */
             lock->run = 0;
@@ -310,6 +312,7 @@ static inline void pc_scanout_image(PcScanoutLock *lock, int certain, uint64_t q
             return;
         }
     }
+    const int extra = least > lock->refresh + PC_SCANOUT_EXTRA, slow = extra || (!lock->placed && least > PC_SCANOUT_LONG);
     if (lock->run < (extra || !slow ? PC_SCANOUT_RUN : PC_SCANOUT_LONG_RUN)) return;
     lock->run = 0;
     if (!slow) {

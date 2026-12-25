@@ -231,6 +231,21 @@ int main(void) {
     images(&lock, &now, 26, 16666667, 26166667);
     CHECK(lock.corrections == made + 2 && lock.state == PC_SCANOUT_DRAINING);
 
+    /* One that stopped short, because of an image that took long, gets another. */
+    pc_scanout_begin(&lock, "start");
+    pc_scanout_mode(&lock, 16666667, 16666667);
+    images(&lock, &now, 10, 16666667, 48000000);
+    images(&lock, &now, 1, 16666667, 40000000);
+    images(&lock, &now, 13, 16666667, 48000000);
+    CHECK(lock.state == PC_SCANOUT_DRAINING && lock.target == 31000000);
+    CHECK(pc_scanout_pace(&lock, 0, now, &target) && !pc_scanout_pace(&lock, target, now, &target));
+    images(&lock, &now, 122, 16666667, 17000000);
+    CHECK(lock.state == PC_SCANOUT_DRAINING && lock.target == 8000000);
+    CHECK(pc_scanout_pace(&lock, 0, now, &target) && !pc_scanout_pace(&lock, target, now, &target));
+    images(&lock, &now, 26, 16666667, 9000000);
+    images(&lock, &now, 200, 16666667, 16000000);   /* the display is a little slower */
+    CHECK(lock.state == PC_SCANOUT_WATCHING);
+
     begin(&lock, &now);
     pc_scanout_mode(&lock, 16666700, 16666700); /* the driver improved its figure */
     CHECK(lock.state == PC_SCANOUT_DRAINING);
