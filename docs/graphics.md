@@ -20,7 +20,7 @@ Texture updates are grouped across the four texture slots. Use
 | Sprite filter | Original, Super-xBR 2x, or Super-xBR 4x where the prepared sprite resources are available. It applies to selected 2D sprites, not all textures or the whole scene. |
 | Window mode | Windowed or desktop fullscreen. Save and restart to apply. |
 | Controller prompts | Auto, Xbox, PlayStation, or Nintendo. |
-| Frame limit | Capped at 60 FPS. Replays, match intros and scenes between points play at the original 30. |
+| Frame limit | Capped at 60 FPS. Replays, the players' walk-on and scenes between points play at the original 30. |
 | Replays and cutscenes | No visible effect in a match. See [Replays and cutscenes](#replays-and-cutscenes). |
 | Game language | English, French or German. Set it in RecompLauncher or in the [settings file](#settings-file). It has no entry in Graphics Options. |
 
@@ -74,7 +74,7 @@ Leave `Saves` alone.
 | `window_mode` | `windowed` or `fullscreen` |
 | `language` | `english`, `french` or `german`. Optional. Without it the game uses English. |
 | `cinematic_fps` | `60` (default if omitted) or `original`. No visible effect in a match. |
-| `interpolation` | `off` (default if omitted), `pan` or `on`. Trial of 60 images per second for the camera pan before a match, or also for the players' walk-on, the scenes between points and replays. |
+| `interpolation` | `off`, `pan` (default if omitted) or `on`. `pan` shows the camera pan before a match at 60 images per second. `on` is a trial that also does so for the players' walk-on, the scenes between points and replays. |
 
 The `language`, `cinematic_fps` and `interpolation` keys need v0.3.0 or newer.
 Saving Graphics Options preserves the three choices. Older versions reject an
@@ -83,11 +83,13 @@ and remove the lines before using it with an older version.
 
 With `interpolation`, Max Spin draws a picture between two of the game's own and
 shows it only if that cannot delay the game's next one. It has only been tried
-on one Linux PC. If a picture of the game ever has to wait for one of these,
-there are none in the rest of that scene. There are none at all unless the
-window can replace an image that it has not shown yet (`present_mode=MAILBOX` or
-`IMMEDIATE` in `MaxSpin.log`), or while a display curve or a video is in use or something is
-drawn over the window.
+on one Linux PC and one Windows PC. With `on`, busy close-ups in doubles can stay
+at 30 because there is no time left for the extra picture, and in some replays
+the images are not evenly spaced. If a picture of the game ever has to wait for
+one of these, there are none in the rest of that scene. There are none at all
+unless the window can replace an image that it has not shown yet
+(`present_mode=MAILBOX` or `IMMEDIATE` in `MaxSpin.log`), or while a display
+curve or a video is in use or something is drawn over the window.
 
 The extra pictures need graphics memory of their own: up to 190 MiB when the
 game is drawn at 3840x2160 (1080p with SSAA) and up to 665 MiB at 7680x4320 (4K
@@ -115,8 +117,8 @@ in the step in which it cuts, or if the game does not say which view it is.
 
 The original game plays replays, match intros and scenes between points at 30
 images per second. Max Spin keeps that rate and holds each image for two
-refreshes at 60 Hz. Live play runs at 60. For a higher rate see `interpolation`
-above.
+refreshes at 60 Hz, except in the camera pan before a match, which plays at 60.
+Live play runs at 60. For the other passages see `interpolation` above.
 
 `cinematic_fps` has no visible effect in a match. `60` and `original` both play
 these sequences at 30, and only the reason written to `MaxSpin.log` changes.

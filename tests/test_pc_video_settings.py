@@ -52,6 +52,19 @@ class VideoSettings(unittest.TestCase):
         self.assertEqual(list(map(int, result.stdout.split())), [height // 9 * 16, height, raster, factor, mode])
         self.assertEqual(self.ini.read_bytes(), text.encode('ascii'), 'startup must not overwrite preferences')
 
+    def test_interpolation_is_the_pan_unless_chosen(self):
+        for line, variable, expected in (('', None, 'pan'), ('interpolation=pan\n', None, 'pan'),
+                                         ('interpolation=off\n', None, 'not set'), ('interpolation=on\n', None, '1'),
+                                         ('', '0', '0'), ('interpolation=off\n', '1', '1')):
+            with self.subTest(line=line.strip(), variable=variable):
+                text = ''.join(f'{k}={v}\n' for k, v in DEFAULTS.items()) + line
+                self.ini.write_bytes(text.encode('ascii'))
+                env = dict(self.environment, TOPSPIN_GRAPHICS_INI=str(self.ini))
+                if variable is not None:
+                    env['TOPSPIN_INTERP'] = variable
+                result = subprocess.run([self.binary, 'interpolation'], capture_output=True, text=True, cwd=self.base, env=env)
+                self.assertEqual((result.returncode, result.stdout.strip()), (0, expected), result.stderr)
+
     def test_every_resolution_and_ssaa_pair_matches_the_profile(self):
         options = next(setting for setting in PROFILE['settings'] if 'resolution_height' in setting.get('defaults', {}))
         for choice in options['choices']:

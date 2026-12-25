@@ -47,8 +47,9 @@ The [changelog](CHANGELOG.md) has the full list, including earlier versions.
 
 - On Linux, Exhibition can show stretched triangles on the integrated Radeon
   in AMD Raphael processors. Use a dedicated GPU if you have one.
-- Live play runs at 60 images per second. Replays, match intros and scenes
-  between points play at the original 30. A higher rate for replays is planned.
+- Live play and the camera pan before a match run at 60 images per second.
+  Replays, the players' walk-on and scenes between points play at the original
+  30. A higher rate for replays is planned.
 - SSAA 2×2 at 4K needs more memory than a 6 GB graphics card can give it.
   Max Spin then uses 4K with the game's antialiasing.
 - Some edges still look stepped, such as seat rims and some flowers, because

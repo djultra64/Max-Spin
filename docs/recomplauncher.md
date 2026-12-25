@@ -41,8 +41,9 @@ through all mode switches.
 | Button prompts | Auto, Xbox, PlayStation or Nintendo Switch. |
 
 Under **Video**, **Replays and cutscenes** has no visible effect in a match.
-Replays, match intros and scenes between points play at the original 30 images
-per second with either choice, and live play runs at 60. See
+Replays, the players' walk-on and scenes between points play at the original 30
+images per second with either choice. Live play and the camera pan before a match
+run at 60. See
 [replays and cutscenes](graphics.md#replays-and-cutscenes).
 
 If the graphics card does not have enough memory for the selected resolution

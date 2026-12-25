@@ -57,6 +57,17 @@ int main(int argc, char **argv)
     if (argc == 2 && !strcmp(argv[1], "write")) {
         TopspinGraphicsCapabilities caps;
         topspin_graphics_capabilities_defaults(&caps);
+        /* Every choice survives a save; the default is not written. */
+        assert(value.interpolation == TOPSPIN_INTERPOLATION_PAN);
+        for (int i = 0; i < TOPSPIN_INTERPOLATION_COUNT; ++i) {
+            TopspinGraphicsSettings chosen = value;
+            char text[1536];
+            chosen.interpolation = (TopspinInterpolation)i;
+            assert(topspin_graphics_settings_format(&chosen, text, sizeof text, error, sizeof error));
+            assert(!strstr(text, "\ninterpolation=") == (i == TOPSPIN_INTERPOLATION_PAN));
+            assert(topspin_graphics_settings_parse(text, strlen(text), &stored, error, sizeof error));
+            assert(stored.interpolation == chosen.interpolation);
+        }
         if (!topspin_graphics_settings_apply("graphics.ini", &value, &caps, &stored, error, sizeof error) ||
             !topspin_graphics_settings_load("graphics.ini", &value, error, sizeof error)) {
             fprintf(stderr, "Cannot round trip graphics.ini: %s\n", error);
@@ -65,6 +76,11 @@ int main(int argc, char **argv)
         return 0;
     }
     if (!topspin_configure_render_scale()) return 2;
+    if (argc == 2 && !strcmp(argv[1], "interpolation")) {
+        const char *chosen = getenv("TOPSPIN_INTERP");
+        puts(chosen ? chosen : "not set");
+        return 0;
+    }
     unsigned w, h;
     topspin_render_output_size(&w, &h);
     if ((argc == 4 || argc == 7 || argc == 8) && !strcmp(argv[1], "fit")) {

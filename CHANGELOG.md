@@ -26,11 +26,12 @@ Notable changes to Max Spin. Dates are GitHub publication dates (UTC).
   cutscenes** in RecompLauncher. It has no visible effect in a match. Replays
   and scenes between points play at the original 30 images per second with
   either value.
-- Trial, off by default: `interpolation=on` in `Settings/graphics.ini` shows the
-  camera pan before a match, the players' walk-on, the scenes between points and
-  replays at 60 images per second. Max Spin draws an image between two of the
-  game's own. In replays the game's own images come one refresh later. `pan`
-  does this for the camera pan only. See `docs/graphics.md`.
+- The camera pan before a match plays at 60 images per second. Max Spin draws an
+  image between two of the game's own. `interpolation=off` in
+  `Settings/graphics.ini` goes back to the original 30. As a trial,
+  `interpolation=on` does the same for the players' walk-on, the scenes between
+  points and replays. In replays the game's own images then come one refresh
+  later, and motion can still be uneven. See `docs/graphics.md`.
 - `MaxSpin.log` has separate frame summaries for live play, scenes between
   points and replays, GPU times, and a line for each scene and replay.
 - `MaxSpin.log` tells how many images per second reached the display and how long

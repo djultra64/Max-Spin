@@ -20,7 +20,7 @@ typedef struct {
  TopspinWindowMode window_mode; /* Desktop fullscreen; saved/restart, same owner. */
  TopspinLanguage language; /* Game text and voices. Optional key, English when missing. */
  TopspinCinematicFps cinematic_fps;
- TopspinInterpolation interpolation; /* Trial. Optional key, off when missing and only written when on. */
+ TopspinInterpolation interpolation; /* Optional key, the pan only when missing and not written then. ON is a trial. */
 } TopspinGraphicsSettings;
 /* Resolution bits:720/900/1080/1440/1800/2160. AA/filter bits use their enums.
  * Cap bits:60/90/120/0. These are declared contracts, not GPU auto-detection. */
