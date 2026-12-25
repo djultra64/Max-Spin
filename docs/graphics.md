@@ -74,7 +74,7 @@ Leave `Saves` alone.
 | `window_mode` | `windowed` or `fullscreen` |
 | `language` | `english`, `french` or `german`. Optional. Without it the game uses English. |
 | `cinematic_fps` | `60` (default if omitted) or `original`. No visible effect in a match. |
-| `interpolation` | `off` (default if omitted), `pan` or `on`. Trial of 60 images per second for the camera pan before a match, or also for the players' walk-on and the scenes between points. Not for replays. |
+| `interpolation` | `off` (default if omitted), `pan` or `on`. Trial of 60 images per second for the camera pan before a match, or also for the players' walk-on, the scenes between points and replays. |
 
 The `language`, `cinematic_fps` and `interpolation` keys need v0.3.0 or newer.
 Saving Graphics Options preserves the three choices. Older versions reject an
@@ -85,8 +85,8 @@ With `interpolation`, Max Spin draws a picture between two of the game's own and
 shows it only if that cannot delay the game's next one. It has only been tried
 on one Linux PC. If a picture of the game ever has to wait for one of these,
 there are none in the rest of that scene. There are none at all unless the
-window can replace an image that it has not shown yet (`present_mode=MAILBOX` in
-`MaxSpin.log`), or while a display curve or a video is in use or something is
+window can replace an image that it has not shown yet (`present_mode=MAILBOX` or
+`IMMEDIATE` in `MaxSpin.log`), or while a display curve or a video is in use or something is
 drawn over the window.
 
 The extra pictures need graphics memory of their own: up to 190 MiB when the
@@ -95,14 +95,23 @@ with SSAA). They only use what the game leaves of the limit for drawing surfaces
 and give it back when the game needs it. Without room, `MaxSpin.log` says so
 once and the scene plays at 30.
 
-Replays stay at 30. So does the image right after a cut, and some of the crowd,
-light and overlays still change 30 times per second.
+A replay takes too long to draw for a picture in between to be ready before the
+game's next one. There it is shown in place of that one, which follows one
+refresh later. So in a replay the picture is 16.7 ms later than the sound,
+always by the same amount, except for the first image of a replay and of each
+shot. What comes before and after a replay keeps its time. If you skip a replay,
+its last image can be missing. `TOPSPIN_INTERP_REPLAY=0` leaves replays at 30.
+
+The image right after a cut stays for two refreshes. Some of the crowd, light and
+overlays still change 30 times per second, and so does the position of a small
+view in a replay while it comes in or grows. What it shows moves at 60.
 
 ## Replays and cutscenes
 
 The original game plays replays, match intros and scenes between points at 30
 images per second. Max Spin keeps that rate and holds each image for two
-refreshes at 60 Hz. Live play runs at 60. A higher rate for replays is planned.
+refreshes at 60 Hz. Live play runs at 60. For a higher rate see `interpolation`
+above.
 
 `cinematic_fps` has no visible effect in a match. `60` and `original` both play
 these sequences at 30, and only the reason written to `MaxSpin.log` changes.
