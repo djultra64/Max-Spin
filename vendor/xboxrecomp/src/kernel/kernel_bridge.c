@@ -2557,14 +2557,14 @@ static void kernel_vblank_tick(void)
     }
     if (!enabled || !QueryPerformanceCounter(&q) || q.QuadPart < 0)
         return;
-    if (!g_vblank_wait_deadline)
-        g_vblank_wait_deadline = q.QuadPart;
-    w32_sched_observer_vblank((uint64_t)q.QuadPart, (uint64_t)g_vblank_wait_deadline,
-                              clock.period, q.QuadPart >= g_vblank_wait_deadline);
-    if (q.QuadPart < g_vblank_wait_deadline)
+    const uint64_t now = (uint64_t)q.QuadPart, due = clock.release ? clock.release : now;
+    w32_sched_observer_vblank(now, due, clock.period, now >= due);
+    if (now < due) {
+        if (q.QuadPart >= g_vblank_wait_deadline) g_vblank_wait_deadline = (LONGLONG)due;
         return;
-    g_vblank_wait_deadline = (LONGLONG)pc_frame_clock_tick(
-        &clock, (uint64_t)q.QuadPart, (uint64_t)g_vblank_wait_deadline);
+    }
+    pc_frame_clock_tick(&clock, now, due);
+    g_vblank_wait_deadline = (LONGLONG)pc_frame_wake(&clock);
     count++;
     {
         /* Every 10 s with RECOMP_PTIMER_TRACE: the rate actually delivered. */

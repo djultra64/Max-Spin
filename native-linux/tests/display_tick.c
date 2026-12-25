@@ -15,9 +15,12 @@ static PcDisplayService service;
 void pc_display_connect(PcDisplayService fn) { service = fn; }
 static PcFrameService submit;
 void pc_display_connect_frame(PcFrameService fn) { submit = fn; }
-int64_t pc_display_shift(void) { return 0; }
-static uint64_t coming[4];             /* when the next ticks are due, from 1 */
-uint64_t pc_display_next_tick(unsigned ticks) { return ticks < 4 ? coming[ticks] : 0; }
+static uint64_t coming[PC_DISPLAY_LOOKAHEAD+1], epoch=1, last_tick;
+void pc_display_clock(PcDisplayClock *c)
+{
+    *c=(PcDisplayClock){.epoch=epoch,.ticks=1,.last_ns=last_tick};
+    memcpy(c->due,coming,sizeof coming);
+}
 #endif
 
 _Thread_local uint32_t g_eax,g_ecx,g_edx,g_esp,g_ebx,g_esi,g_edi,g_ebp,g_seh_ebp;
@@ -224,27 +227,42 @@ static void check_next_flip(void)
 {
 #ifdef TOPSPIN_PC_COMMANDS
     const uint64_t ms = 1000000;
-    uint64_t (*const flip)(uint64_t *) = pc_frame_host_callbacks()->next_flip;
-    uint64_t before;
+    int (*const flip)(PcFlipSlot *) = pc_frame_host_callbacks()->next_flip;
+    PcFlipSlot slot={0};
     if (!submit) return;
     prepare(0,0,40,0);
-    CHECK(service(CONTEXT+0x14,ISR,CONTEXT) && !flip(&before));
+    CHECK(service(CONTEXT+0x14,ISR,CONTEXT) && !flip(&slot));
     coming[1] = 1000*ms;
-    coming[2] = 1017*ms;                /* the clock is about to fall back a little */
+    coming[2] = 1017*ms;
     Q(0x1c8) = Q(0x1c0);
     CHECK(submit(CONTEXT+0x14,ISR,CONTEXT,0x10180000u|2u<<5|1u));
-    CHECK(flip(&before) == 1017*ms && before == 1000*ms);
-    /* The tick between comes, three milliseconds late. */
+    CHECK(!flip(&slot));              /* following slot is unknown */
+    coming[3] = 1034*ms;
+    CHECK(flip(&slot) && slot.due == 1017*ms && slot.before == 1000*ms && slot.after == 1034*ms);
+    PcFlipSlot wrong=slot;
+    ++wrong.serial;
+    CHECK(!flip(&wrong));
+    coming[2] -= ms;                  /* changed steering request */
+    CHECK(flip(&slot) && slot.due == 1016*ms);
     const uint64_t from = pc_frame_clock_ns();
-    coming[1] = 1018*ms;
-    coming[2] = 1035*ms;
+    coming[1] = 1035*ms;              /* missed a beat during the attempt */
+    coming[2] = 10496*ms/10;
     status = 1;
     summary = 1u << 24;
     CHECK(service(CONTEXT+0x14,ISR,CONTEXT) && !flips);
-    CHECK(flip(&before) == 1018*ms && before >= from && before <= pc_frame_clock_ns());
+    CHECK(flip(&slot) && slot.due == 1035*ms && slot.before >= from && slot.before <= pc_frame_clock_ns());
+    CHECK(slot.after == 10496*ms/10 && !slot.released);
     status = 1;
     summary = 1u << 24;
-    CHECK(service(CONTEXT+0x14,ISR,CONTEXT) && flips == 1 && !flip(&before));
+    CHECK(service(CONTEXT+0x14,ISR,CONTEXT) && flips == 1 && !flip(&(PcFlipSlot){0}));
+    CHECK(flip(&slot) && slot.released && slot.due >= from && slot.after == coming[1]);
+    /* What let an image go is the clock's own, whoever took the request. */
+    PcFlipSlot gone={.released=1};
+    CHECK(!flip(&gone));
+    last_tick = 1018*ms;
+    CHECK(flip(&gone) && gone.released && gone.epoch == epoch && gone.due == 1018*ms && gone.after == coming[1]);
+    ++epoch;
+    CHECK(!flip(&slot));
     memset(coming,0,sizeof coming);
 #endif
 }

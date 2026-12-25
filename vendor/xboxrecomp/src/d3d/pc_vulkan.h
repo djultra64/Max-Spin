@@ -239,11 +239,12 @@ PcVkResult pc_vk_present(PcVkFrame *frame);
 /* Render owner only. Consume this frame's fence waits and compile counts. */
 uint64_t pc_vk_frame_timing(uint32_t *shaders, uint32_t *pipelines);
 
-/* Render owner, immediately before pc_vk_present. shift_ns is how far the host
- * clock has been moved. Returns 1 and how far it should be if it has to move, so
- * that no image waits in the driver for a second refresh. With 0 it stays where
- * it is: there is nothing to do or nothing certain to go by. */
-int pc_vk_pace(int64_t shift_ns, int64_t *target_ns);
+/* Bind before starting the render owner. Invalidation is also available
+ * to the window thread, even if presentation stops altogether. */
+typedef struct { int64_t shift_ns; uint64_t generation, expires_ns; } PcVkClockTarget;
+void pc_vk_clock_connect(uint64_t (*generation)(int invalidate));
+void pc_vk_display_visible(int visible);
+int pc_vk_pace(int64_t shift_ns, int64_t spent_ns, PcVkClockTarget *target);
 /* Any thread. The window, its display or the mode of that display may be another
  * one now, so nothing measured before counts for the clock. */
 void pc_vk_display_changed(void);

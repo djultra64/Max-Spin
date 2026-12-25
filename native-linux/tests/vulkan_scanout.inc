@@ -63,10 +63,10 @@ static int sample_scanout(int steered,int covered)
             for(unsigned k=0;k<4;++k) {v[k].w=v[k].fog=1;v[k].color=0xffceff40;}
             PcVkFrame receipt;
             pc_vk_identify_present(++id);
-            int64_t target=0;
-            const int move=pc_vk_pace((int64_t)((double)pc_frame_shift*ns),&target);
-            if(move) pc_frame_shift_wanted=(int64_t)((double)target/ns);
-            pc_frame_shift_lease=move ? PC_FRAME_SHIFT_LEASE : 0;
+            PcVkClockTarget target={0};
+            const int move=pc_vk_pace((int64_t)((double)pc_frame_shift*ns),(int64_t)((double)pc_frame_spent*ns),&target);
+            pc_frame_request((PcFrameTarget){pc_frame_generation,move ? (uint64_t)((double)target.expires_ns/ns) : 0,
+                                             (int64_t)((double)target.shift_ns/ns)});
             if(!pc_vk_clear(NULL,PC_VK_CLEAR_COLOR,0xff103870,1,0) || !pc_vk_draw_screen(PC_VK_QUADS,v,4,1) ||
                pc_vk_present(&receipt)!=PC_VK_QUEUED) return 1;
             PcVkFrameEvent events[32];

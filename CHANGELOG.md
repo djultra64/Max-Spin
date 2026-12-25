@@ -40,12 +40,13 @@ Notable changes to Max Spin. Dates are GitHub publication dates (UTC).
 
 ### Changed
 
-- After a scene, a replay or a pause, one image too many could stay in the graphics
-  driver until the next hitch. Every image then appeared one refresh later, and the
-  game reacted 17 to 33 ms later. On Windows, with drivers that report when an image
-  was shown and a display at 60 Hz, the game now notices this and lets its clock
-  fall back once by a refresh. The speed of the game does not change, and all such
-  delays together stay under 0.1 seconds.
+- On Windows and Linux, supported drivers report when an extra queued image
+  adds a refresh of delay. The game clock stays independent by default.
+  Experimental steering can cost up to 100 ms of game time per worker.
+  See [display timing](docs/troubleshooting.md#display-timing-and-game-speed).
+- After a hitch the 60 Hz clock of the game goes back to its beat. Before, each hitch
+  moved it against the display, and images could wait longer or be shown twice until
+  the next one.
 - The renderer does less repeated texture and material work per frame and
   saves pipeline cache snapshots in the background.
 - In automated play sessions, live play stayed at 60 images per second. On

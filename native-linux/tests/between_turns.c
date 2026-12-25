@@ -22,7 +22,9 @@ static unsigned errors, test_line;
 
 /* ── The clock and the display ─────────────────────────────────────────── */
 static uint64_t now, slot, tick, release_at;    /* release_at: the picture is let go, 0 if it was at once */
-static int slot_known;
+static int slot_known, clock_silent;    /* the host knows the request; the clock says nothing at all */
+static int jitter;                      /* the clock lets go this much later than it said */
+static uint64_t id;                     /* of the picture */
 static uint64_t pc_commands_now(void) { return now; }
 static int guest_turn_leave(void) { return 1; }
 static void guest_turn_return(int left) { (void)left; }
@@ -32,7 +34,22 @@ static int nv2a_flip_wait_until(uint64_t t)
     if (now < release_at && now < t) now = t < release_at ? t : release_at;
     return now < release_at;
 }
-static uint64_t next_flip(uint64_t *before) { *before = slot - R; return slot_known && nv2a_flip_stalled() ? slot : 0; }
+/* The ticks stay on their beat, also after a late one. */
+static int next_flip(PcFlipSlot *s)
+{
+    const int gone = s->released && !s->epoch, same = s->epoch && s->serial == (uint32_t)id;
+    if (clock_silent || (!gone && !slot_known) || (s->epoch && !same)) return 0;
+    if (gone || (same && !nv2a_flip_stalled())) {
+        uint64_t last = tick;
+        while (last + R <= now) last += R;
+        *s = (PcFlipSlot){ .epoch = 1, .due = last + (last == tick ? (uint64_t)jitter : 0), .after = last + R,
+                           .serial = (uint32_t)id, .released = 1 };
+        return 1;
+    }
+    if (!nv2a_flip_stalled()) return 0;
+    *s = (PcFlipSlot){ .epoch = 1, .before = slot - R, .due = slot, .after = slot + R, .serial = (uint32_t)id };
+    return 1;
+}
 static const PcFrameCallbacks host = { .next_flip = next_flip };
 const PcFrameCallbacks *pc_frame_callbacks(void) { return &host; }
 
@@ -203,11 +220,9 @@ typedef struct {
     uint32_t inset;                     /* flags of the second view's draws; 1u << 31: they name no view */
     float inset_cam;
 } Picture;
-static uint64_t id;
 static uint32_t update;
 static float camera;
 static uint64_t slot_of[4096];
-static int jitter;                      /* the clock lets go this much later than it said */
 
 /* 40 things that stand still, seen by a camera that moves with each step. */
 static void draws(uint32_t view, float cam, double size, uint32_t flags, int named, unsigned actors, int shadow)
@@ -269,12 +284,13 @@ static void picture(const Picture *asked)
     slot = due;
     slot_of[id] = due;
     release_at = due > now ? due + (uint64_t)jitter : 0;
-    tick = due > now ? due : now;
+    tick = due > now ? due : due + (now - due) / R * R;
     if (between_mode()) between_show(&t);
     between_later_wait(&t);
     const int waited = nv2a_flip_stalled();
     if (now < release_at) now = release_at + 100000;
     release_at = 0;
+    if (jitter >= (int)R) tick += R;                    /* that beat was left out */
     if (between_use) between_released(&t, waited);
     renderer_present(id);
     if (between_use) between_presented(&t);
@@ -309,9 +325,9 @@ static void begin(unsigned line)
     v.title_ns = v.second_ns = 3 * MS;
     v.result = PC_VK_BETWEEN_DRAWN;
     v.queued = PC_VK_NS_UNKNOWN;
-    jitter = 0;
+    jitter = clock_silent = 0;
     between_on = between_closed = between_two = 0;
-    between_let_go = 0;
+    between_turn = (PcFlipSlot){0};
     now += 100 * MS;
     tick = now;
     release_at = 0;
@@ -584,6 +600,45 @@ static void check_delays(void)
     CHECK(v.draws == before + 1 && !mid.plan.calm, "the replay is tried at once");
 }
 
+/* A late tick, one that is left out and a clock that says nothing. None of it
+ * is the doing of the picture in between, and a replay stays one tick behind. */
+static void check_clock(void)
+{
+    for (int replay = 0; replay < 2; ++replay)
+        for (int skip = 0; skip < 2; ++skip) {
+            BEGIN();
+            run(replay ? REPLAY(1, .cut = 1) : SCENE(3, .cut = 1), 12);
+            const unsigned shown = between_shown();
+            jitter = skip ? (int)R : 5 * (int)MS;
+            run(replay ? REPLAY(1) : SCENE(3), 1);
+            jitter = 0;
+            const uint64_t late = id;
+            run(replay ? REPLAY(1) : SCENE(3), 20);
+            settle(R);
+            EXPECT(2, late - 1, replay ? LATER : NOW);
+            EXPECT(late + 1, id, replay ? LATER : NOW);
+            const int64_t at = behind(late), want = (int64_t)((replay ? R : 0) + (skip ? R : replay ? 0 : 5 * MS));
+            CHECK(at >= want && at < want + (int64_t)MS, "%lld us after its slot", (long long)at / 1000);
+            CHECK(mid.clock == 1 && !mid.delayed && !mid.plan.ended && !mid.left_out && between_shown() > shown + 10,
+                  "replay %d, skip %d: clock %u, delays %u, left out %u", replay, skip, mid.clock, mid.delayed, mid.left_out);
+        }
+    BEGIN();
+    clock_silent = 1;
+    run(REPLAY(1, .cut = 1), 10);
+    run(SCENE(3, .cut = 1), 10);
+    EXPECT(2, id, NOW);
+    CHECK(!between_shown() && !v.draws && !mid.delayed && !mid.held_back, "%u drawn", v.draws);
+    /* It stops inside a shot: the rest of that stays at its own time. */
+    BEGIN();
+    run(REPLAY(1, .cut = 1), 6);
+    clock_silent = 1;
+    run(REPLAY(1), 1);
+    clock_silent = 0;
+    run(REPLAY(1), 6);
+    EXPECT(2, 7, LATER);
+    EXPECT(8, id, NOW);
+}
+
 /* A step without room costs itself. */
 static void check_room(void)
 {
@@ -737,6 +792,7 @@ int main(void)
     check_ends();
     check_never_back();
     check_delays();
+    check_clock();
     check_room();
     check_prepare();
     check_live();

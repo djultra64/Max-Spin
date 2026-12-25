@@ -7665,6 +7665,7 @@ static int wsi_format_blits(VkFormat format)
 
 static void swapchain_make(void)
 {
+    pc_vk_display_changed();
     VkSurfaceCapabilitiesKHR caps;
     VkSwapchainCreateInfoKHR ci = { VK_STRUCTURE_TYPE_SWAPCHAIN_CREATE_INFO_KHR };
     VkSurfaceFormatKHR fmts[64];
