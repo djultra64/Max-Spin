@@ -268,6 +268,24 @@ static void check_late_cause(void)
     CHECK(CAUSE(.ended=slot-9*ms,.released=slot+5*ms,.presented=slot+6*ms,.waited=1) == BETWEEN_WAITED);
 #undef CAUSE
 }
+
+/* Given late to the window, and what the display says of it. */
+static void check_shown_late(void)
+{
+    const int64_t ms = 1000000, refresh = 16666667;
+    BetweenUsual usual = {0};
+    for (unsigned i = 0; i < 4; ++i) between_usual_add(&usual, 14*ms);
+    CHECK(between_shown_late(&usual,14*ms,refresh));    /* too few to know */
+    between_usual_add(&usual, 15*ms);
+    CHECK(!between_shown_late(&usual,14*ms,refresh) && !between_shown_late(&usual,20*ms,refresh));
+    CHECK(between_shown_late(&usual,31*ms,refresh) && between_shown_late(&usual,48*ms,refresh));
+    /* One that was late itself does not move what is usual, a display that
+     * shows them at another point of its refresh does. */
+    between_usual_add(&usual, 48*ms);
+    CHECK(between_shown_late(&usual,31*ms,refresh));
+    for (unsigned i = 0; i < BETWEEN_USUAL; ++i) between_usual_add(&usual, 2*ms);
+    CHECK(!between_shown_late(&usual,3*ms,refresh) && between_shown_late(&usual,18*ms,refresh));
+}
 #endif
 
 int main(void)
@@ -281,6 +299,7 @@ int main(void)
     reject_unknown();
     check_next_flip();
     check_late_cause();
+    check_shown_late();
 #endif
     check_requests();
     unsigned long long legacy = 0;

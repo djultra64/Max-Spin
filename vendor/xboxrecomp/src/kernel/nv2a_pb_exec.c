@@ -4120,6 +4120,8 @@ static int blit_method(uint32_t subch, uint32_t method, uint32_t param)
 
 void nv2a_pb_exec_method(uint32_t subch, uint32_t method, uint32_t param)
 {
+    static unsigned polls;
+    if (mid.later && !(++polls & 7u)) between_later(0);
     if (!method_initialized) {
         method_initialized = 1;
         s_gpu.color_mask = 0x01010101u;           /* all channels, as reset */
@@ -4502,8 +4504,10 @@ void nv2a_pb_exec_method(uint32_t subch, uint32_t method, uint32_t param)
             frame_stage(PC_FRAME_STAGE_STALLED, 0);
             flip_wait_enter();
             if (between_mode()) between_show(&staged);
+            between_later_wait();
+            const int waited = nv2a_flip_stalled();
             nv2a_flip_wait();
-            if (mid.slot) mid.released = pc_commands_now();
+            between_released(waited);
             s_gpu.flip_read=(nv2a_flip_surface()>>24)&7u;
         } else {
             frame_stage(PC_FRAME_STAGE_STALLED, 0);
@@ -4533,7 +4537,7 @@ void nv2a_pb_exec_method(uint32_t subch, uint32_t method, uint32_t param)
             history_record(PB_HISTORY_PRESENT,NV097_FLIP_STALL,completed_color,1);
             extern void pgraph_d3d11_frame_end_tagged(void (*before_present)(void));
             pgraph_d3d11_frame_end_tagged(before_host_present);
-            if (mid.slot) between_presented();
+            if (mid.slot) between_presented(staged.present_id);
             nv2a_pb_cost_state(PC_EXEC_BUSY);
             staged = (PcFrameTag){0};
             completed = requested = 0;
