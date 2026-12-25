@@ -47,6 +47,7 @@ def kernel_units(sdk):
         bridge[bridge.index('#define PGRAPH_SWM_QUEUE'):bridge.index('#include "pc_display_service.inc"')],
         '#include "kernel/pc_display_service.inc"',
         '#include "kernel/pc_frame_dispatch.inc"',
+        '#include "kernel/interrupt_service.inc"',
         functions(bridge, 'static int kernel_nv2a_deliver(void)\n{'),
     )) + '\n'
 

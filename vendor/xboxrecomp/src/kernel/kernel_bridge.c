@@ -2434,7 +2434,7 @@ static int kernel_raise_interrupt(uint32_t vector)
     { int _irql = xbox_IrqlEnterInterrupt(16); fn(); xbox_IrqlLeaveInterrupt(_irql); }
     return (int)(g_eax & 1u);
 }
-
+#include "interrupt_service.inc"
 /* ── NV2A interrupts, as the hardware raises them ─────────────────────────
  *
  * Three units interrupt a title here: PCRTC (the vertical blank), PTIMER (the
@@ -2905,7 +2905,7 @@ static int kernel_nv2a_deliver(void)
     before_tail = (uint32_t)g_dpc_tail;
     InterlockedExchange(&g_gpu_servicing, 1);
     const int direct_display = summary == NV2A_PMC_INTR_PCRTC && pc_display_deliver();
-    claimed = direct_display ? 1 : kernel_raise_interrupt(NV2A_VECTOR);
+    if (!isr_raise(NV2A_VECTOR, direct_display, &claimed)) { InterlockedExchange(&g_gpu_servicing, 0); return 0; }
     kernel_drain_dpcs();
     InterlockedExchange(&g_gpu_servicing, 0);
     /* A unit nobody models cannot be acknowledged; do it for the title. */

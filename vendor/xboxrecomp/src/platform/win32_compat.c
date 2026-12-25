@@ -144,6 +144,7 @@ static __thread gc_thread *t_gc;
  * The urgent-preemption signal must not suspend an interrupt-disabled guest. */
 static __thread volatile sig_atomic_t gc_interrupts_disabled;
 static __thread sigset_t gc_interrupts_previous_mask;
+static __thread volatile sig_atomic_t gc_kept;      /* guest_turn_keep, nested */
 static gc_thread *gc_all;                   /* under gc_lock */
 
 static void gc_set_state(gc_thread *t, int state)
@@ -234,7 +235,7 @@ static void gc_preempt(int sig, siginfo_t *si, void *uctx)
     (void)sig; (void)si;
     if (t && t->holding && !t->busy) {
         uintptr_t pc = mmio_trap_pc(uctx);
-        if (pc >= gc_code_lo && pc < gc_code_hi) {
+        if (!gc_kept && pc >= gc_code_lo && pc < gc_code_hi) {
             gc_handoffs++;
             t->pending = 0;
             gc_release(t);
@@ -335,7 +336,7 @@ void guest_turn_checkpoint(void)
 {
     gc_thread *t = t_gc;
 
-    if (!gc_interrupts_disabled && t && t->pending) {
+    if (!gc_interrupts_disabled && !gc_kept && t && t->pending) {
         t->pending = 0;
         gc_note_late(t);
         if (t->holding) {
@@ -386,6 +387,11 @@ static int gc_block(void)
 
     if (gc_interrupts_disabled || !t || !t->holding)
         return 0;
+    if (gc_kept) {
+        static volatile LONG told;
+        if (InterlockedIncrement(&told) == 1)
+            fprintf(stderr, "  [KERNEL] an interrupt service routine blocked and gave up the guest CPU\n");
+    }
     if (t->pending) {
         t->pending = 0;
         gc_note_late(t);
@@ -425,7 +431,21 @@ void guest_turn_interrupts_enable(void)
 
 int guest_turn_interrupts_enabled(void) { return !gc_interrupts_disabled; }
 
-int guest_turn_leave(void)       { return gc_block(); }
+int guest_turn_keep(void)
+{
+    if (!t_gc || !t_gc->holding)
+        return 0;
+    gc_kept++;
+    return 1;
+}
+
+void guest_turn_keep_end(int kept)
+{
+    if (kept)
+        gc_kept--;      /* who asked meanwhile is served at the next checkpoint */
+}
+
+int guest_turn_leave(void)       { return gc_kept ? 0 : gc_block(); }
 void guest_turn_return(int left) { gc_unblock(left); }
 
 /* Let a waiting thread run, as a yield on one core does. */
@@ -434,7 +454,7 @@ static void gc_yield(void)
     gc_thread *t = t_gc;
     int waiting;
 
-    if (!t || !t->holding)
+    if (!t || !t->holding || gc_kept)
         return;
     t->busy = 1;
     pthread_mutex_lock(&gc_lock);
@@ -891,22 +911,44 @@ VOID InitializeCriticalSectionAndSpinCount(LPCRITICAL_SECTION cs, DWORD spin)
     cs->SpinCount = spin;
 }
 
+/* The owner as a guest thread, NULL for any other host thread. */
+static void cs_owner(LPCRITICAL_SECTION cs, void *owner)
+{
+    __atomic_store_n(&cs->OwningThread, owner, __ATOMIC_RELEASE);
+}
+
+/* The thread keeps the guest CPU. A host thread leaves the lock without it, so
+ * it is waited for. A guest thread that owns the lock cannot, so 0: the caller
+ * gives the CPU up as for any other wait. */
+static int cs_enter_kept(LPCRITICAL_SECTION cs)
+{
+    while (pthread_mutex_trylock((pthread_mutex_t *)cs->LockSemaphore) != 0) {
+        if (__atomic_load_n(&cs->OwningThread, __ATOMIC_ACQUIRE))
+            return 0;
+        nanosleep(&(struct timespec){ 0, 20000 }, NULL);
+    }
+    return 1;
+}
+
 VOID EnterCriticalSection(LPCRITICAL_SECTION cs)
 {
     if (!cs->LockSemaphore) InitializeCriticalSection(cs);
-    if (pthread_mutex_trylock((pthread_mutex_t *)cs->LockSemaphore) != 0) {
+    if (pthread_mutex_trylock((pthread_mutex_t *)cs->LockSemaphore) != 0 && !(gc_kept && cs_enter_kept(cs))) {
         /* Its owner may need the guest CPU to get as far as leaving. */
         int blocked = gc_block();
         pthread_mutex_lock((pthread_mutex_t *)cs->LockSemaphore);
+        cs_owner(cs, t_gc);     /* before it waits for the guest CPU */
         gc_unblock(blocked);
     }
+    cs_owner(cs, t_gc);
     cs->RecursionCount++;
 }
 
 VOID LeaveCriticalSection(LPCRITICAL_SECTION cs)
 {
     if (!cs->LockSemaphore) return;
-    cs->RecursionCount--;
+    if (--cs->RecursionCount == 0)
+        cs_owner(cs, NULL);
     pthread_mutex_unlock((pthread_mutex_t *)cs->LockSemaphore);
 }
 
@@ -914,6 +956,7 @@ BOOL TryEnterCriticalSection(LPCRITICAL_SECTION cs)
 {
     if (!cs->LockSemaphore) InitializeCriticalSection(cs);
     if (pthread_mutex_trylock((pthread_mutex_t *)cs->LockSemaphore) == 0) {
+        cs_owner(cs, t_gc);
         cs->RecursionCount++;
         return TRUE;
     }
@@ -1024,14 +1067,17 @@ BOOL SleepConditionVariableCS(PCONDITION_VARIABLE cv, PCRITICAL_SECTION cs, DWOR
     pthread_cond_t  *c = (pthread_cond_t  *)cv->Ptr;
     pthread_mutex_t *m = (pthread_mutex_t *)cs->LockSemaphore;
     int blocked = gc_block();
+    cs_owner(cs, NULL);
     if (ms == INFINITE) {
         pthread_cond_wait(c, m);
+        cs_owner(cs, t_gc);
         gc_unblock(blocked);
         return TRUE;
     }
     struct timespec ts;
     deadline_from_ms(ms, &ts);
     int rc = pthread_cond_timedwait(c, m, &ts);
+    cs_owner(cs, t_gc);
     gc_unblock(blocked);
     if (rc == ETIMEDOUT) { SetLastError(WAIT_TIMEOUT); return FALSE; }
     return TRUE;

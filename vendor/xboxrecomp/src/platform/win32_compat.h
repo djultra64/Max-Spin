@@ -616,6 +616,15 @@ void guest_turn_checkpoint(void);
 void guest_turn_interrupts_disable(void);
 void guest_turn_interrupts_enable(void);
 int guest_turn_interrupts_enabled(void);
+/* Around a device's service routine, which nothing below its level interrupts
+ * on the console: from one to the other the thread keeps the guest CPU, in the
+ * title's code, at a checkpoint and when it yields. Independent of the guest's
+ * own CLI and STI. 0 if the thread has not joined, and then nothing is kept:
+ * other threads run beside it. guest_turn_keep_end takes what it returned.
+ * A lock that a thread waiting for the guest CPU owns is the exception: then
+ * that thread runs first. */
+int  guest_turn_keep(void);
+void guest_turn_keep_end(int kept);
 /* Times the holder was interrupted to hand over, and signals sent to ask. */
 void guest_turn_counts(uint64_t *handoffs, uint64_t *kicks);
 /* The longest a thread that was due to run at once (woken, or time-critical)

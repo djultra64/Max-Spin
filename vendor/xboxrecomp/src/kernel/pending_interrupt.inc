@@ -1,5 +1,5 @@
 /* The audio processor's interrupt (vector 5), and where it can reach the title.
- * Included by kernel_bridge.c after kernel_raise_interrupt. Own work: djultra64.
+ * Included by kernel_bridge.c after interrupt_service.inc. Own work: djultra64.
  *
  * On the console a device interrupt stops whatever runs below its level, a
  * deferred routine or a thread at DISPATCH_LEVEL included. Here one host
@@ -16,33 +16,19 @@
 #include "apu/apu_wait_trace.h"
 
 #define APU_INTERRUPT_VECTOR 5u
-#define APU_INTERRUPT_LEVEL  16     /* what kernel_raise_interrupt runs at */
 #define APU_INTERRUPT_ROUNDS 4      /* level-triggered: again while it is up */
 
 extern int xbox_ApuIrqPending(void);
 extern RECOMP_TLS uint32_t g_ebp;
-
-/* One service routine at a time. On Windows the owner of a host lock also
- * keeps the guest CPU, so no title thread sees the routine half done. */
-static CRITICAL_SECTION g_apu_isr_lock;
-static INIT_ONCE g_apu_isr_once = INIT_ONCE_STATIC_INIT;
-
-static BOOL CALLBACK apu_isr_lock_init(PINIT_ONCE o, PVOID p, PVOID *c)
-{
-    (void)o; (void)p; (void)c;
-    InitializeCriticalSection(&g_apu_isr_lock);
-    return TRUE;
-}
 
 /* Call the title's service routine once. Negative when it was not called; the
  * line is then still up and is looked at again later. */
 static int kernel_apu_deliver(int nested)
 {
     static unsigned count;
-    int claimed;
+    int claimed, kept;
 
-    InitOnceExecuteOnce(&g_apu_isr_once, apu_isr_lock_init, NULL, NULL);
-    if (!TryEnterCriticalSection(&g_apu_isr_lock))
+    if (!isr_enter(nested, &kept))
         return -1;
     apu_wait_event(APU_WAIT_ISR_BEGIN, (uint32_t)nested, 0, 0);
     claimed = kernel_raise_interrupt(APU_INTERRUPT_VECTOR);
@@ -51,7 +37,7 @@ static int kernel_apu_deliver(int nested)
         fprintf(stderr, "  [APU] interrupt -> ISR %s (#%u)\n",
                 claimed < 0 ? "not callable" : claimed ? "claimed it"
                 : "declined it", count);
-    LeaveCriticalSection(&g_apu_isr_lock);
+    isr_leave(kept);
     return claimed;
 }
 
@@ -73,9 +59,11 @@ static void apu_wait_look(int level)
 
 /* Take a pending audio interrupt here, if the console would.
  *
- * Below DISPATCH_LEVEL there is nothing to do: the worker is urgent, and gets
- * the guest CPU at the next checkpoint. At or above the device's level, inside
- * its own routine or with interrupts disabled, the line stays up and waits.
+ * Only at DISPATCH_LEVEL, where the title was seen to wait. Below it there is
+ * nothing to do: the worker is urgent, and gets the guest CPU at the next
+ * checkpoint. Above it, inside a device's routine or with interrupts disabled,
+ * the line stays up and waits. So it does where a title thread cannot keep the
+ * guest CPU for the routine (isr_enter).
  * Deferred work the routine queues also waits, for the end of what it
  * interrupted. RECOMP_APU_NESTED_IRQ=0 brings back delivery by the worker
  * alone, for comparison. */
@@ -90,7 +78,7 @@ void xbox_InterruptPoint(void)
     }
     if (apu_wait_trace_on())
         apu_wait_look(level);
-    if (!nested || level < DISPATCH_LEVEL || level >= APU_INTERRUPT_LEVEL ||
+    if (!nested || level != DISPATCH_LEVEL ||
         !xbox_ApuIrqPending() || !guest_turn_interrupts_enabled())
         return;
 
