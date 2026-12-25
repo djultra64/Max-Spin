@@ -276,11 +276,10 @@ part started, so the last one is the most complete. A separate
 | `fence_p95` | Time spent waiting for the GPU. 95% of frames took this long or less. |
 | `shaders`, `pipelines` | Graphics programs that had to be prepared while playing. High numbers can explain stutter on a first run. |
 
-### What the display showed
+### Display timing and game speed
 
-The times above end when an image is handed to the graphics driver. If the
-driver can tell when each image reached the display, two more places in the log
-say so. The first is a line every two seconds:
+The times above end at the graphics driver. When the driver reports output
+times, the log includes a summary every two seconds like this one.
 
 ```text
 [FRAME-PACING] queued=<n> ... screen=<x>/s results=<n> certain=<n> doubtful=<n> replaced=<n> no_time=<n> lost=<n> unasked=<n> pending=<n> screen_interval_ms p50=<ms> p95=<ms> max=<ms> delay_ms mean=<ms> max=<ms> waited_extra=<n> clock=<state> moved_ms=<ms> corrections=<n> returns=<n> misses=<n>
@@ -288,35 +287,40 @@ say so. The first is a line every two seconds:
 
 | Field | Meaning |
 | --- | --- |
-| `screen` | Different images per second on the display, measured between display times. Stretches with images of an unknown fate are left out. `unknown` means that the driver told nothing. |
+| `screen` | Rate from first-pixel output times reported by the driver. This cannot establish whether pixels changed or when the panel showed them. Gaps with unknown outcomes are excluded. `unknown` means that the driver told nothing. |
 | `results` | Images whose fate became known since the last line. It is the sum of the next four fields. |
 | `certain` | Images with a display time that can be true. Only these count for the times in this line and for the clock. |
-| `doubtful` | Images with a display time that cannot be true, for example before the image was finished or between two refreshes. They were shown, but not at that time. |
+| `doubtful` | Images with a display time that cannot be true, for example before the image was finished or between two refreshes. Their actual timing is uncertain. |
 | `replaced` | Images that a later one replaced: the images before and after them were shown at two refreshes in a row. |
-| `no_time` | Images without a time from the driver. Why is not known. A window behind another one can cause this. |
-| `lost` | Those of them for which the driver did not answer within a second. |
+| `no_time` | Images without a usable time, including expired reports and changes of window or clock. A window behind another one can cause this. |
+| `lost` | Requests still unanswered when their 250 ms lifetime expired. |
 | `unasked`, `pending` | Images without a request, because too many answers are missing, and images still waiting for one. |
 | `screen_interval_ms` | Time between two images on the display. |
 | `delay_ms` | From handing over an image to the refresh that shows it. Late images make the game feel slow to react even at 60 FPS. |
-| `waited_extra` | Images that were finished 1 ms or more before a refresh and were shown at a later one. |
+| `waited_extra` | Images whose estimated wait after GPU work exceeded one refresh by more than 1 ms. Repeated high counts can reveal an extra queued image even when the clock is off. |
 | `clock` | What the 60 Hz clock of the game does about that, see below. |
-| `moved_ms` | How far the clock is behind its own schedule now. Never more than 100 ms. It falls by itself, see below. |
+| `moved_ms` | Net displacement from experimental steering in this worker. A return reduces it. |
 | `corrections`, `returns` | How often it was moved, and how often a part of that was given back. |
-| `misses` | How often the display let a refresh pass although the image was there and nothing had come late. |
+| `misses` | Suspected missed refreshes inferred from wait changes at even queue intervals while steering is enabled. |
 
-The clock runs on its own and keeps its beat. After a late tick the next ones make
-up for it, and after a longer stall the beats it missed are left out as a whole. If
-an image too many stays in the driver, the clock falls back once, spread over half a
-second, and the driver catches up. That leaves each image ready about 9 ms before
-the refresh that shows it. A program that begins with a wait of nearly a whole
-refresh is brought there as well.
+By default on Windows and Linux, the game keeps its own 60 Hz schedule.
+The timer carries fractions of a counter tick. After a late wake it recovers up
+to one eighth of a period on each following tick. A whole deadline that has
+already passed during a stall is counted as skipped. No burst of ticks follows.
+A driver can keep an extra image queued indefinitely, adding about 16.7 ms at
+60 Hz even when the output rate looks steady.
 
-The schedule of the clock then takes this delay over, 17 ms in 20 seconds, without a
-change of the clock. So the game is never delayed by more than 100 ms at once, and by
-less than 0.1 % over any longer time. A correction that did not shorten the wait is
-not repeated for ten seconds, and after three of them for as long as the window stays.
-Each change of the state is a line that begins with `[SCANOUT-CLOCK]` and gives the
-reason:
+`RECOMP_SCANOUT_CLOCK=1` enables **experimental steering** on either platform.
+Only this exact value allows measured display times to move the game clock.
+The experiment also tries to shorten a long initial wait after observing 120
+images. It can cost up to six periods of game time (100 ms at 60 Hz) **per
+worker process**. A change of program, such as entering a match, starts a new
+allowance. Time returned during a scene never replenishes it. Stalls cost
+additional time. Audio runs independently and may get ahead of the action.
+
+A correction with no apparent effect causes a 10 second pause, then 20 seconds
+after the second failure. Three failures disable further attempts for that
+display generation. `[SCANOUT-CLOCK]` records the changes.
 
 | State | Meaning |
 | --- | --- |
@@ -337,14 +341,24 @@ images on the display, `delay_*` the time from handing over to the display and
 `waited_*` the part of it after the graphics card had finished the image.
 `scanout=unknown` means that nothing could be measured.
 
-At the end of each part of the game, `[DISPLAY-CLOCK]` compares its clock with the
-one of the computer: `elapsed_ms` is `ticks` at 60 per second, plus `stalled_ms` for
-time lost when the computer stopped the game, plus `settled_ms` and `moved_ms` for the
-corrections: what the schedule took over of them, and the rest.
+Each worker ends with a `[DISPLAY-CLOCK]` line. `epoch` identifies the
+current schedule. A foreground resume or a gap of at least one second between
+timer dispatches starts a fresh epoch. `ticks` counts timer pulses in this
+epoch, including the first. `elapsed_ms` spans the first and last dispatches,
+so `ticks_per_s` uses one fewer interval than pulses. `last_ns` is the last
+dispatch on the host monotonic clock. These counts cannot confirm how many
+guest updates ran.
 
-`RECOMP_SCANOUT=0` turns all of this off and `RECOMP_SCANOUT_CLOCK=0` only the
-changes of the clock. On Linux the clock stays alone unless `RECOMP_SCANOUT_CLOCK=1`
-is set. `RECOMP_SCANOUT_TRACE=<file>` writes one row for each image.
+`skipped` and `skipped_ms` count whole missed deadlines and their duration.
+`phase_ms` is the remaining recoverable delay at the next deadline.
+`spent_ms` totals positive steering steps since the worker started.
+`moved_ms` subtracts returns. Neither includes skipped or recoverable time.
+`steer_requested` reports the switch. The pacing line shows the current
+steering state in `clock` and the measured output rate in `screen`.
+
+`RECOMP_SCANOUT=0` disables display timing and steering. With timing available,
+`RECOMP_SCANOUT_TRACE=<file>` records individual image results.
+
 ### Replays and scenes
 
 A match writes one line at the start of each replay or scene between points, and
