@@ -44,6 +44,7 @@ int main(int argc, char **argv) {
     double slack = 0;
     for (long i = 0; i < ticks; ++i) {
         uint64_t now = due + (uint64_t)chance(200000);
+        if (!i) now = due; /* the first dispatch establishes the epoch */
         const int due_stop = stall && i % stall == stall - 1, stopped = due_stop && !IS("ticks");
         if (due_stop) {
             now += (uint64_t)(IS("ticks") ? 3e6 + chance(40e6) : 5e6 + chance(400e6));
@@ -55,20 +56,22 @@ int main(int argc, char **argv) {
 
         int64_t target;
         const int64_t shift = pc_frame_shift;
+        lock.spent = pc_frame_spent;
         const int moves = pc_scanout_pace(&lock, shift, now, &target);
-        if (moves) pc_frame_shift_wanted = target;
-        pc_frame_shift_lease = moves ? PC_FRAME_SHIFT_LEASE : 0;
+        pc_frame_request((PcFrameTarget){pc_frame_generation, moves ? lock.good + PC_SCANOUT_FRESH : 0,
+                                           moves ? target : 0});
         due = pc_frame_clock_tick(&clock, now, due);
+        if (due - now < clock.period - clock.period / 8 || pc_frame_spent > 6 * (int64_t)clock.period ||
+            pc_frame_shift < 0 || pc_frame_shift > pc_frame_spent) return 3;
 
         /* Two ticks for each image in a scene at half the rate. */
         const int half = IS("half") && i % 7200 >= 3600;
         const double error = (double)due - (double)begin - (double)(i + 1) * 1e9 / 60 - loss;
         if (error < error_low) error_low = error;
         if (error > error_high) error_high = error;
-        /* Six periods, and what its own schedule can have taken over by now. */
-        const double most = (double)clock.period * (6 + (double)(i + 1) / PC_FRAME_SHIFT_SETTLE);
+        const double most = (double)clock.period * 6;
         if (error - most > over) over = error - most;
-        const double apart = fabs((double)due - (double)plain_due - (double)(pc_frame_shift + pc_frame_settled));
+        const double apart = fabs((double)due - (double)plain_due - (double)pc_frame_shift);
         if (apart > worst) worst = apart;
         if (pc_frame_shift > highest) highest = pc_frame_shift;
         if (half && i % 2) continue;
@@ -130,17 +133,16 @@ int main(int argc, char **argv) {
     }
     printf("{'state': '%s', 'shift': %.6f, 'highest': %.6f, 'low': %.6f, 'high': %.6f, 'apart': %.6f, 'loss': %.6f,"
            " 'stalls': %.6f, 'slow': %ld, 'quiet': %ld, 'repeated': %ld, 'replaced': %ld, 'corrections': %u,"
-           " 'returns': %u, 'wrong': %ld, 'slack': %.3f, 'changes': %u, 'over': %.6f, 'settled': %.6f, 'missed': %ld,"
+           " 'returns': %u, 'wrong': %ld, 'slack': %.3f, 'changes': %u, 'over': %.6f, 'spent': %.6f, 'missed': %ld,"
            " 'misses': %u, 'rest': %.3f, 'delay': %.3f}\n", pc_scanout_state(lock.state),
            (double)pc_frame_shift / 1e6, (double)highest / 1e6, error_low / 1e6, error_high / 1e6, worst / 1e6,
            loss / 1e6, (double)stalls / 1e6, slow, quiet, repeated, replaced, lock.corrections, lock.returns,
-           wrong, slack / 1e6, lock.changes, over / 1e6, (double)pc_frame_settled / 1e6, missed, lock.misses,
+           wrong, slack / 1e6, lock.changes, over / 1e6, (double)pc_frame_spent / 1e6, missed, lock.misses,
            (double)lock.rest / 1e6, quiet ? delay / quiet / 1e6 : 0);
     return 0;
 }
 '''
 LIMIT = 1000 / 60 * 6       # ms, how far the clock may be behind its own schedule
-SETTLE = 1000 / 60 / 20     # ms, what that schedule takes over of it in a second
 FLIGHT = r'''
 #include <stdio.h>
 #include "d3d/pc_scanout_lock.h"
@@ -363,14 +365,11 @@ def simulate(build):
     def run(hz, seconds=60, stall=0, depth=0, word='-', begin=6):
         raw = subprocess.check_output([binary, str(hz), str(seconds), str(stall), str(depth), word, str(begin)], text=True)
         result = eval(raw)
-        # Whatever the display does: the clock is never ahead of its own
-        # schedule, never more than six periods behind it, and all movements
-        # together never exceed these and one period in 20 s. Checked at every
-        # tick against the time that has passed by then.
-        assert 0 <= result['shift'] <= result['highest'] <= LIMIT
+        # A return can reduce net movement, never the gross charge.
+        assert 0 <= result['shift'] <= result['highest'] <= result['spent'] <= LIMIT
         assert result['low'] >= -0.001
         assert result['over'] <= 0.001
-        assert result['high'] <= LIMIT + SETTLE * seconds + 0.001
+        assert result['high'] <= LIMIT + 0.001
         # It is the clock that nothing moves, and that displacement. The other
         # losses are those of stalls, as without any of this.
         assert result['apart'] < 0.001
@@ -406,21 +405,20 @@ def test_an_image_too_many_leaves_without_a_repeated_one(simulate, hz, depth):
 
 
 def test_the_displacement_ends_at_its_limit(simulate):
-    # Two images too many every 10 s are more than its schedule takes over. An
+    # Two images too many every 10 s exhaust the allowance. An
     # image that cannot be taken back as a whole costs nothing.
     result = simulate(60, 600, 10, 2)
+    # The last stall can expire the samples that diagnosed the extra wait.
+    assert result['state'] in ('limit', 'waiting')
+    assert LIMIT * .9 < result['spent'] <= LIMIT
+    assert result['slow'] > result['quiet'] / 2
+
+
+def test_an_image_too_many_twice_a_minute_exhausts_one_allowance(simulate):
+    result = simulate(60, 3600, 30, 1)
     assert result['state'] == 'limit'
     assert LIMIT / 2 < result['highest'] <= LIMIT
-    assert result['settled'] <= SETTLE * 600
-
-
-def test_an_image_too_many_twice_a_minute_never_reaches_the_limit(simulate):
-    # As often as in the menus. An hour of that is 2 s longer. Few of them need
-    # a second, short movement.
-    result = simulate(60, 3600, 30, 1)
-    assert result['state'] == 'watching'
-    assert result['highest'] < LIMIT / 2
-    assert result['slow'] == 0 and 110 <= result['corrections'] <= 125
+    assert result['slow'] > 0 and 1 <= result['corrections'] <= 7
 
 
 def test_images_are_not_left_where_they_miss_refreshes(simulate):
@@ -433,18 +431,14 @@ def test_images_are_not_left_where_they_miss_refreshes(simulate):
         assert result['highest'] < 1000 / 60
 
 
-def test_late_work_is_taken_back_once_each_time(simulate):
-    result = simulate(60, 600, 0, 0, 'work')
-    assert result['state'] == 'watching'
-    assert result['corrections'] <= 31 and result['highest'] < LIMIT / 2
-
-
-def test_late_ticks_leave_no_image_too_many(simulate):
-    # 3 to 43 ms late, every other second: the clock keeps its beat.
+def test_repeated_late_work_and_late_ticks_stay_within_one_allowance(simulate):
     for begin in range(0, 16, 2):
-        result = simulate(60, 300, 2, 0, 'ticks', begin)
-        assert result['corrections'] <= 1, result
-        assert result['slow'] < 60
+        for word, stall in [('work', 0), ('ticks', 2)]:
+            result = simulate(60, 300, stall, 0, word, begin)
+            assert result['state'] in ('watching', 'limit')
+            if result['slow'] >= 60 or result['state'] == 'limit':
+                assert result['spent'] > LIMIT / 2
+            assert result['corrections'] <= 12
 
 
 def test_the_usual_delay_does_not_depend_on_where_the_clock_began(simulate):
@@ -463,8 +457,7 @@ def test_scenes_at_half_the_rate_give_it_back(simulate):
     result = simulate(60, 600, 11, 1, 'half')
     assert result['returns'] >= 3
     assert result['corrections'] >= 3
-    assert result['highest'] < LIMIT * 2 / 3
-    assert result['slow'] < result['quiet'] / 20
+    assert result['shift'] < result['spent'] <= LIMIT
 
 
 @pytest.mark.parametrize('hz', [50, 59, 61, 75, 144])

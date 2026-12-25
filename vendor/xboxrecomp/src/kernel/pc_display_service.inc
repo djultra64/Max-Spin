@@ -35,54 +35,66 @@ static int64_t pc_display_ns(int64_t ticks)
     return f > 0 ? ticks / f * 1000000000 + ticks % f * 1000000000 / f : 0;
 }
 
-void pc_display_steer(int64_t shift_ns)
+uint64_t pc_display_generation(int invalidate)
 {
-    atomic_store_explicit(&pc_frame_shift_wanted, (int64_t)((double)shift_ns * 1e-9 * (double)pc_display_ticks()),
-                          memory_order_relaxed);
-    atomic_store_explicit(&pc_frame_shift_lease, PC_FRAME_SHIFT_LEASE, memory_order_release);
+    if (invalidate) return ++pc_frame_generation;
+    return pc_frame_generation;
+}
+
+void pc_display_resume(void)
+{
+    ++pc_frame_generation;
+    pc_frame_resume = 1;
+}
+
+void pc_display_steer(int64_t shift_ns, uint64_t generation, uint64_t expires_ns)
+{
+    const uint64_t f = (uint64_t)pc_display_ticks();
+    if (shift_ns < 0) shift_ns = 0;
+    if (shift_ns > 100000000) shift_ns = 100000000;
+    pc_frame_request((PcFrameTarget){ generation,
+        expires_ns / 1000000000 * f + expires_ns % 1000000000 * f / 1000000000,
+        shift_ns * (int64_t)f / 1000000000 });
 }
 
 void pc_display_hold(void)
 {
-    atomic_store_explicit(&pc_frame_shift_lease, 0, memory_order_release);
-}
-
-int64_t pc_display_shift(void)
-{
-    return pc_display_ns(atomic_load_explicit(&pc_frame_shift, memory_order_relaxed));
-}
-
-int64_t pc_display_moved(void)
-{
-    return pc_display_ns(atomic_load_explicit(&pc_frame_shift, memory_order_relaxed)
-                         + atomic_load_explicit(&pc_frame_settled, memory_order_relaxed));
-}
-
-int64_t pc_display_shift_after(unsigned ticks)
-{
-    return pc_display_ns(pc_frame_shift_after(ticks));
-}
-
-uint64_t pc_display_next_tick(unsigned ticks)
-{
-    const uint64_t deadline = atomic_load_explicit(&pc_frame_deadline, memory_order_acquire);
-    const uint64_t period = atomic_load_explicit(&pc_frame_period, memory_order_relaxed);
-    if (!deadline || !period || !ticks) return 0;
-    const int64_t moved = pc_frame_shift_after(ticks - 1u)
-        - atomic_load_explicit(&pc_frame_shift, memory_order_relaxed);
-    return (uint64_t)pc_display_ns((int64_t)(deadline + (ticks - 1u) * period - pc_frame_made_up(ticks - 1u))
-                                   + moved);
+    pc_frame_request((PcFrameTarget){0});
 }
 
 void pc_display_clock(PcDisplayClock *clock)
 {
-    const uint64_t ideal = atomic_load_explicit(&pc_frame_ideal, memory_order_relaxed);
-    clock->ticks = atomic_load_explicit(&pc_frame_ticks, memory_order_relaxed);
-    clock->elapsed_ns = clock->ticks ? pc_display_ns((int64_t)(atomic_load(&pc_frame_deadline)
-                                                              - atomic_load(&pc_frame_first))) : 0;
-    clock->moved_ns = pc_display_shift();
-    clock->settled_ns = pc_display_moved() - clock->moved_ns;
-    clock->dropped_ns = clock->elapsed_ns - pc_display_ns((int64_t)ideal) - clock->moved_ns - clock->settled_ns;
+    *clock = (PcDisplayClock){0};
+    for (unsigned retry = 0; retry < 4; ++retry) {
+        const uint64_t version = pc_frame_report.version;
+        if (version & 1) continue;
+        PcFrameClock c = {
+            .epoch = pc_frame_report.epoch, .ticks = pc_frame_report.ticks,
+            .first = pc_frame_report.first, .last = pc_frame_report.last,
+            .skipped = pc_frame_report.skipped, .skipped_time = pc_frame_report.skipped_time,
+            .period = pc_frame_report.period, .phase = pc_frame_report.phase,
+            .remainder = pc_frame_report.remainder, .denominator = pc_frame_report.denominator,
+            .behind = pc_frame_report.behind, .release = pc_frame_report.release
+        };
+        int64_t shift = pc_frame_shift, spent = pc_frame_spent;
+        const PcFrameTarget target = pc_frame_target();
+        if (version != pc_frame_report.version) continue;
+        if (!c.ticks || pc_frame_resume) return;
+        clock->epoch = c.epoch;
+        clock->ticks = c.ticks;
+        clock->skipped = c.skipped;
+        clock->last_ns = (uint64_t)pc_display_ns((int64_t)c.last);
+        clock->elapsed_ns = (uint64_t)pc_display_ns((int64_t)(c.last - c.first));
+        clock->skipped_ns = (uint64_t)pc_display_ns((int64_t)c.skipped_time);
+        clock->phase_ns = (uint64_t)pc_display_ns((int64_t)c.behind);
+        clock->moved_ns = pc_display_ns(shift);
+        clock->spent_ns = pc_display_ns(spent);
+        for (unsigned i = 1; i <= PC_DISPLAY_LOOKAHEAD; ++i) {
+            clock->due[i] = (uint64_t)pc_display_ns((int64_t)c.release);
+            pc_frame_advance(&c, c.release, c.release, target, &shift, &spent);
+        }
+        return;
+    }
 }
 
 void pc_display_acknowledge(uint32_t event_address)

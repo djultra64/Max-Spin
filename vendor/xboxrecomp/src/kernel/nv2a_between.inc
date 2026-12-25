@@ -80,6 +80,7 @@ static struct {
     int placed, adrift;                 /* the last step named the shot; the camera is not known since then */
     int ended;                          /* the title's picture was delayed: none for the rest of it */
     uint64_t slot;                      /* of the title's picture that an attempt was made before, or 0 */
+    PcFlipSlot flip;
     uint64_t over, released;            /* the attempt was over; the title's picture was let go */
     int held_up;                        /* it had to wait for that */
     unsigned waits;                     /* pc_vk_between_delayed before it */
@@ -681,24 +682,25 @@ static void between_late(BetweenCause cause, uint64_t by)
     mid.ended = 1;
 }
 
-/* The deadline: when the next picture is let go, or 0 if that is not known, and
- * when the tick before is due, which is the turn of the picture in between. The
- * host answers, and nothing else here knows the clock. */
-static uint64_t between_deadline(uint64_t *before)
+/* Follow revisions by identity, including a release during optional work.
+ * A missing snapshot never licenses another draw or an overrun verdict. */
+static int between_deadline(PcFlipSlot *slot)
 {
     const PcFrameCallbacks *host = pc_frame_callbacks();
-    *before = 0;
-    return host->next_flip ? host->next_flip(before) : 0;
+    return host->next_flip && host->next_flip(slot);
 }
 
-/* The same slot as the host knows it by now. The clock can be moved on purpose,
- * and a tick that came late moves the next one. Half a refresh away is another
- * picture's. */
-static uint64_t between_known(uint64_t slot)
+/* At the intermediate beat the timer can have published its tick while
+ * the matching queue serial is still being serviced. Give that publication
+ * one bounded retry, interruptible by release of the title. A missing slot
+ * says nothing about the cost of drawing the next pair. */
+static int between_wait_slot(uint64_t due)
 {
-    uint64_t before;
-    const uint64_t now = nv2a_flip_stalled() ? between_deadline(&before) : 0;
-    return now > slot - BT_REFRESH / 2 && now < slot + BT_REFRESH / 2 ? now : slot;
+    if (!nv2a_flip_wait_until(due)) return 0;
+    if (!between_deadline(&mid.flip)) {
+        if (!nv2a_flip_wait_until(due + 200000) || !between_deadline(&mid.flip)) return 0;
+    }
+    return !mid.flip.released && nv2a_flip_stalled();
 }
 
 /* When it would be ready if it was as slow as the slowest of the last ones. */
@@ -712,7 +714,8 @@ static uint64_t between_ready_ns(uint64_t recent)
  * known. Everything here must end before that slot. */
 static void between_try(BetweenStep *old, BetweenStep *now)
 {
-    uint64_t due, slot = between_deadline(&due);
+    PcFlipSlot flip = {0};
+    uint64_t slot = between_deadline(&flip) ? flip.due : 0, due = flip.before;
     const uint64_t begun = pc_commands_now();
     const uint64_t recent = pc_vk_recent_gpu_ns(), present = between_expect(&mid.present, 1000000);
     if (!slot || slot > begun + 3 * BT_REFRESH || !recent) {
@@ -750,6 +753,7 @@ static void between_try(BetweenStep *old, BetweenStep *now)
         return;
     }
     mid.slot = slot;
+    mid.flip = flip;
     mid.waits = pc_vk_between_delayed();
     mid.drawn = mid.held_up = 0;
     const int left = guest_turn_leave();
@@ -763,7 +767,8 @@ static void between_try(BetweenStep *old, BetweenStep *now)
         return;
     }
     between_settle(old, now);
-    if (between_ready_ns(recent) > latest) {
+    if (!between_deadline(&mid.flip) || mid.flip.released || mid.flip.due < slot || mid.flip.before < due ||
+        between_ready_ns(recent) > latest) {
         between_time(&mid.cpu, pc_commands_now() - begun);
         between_limit("no time after the search");
         guest_turn_return(left);
@@ -791,21 +796,27 @@ static void between_try(BetweenStep *old, BetweenStep *now)
     }
     mid.drawn = result == PC_VK_BETWEEN_DRAWN || result == PC_VK_BETWEEN_LATE;
     /* Whatever comes of it, the title's own picture is not to wait. */
-    int held_up = pc_commands_now() > slot || (result != PC_VK_BETWEEN_REFUSED && !nv2a_flip_stalled());
+    const int known = between_deadline(&mid.flip);
+    if (known) {
+        slot = mid.slot = mid.flip.due;
+        due = mid.flip.before;
+    }
+    int held_up = result != PC_VK_BETWEEN_REFUSED && !nv2a_flip_stalled();
     if (result == PC_VK_BETWEEN_REFUSED) {
         ++mid.other;
         mid.why = pc_vk_between_refusal();
     } else if (result != PC_VK_BETWEEN_DRAWN) between_failed(pc_vk_between_refusal());
-    else if (held_up || !nv2a_flip_wait_until(due)) between_failed("slot came early");
+    else if (!known || mid.flip.released || held_up || !between_wait_slot(due))
+        between_limit("slot unavailable");
     else {
-        slot = mid.slot = between_known(slot);
+        slot = mid.slot = mid.flip.due;
         const uint64_t at = pc_commands_now();
         if (at + present + BT_MARGIN > slot) between_failed("woke late");
         else {
             const int shown = pgraph_d3d11_between(1);
             const uint64_t took = pc_commands_now() - at;
             between_time(&mid.present, took);
-            held_up = at + took > slot || !nv2a_flip_stalled();
+            held_up = !nv2a_flip_stalled();
             if (took / 1000 > mid.present_us) mid.present_us = (uint32_t)(took / 1000);
             if (shown <= 0) between_failed(shown < 0 ? "the host is busy" : pc_vk_between_refusal());
             else {
@@ -821,13 +832,21 @@ static void between_try(BetweenStep *old, BetweenStep *now)
 /* The title's picture that an attempt was made before has been presented. */
 static void between_presented(void)
 {
-    const uint64_t slot = mid.slot;
+    const uint64_t expected = mid.slot;
+    const int known = mid.flip.released || between_deadline(&mid.flip);
+    const uint64_t slot = known ? mid.flip.due : expected;
     const BetweenTurn turn = { .slot = slot, .ended = mid.over, .released = mid.released, .presented = pc_commands_now(),
                                .again = mid.held_up, .waited = pc_vk_between_delayed() != mid.waits, .drawn = mid.drawn };
     const uint64_t after = turn.presented > slot ? turn.presented - slot : 0;
     mid.slot = 0;
     if (after / 1000 > mid.after_us) mid.after_us = (uint32_t)(after / 1000);
-    between_late(between_cause(&turn, BT_LATE, BT_MARGIN), after);
+    if (!known) {
+        between_limit("release slot unknown");
+        return;
+    }
+    BetweenCause cause = between_cause(&turn, BT_LATE, BT_MARGIN);
+    if (cause == BETWEEN_IN_TIME && slot > expected + BT_MARGIN) cause = BETWEEN_CLOCK;
+    between_late(cause, cause == BETWEEN_CLOCK && slot > expected ? slot - expected : after);
 }
 
 /* The line of one step: what was done, and everything against it. room_us is
@@ -893,8 +912,8 @@ static void between_show(const PcFrameTag *tag)
         ++mid.steps;
         const uint32_t shown = mid.shown, limited = mid.limited;
         int searched = 0;
-        uint64_t due = 0;
-        const uint64_t slot = between_log ? between_deadline(&due) : 0;
+        PcFlipSlot flip = {0};
+        const uint64_t slot = between_log && between_deadline(&flip) ? flip.due : 0, due = flip.before;
         const int64_t room = slot ? (int64_t)(due - pc_commands_now()) / 1000 : -1000000;
         const uint32_t drawn = now->n;
         char surfaces[640];
@@ -959,7 +978,7 @@ static void between_show(const PcFrameTag *tag)
     else pc_vk_keep_draws(0);
     /* All that was done for a picture in between ends here, its log too. */
     if (mid.slot) {
-        mid.slot = between_known(mid.slot);
+        if (!mid.flip.released) (void)between_deadline(&mid.flip);
         mid.over = pc_commands_now();
     }
 }

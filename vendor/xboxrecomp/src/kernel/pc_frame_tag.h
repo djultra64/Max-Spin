@@ -130,6 +130,12 @@ typedef struct PcFrameSpan {
 
 /* Any member may be NULL. A callback must not block, call the guest or keep
  * a pointer it received. */
+typedef struct PcFlipSlot {
+    uint64_t epoch, before, due, after;
+    uint32_t context, serial;
+    int released;
+} PcFlipSlot;
+
 typedef struct PcFrameCallbacks {
     uint32_t version;                   /* PC_FRAME_TAG_VERSION */
     /* Executor thread. detail is the raw 0x0100 parameter for REQUESTED, else 0. */
@@ -139,11 +145,9 @@ typedef struct PcFrameCallbacks {
     void (*present)(const PcFrameTag *tag, const PcFrameCost *cost);
     /* Any thread, possibly several at once. */
     void (*span)(const PcFrameSpan *span);
-    /* Any thread. When the oldest image that waits for its display slot gets
-     * it, on the shared clock, and when the tick before that one is due. 0 if
-     * none waits or it is not known. Ask again before committing to something:
-     * a tick that comes late moves the next one. */
-    uint64_t (*next_flip)(uint64_t *before);
+    /* Zero epoch selects the oldest waiting image. Otherwise follow this
+     * exact serial through release. Return zero if the slot is unknown. */
+    int (*next_flip)(PcFlipSlot *slot);
 } PcFrameCallbacks;
 
 /* Once per process, before the guest or the executor starts. Copies both

@@ -164,7 +164,7 @@ static void answer_all(unsigned until) { for (unsigned i = 0; i < until; ++i) ta
 int main(void)
 {
     char text[640];
-    int64_t target;
+    PcVkClockTarget target = {0};
 
     begin("regular, two images late");
     for (unsigned i = 0; i < 300; ++i) {
@@ -182,7 +182,7 @@ int main(void)
     scanout_text(text, sizeof text);
     CHECK(strstr(text, " screen=60.0/s results=298 certain=298 doubtful=0 replaced=0 no_time=0 lost=0 unasked=0 pending=2 "));
     CHECK(strstr(log_text, "fixed"));
-    CHECK(!pc_vk_pace(0, &target));
+    CHECK(!pc_vk_pace(0, 0, &target));
 
     begin("the first line is not zero");
     for (unsigned i = 0; i < 4; ++i) { present(1); answer_all(asked); next(); }
@@ -231,7 +231,7 @@ int main(void)
     CHECK(count(PC_VK_EVENT_DISPLAYED, 1) == 20 && scanout.lost > 40);
     scanout_text(text, sizeof text);
     CHECK(strstr(text, " certain=20 "));
-    CHECK(!pc_vk_pace(0, &target));
+    CHECK(!pc_vk_pace(0, 0, &target));
     /* Answers that nobody expects any more give the room back. */
     answer_all(asked);
     const unsigned before = event_count;
@@ -242,7 +242,39 @@ int main(void)
 
     begin("numbers go round the ring");
     for (unsigned i = 0; i < 3000; ++i) { present(1); if (i >= 30) table[i - 30].ready = 1; next(); }
-    CHECK(count(PC_VK_EVENT_DISPLAYED, 1) == 2970 && scanout.count == 30);
+    CHECK(!count(PC_VK_EVENT_DISPLAYED, 1) && scanout.count <= 16 && scanout.lost > 2900);
+    CHECK(!scanout.lock.grid && !scanout.lock.corrections);
+    CHECK(event_count + scanout.count == 3000);
+
+    begin("blocked head with 24 old reports");
+    for (unsigned i = 0; i < 25; ++i) {
+        present(1);
+        if (i) table[i].ready = 1;
+        now_ns += 1000000;
+        scanout_collect();
+    }
+    now_ns += 300000000;
+    answer_all(asked);
+    next();
+    CHECK(!scanout.lock.corrections && !scanout.count && !pc_vk_pace(0, 0, &target));
+
+    begin("rebuild with a timed record behind a blocked head");
+    present(1); next(); present(1); table[1].ready = 1; next();
+    scanout_begin(VK_SWAPCHAIN_CREATE_PRESENT_TIMING_BIT_EXT);
+    next();
+    CHECK(!scanout.lock.grid && !scanout.sure.serial && !scanout.held_count && !scanout.count);
+
+    begin("domain change with results in flight");
+    present(1); next(); present(1); answer_all(asked); ++domain_counter; next();
+    CHECK(!scanout.lock.grid && !scanout.sure.serial && !scanout.lock.run);
+    CHECK(count(PC_VK_EVENT_UNTIMED, -1) == 2);
+
+    begin("measurement without steering");
+    scanout.steer = 0;
+    for (unsigned i = 0; i < 120; ++i) { present(1); table[i].ready = 1; next(); }
+    CHECK(!pc_vk_pace(0, 0, &target) && !scanout.lock.corrections);
+    scanout_text(text, sizeof text);
+    CHECK(strstr(text, "waited_extra=120 clock=off"));
 
     begin("new window images");
     for (unsigned i = 0; i < 20; ++i) { present(1); if (i >= 5) table[i - 5].ready = 1; next(); }
@@ -257,7 +289,7 @@ int main(void)
     scanout_begin(0);
     CHECK(!present(1));
     next();
-    CHECK(event_count == 9 && !scanout.count && !scanout.held_count && !pc_vk_pace(0, &target));
+    CHECK(event_count == 9 && !scanout.count && !scanout.held_count && !pc_vk_pace(0, 0, &target));
     scanout_text(text, sizeof text);
     CHECK(!strcmp(text, " screen=unknown"));
 
@@ -288,7 +320,7 @@ int main(void)
     ++mode_counter;
     table[0].ready = 1;
     for (unsigned i = 1; i < 60; ++i) { present(1); table[i].ready = 1; next(); }
-    CHECK(scanout.lock.mode == PC_SCANOUT_WAITING && count(PC_VK_EVENT_DISPLAYED, 1) == 60);
+    CHECK(scanout.lock.offered && count(PC_VK_EVENT_DISPLAYED, 1) == 58 && !pc_vk_pace(0, 0, &target));
     pc_vk_display_changed();                    /* nor did the display change until now */
     present(1);
     next();
@@ -308,18 +340,22 @@ int main(void)
 
     begin("images that wait for no use, and the window moves");
     for (unsigned i = 0; i < 100; ++i) {
-        const int moves = pc_vk_pace(0, &target);
+        const int moves = pc_vk_pace(0, 0, &target);
         present(i < 3 ? 1 : 2);
         table[i].ready = 1;
         next();
         /* As far as the images of now need it, not the three before them. */
-        CHECK(!moves || (target > 33000000 && target < 34000000));
+        CHECK(!moves || (target.shift_ns > 33000000 && target.shift_ns < 34000000));
     }
-    CHECK(pc_vk_pace(0, &target) && scanout.lock.corrections == 1 && strstr(log_text, "draining"));
+    CHECK(pc_vk_pace(0, 0, &target) && scanout.lock.corrections == 1 && strstr(log_text, "draining"));
+    CHECK(target.generation == scanout_generation(0) && target.expires_ns > now_ns);
+    pc_vk_display_visible(0);
+    CHECK(target.generation != scanout_generation(0) && !pc_vk_pace(0, 0, &target));
+    pc_vk_display_visible(1);
     pc_vk_display_changed();
     present(2);
     next();
-    CHECK(!pc_vk_pace(0, &target) && strstr(log_text, "changed"));
+    CHECK(!pc_vk_pace(0, 0, &target) && strstr(log_text, "changed"));
 
     printf("failures %u\n", failures);
     return failures != 0;

@@ -17,30 +17,22 @@ typedef int (*PcFrameService)(uint32_t object, uint32_t handler,
                               uint32_t context, uint32_t request);
 void pc_display_connect_frame(PcFrameService service);
 
-/* Move the 60 Hz clock behind its own schedule, in nanoseconds, from 0 to six
- * periods. Any thread may ask. The timer owner gets there in small steps, one
- * at each tick, and stops after half a second if the request is not repeated.
- * pc_display_hold leaves the clock where it is. pc_display_shift tells how far
- * it is: during a tick that already includes the step which delays the next
- * one. While nobody asks, the schedule itself takes that over, a period in 20 s:
- * the number falls and the clock stays. pc_display_shift_after(n) is the same
- * after n more ticks of a movement, and pc_display_moved all movements so far. */
-void pc_display_steer(int64_t shift_ns);
+/* The renderer publishes an absolute expiration on the monotonic host
+ * clock. Any thread can revoke the entire generation without a present. */
+uint64_t pc_display_generation(int invalidate);
+void pc_display_resume(void);
+void pc_display_steer(int64_t shift_ns, uint64_t generation, uint64_t expires_ns);
 void pc_display_hold(void);
-int64_t pc_display_shift(void);
-int64_t pc_display_moved(void);
-int64_t pc_display_shift_after(unsigned ticks);
 
-/* When the coming ticks are due, on the clock of the host in nanoseconds: 1 for
- * the next one, 2 for the one after, with every step the clock is about to make.
- * This is the deadline itself, not a period added to the last tick. A thread
- * that wants to finish something before a tick asks again right before it
- * commits. 0 before the first tick. A tick can be delivered later, not earlier. */
-uint64_t pc_display_next_tick(unsigned ticks);
-
-/* The delivered ticks against the clock of the host. elapsed = ticks at 60 Hz +
- * dropped (time lost in stalls of the host) + settled (movements that the
- * schedule took over) + moved. */
-typedef struct { uint64_t ticks; int64_t elapsed_ns, dropped_ns, settled_ns, moved_ns; } PcDisplayClock;
+/* One timer publication. ticks includes the first dispatch of this epoch.
+ * Deadlines are indexed from 1 and assume no additional wake error.
+ * A changed target, stall or new epoch requires a fresh snapshot. */
+enum { PC_DISPLAY_LOOKAHEAD = 9 };
+typedef struct {
+    uint64_t epoch, ticks, skipped, last_ns, elapsed_ns;
+    uint64_t skipped_ns, phase_ns;
+    int64_t moved_ns, spent_ns;
+    uint64_t due[PC_DISPLAY_LOOKAHEAD + 1];
+} PcDisplayClock;
 void pc_display_clock(PcDisplayClock *clock);
 #endif

@@ -62,90 +62,87 @@ int main(void)
     PcFrameClock clock;
     PcDisplayClock told;
     enum { SECOND = 10000000 };
-    uint64_t due = 5 * SECOND, before;
+    uint64_t due = 5 * SECOND;
     CHECK(pc_frame_clock_init(&clock, SECOND, 60));
     pc_display_clock(&told);
-    CHECK(!pc_display_next_tick(1) && !told.ticks && !told.elapsed_ns);
+    CHECK(!told.ticks && !told.due[1]);
     for (unsigned i = 0; i < 60; ++i) due = pc_frame_clock_tick(&clock, due, due);
-    CHECK(due == 6 * SECOND && !pc_display_shift());
-    CHECK(pc_display_next_tick(1) == UINT64_C(6000000000));
+    pc_display_clock(&told);
+    CHECK(due == 6 * SECOND && !told.moved_ns && told.due[1] == due * 100);
+    CHECK(told.ticks == 60 && told.epoch == 1 && told.elapsed_ns == told.last_ns - UINT64_C(5000000000));
 
-    /* The shift asked for is reached in small steps, at most 1/32 later. What
-     * is told of the coming ticks includes the steps, and comes true. */
-    pc_display_steer(2000000);
-    unsigned steps = 0;
-    while (pc_display_shift() != 2000000 && steps++ < 100) {
-        const uint64_t second = pc_display_next_tick(2);
-        const int64_t shift = pc_display_shift_after(1);
+    /* The phase is recoverable. A stall costs only whole elapsed beats. */
+    due = pc_frame_clock_tick(&clock, due + 50000, due);
+    pc_display_clock(&told);
+    CHECK(!told.skipped && !told.skipped_ns && told.phase_ns == 2916700);
+    CHECK(told.last_ns == UINT64_C(6005000000));
+    for (unsigned i = 0; i < 3; ++i) {
         due = pc_frame_clock_tick(&clock, due, due);
-        CHECK(second <= due * 100 && due * 100 - second <= 200);
-        CHECK(pc_display_shift() == shift);
+        CHECK(due * 100 == told.due[2]);
+        pc_display_clock(&told);
     }
-    CHECK(steps == 4 && pc_frame_clock_steer(&clock) == 0);
-    pc_display_steer(0);
-    CHECK(pc_display_shift_after(3) == 2000000 - 3 * 260400);
-    for (steps = 0; pc_display_shift() && steps < 100; ++steps) due = pc_frame_clock_tick(&clock, due, due);
-    CHECK(steps == 8);
+    CHECK(!told.phase_ns && !told.skipped);
+    due = pc_frame_clock_tick(&clock, due + SECOND / 2, due);
+    pc_display_clock(&told);
+    CHECK(told.skipped == 30 && told.skipped_ns == 500000000 && !told.phase_ns);
+    CHECK(told.elapsed_ns == told.last_ns - UINT64_C(5000000000));
 
-    /* What a late tick has left to make up for is part of it, while the clock
-     * is moved as well. */
-    pc_display_steer(8000000);
-    due = pc_frame_clock_tick(&clock, due + 60000, due);
-    CHECK(clock.behind > 39000 && clock.behind < 39300);
-    for (steps = 0; steps < 6; ++steps) {
-        const uint64_t second = pc_display_next_tick(2), third = pc_display_next_tick(3);
+    /* A fresh request expires on the timer, even without another present. */
+    uint64_t generation = pc_display_generation(0);
+    pc_display_steer(90000000, generation, (due + SECOND / 10) * 100);
+    for (unsigned i = 0; i < 60; ++i) {
+        pc_display_clock(&told);
         due = pc_frame_clock_tick(&clock, due, due);
-        CHECK(llabs((long long)(second - due * 100)) <= 200);
-        CHECK(llabs((long long)(third - pc_display_next_tick(2))) <= 200);
+        CHECK(due * 100 == told.due[2]);
     }
-    CHECK(!clock.behind);
-    for (steps = 0; pc_display_shift() && steps < 100; ++steps) {
-        pc_display_steer(0);
-        due = pc_frame_clock_tick(&clock, due, due);
-    }
-
-    /* A request ends by itself, wherever the clock is by then, and at once if
-     * it is withdrawn. No request reaches farther than six periods. */
-    pc_display_steer(90000000);
-    for (steps = 0; steps < 200; ++steps) due = pc_frame_clock_tick(&clock, due, due);
-    /* In the other 170 ticks its own schedule took a part of that over. */
-    CHECK(pc_display_moved() == PC_FRAME_SHIFT_LEASE * 520800);
-    CHECK(pc_display_shift() == pc_display_moved() - 170 * 13800);
-    before = (uint64_t)pc_display_moved();
-    const uint64_t place = due;
-    pc_display_steer(0);
+    pc_display_clock(&told);
+    CHECK(told.spent_ns == 6 * 520800 && told.moved_ns == told.spent_ns);
+    const int64_t before = told.moved_ns;
+    pc_display_steer(0, generation, (due + SECOND) * 100);
+    pc_display_generation(1);  /* hidden while no presents are running */
+    due = pc_frame_clock_tick(&clock, due, due);
+    pc_display_steer(0, generation, (due + SECOND) * 100); /* late writer */
+    due = pc_frame_clock_tick(&clock, due, due);
+    pc_display_clock(&told);
+    CHECK(told.moved_ns == before);
+    generation = pc_display_generation(0);
+    pc_display_steer(0, generation, (due + SECOND) * 100);
     pc_display_hold();
     due = pc_frame_clock_tick(&clock, due, due);
-    CHECK((uint64_t)pc_display_moved() == before && due - place <= SECOND / 60 + 1);
-    CHECK(pc_display_shift_after(9) == pc_display_shift());
-    for (steps = 0; steps < 400; ++steps) {
-        pc_display_steer(INT64_C(3600000000000));
-        due = pc_frame_clock_tick(&clock, due, due);
-    }
-    CHECK(pc_display_shift() == 6 * 16666600);
-    pc_display_hold();
-    /* The clock itself does not change while that goes on. */
-    before = (uint64_t)pc_display_moved();
-    for (steps = 0; steps < 8000 && pc_display_shift(); ++steps) {
-        const uint64_t last = due;
-        due = pc_frame_clock_tick(&clock, due, due);
-        CHECK(due - last - SECOND / 60 <= 1);
-    }
-    CHECK(steps > 6 * PC_FRAME_SHIFT_SETTLE && steps < 6 * PC_FRAME_SHIFT_SETTLE + 50);
-    CHECK((uint64_t)pc_display_moved() == before);
-    for (steps = 0; steps < 400; ++steps) {
-        pc_display_steer(INT64_C(3600000000000));
-        due = pc_frame_clock_tick(&clock, due, due);
-    }
-    pc_display_hold();
-
-    /* Every tick is accounted for, with a stall of half a second as well. */
-    for (steps = 0; steps < 1000; ++steps) due = pc_frame_clock_tick(&clock, due + (steps == 500 ? SECOND / 2 : 0), due);
     pc_display_clock(&told);
-    CHECK(told.elapsed_ns == (int64_t)(due - 5 * SECOND) * 100 && told.moved_ns == 6 * 16666600 - 1000 * 13800);
-    CHECK(told.dropped_ns > 499999000 && told.dropped_ns < 500001000);
-    CHECK(llabs(told.elapsed_ns - told.dropped_ns - told.settled_ns - told.moved_ns
-                - (int64_t)told.ticks * 1000000000 / 60) < 1000);
+    CHECK(told.moved_ns == before);
+
+    /* Neither a return, inactivity nor a new epoch refills the allowance. */
+    pc_display_steer(0, generation, (due + SECOND) * 100);
+    for (unsigned i = 0; i < 20; ++i) {
+        const uint64_t now = due + (i == 0 ? 50000 : 0);
+        due = pc_frame_clock_tick(&clock, now, due);
+        CHECK(due - now >= 145833);
+    }
+    pc_display_clock(&told);
+    CHECK(told.moved_ns == 0 && told.spent_ns == before);
+    for (unsigned i = 0; i < 400; ++i) {
+        pc_display_steer(INT64_C(3600000000000), generation, (due + SECOND) * 100);
+        due = pc_frame_clock_tick(&clock, due, due);
+    }
+    pc_display_clock(&told);
+    CHECK(told.spent_ns == 6 * 16666600 && told.moved_ns == told.spent_ns - before);
+    pc_display_steer(0, generation, (due + 3 * SECOND) * 100);
+    due = pc_frame_clock_tick(&clock, due + 2 * SECOND, due);
+    pc_display_clock(&told);
+    CHECK(told.epoch == 2 && told.ticks == 1 && !told.skipped && !told.elapsed_ns);
+    CHECK(told.moved_ns == told.spent_ns - before);
+    pc_display_resume();
+    pc_display_clock(&told);
+    CHECK(!told.due[1]);
+    due = pc_frame_clock_tick(&clock, due, due);
+    for (unsigned i = 0; i < 8000; ++i) {
+        pc_display_steer(100000000, pc_display_generation(0), (due + SECOND) * 100);
+        due = pc_frame_clock_tick(&clock, due, due);
+    }
+    pc_display_clock(&told);
+    CHECK(told.epoch == 3 && told.ticks == 8001 && told.spent_ns == 6 * 16666600);
+    CHECK(told.moved_ns == told.spent_ns - before);
     for (unsigned bits=0; bits<256; ++bits) {
         ++trials;
         notified = attempts = 0;

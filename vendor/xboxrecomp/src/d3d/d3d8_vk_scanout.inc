@@ -25,6 +25,7 @@ enum { RECORD_ASKED, RECORD_TIMED, RECORD_EMPTY };
 
 typedef struct {
     uint64_t serial, present_id, source_id;
+    uint64_t generation, expires;
     uint64_t called, queued, done;  /* done: when its work had finished at the latest, 0 if not known */
     uint64_t flip;                  /* as the driver gave it, on the clock of the host */
     int64_t shift;
@@ -41,7 +42,7 @@ static struct {
     int64_t offset;                 /* this far behind the clock of the host, */
     uint64_t compared, retry;       /* as compared then. Not before retry again */
     unsigned retries;
-    uint64_t domain, serial;
+    uint64_t domain, serial, generation;
     uint64_t asked, returned;       /* of this chain, by the driver */
     uint64_t mode_count, domain_count, mode_read;
     int64_t shift;                  /* of the clock, for the presentation being made */
@@ -62,9 +63,28 @@ static struct {
     FILE *trace;                    /* RECOMP_SCANOUT_TRACE names a file with one row per image */
     unsigned rows;
 } scanout;
-static atomic_int scanout_moved;
+static atomic_int scanout_hidden;
+static _Atomic uint64_t scanout_local_generation;
+static uint64_t (*scanout_generation_source)(int);
 
-void pc_vk_display_changed(void) { atomic_store_explicit(&scanout_moved, 1, memory_order_relaxed); }
+void pc_vk_clock_connect(uint64_t (*generation)(int))
+{
+    scanout_generation_source = generation;
+}
+
+static uint64_t scanout_generation(int invalidate)
+{
+    if (scanout_generation_source) return scanout_generation_source(invalidate);
+    if (invalidate) return ++scanout_local_generation;
+    return scanout_local_generation;
+}
+
+void pc_vk_display_changed(void) { (void)scanout_generation(1); }
+
+void pc_vk_display_visible(int visible)
+{
+    if (atomic_exchange(&scanout_hidden, !visible) != !visible) pc_vk_display_changed();
+}
 
 static int scanout_wanted(void)
 {
@@ -83,13 +103,18 @@ static void scanout_tell(void)
         ++scanout.lines == 400 ? " (no more of these lines)" : "");
 }
 
-int pc_vk_pace(int64_t shift_ns, int64_t *target_ns)
+int pc_vk_pace(int64_t shift_ns, int64_t spent_ns, PcVkClockTarget *target)
 {
     scanout.shift = shift_ns;
-    if (!scanout.chain || !scanout.steer) return 0;
-    const int move = pc_scanout_pace(&scanout.lock, shift_ns, clock_ns(), target_ns);
+    scanout.lock.spent = spent_ns;
+    if (!scanout.chain || !scanout.steer || scanout_hidden ||
+        scanout.generation != scanout_generation(0)) return 0;
+    const int move = pc_scanout_pace(&scanout.lock, shift_ns, clock_ns(), &target->shift_ns);
     scanout_tell();
-    return move;
+    if (!move || !scanout.lock.good) return 0;
+    target->generation = scanout.generation;
+    target->expires_ns = scanout.lock.good + PC_SCANOUT_FRESH;
+    return 1;
 }
 
 #ifdef SCANOUT_API
@@ -204,13 +229,38 @@ static VkSwapchainCreateFlagsKHR scanout_flags(void)
     return VK_SWAPCHAIN_CREATE_PRESENT_TIMING_BIT_EXT | VK_SWAPCHAIN_CREATE_PRESENT_ID_2_BIT_KHR;
 }
 
+static void scanout_release(int replaced);
+
+/* Retain the driver's outstanding credit count until the reports arrive.
+ * Retire their host records as untimed, without crossing a timing boundary. */
+static void scanout_reset_records(uint64_t generation)
+{
+    scanout.generation = generation;
+    scanout_release(0);
+    scanout.sure.serial = scanout.from = 0;
+    scanout.tail = 0;
+    scanout.skipped = 0;
+    for (unsigned i = 0; i < scanout.count; ++i)
+        scanout.ring[(scanout.first + i) % SCANOUT_RECORDS].dead = 1;
+}
+
+static void scanout_sync(void)
+{
+    const uint64_t generation = scanout_generation(0);
+    if (generation == scanout.generation) return;
+    scanout_reset_records(generation);
+    pc_scanout_begin(&scanout.lock, "the window or its display changed");
+    scanout_tell();
+    scanout.mode_read = scanout.compared = scanout.retry = 0;
+}
+
 /* These times failed in some way. This surface goes on without them. */
 static void scanout_refuse(const char *what, int result)
 {
     if (scanout.refused == vk.surface) return;
     scanout.refused = vk.surface;
     scanout.chain = 0;
-    for (unsigned i = 0; i < scanout.count; ++i) scanout.ring[(scanout.first + i) % SCANOUT_RECORDS].dead = 1;
+    scanout_reset_records(scanout_generation(1));
     LOG("display times are off for this window: %s (%d)", what, result);
 }
 
@@ -264,7 +314,14 @@ static void scanout_mode(uint64_t now)
     scanout.mode_read = now;
     if (result == VK_SUCCESS) scanout.mode_count = counter;
     else mode.refreshDuration = mode.refreshInterval = 0;   /* VK_NOT_READY: asked again later */
+    const int moving = pc_scanout_moving(&scanout.lock);
+    const int64_t offered = scanout.lock.offered, refresh = scanout.lock.refresh;
     pc_scanout_mode(&scanout.lock, mode.refreshDuration, mode.refreshInterval);
+    if ((moving && !pc_scanout_moving(&scanout.lock)) || offered != scanout.lock.offered ||
+        (refresh && !scanout.lock.refresh)) {
+        scanout_reset_records(scanout_generation(1));
+        scanout.lock.flip = 0;
+    }
     scanout_tell();
 }
 
@@ -273,10 +330,10 @@ static void scanout_begin(VkSwapchainCreateFlagsKHR flags)
 {
     const int before = scanout.chain;
     scanout.chain = 0;
-    for (unsigned i = 0; i < scanout.count; ++i) scanout.ring[(scanout.first + i) % SCANOUT_RECORDS].dead = 1;
+    scanout_reset_records(scanout_generation(1));
     scanout.asked = scanout.returned = 0;
     scanout.mode_count = scanout.domain_count = scanout.mode_read = 0;
-    atomic_store_explicit(&scanout_moved, 0, memory_order_relaxed);
+    scanout.compared = scanout.retry = 0;
     if (!flags) {
         if (before) LOG("display times are not offered for this window");
         return;
@@ -302,7 +359,7 @@ static void scanout_begin(VkSwapchainCreateFlagsKHR flags)
 }
 
 typedef struct {
-    uint64_t id, called;
+    uint64_t id, called, generation;
     VkPresentId2KHR ids;
     VkPresentTimingInfoEXT timing;
     VkPresentTimingsInfoEXT timings;
@@ -311,14 +368,15 @@ typedef struct {
 /* Ask for the display time of the image about to be presented. */
 static const void *scanout_request(ScanoutRequest *request)
 {
-    if (!scanout.chain) return NULL;
+    if (!scanout.chain || scanout_hidden) return NULL;
+    scanout_sync();
     if (scanout.count == SCANOUT_RECORDS || scanout.asked - scanout.returned >= SCANOUT_WAITING) {
         scanout.unasked++;          /* the driver would refuse the image itself */
         scanout.skipped = 1;
         return NULL;
     }
     *request = (ScanoutRequest){
-        .id = ++scanout.serial,
+        .id = ++scanout.serial, .generation = scanout.generation,
         .called = clock_ns(),
         .ids = { VK_STRUCTURE_TYPE_PRESENT_ID_2_KHR, NULL, 1, &request->id },
         .timing = { .sType = VK_STRUCTURE_TYPE_PRESENT_TIMING_INFO_EXT, .timeDomainId = scanout.domain,
@@ -341,6 +399,7 @@ static void scanout_queued(const ScanoutRequest *request, uint64_t queued_ns, ui
     if (scanout.count == SCANOUT_RECORDS) return;
     const int measured = finished && gpu_ns && gpu_ns != PC_VK_NS_UNKNOWN && queued_ns != PC_VK_NS_UNKNOWN;
     scanout.ring[(scanout.first + scanout.count++) % SCANOUT_RECORDS] = (ScanoutRecord){
+        .generation = request->generation, .expires = request->called + PC_SCANOUT_FRESH,
         .serial = request->id, .present_id = gpu_present_id, .source_id = gpu_source_id,
         .called = request->called, .queued = queued_ns == PC_VK_NS_UNKNOWN ? now : queued_ns,
         .done = !measured ? 0 : queued_ns + gpu_ns < now ? queued_ns + gpu_ns : now,
@@ -392,6 +451,15 @@ static void scanout_release(int replaced)
 static void scanout_result(const ScanoutRecord *r, uint64_t now)
 {
     int certain = 0;
+    if (r->dead || r->generation != scanout_generation(0) || now >= r->expires || scanout_hidden) {
+        scanout_release(0);
+        scanout.sure.serial = scanout.from = 0;
+        scanout.tail = 0;
+        scanout_emit(PC_VK_EVENT_UNTIMED, r, 0, PC_VK_NS_UNKNOWN);
+        ++scanout.untimed;
+        if (!r->dead) pc_scanout_expire(&scanout.lock);
+        return;
+    }
     if (r->skipped) {
         scanout_release(0);
         scanout.sure.serial = scanout.from = 0;
@@ -437,7 +505,7 @@ static void scanout_result(const ScanoutRecord *r, uint64_t now)
         } else scanout.sure.serial = 0;
         scanout_emit(PC_VK_EVENT_DISPLAYED, r, certain, gap);
     }
-    if (r->dead || !scanout.steer) return;
+    if (!scanout.steer) return;
     pc_scanout_image(&scanout.lock, certain && r->done, r->queued,
                      r->flip > r->done ? (int64_t)(r->flip - r->done) : 0, scanout.shift, now);
     scanout_tell();
@@ -458,12 +526,30 @@ static void scanout_poll(uint64_t now)
         .presentationTimingCount = SCANOUT_BATCH, .pPresentationTimings = times };
     const VkResult result = scanout_times(vk.dev, &info, &list);
     if (result == VK_ERROR_DEVICE_LOST) {
+        pc_vk_display_changed();
         device_ok(result, "read display times");
         return;
     }
     if (result < VK_SUCCESS) {      /* the images themselves are not affected */
         scanout_refuse("they cannot be read", (int)result);
         return;
+    }
+    scanout_sync();
+    if (list.timeDomainsCounter != scanout.domain_count) {
+        scanout_reset_records(scanout_generation(1));
+        pc_scanout_begin(&scanout.lock, "display clock changed");
+        scanout.mode_read = scanout.compared = 0;
+        if (!scanout_domain()) {
+            scanout_refuse("no clock in common with the host any more", 0);
+            return;
+        }
+    }
+    if (!scanout.mode_read || list.timingPropertiesCounter != scanout.mode_count ||
+        now - scanout.mode_read > UINT64_C(2000000000)) scanout_mode(now);
+    if (scanout.local && now >= scanout.retry && !scanout_compare(now)) {
+        scanout.compared = 0;
+        scanout_reset_records(scanout_generation(1));
+        pc_scanout_reset(&scanout.lock, "clock comparison failed");
     }
     for (uint32_t i = 0; i < list.presentationTimingCount; ++i) {
         if (!times[i].reportComplete) continue;
@@ -476,35 +562,24 @@ static void scanout_poll(uint64_t now)
         if (!r) continue;           /* given up before */
         r->state = RECORD_EMPTY;
         if (times[i].timeDomainId != scanout.domain
-            || (scanout.local && now - scanout.compared > UINT64_C(10000000000))) continue;
+            || (scanout.local && !scanout.compared)) continue;
         for (uint32_t j = 0; j < times[i].presentStageCount && j < 4; ++j)
             if (stages[i][j].stage == VK_PRESENT_STAGE_IMAGE_FIRST_PIXEL_OUT_BIT_EXT && stages[i][j].time) {
                 r->flip = scanout.local ? stages[i][j].time + (uint64_t)scanout.offset : SCANOUT_HOST_NS(stages[i][j].time);
                 r->state = RECORD_TIMED;
             }
     }
-    if (list.timeDomainsCounter != scanout.domain_count && !scanout_domain()) {
-        scanout_refuse("no clock in common with the host any more", 0);
-        return;
-    }
-    if (atomic_exchange_explicit(&scanout_moved, 0, memory_order_relaxed)) {
-        pc_scanout_forget(&scanout.lock, "the window or its display changed");
-        scanout.sure.serial = 0;
-        scanout.mode_read = 0;
-    }
-    if (list.timingPropertiesCounter != scanout.mode_count || now - scanout.mode_read > UINT64_C(2000000000))
-        scanout_mode(now);
-    if (scanout.local && now >= scanout.retry) (void)scanout_compare(now);
 }
 
 static void scanout_collect(void)
 {
+    scanout_sync();
+    if (scanout.chain && vk.swap && !vk.device_failed && scanout.asked) scanout_poll(clock_ns());
     const uint64_t now = clock_ns();
-    if (scanout.chain && vk.swap && !vk.device_failed && scanout.asked) scanout_poll(now);
     while (scanout.count) {
         ScanoutRecord *r = &scanout.ring[scanout.first];
         if (r->state == RECORD_ASKED && !r->dead) {
-            if (now < r->queued || now - r->queued < UINT64_C(1000000000)) break;
+            if (now < r->expires) break;
             scanout.lost++;
         }
         scanout_result(r, now);

@@ -193,6 +193,7 @@ static void display_info(int width,int height,uintptr_t parent,int refresh) {
     unsigned num=0,den=0;
     const char *source="unknown";
     pc_frame_visible(width>0 && height>0);
+    pc_vk_display_visible(width>0 && height>0);
 #ifdef _WIN32
     if(parent) {
         HMONITOR monitor=MonitorFromWindow((HWND)parent,MONITOR_DEFAULTTONULL);
@@ -516,8 +517,11 @@ static uint64_t title_present;          /* number of the title's last picture */
 
 /* The clock only moves for as long as the renderer asks for it. */
 static void follow_display(void) {
-    int64_t target;
-    if(pc_vk_pace(pc_display_shift(),&target)) pc_display_steer(target);
+    PcDisplayClock clock;
+    PcVkClockTarget target;
+    pc_display_clock(&clock);
+    if(clock.ticks && pc_vk_pace(clock.moved_ns,clock.spent_ns,&target))
+        pc_display_steer(target.shift_ns,target.generation,target.expires_ns);
     else pc_display_hold();
 }
 
@@ -585,10 +589,14 @@ static void report_frame_stats(int leaving) {
     pc_display_clock(&clock);
     if(clock.ticks) {
         const char *scanout=getenv("RECOMP_SCANOUT"), *steer=getenv("RECOMP_SCANOUT_CLOCK");
-        fprintf(stderr,"[DISPLAY-CLOCK] mode=%s ticks=%llu elapsed_ms=%.3f stalled_ms=%.3f settled_ms=%.3f moved_ms=%.3f"
-                " scanout=%s steer=%s\n",TOPSPIN_XBE_NAME,(unsigned long long)clock.ticks,(double)clock.elapsed_ns/1e6,
-                (double)clock.dropped_ns/1e6,(double)clock.settled_ns/1e6,(double)clock.moved_ns/1e6,
-                scanout?scanout:"default",steer?steer:"default");
+        fprintf(stderr,"[DISPLAY-CLOCK] mode=%s epoch=%llu ticks=%llu elapsed_ms=%.3f ticks_per_s=%.3f"
+                " last_ns=%llu skipped=%llu skipped_ms=%.3f phase_ms=%.3f moved_ms=%.3f spent_ms=%.3f"
+                " scanout=%s steer_requested=%d\n",TOPSPIN_XBE_NAME,(unsigned long long)clock.epoch,
+                (unsigned long long)clock.ticks,(double)clock.elapsed_ns/1e6,
+                clock.elapsed_ns ? (double)(clock.ticks-1)*1e9/(double)clock.elapsed_ns : 0,
+                (unsigned long long)clock.last_ns,(unsigned long long)clock.skipped,(double)clock.skipped_ns/1e6,
+                (double)clock.phase_ns/1e6,(double)clock.moved_ns/1e6,(double)clock.spent_ns/1e6,
+                scanout?scanout:"default",steer && !strcmp(steer,"1"));
     }
     uint64_t times[2];
     pc_frame_worker_finish(shutdown,vk_done,times);
@@ -614,8 +622,9 @@ static void present(void) {
     if(atomic_load(&frame_closing)) { pthread_mutex_unlock(&present_lock); return; }
     title_present=pc_frame_take_present();
     pc_vk_identify_present(title_present);
-    follow_display();
     PcVkResult result=pc_vk_present(&canvas);
+    if(result==PC_VK_QUEUED) follow_display();
+    else pc_display_hold();
     uint64_t now=SDL_GetTicksNS();
     uint64_t exec_ns=PC_FRAME_NS_UNKNOWN,fence_ns=PC_FRAME_NS_UNKNOWN;
     uint32_t interval=0, shaders=0, pipelines=0;
@@ -890,6 +899,7 @@ int main(int argc,char **argv) {
         printf("{\"width\":%u,\"height\":%u}\n",width,height);return 0;
     }
     if(argc!=4) { fprintf(stderr,"Usage: %s game-directory image.xbe save-directory\n",argv[0]); return 2; }
+    pc_vk_clock_connect(pc_display_generation);
     uint64_t worker_start=pc_frame_clock_ns();
     game_dir=argv[1]; xbe_path=argv[2]; save_dir=argv[3];
     const char *name=strrchr(xbe_path,'/');
@@ -1149,8 +1159,13 @@ int main(int argc,char **argv) {
             if(event.type==SDL_EVENT_DISPLAY_CURRENT_MODE_CHANGED ||
                event.type==SDL_EVENT_DISPLAY_DESKTOP_MODE_CHANGED ||
                event.type==SDL_EVENT_DISPLAY_ADDED || event.type==SDL_EVENT_DISPLAY_REMOVED)
+            {
                 mode_changed=1;
+                pc_vk_display_changed();
+            }
 #endif
+            if(event.type==SDL_EVENT_DID_ENTER_FOREGROUND) pc_display_resume();
+            if(event.type==SDL_EVENT_WILL_ENTER_BACKGROUND) pc_vk_display_visible(0);
             if(event.type==SDL_EVENT_QUIT) {
                 host_quit();
             }
@@ -1167,13 +1182,16 @@ int main(int argc,char **argv) {
             if(window && (event.type==SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED ||
                           event.type==SDL_EVENT_WINDOW_DISPLAY_CHANGED ||
                           event.type==SDL_EVENT_DISPLAY_CURRENT_MODE_CHANGED ||
+                          event.type==SDL_EVENT_WINDOW_HIDDEN ||
+                          event.type==SDL_EVENT_WINDOW_SHOWN ||
+                          event.type==SDL_EVENT_DID_ENTER_FOREGROUND ||
                           event.type==SDL_EVENT_WINDOW_MINIMIZED ||
                           event.type==SDL_EVENT_WINDOW_RESTORED ||
                           event.type==SDL_EVENT_WINDOW_ENTER_FULLSCREEN ||
                           event.type==SDL_EVENT_WINDOW_LEAVE_FULLSCREEN ||
                           event.type==SDL_EVENT_WINDOW_MAXIMIZED)) {
                 pc_vk_display_changed();
-                if((SDL_GetWindowFlags(window)&SDL_WINDOW_MINIMIZED) ||
+                if((SDL_GetWindowFlags(window)&(SDL_WINDOW_MINIMIZED|SDL_WINDOW_HIDDEN)) ||
                    !SDL_GetWindowSizeInPixels(window,&window_w,&window_h)) window_w=window_h=0;
                 publish_drawable(window_w,window_h);
                 display_info(window_w,window_h,0,1);

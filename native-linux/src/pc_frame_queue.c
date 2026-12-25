@@ -453,17 +453,50 @@ static void frame_span(const PcFrameSpan *span)
     atomic_fetch_add_explicit(&spans[i].bytes, span->bytes, memory_order_relaxed);
 }
 
-/* Written by the timer thread, which owns the display slots. */
-static _Atomic uint64_t next_flip, flip_before;
-static uint64_t frame_next_flip(uint64_t *before)
+#ifdef TOPSPIN_DISPLAY_HANDLER
+#include "kernel/pc_display.h"
+/* The timer publishes the queue identity before it wakes the executor.
+ * A reader joins it to one clock snapshot, never two separate predictions. */
+static struct {
+    _Atomic uint64_t version, epoch, tick, time, released_at;
+    _Atomic uint32_t context, serial, wait, released_serial;
+} flip;
+
+static int frame_next_flip(PcFlipSlot *slot)
 {
     for (unsigned i=0; i<4; ++i) {
-        const uint64_t at=atomic_load(&next_flip);
-        *before=atomic_load(&flip_before);
-        if (atomic_load(&next_flip)==at) return at;
+        uint64_t version=flip.version;
+        if (version&1) continue;
+        PcFlipSlot next={.epoch=flip.epoch, .context=flip.context, .serial=flip.serial};
+        uint64_t tick=flip.tick, time=flip.time, released=flip.released_at;
+        uint32_t wait=flip.wait, serial=flip.released_serial;
+        PcDisplayClock clock;
+        pc_display_clock(&clock);
+        if (version!=flip.version) continue;
+        if (!next.epoch || next.epoch!=clock.epoch || tick!=clock.ticks) return 0;
+        if (slot->epoch) {
+            if (slot->epoch!=next.epoch || slot->context!=next.context) return 0;
+            if (released && slot->serial==serial) {
+                slot->released=1;
+                slot->due=released;
+                slot->after=clock.due[1];
+                return 1;
+            }
+            if (slot->serial!=next.serial) return 0;
+        }
+        if (!wait || wait>=PC_DISPLAY_LOOKAHEAD) return 0;
+        next.before=wait>1 ? clock.due[wait-1] : time;
+        next.due=clock.due[wait];
+        next.after=clock.due[wait+1];
+        if (!next.before || !next.due || !next.after) return 0;
+        *slot=next;
+        return 1;
     }
     return 0;
 }
+#else
+static int frame_next_flip(PcFlipSlot *slot) { (void)slot; return 0; }
+#endif
 
 const PcFrameCallbacks *pc_frame_host_callbacks(void)
 {
@@ -1304,21 +1337,29 @@ static uint64_t tick_time;
  * next one. */
 static int64_t tick_shift, next_shift;
 
-/* Both times come from the clock itself, with every move that is still to come:
- * nothing is added to the last tick. */
+static uint64_t tick_epoch, tick_index;
+
 static void publish_next_flip(uint32_t context, const volatile uint32_t *q)
 {
-    uint64_t at=0, before=0;
-    if (q && tick_time && tick_context==context && tick_serial==q[SERIAL]) {
-        const uint32_t slot=FIRST_SLOT+SLOT_WORDS*(q[READ_INDEX]&1u), wait=q[slot+1]-tick_serial;
-        if (q[slot] && wait && wait<=8) {
-            at=pc_display_next_tick(wait);
-            before=wait>1u ? pc_display_next_tick(wait-1u) : tick_time;
+    ++flip.version;
+    if (!q || !tick_time || tick_context!=context || tick_serial!=q[SERIAL]) {
+        flip.epoch=flip.released_at=0;
+    } else {
+        const uint32_t slot=FIRST_SLOT+SLOT_WORDS*(q[READ_INDEX]&1u);
+        if (flip.context!=context || flip.epoch!=tick_epoch || flip.tick!=tick_index)
+            flip.released_at=0;
+        flip.epoch=tick_epoch;
+        flip.tick=tick_index;
+        flip.context=context;
+        flip.time=tick_time;
+        flip.serial=q[slot+1];
+        flip.wait=q[slot] ? q[slot+1]-tick_serial : 0;
+        if (q[slot] && q[slot+1]==tick_serial) {
+            flip.released_serial=tick_serial;
+            flip.released_at=tick_time;
         }
     }
-    atomic_store(&next_flip,0);
-    atomic_store(&flip_before,before);
-    atomic_store(&next_flip,at);
+    ++flip.version;
 }
 
 static void schedule_request(uint32_t context, uint32_t cursor, uint32_t target, uint32_t raw)
@@ -1461,10 +1502,15 @@ static int display_tick(uint32_t object, uint32_t handler, uint32_t context)
 #ifdef TOPSPIN_PC_COMMANDS
     tick_time=pc_frame_clock_ns();
     tick_shift=next_shift;
-    next_shift=pc_display_moved();
+    PcDisplayClock clock;
+    pc_display_clock(&clock);
+    tick_epoch=clock.epoch;
+    tick_index=clock.ticks;
+    next_shift=clock.moved_ns;
     tick_context=context;
     tick_serial=q[SERIAL];
     stamp_due(context,q);
+    publish_next_flip(context,q);
 #endif
     if (!consume(q, displayed).count && q[SERIAL] == q[EXPECTED]) ++q[EXPECTED];
 #ifdef TOPSPIN_PC_COMMANDS
