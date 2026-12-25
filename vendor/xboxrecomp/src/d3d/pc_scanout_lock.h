@@ -68,7 +68,7 @@ typedef struct {
     uint64_t good;                  /* when the last certain time was taken */
     uint64_t grid, other;           /* a refresh, and one off that grid */
     uint32_t off_grid;              /* one bit for each of the last images */
-    unsigned agree, run, half, failures, undone, corrections, returns, misses;
+    unsigned agree, run, unknown, half, failures, undone, corrections, returns, misses;
     int votes, judging, placed;     /* placed: brought to that wait before */
     PcScanoutState mode;            /* WAITING if the refresh is suitable, else why not */
     PcScanoutState state;
@@ -304,11 +304,15 @@ static inline void pc_scanout_image(PcScanoutLock *lock, int certain, uint64_t q
         pc_scanout_set(lock, PC_SCANOUT_WAITING, "another try after a pause");
     if (lock->mode != PC_SCANOUT_WAITING || pc_scanout_moving(lock) || lock->state == PC_SCANOUT_NO_EFFECT
         || lock->state == PC_SCANOUT_VARIABLE) return;
+    /* A driver leaves out the time of an image now and then. With pictures in
+     * between, every other one is not measured: nothing is judged then. */
+    if (!certain && !lock->half && ++lock->unknown * 8 <= lock->run) return;
     if (!certain || lock->half || wait_ns > 5 * lock->refresh) {
         lock->run = 0;
         return;
     }
     if (queued < lock->settled) return;
+    if (!lock->run) lock->unknown = 0;
     lock->low = !lock->run || wait_ns < lock->low ? wait_ns : lock->low;
     lock->run++;
     const int64_t least = lock->low;

@@ -264,6 +264,17 @@ int main(void) {
     images(&lock, &now, 60, 16666667, 25666667);
     CHECK(lock.state == PC_SCANOUT_NO_EFFECT && lock.failures == 1);
 
+    /* A time that is missing now and then. Every other one is too many. */
+    for (int every = 15; every >= 2; every -= 13) {
+        pc_scanout_begin(&lock, "start");
+        pc_scanout_mode(&lock, 16666667, 16666667);
+        for (int i = 1; i <= 400 && lock.state != PC_SCANOUT_DRAINING; ++i, now += 16666667) {
+            pc_scanout_queued(&lock, now);
+            pc_scanout_image(&lock, i % every != 0, now, i % every ? 16000000 : 0, 0, now);
+        }
+        CHECK((lock.state == PC_SCANOUT_DRAINING) == (every == 15));
+    }
+
     begin(&lock, &now);
     pc_scanout_mode(&lock, 16666700, 16666700); /* the driver improved its figure */
     CHECK(lock.state == PC_SCANOUT_DRAINING);
