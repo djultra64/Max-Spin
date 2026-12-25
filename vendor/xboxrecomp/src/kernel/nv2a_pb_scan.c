@@ -55,6 +55,7 @@ static uint32_t s_tot_words, s_tot_unknown, s_tot_jumps, s_tot_segments;
 /* Executing is opt-in separately from surveying: a survey is read-only, while
  * the executor writes to guest memory. */
 extern void nv2a_pb_exec_method(uint32_t subch, uint32_t method, uint32_t param);
+extern void nv2a_pb_between_poll(void);
 extern void nv2a_pb_exec_report(void);
 extern void nv2a_pb_texture_boundary(void);
 static int s_exec_enabled = -1;
@@ -490,6 +491,7 @@ static inline void show_position(uint32_t va)
 int nv2a_pb_publish_end(uint32_t at)
 {
     volatile _Atomic uint32_t *get = (volatile _Atomic uint32_t *)s_get_reg;
+    nv2a_pb_between_poll();             /* an image can be due while there are no commands */
     if (s_sub_active)
         at = s_sub_return & 0x0FFFFFFFu;
     if (!get || atomic_load_explicit(get, memory_order_relaxed) == at)

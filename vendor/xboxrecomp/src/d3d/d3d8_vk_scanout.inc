@@ -63,6 +63,18 @@ static struct {
     unsigned rows;
 } scanout;
 static atomic_int scanout_moved;
+/* What the display did with the title's last images, by their numbers. */
+enum { SCANOUT_TITLES = 32 };
+static struct { uint64_t id, flip; int certain; } scanout_title[SCANOUT_TITLES];
+
+int pc_vk_title_shown(uint64_t present_id, uint64_t *flip_ns)
+{
+    const unsigned at = present_id % SCANOUT_TITLES;
+    if (!scanout.chain) return -1;
+    if (scanout_title[at].id != present_id) return 0;
+    *flip_ns = scanout_title[at].flip;
+    return scanout_title[at].certain ? 1 : -1;
+}
 
 void pc_vk_display_changed(void) { atomic_store_explicit(&scanout_moved, 1, memory_order_relaxed); }
 
@@ -364,6 +376,12 @@ static void scanout_emit(uint32_t kind, const ScanoutRecord *r, int certain, uin
     if (kind == PC_VK_EVENT_DISPLAYED) {
         event.time_ns = r->flip;
         if (certain && r->done) event.waited_ns = r->flip > r->done ? r->flip - r->done : 0;
+    }
+    if (r->picture == PC_VK_PICTURE_TITLE && r->present_id) {
+        const unsigned at = r->present_id % SCANOUT_TITLES;
+        scanout_title[at].id = r->present_id;
+        scanout_title[at].flip = r->flip;
+        scanout_title[at].certain = kind == PC_VK_EVENT_DISPLAYED && certain;
     }
     if (scanout.trace && scanout.rows < SCANOUT_ROWS) {
         scanout.rows++;

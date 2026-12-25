@@ -12,6 +12,9 @@ typedef struct {
 } WindowPicture;
 static WindowPicture window_picture;    /* render owner, until it stops */
 static int window_picture_written;      /* by the open recording */
+/* The same for a picture that is finished and not given to the window yet. */
+static WindowPicture kept_picture;
+static int kept_picture_written;
 
 /* Call when a submission outside frame_enqueue has written into the source,
  * whatever happens to the picture afterwards. */
@@ -25,17 +28,35 @@ static void last_picture_overwritten(void)
 static void last_picture_recorded(VkImage image)
 {
     if (image == window_picture.from) window_picture_written = 1;
+    if (image == kept_picture.from) kept_picture_written = 1;
 }
 
 static void last_picture_submitted(void)
 {
     if (window_picture_written) last_picture_overwritten();
+    if (kept_picture_written) kept_picture.from = VK_NULL_HANDLE;
+    kept_picture_written = 0;
 }
 
 static void last_picture_shown(const WindowPicture *picture)
 {
     window_picture = *picture;
     window_picture_written = 0;
+}
+
+static void last_picture_kept(const WindowPicture *picture)
+{
+    kept_picture = picture ? *picture : (WindowPicture){0};
+    kept_picture_written = 0;
+}
+
+/* The window has it now. What was drawn over meanwhile is not its content. */
+static void last_picture_kept_shown(void)
+{
+    const int written = kept_picture_written;
+    last_picture_shown(&kept_picture);
+    window_picture_written = written;
+    last_picture_kept(NULL);
 }
 
 static int last_picture_image(VkExtent2D size, VkImage *image)

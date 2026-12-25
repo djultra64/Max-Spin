@@ -1025,7 +1025,7 @@ static void intersect_tag(PcFrameTag *a, const PcFrameTag *b)
 #undef INTERSECT
     if ((a->flags ^ b->flags) & (PC_TAG_WHOLE | PC_TAG_INTERMEDIATE))
         a->flags |= PC_TAG_MIXED;
-    a->flags = ((a->flags | b->flags) & (PC_TAG_MIXED | PC_TAG_DISCONTINUITY)) |
+    a->flags = ((a->flags | b->flags) & (PC_TAG_MIXED | PC_TAG_DISCONTINUITY | PC_TAG_VIEW_CUT)) |
                (a->flags & b->flags & (PC_TAG_WHOLE | PC_TAG_INTERMEDIATE | PC_TAG_VERIFIED_SCENE));
     if (a->flags & PC_TAG_MIXED) a->flags &= ~PC_TAG_VERIFIED_SCENE;
     join_publication(a, b);
@@ -1155,6 +1155,7 @@ static void frame_stage(uint32_t stage, uint32_t detail)
     if (!staged.present_id) {
         if (have_indirect_draws && !have_draws) pc_frame_tag_init(&staged);
         else staged = have_draws ? drawing : frame_identity();
+        staged.flags &= ~PC_TAG_VIEW_CUT;       /* of one view alone */
         staged.present_id = ++next_present;
         staged.valid |= PC_TAG_HAS_PRESENT;
     }
@@ -1179,6 +1180,7 @@ static void frame_stage(uint32_t stage, uint32_t detail)
             drawing.valid |= staged.valid & (PC_TAG_HAS_PRESENT | PC_TAG_HAS_INTERVAL);
             drawing.flags |= staged.flags & PC_TAG_MIXED;
             staged = drawing;
+            staged.flags &= ~PC_TAG_VIEW_CUT;
         }
         if (completed) staged.flags |= PC_TAG_MIXED;
         staged.flip = s_gpu.flips;
@@ -4356,6 +4358,7 @@ void nv2a_pb_exec_method(uint32_t subch, uint32_t method, uint32_t param)
         break;
 
     case NV097_SET_BEGIN_END:
+        if (mid.later) between_later(0);
         if (param) {
             batch_tag = packet;
             batch_indirect = packet_indirect;
@@ -4502,8 +4505,10 @@ void nv2a_pb_exec_method(uint32_t subch, uint32_t method, uint32_t param)
             frame_stage(PC_FRAME_STAGE_STALLED, 0);
             flip_wait_enter();
             if (between_mode()) between_show(&staged);
+            between_later_wait(&staged);
+            const int waited = nv2a_flip_stalled();
             nv2a_flip_wait();
-            if (mid.slot) mid.released = pc_commands_now();
+            if (between_use) between_released(&staged, waited);
             s_gpu.flip_read=(nv2a_flip_surface()>>24)&7u;
         } else {
             frame_stage(PC_FRAME_STAGE_STALLED, 0);
@@ -4533,7 +4538,7 @@ void nv2a_pb_exec_method(uint32_t subch, uint32_t method, uint32_t param)
             history_record(PB_HISTORY_PRESENT,NV097_FLIP_STALL,completed_color,1);
             extern void pgraph_d3d11_frame_end_tagged(void (*before_present)(void));
             pgraph_d3d11_frame_end_tagged(before_host_present);
-            if (mid.slot) between_presented();
+            if (between_use) between_presented(&staged);
             nv2a_pb_cost_state(PC_EXEC_BUSY);
             staged = (PcFrameTag){0};
             completed = requested = 0;

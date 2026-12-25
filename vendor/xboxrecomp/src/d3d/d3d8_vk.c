@@ -413,7 +413,11 @@ enum { FRAME_SLOTS = 2 };
 enum { STAMP_BEGIN, STAMP_UPLOADED, STAMP_END, GPU_STAMPS, GPU_SPANS = 16,
        GPU_QUERIES = GPU_STAMPS + 2 * GPU_SPANS,
        /* One recording in GPU_PASS_EVERY also times its first render passes. */
-       GPU_PASSES = 128, GPU_PASS_EVERY = 64 };
+       GPU_PASSES = 128, GPU_PASS_EVERY = 64,
+       /* A recording can go to the GPU in parts, see frame_part. The end of
+        * each and the begin of the next are timed, in the last queries. */
+       FRAME_PARTS = 8, PART_DRAWS = 200, GPU_PART_QUERIES = GPU_QUERIES + 2 * GPU_PASSES,
+       GPU_ALL_QUERIES = GPU_PART_QUERIES + 2 * (FRAME_PARTS - 1) };
 typedef struct {
     VkCommandPool pool;
     VkCommandBuffer cmd, cmd_up;
@@ -437,6 +441,8 @@ typedef struct {
     int passes_timed, pass_open;    /* open pair, or -1 */
     unsigned passes, passes_lost;
     uint16_t pass_size[GPU_PASSES][2];
+    VkCommandBuffer part[FRAME_PARTS - 1][2];   /* draws and uploads after a split */
+    unsigned parts, part_draws;     /* splits of this recording, its draws at the last one */
 } FrameSlot;
 
 static struct {
@@ -984,6 +990,7 @@ static struct { uint64_t presents, queries_lost, flushes, evictions; } gpu_total
 static pthread_mutex_t gpu_lock = PTHREAD_MUTEX_INITIALIZER;
 static GpuFrame gpu_frames[GPU_FRAMES];
 static uint64_t gpu_frame;          /* being recorded, modulo GPU_FRAMES */
+static uint64_t gpu_kept_frame;     /* the last one that was kept */
 static uint64_t gpu_present_id;     /* pc_vk_identify_present, used once */
 static uint64_t gpu_source_id;      /* the same, or that of pc_vk_identify_between */
 static uint32_t gpu_picture;        /* PcVkPicture */
@@ -1145,7 +1152,8 @@ static void gpu_recording_end(void)
 {
     gpu_span_end();
     if (!vk.work->stamped) return;
-    vkCmdWriteTimestamp(vk.cmd_up, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, vk.work->queries, STAMP_UPLOADED);
+    if (!vk.work->parts)
+        vkCmdWriteTimestamp(vk.cmd_up, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, vk.work->queries, STAMP_UPLOADED);
     vkCmdWriteTimestamp(draw_cmd(), VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, vk.work->queries, STAMP_END);
 }
 
@@ -1200,12 +1208,26 @@ static int gpu_slot_times(const FrameSlot *slot, const uint64_t *at, uint64_t ob
         spans += to - from;
         last = to;
     }
+    /* Between its parts the GPU waited for the next one. */
+    uint64_t gaps = 0;
+    if (slot->parts) {
+        uint64_t part[2 * (FRAME_PARTS - 1)];
+        if (vkGetQueryPoolResults(vk.dev, slot->queries, GPU_PART_QUERIES, 2 * slot->parts, sizeof part, part,
+                                  sizeof part[0], VK_QUERY_RESULT_64_BIT) != VK_SUCCESS) return 0;
+        for (unsigned i = 0; i < slot->parts; ++i) {
+            const uint64_t from = (part[2 * i] - at[STAMP_BEGIN]) & vk.stamp_mask;
+            const uint64_t to = (part[2 * i + 1] - at[STAMP_BEGIN]) & vk.stamp_mask;
+            if (to < from || to > end) return 0;
+            gaps += to - from;
+        }
+    }
 #undef STAMP_TICKS
+    if (spans + gaps > end - uploaded) return 0;
     ticks[PC_VK_GPU_UPLOAD] = uploaded;
-    ticks[PC_VK_GPU_DRAW] = end - uploaded - spans;     /* the spans do not overlap */
+    ticks[PC_VK_GPU_DRAW] = end - uploaded - spans - gaps;  /* none of them overlap */
     for (unsigned i = 0; i < PC_VK_GPU_STAGES; ++i)
         if (!stamp_ns(ticks[i], &stage[i])) return 0;
-    return stamp_ns(end, total);
+    return stamp_ns(end - gaps, total);
 }
 
 static void gpu_work_add(GpuWork *sum, const GpuWork *part)
@@ -1344,12 +1366,38 @@ static void gpu_retired(FrameSlot *slot, uint64_t wait_ns)
     if (read == VK_ERROR_DEVICE_LOST) device_ok(read, "read GPU times");
 }
 
-/* pc_vk_present returns. With one slot its work has usually retired already,
- * but the queue always comes first in the ring. */
+/* What became of a presentation. With one slot its work has usually retired
+ * already, but the queue always comes first in the ring. Under gpu_lock. */
+static void gpu_present_told(GpuFrame *frame, int later)
+{
+    PcVkFrameEvent queued = frame->event;
+    queued.kind = PC_VK_EVENT_QUEUED;
+    queued.later = later != 0;
+    if (!queued.time_ns) queued.time_ns = clock_ns();
+    queued.fence_ns = queued.gpu_ns = PC_VK_NS_UNKNOWN;
+    for (unsigned i = 0; i < PC_VK_GPU_STAGES; ++i)
+        queued.gpu_stage_ns[i] = PC_VK_NS_UNKNOWN;
+    gpu_event(&queued);
+    frame->closed = 1;
+    if (!queued.submissions) gpu_settle(frame);
+    else if (frame->retired == queued.submissions) gpu_event_retired(frame);
+}
+
+static void gpu_present_kept(PcVkResult result, uint64_t time_ns)
+{
+    pthread_mutex_lock(&gpu_lock);
+    GpuFrame *frame = &gpu_frames[gpu_kept_frame % GPU_FRAMES];
+    frame->event.result = (int32_t)result;
+    frame->event.time_ns = time_ns;
+    gpu_present_told(frame, 1);
+    pthread_mutex_unlock(&gpu_lock);
+}
+
+/* pc_vk_present returns. A picture that is kept has no outcome yet: that is told
+ * by gpu_present_kept, before the next presentation is closed. */
 static PcVkResult gpu_present_close(PcVkResult result)
 {
     GpuFrame *frame = &gpu_frames[gpu_frame % GPU_FRAMES];
-    PcVkFrameEvent queued;
 
     if (rt_gpu_bytes > gpu_work.peak_targets) gpu_work.peak_targets = rt_gpu_bytes;
     pthread_mutex_lock(&gpu_lock);
@@ -1361,18 +1409,9 @@ static PcVkResult gpu_present_close(PcVkResult result)
     frame->event.compile_ns = gpu_build_us * 1000u;
     gpu_present_id = gpu_source_id = gpu_build_us = 0;
     gpu_picture = PC_VK_PICTURE_TITLE;
-    queued = frame->event;
-    queued.kind = PC_VK_EVENT_QUEUED;
-    if (!queued.time_ns) queued.time_ns = clock_ns();
-    queued.fence_ns = queued.gpu_ns = PC_VK_NS_UNKNOWN;
-    for (unsigned i = 0; i < PC_VK_GPU_STAGES; ++i)
-        queued.gpu_stage_ns[i] = PC_VK_NS_UNKNOWN;
-    gpu_event(&queued);
-
     frame->work = gpu_work;
-    frame->closed = 1;
-    if (!queued.submissions) gpu_settle(frame);
-    else if (frame->retired == queued.submissions) gpu_event_retired(frame);
+    if (result == PC_VK_KEPT) gpu_kept_frame = gpu_frame;
+    else gpu_present_told(frame, 0);
     memset(&gpu_frames[++gpu_frame % GPU_FRAMES], 0, sizeof *frame);
     pthread_mutex_unlock(&gpu_lock);
     memset(&gpu_work, 0, sizeof gpu_work);
@@ -1442,6 +1481,8 @@ static void gpu_work_lines(void)
 }
 
 static void textures_finish(void);
+static int frame_parts;                 /* pc_vk_between_parts */
+static void frame_part(void);
 
 static void frame_begin(void)
 {
@@ -1459,9 +1500,9 @@ static void frame_begin(void)
             vk.work = vk.work == vk.slots ? &vk.slots[1] : &vk.slots[0];
         frame_finish(vk.work);
         if (vk.device_failed) return;
-        vk.cmd = vk.work->cmd;
-        vk.cmd_up = vk.work->cmd_up;
     }
+    vk.cmd = vk.work->cmd;
+    vk.cmd_up = vk.work->cmd_up;
     if (!device_ok(vkResetCommandPool(vk.dev, vk.work->pool, 0), "reset command pool") ||
         !device_ok(vkResetDescriptorPool(vk.dev, vk.work->dpool, 0), "reset descriptor pool"))
         return;
@@ -1479,6 +1520,8 @@ static void frame_begin(void)
         vkCmdPipelineBarrier(vk.cmd_up, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
             VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, 0, 1, &barrier, 0, NULL, 0, NULL);
     }
+    vk.work->parts = 0;
+    vk.work->part_draws = gpu_work.draws;
     gpu_recording_begin();
     vk.work->capture = 0;
     vk.work->vtx.at = vk.work->idx.at = vk.work->ubo.at = vk.work->stage.at = 0;
@@ -1508,6 +1551,8 @@ static void pass_begin(void)
     frame_begin();
     if (!vk.frame_open || vk.in_pass)
         return;
+    frame_part();
+    if (vk.device_failed) return;
     area.extent.width = rt_active ? rt_active->raster_width : vk.tw;
     area.extent.height = rt_active ? rt_active->raster_height : vk.th;
     gpu_pass_begin(area.extent.width, area.extent.height);
@@ -1619,6 +1664,7 @@ static pthread_mutex_t submit_lock = PTHREAD_MUTEX_INITIALIZER;
 static VkDevice submit_device;
 static VkFence submit_fences[FRAME_SLOTS + 1];  /* the last one is d3d8_vk_between.inc's */
 static int submit_closed;
+static int submit_unfenced;             /* part of a recording is on the GPU, and its end is not */
 static atomic_int host_stopping;
 
 int pc_vk_stopping(void)
@@ -1655,6 +1701,7 @@ static int stop_submissions(int wait)
             }
             finished = r == VK_SUCCESS;
         }
+        if (submit_unfenced) finished = 0;
     }
     const int result = finished;
     pthread_mutex_unlock(&submit_lock);
@@ -1729,11 +1776,74 @@ void pc_vk_shutdown(void)
     cache_shutdown();
 }
 
-static void frame_enqueue(VkSemaphore wait,VkSemaphore signal)
+/* What is recorded so far goes to the GPU, and the recording goes on in other
+ * command buffers. It stays one recording: its sets, buffers and fence are the
+ * same, and so is what is kept for a second picture. Only before a render pass,
+ * where nothing of the last one is still bound. For pictures that take long to
+ * record, so that the GPU has done most of the work by their end. */
+static void frame_part(void)
+{
+    FrameSlot *slot = vk.work;
+    if (!frame_parts || slot->parts == FRAME_PARTS - 1 || held.active || slot->span_open >= 0 ||
+        gpu_work.draws - slot->part_draws < PART_DRAWS) return;
+    VkCommandBuffer *next = slot->part[slot->parts];
+    if (!next[0]) {
+        const VkCommandBufferAllocateInfo ai = { .sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO,
+            .commandPool = slot->pool, .level = VK_COMMAND_BUFFER_LEVEL_PRIMARY, .commandBufferCount = 2 };
+        if (vkAllocateCommandBuffers(vk.dev, &ai, next) != VK_SUCCESS) {
+            next[0] = next[1] = VK_NULL_HANDLE;
+            frame_parts = 0;
+            return;
+        }
+    }
+    textures_finish();
+    if (vk.device_failed) return;
+    const uint32_t query = GPU_PART_QUERIES + 2u * slot->parts;
+    if (slot->stamped) {
+        if (!slot->parts) {
+            vkCmdResetQueryPool(vk.cmd, slot->queries, GPU_PART_QUERIES, GPU_ALL_QUERIES - GPU_PART_QUERIES);
+            vkCmdWriteTimestamp(vk.cmd_up, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, slot->queries, STAMP_UPLOADED);
+        }
+        vkCmdWriteTimestamp(vk.cmd, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, slot->queries, query);
+    }
+    if (!device_ok(vkEndCommandBuffer(vk.cmd_up), "end uploads of a part") ||
+        !device_ok(vkEndCommandBuffer(vk.cmd), "end a part")) return;
+    const VkCommandBuffer done[2] = { vk.cmd_up, vk.cmd };
+    const VkSubmitInfo si = { .sType = VK_STRUCTURE_TYPE_SUBMIT_INFO, .commandBufferCount = 2, .pCommandBuffers = done };
+    pthread_mutex_lock(&submit_lock);
+    if (submit_closed || pc_vk_stopping()) {
+        pthread_mutex_unlock(&submit_lock);
+        vk.ready = vk.frame_open = 0;
+        vk.device_failed = 1;
+        return;
+    }
+    const VkResult result = vkQueueSubmit(vk.queue, 1, &si, VK_NULL_HANDLE);
+    if (result == VK_SUCCESS) submit_unfenced = 1;
+    pthread_mutex_unlock(&submit_lock);
+    gpu_work.submissions += result == VK_SUCCESS;
+    const VkCommandBufferBeginInfo bi = { .sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO,
+                                          .flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT };
+    if (!device_ok(result, "submit a part") || !device_ok(vkBeginCommandBuffer(next[0], &bi), "begin a part") ||
+        !device_ok(vkBeginCommandBuffer(next[1], &bi), "begin uploads of a part")) return;
+    vk.cmd = next[0];
+    vk.cmd_up = next[1];
+    /* Its uploads come after draws now. */
+    const VkMemoryBarrier barrier = { .sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER, .srcAccessMask = VK_ACCESS_MEMORY_WRITE_BIT,
+                                      .dstAccessMask = VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT };
+    vkCmdPipelineBarrier(vk.cmd_up, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, 0, 1, &barrier,
+                         0, NULL, 0, NULL);
+    if (slot->stamped)
+        vkCmdWriteTimestamp(vk.cmd_up, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, slot->queries, query + 1u);
+    ++slot->parts;
+    slot->part_draws = gpu_work.draws;
+}
+
+/* The semaphores of one image of the window, or of two; none is VK_NULL_HANDLE. */
+static void frame_enqueue_two(const VkSemaphore wait[2], const VkSemaphore signal[2])
 {
     VkSubmitInfo si = { VK_STRUCTURE_TYPE_SUBMIT_INFO };
     VkCommandBuffer cbs[2];
-    VkPipelineStageFlags stage = VK_PIPELINE_STAGE_TRANSFER_BIT;
+    static const VkPipelineStageFlags stage[2] = { VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT };
 
     if (!vk.frame_open)
         return;
@@ -1749,14 +1859,14 @@ static void frame_enqueue(VkSemaphore wait,VkSemaphore signal)
     cbs[1] = vk.cmd;
     si.commandBufferCount = 2;
     si.pCommandBuffers = cbs;
-    if (wait) {
-        si.waitSemaphoreCount = 1;
-        si.pWaitSemaphores = &wait;
-        si.pWaitDstStageMask = &stage;
+    if (wait[0]) {
+        si.waitSemaphoreCount = wait[1] ? 2 : 1;
+        si.pWaitSemaphores = wait;
+        si.pWaitDstStageMask = stage;
     }
-    if (signal) {
-        si.signalSemaphoreCount = 1;
-        si.pSignalSemaphores = &signal;
+    if (signal[0]) {
+        si.signalSemaphoreCount = signal[1] ? 2 : 1;
+        si.pSignalSemaphores = signal;
     }
     pthread_mutex_lock(&submit_lock);
     if (submit_closed || pc_vk_stopping()) {
@@ -1775,6 +1885,7 @@ static void frame_enqueue(VkSemaphore wait,VkSemaphore signal)
         if (result == VK_SUCCESS) {
             submit_device = vk.dev;
             submit_fences[vk.work - vk.slots] = vk.work->fence;
+            submit_unfenced = 0;        /* a fence covers all that was submitted before it */
             vk.work->serial = ++g_submits_issued;
             pc_pipeline_submitted(&vk.pipelines);
             gpu_submitted(before_ns);
@@ -1786,9 +1897,15 @@ static void frame_enqueue(VkSemaphore wait,VkSemaphore signal)
     device_ok(result, reset ? "vkQueueSubmit" : "vkResetFences");
 }
 
+static void frame_enqueue(VkSemaphore wait, VkSemaphore signal)
+{
+    frame_enqueue_two((const VkSemaphore[2]){ wait, VK_NULL_HANDLE }, (const VkSemaphore[2]){ signal, VK_NULL_HANDLE });
+}
+
 /* The slot whose draws a second picture in flight still uses, or NULL. */
 static const FrameSlot *between_slot;
 static uint64_t between_blit;           /* the submission that showed the last one */
+static uint64_t pair_blit;              /* the same if the title's own picture was in it */
 static void between_settle(void);
 static void between_shown_wait(const FrameSlot *slot);
 
@@ -6448,6 +6565,10 @@ static int window_blit(VkImage from, VkImageView view, uint32_t image, WindowPic
     return 1;
 }
 
+/* When the title's last picture, or the one in between that took its turn, was
+ * given to the window. */
+static uint64_t title_queued_ns = PC_VK_NS_UNKNOWN;
+uint64_t pc_vk_title_queued_ns(void) { return title_queued_ns; }
 #include "d3d8_vk_scanout.inc"
 #include "d3d8_vk_between.inc"
 
@@ -6509,7 +6630,9 @@ static PcVkResult canvas_present(void)
     uint32_t image = 0;
     VkResult r;
     int have = 0, shot = 0, suboptimal = 0;
-    WindowPicture picture = {0};
+    uint32_t first = 0;                 /* the window's image for the picture in between */
+    WindowPicture picture = {0}, other = {0};
+    VkSemaphore acquired = VK_NULL_HANDLE;
 
     PcVkResult result = vk.window_requested ? PC_VK_SKIPPED : PC_VK_OFFSCREEN;
     PcVkFrameEvent *event = &gpu_frames[gpu_frame % GPU_FRAMES].event;
@@ -6583,7 +6706,11 @@ static PcVkResult canvas_present(void)
                     pixels.width != vk.swap_drawable.width ||
                     pixels.height != vk.swap_drawable.height))
         swapchain_make();
-    if (visible && vk.swap && !vk.surface_lost && !vk.must_replace_swap && !vk.device_failed) {
+    if (visible && vk.swap && !vk.surface_lost && !vk.must_replace_swap && !vk.device_failed &&
+        later_spare(&image, &acquired)) {
+        have = 1;                       /* of a picture that was left out: there is nothing to wait for */
+        event->acquire_ns = 0;
+    } else if (visible && vk.swap && !vk.surface_lost && !vk.must_replace_swap && !vk.device_failed) {
         /* A short wait: a covered or minimised window may have no image to
          * give, and the title must keep running at its own pace regardless. */
         LARGE_INTEGER qa, qb;
@@ -6602,6 +6729,7 @@ static PcVkResult canvas_present(void)
                 return PC_VK_FAILED;
             }
             have = 1;
+            acquired = vk.work->acquired;
             suboptimal = r == VK_SUBOPTIMAL_KHR;
         } else if (r == VK_ERROR_OUT_OF_DATE_KHR) {
             vk.must_replace_swap = 1;
@@ -6611,6 +6739,9 @@ static PcVkResult canvas_present(void)
         }
         /* VK_NOT_READY, VK_TIMEOUT: no image free; this frame is not shown. */
     }
+    if (vk.device_failed) return PC_VK_FAILED;
+    const int keep = between_keep_begin(have);
+    const int pair = keep && between_pair_begin(&first);
     if (vk.device_failed) return PC_VK_FAILED;
     /* Also without a swap image (minimised or occluded window): capturing this
      * present must give the colours of a shown frame. djultra64. */
@@ -6638,6 +6769,7 @@ static PcVkResult canvas_present(void)
             from = video.out;
         }
         gpu_span_begin(PC_VK_GPU_OUTPUT);
+        if (pair && !between_pair_draw(first, &other)) return PC_VK_FAILED;
         if (!window_blit(from, plane ? video.out_view : ramped ? vk.final_view : vk.color_view, image, &picture))
             return PC_VK_FAILED;
         if (overlay_draw(image))
@@ -6661,8 +6793,19 @@ static PcVkResult canvas_present(void)
         gpu_span_end();
     }
     VkSemaphore ready = have ? vk.swap_ready[image] : VK_NULL_HANDLE;
-    frame_enqueue(have ? vk.work->acquired : VK_NULL_HANDLE,ready);
+    frame_enqueue_two((const VkSemaphore[2]){ acquired,
+                                              pair ? between.acquired : VK_NULL_HANDLE },
+                      (const VkSemaphore[2]){ ready, pair ? vk.swap_ready[first] : VK_NULL_HANDLE });
     if (!vk.work->serial || vk.device_failed) return PC_VK_FAILED;
+    if (keep && (!pair || between_pair_present(first, &other, &picture))) {
+        /* The title's picture is complete in an image of the window. It is
+         * given to the window later, see pc_vk_show_later. */
+        later_keep(image, &picture);
+        if (vk.slot_count == 1) frame_drain_for(DRAIN_ONE_SLOT);
+        trace_pacing();
+        return vk.device_failed ? PC_VK_FAILED : PC_VK_KEPT;
+    }
+    if (vk.device_failed) return PC_VK_FAILED;
     if (!ready) frame_drain_for(DRAIN_NO_SIGNAL);
     if (vk.device_failed) return PC_VK_FAILED;
     if (!vk.window_requested) trace_raster(0);
@@ -6687,6 +6830,7 @@ static PcVkResult canvas_present(void)
             g_present_ticks += (uint64_t)(qb.QuadPart - qa.QuadPart);
         event->queue_ns = dpt_a_ok && dpt_b_ok ? ticks_ns(qb.QuadPart - qa.QuadPart) : PC_VK_NS_UNKNOWN;
         event->time_ns = dpt_b_ok ? ticks_ns(qb.QuadPart) : PC_VK_NS_UNKNOWN;
+        title_queued_ns = event->time_ns;
         if (r == VK_ERROR_DEVICE_LOST) {
             device_ok(r,"present");
             return PC_VK_FAILED;
@@ -6746,13 +6890,18 @@ static PcVkResult canvas_present(void)
 PcVkResult pc_vk_present(PcVkFrame *frame)
 {
     if (frame) *frame = (PcVkFrame){ .result = PC_VK_FAILED };
+    between.took = 0;
+    pc_vk_drop_later();                 /* its turn has passed: this one waits for nothing */
     if (!vk.ready) return gpu_present_close(PC_VK_FAILED);
+    title_queued_ns = PC_VK_NS_UNKNOWN;
     dpt_begin_present();
     vsj_backend_boundary(VSJ_HOST_ENTER, 0, 0);
     PcVkResult result = canvas_present();
     dpt_end_present(result == PC_VK_FAILED ? (int32_t)D3DERR_INVALIDCALL : 0);
     kept.begun = 0;
     between.shown = NULL;
+    between.keep = 0;
+    between.before = gpu_present_id;
     vsj_backend_boundary(VSJ_HOST_LEAVE, 0, 0);
     if (result != PC_VK_FAILED) {
         vk.canvas_present_submission = vk.frame;
@@ -7539,6 +7688,7 @@ static void swapchain_make(void)
         overlay_release();
     }
     if (vk.surface_lost && vk.surface) {
+        later_forget();
         swap_signals_release();
         if (old) vkDestroySwapchainKHR(vk.dev, old, NULL);
         old = vk.swap = VK_NULL_HANDLE;
@@ -7632,6 +7782,8 @@ static void swapchain_make(void)
         }
     }
     ci.minImageCount = ci.presentMode == VK_PRESENT_MODE_MAILBOX_KHR ? 3u : 2u;
+    /* A replay fills two at a time while one waits and one is on the screen. */
+    if (between_pairs && ci.presentMode != VK_PRESENT_MODE_FIFO_KHR) ci.minImageCount = 4;
     if (ci.minImageCount < caps.minImageCount) ci.minImageCount = caps.minImageCount;
     if (caps.maxImageCount && ci.minImageCount > caps.maxImageCount)
         ci.minImageCount = caps.maxImageCount;
@@ -7649,6 +7801,7 @@ static void swapchain_make(void)
         ci.oldSwapchain = VK_NULL_HANDLE;
         r = vkCreateSwapchainKHR(vk.dev, &ci, NULL, &vk.swap);
     }
+    later_forget();                     /* its images went with the chain */
     swap_signals_release();
     vk.swap_n = 0;
     if (r != VK_SUCCESS) {
@@ -8096,7 +8249,7 @@ static int resources_make(void)
             return 0;
         if (vk.stamp_mask) {
             const VkQueryPoolCreateInfo qpci = { .sType = VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO,
-                .queryType = VK_QUERY_TYPE_TIMESTAMP, .queryCount = GPU_QUERIES + 2 * GPU_PASSES };
+                .queryType = VK_QUERY_TYPE_TIMESTAMP, .queryCount = GPU_ALL_QUERIES };
             if (vkCreateQueryPool(vk.dev, &qpci, NULL, &slot->queries) != VK_SUCCESS)
                 slot->queries = VK_NULL_HANDLE;     /* counted as lost, never fatal */
         }

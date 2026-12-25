@@ -521,13 +521,49 @@ static void follow_display(void) {
     else pc_display_hold();
 }
 
+/* One of the title's images in the counts of the host, once it is known what
+ * became of it. For one that is kept that is later than its present. */
+typedef struct {
+    uint64_t frame, exec_ns, fence_ns;
+    uint32_t interval, shaders, pipelines, swaps, asked;
+} HostImage;
+static HostImage kept_image;
+static void count_image(const HostImage *i, uint64_t now, PcVkResult result) {
+    pc_frame_stats_present(TOPSPIN_XBE_NAME,now,i->interval?i->interval:(i->asked&7u),
+                           i->exec_ns,i->fence_ns,i->shaders,i->pipelines,
+                           result==PC_VK_QUEUED || result==PC_VK_OFFSCREEN);
+    if(result==PC_VK_QUEUED){
+        atomic_fetch_add(&queued_frames,1);
+        atomic_store(&host_window_presented,1);
+    }else if(result==PC_VK_SKIPPED){
+        atomic_fetch_add(&skipped_frames,1);
+    }
+    /* Frame IDs retain their simulation order. A gap in the window CSV
+     * represents a missed image, never an extra successful presentation. */
+    if(frame_csv && (result==PC_VK_QUEUED || result==PC_VK_OFFSCREEN)){
+        topspin_present_csv_row(frame_csv,i->frame,now,previous_present_ns?now-previous_present_ns:0,
+                                i->swaps,i->asked);
+        previous_present_ns=now;
+    }
+    topspin_timing_trace_present(now,i->frame,i->swaps,UINT64_MAX);
+}
+static void count_kept(const PcVkFrameEvent *e) {
+    if(!kept_image.frame) return;
+    const uint64_t now=SDL_GetTicksNS(), clock=pc_frame_clock_ns();
+    count_image(&kept_image,now-(clock>e->time_ns ? clock-e->time_ns : 0),(PcVkResult)e->result);
+    kept_image.frame=0;
+}
+
 static void drain_frame_events(void) {
     PcVkFrameEvent events[16];
     uint64_t lost=0;
     unsigned n;
     do {
         n=pc_vk_frame_events(events,16,&lost);
-        for(unsigned i=0;i<n;++i) pc_frame_gpu_event(events+i);
+        for(unsigned i=0;i<n;++i) {
+            pc_frame_gpu_event(events+i);
+            if(events[i].later) count_kept(events+i);
+        }
     } while(n==16);
     pc_frame_drain_done(lost);
 }
@@ -572,6 +608,12 @@ static void report_frame_stats(int leaving) {
         SDL_Delay(1);
     }
     drain_frame_events();
+    if(kept_image.frame) {
+        /* The last of a replay was still to come. */
+        pc_frame_kept_lost();
+        count_image(&kept_image,SDL_GetTicksNS(),PC_VK_SKIPPED);
+        kept_image.frame=0;
+    }
     /* Admission is closed. No further present can mutate the final totals. */
     pthread_mutex_unlock(&present_lock);
     PcFrameTagCounts counts;
@@ -631,23 +673,10 @@ static void present(void) {
         return;
     }
     uint64_t frame=atomic_fetch_add(&frames,1)+1;
-    pc_frame_stats_present(TOPSPIN_XBE_NAME,now,interval?interval:(guest_present_interval()&7u),
-                           exec_ns,fence_ns,shaders,pipelines,
-                           result==PC_VK_QUEUED || result==PC_VK_OFFSCREEN);
-    if(result==PC_VK_QUEUED){
-        atomic_fetch_add(&queued_frames,1);
-        atomic_store(&host_window_presented,1);
-    }else if(result==PC_VK_SKIPPED){
-        atomic_fetch_add(&skipped_frames,1);
-    }
-    /* Frame IDs retain their simulation order. A gap in the window CSV
-     * represents a missed image, never an extra successful presentation. */
-    if(frame_csv && (result==PC_VK_QUEUED || result==PC_VK_OFFSCREEN)){
-        topspin_present_csv_row(frame_csv,frame,now,previous_present_ns?now-previous_present_ns:0,
-                                guest_swap_count(),guest_present_interval());
-        previous_present_ns=now;
-    }
-    topspin_timing_trace_present(now,frame,guest_swap_count(),UINT64_MAX);
+    const HostImage image={.frame=frame,.exec_ns=exec_ns,.fence_ns=fence_ns,.interval=interval,.shaders=shaders,
+                           .pipelines=pipelines,.swaps=guest_swap_count(),.asked=guest_present_interval()};
+    if(result==PC_VK_KEPT) kept_image=image;
+    else count_image(&image,now,result);
     topspin_frame_capture_after_present(&canvas,now,frame);
     if(topspin_black_frame_watch_after_present(&canvas,now,frame)){
         extern void nv2a_pb_dump_present_history(uint64_t,uint64_t);

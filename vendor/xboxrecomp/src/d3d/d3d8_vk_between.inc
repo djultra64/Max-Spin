@@ -35,7 +35,8 @@
  * not drawn into after it was sampled: just then the finished content is also
  * what the title sampled. */
 
-enum { TWINS = 64, TWIN_FRAMES = 96, TWIN_SETS = 1024,
+enum { TWINS = 160, TWIN_FRAMES = 512, TWIN_SETS = 1024,
+       TWIN_REDONE = 96,                /* surfaces drawn again beside the displayed one: every spectator of a replay */
        TWIN_REST = 120,                 /* pictures without twins after the title's targets took their memory */
        TWIN_IDLE = 3600 };              /* pictures that they stay without being used */
 typedef struct {
@@ -49,6 +50,7 @@ typedef struct {
     uint32_t w, h;
     uint64_t used;                      /* rt_presents of its last picture */
     VkDeviceSize charge;                /* counted with the render targets */
+    int fresh;                          /* made ahead and not used yet */
 } Twin;
 /* A surface of the title that a kept draw names, by one of its images. */
 typedef struct { RtAgain *again; RtColor *color; RtDepth *depth; const char *what; } BetweenOwner;
@@ -72,12 +74,33 @@ static struct {
     unsigned idle;                      /* pictures since the draws were last kept */
     uint64_t rest;                      /* rt_presents from when twins may be made again */
     int refused_room;                   /* said once, until there is room again */
+    uint64_t make_ns;                   /* the longest time that one twin took lately */
+    uint64_t keep;                      /* the title's next picture is for then, or 0 for at once */
+    uint64_t before;                    /* number of the title's last picture */
+    uint64_t early;                     /* the recording that pc_vk_between_submit gave to the GPU */
     const char *off;                    /* what about the window or device rules it out, as last logged */
     int log;
     char detail[200];                   /* for the log: the draw that spoke against it */
     char also[600];                     /* and one for each kind of reason */
     const char *refusal;
-} between = { .share = 256 };
+    int took;                           /* the last present showed the second picture first */
+} between = { .share = 256, .make_ns = 500000 };
+
+/* The title's picture that is shown later than asked: complete in an image of
+ * the window, and given to it when its time comes. If the next one has its turn
+ * before, it is left out. Its image of the window is then drawn over by the
+ * next picture that needs one, which waits for the signal that nobody took. */
+static struct {
+    int waiting, spare;
+    uint32_t image, spare_image;
+    uint64_t due, present_id;
+    int told;                           /* out has not been asked for yet */
+    PcVkKept out;
+} later;
+static int between_pairs;               /* pc_vk_between_pairs */
+static int later_present(void);
+/* Asked in all longer work of this file: it is not to be late for that. */
+static void later_poll(void) { if (later.waiting && clock_ns() >= later.due) (void)later_present(); }
 
 const char *pc_vk_between_refusal(void) { return between.refusal ? between.refusal : "none"; }
 unsigned pc_vk_between_redone(void) { return between.redone; }
@@ -96,7 +119,7 @@ static void twin_drop(Twin *t)
 {
     if (display_effect && display_effect == t->img) display_effect = VK_NULL_HANDLE;
     if (window_picture.from == t->img) last_picture_overwritten();
-    for (unsigned i = 0; i < FRAME_SLOTS; ++i)
+    for (unsigned i = 0; i < 2 * FRAME_SLOTS; ++i)
         if (reduce.slot[i].source == t->view) reduce.slot[i].source = VK_NULL_HANDLE;
     if (t->sample && t->sample != t->view) vkDestroyImageView(vk.dev, t->sample, NULL);
     if (t->stencil) vkDestroyImageView(vk.dev, t->stencil, NULL);
@@ -147,7 +170,7 @@ static int between_done(int wait)
     if (vk.device_failed) return 0;
     for (unsigned i = 0; i < vk.slot_count; ++i) {
         const FrameSlot *slot = &vk.slots[i];
-        if (!slot->serial || slot->serial != between_blit) continue;
+        if (!slot->serial || (slot->serial != between_blit && slot->serial != pair_blit)) continue;
         const VkResult r = wait ? vkWaitForFences(vk.dev, 1, &slot->fence, VK_TRUE, MAXSPIN_FENCE_TIMEOUT_NS)
                                 : vkGetFenceStatus(vk.dev, slot->fence);
         if (r != VK_SUCCESS) return 0;
@@ -384,6 +407,7 @@ static const char *between_mark(RtColor *shown)
     do {
         const uint32_t look = ++between.look;
         RtColor *c = NULL;
+        later_poll();
         uint32_t state = 0;
         unsigned draws = 0;
         added = 0;
@@ -441,8 +465,12 @@ static const char *between_mark(RtColor *shown)
                 if (!between_again(&c->again) && ((into_color && c->again.sampled == look) ||
                                                   (into_depth && c->depth->again.sampled == look))) AGAIN(c);
                 if (!between_again(&c->again) && c->depth && between_again(&c->depth->again) &&
-                    (into_depth || (k->kind != HELD_CLEAR && state & (KEPT_ZTEST | KEPT_STENCIL))))
-                    return between_against_draw("shared depth", c, draws, state, "depth", NULL);
+                    (into_depth || (k->kind != HELD_CLEAR && state & (KEPT_ZTEST | KEPT_STENCIL)))) {
+                    /* One depth for many small surfaces, as for spectators:
+                     * each of them needs it as it is at its turn. */
+                    if (c->depth_only) return between_against_draw("shared depth", c, draws, state, "depth", NULL);
+                    AGAIN(c);
+                }
                 if (into_color) c->again.drawn = look;
                 if (into_depth) c->depth->again.drawn = look;
                 break;
@@ -461,7 +489,7 @@ static const char *between_mark(RtColor *shown)
         }
     } while (added);
 #undef AGAIN
-    return between.redone > TWINS / 4 ? "too many surfaces" : NULL;
+    return between.redone > TWIN_REDONE ? "too many surfaces" : NULL;
 }
 
 /* Whether every repeated draw finds complete what it reads. Each aspect by
@@ -488,6 +516,7 @@ static const char *between_prove(RtColor *shown, unsigned *sets)
         if (rt_depths[i]->packed) rt_depths[i]->packed->again.ready = 0;
     }
     for (size_t i = 0; i < kept.end; ++i) {
+        if (!(i & 255u)) later_poll();
         const HeldCommand *k = &kept.list[i];
         RtColor *color;
         RtDepth *depth;
@@ -581,8 +610,8 @@ static int between_uses(void)
 static const char *between_against(RtColor *c, unsigned *sets)
 {
     between.detail[0] = between.also[0] = 0;
-    if (!vk.ready || vk.device_failed || !vk.frame_open || !rt_display_resolved || !c || !c->depth || c->depth_only)
-        return "no picture";
+    if (!vk.ready || vk.device_failed || (!vk.frame_open && between.early != vk.frame) ||
+        !rt_display_resolved || !c || !c->depth || c->depth_only) return "no picture";
     if (sn_enabled || vsj_backend_enabled()) return "observers";
     if (kept.broken) return kept.broken;
     if (!kept.on || held.active) return "incomplete list";
@@ -734,20 +763,17 @@ typedef struct { VkImage title; uint32_t w, h; VkFormat format; VkImageAspectFla
 static unsigned need_add(TwinNeed *need, unsigned n, VkImage title, uint32_t w, uint32_t h, VkFormat format,
                          VkImageAspectFlags aspect)
 {
+    if (n > TWINS) return n;            /* too many already: the list ends at TWINS */
     for (unsigned i = 0; i < n; ++i) if (need[i].title == title) return n;
     if (n < TWINS) need[n] = (TwinNeed){ title, w, h, format, aspect };
     return n + 1;
 }
 
 /* The twins of every surface that is drawn again and of the copies of them.
- * NULL if they are there. All or nothing: what an attempt made goes again when
- * the rest has no room. Nothing waits here, neither for the GPU nor, near the
- * end of the time, for the driver. */
-static const char *between_twins(const RtColor *shown, uint64_t latest_ns)
+ * How many, or TWINS + 1 if that is more than the list holds. */
+static unsigned twin_needs(const RtColor *shown, TwinNeed need[TWINS])
 {
-    static TwinNeed need[TWINS];
-    unsigned n = 0, had;
-    if (rt_presents < between.rest) return "graphics memory needed elsewhere";
+    unsigned n = 0;
     for (unsigned i = 0; i < rt_color_n; ++i) {
         const RtColor *c = rt_colors[i];
         if (between_again(&c->again)) {
@@ -770,8 +796,12 @@ static const char *between_twins(const RtColor *shown, uint64_t latest_ns)
     /* The window reads an image of the canvas's size. */
     if (shown->raster_width != vk.tw || shown->raster_height != vk.th || shown->color_format != VK_FORMAT_R8G8B8A8_UNORM)
         n = need_add(need, n, vk.color, vk.tw, vk.th, VK_FORMAT_R8G8B8A8_UNORM, VK_IMAGE_ASPECT_COLOR_BIT);
-    if (n > TWINS) return "too many surfaces";
+    return n;
+}
 
+/* Gives each its twin and forgets it in the list. How many have none. */
+static unsigned twin_match(TwinNeed *need, unsigned n)
+{
     for (unsigned i = 0; i < between.twins; ++i) between.twin[i].title = VK_NULL_HANDLE;
     unsigned missing = 0;
     for (unsigned j = 0; j < n; ++j) {
@@ -786,37 +816,136 @@ static const char *between_twins(const RtColor *shown, uint64_t latest_ns)
             need[j].title = VK_NULL_HANDLE;
         } else ++missing;
     }
-    if (missing || between.frames == TWIN_FRAMES) {
-        /* New images are for a picture with time to spare. */
-        if (latest_ns && clock_ns() + 8000000u > latest_ns) return "no time for new surfaces";
+    return missing;
+}
+
+static void twin_refused(const TwinNeed *need, const RtColor *shown)
+{
+    const uint64_t left = rt_available();
+    between.rest = rt_presents + TWIN_REST;
+    if (!between.refused_room) LOG("[BETWEEN] no room for %ux%u beside %llu MiB of at most %llu MiB and with "
+        "%llu MiB left of %llu MiB for surfaces: only the title's pictures are shown", need->w, need->h,
+        (unsigned long long)(between.bytes >> 20), (unsigned long long)(between_limit(shown) >> 20),
+        (unsigned long long)(left >> 20), (unsigned long long)(rt_budget >> 20));
+    between.refused_room = 1;
+}
+
+/* Of other sizes, not used for a while. Its framebuffers are gone already. */
+static void twins_drop_old(void)
+{
+    for (unsigned i = between.twins; i-- > 0; )
+        if (!between.twin[i].title && between.twin[i].used + TWIN_REST < rt_presents) twin_drop(&between.twin[i]);
+}
+
+static int twin_add(const TwinNeed *need, const RtColor *shown)
+{
+    if (between.twins == TWINS) return 0;
+    const uint64_t begun = clock_ns();
+    if (!twin_make(&between.twin[between.twins], need->w, need->h, need->format, need->aspect, between_limit(shown)))
+        return 0;
+    const uint64_t took = clock_ns() - begun;
+    between.make_ns = took > between.make_ns ? took : (between.make_ns * 7u + took) / 8u;
+    ++between.twins;
+    return 1;
+}
+
+/* Made ahead and never drawn into: nothing of the GPU's names them, so they can
+ * go at any time. */
+static void twins_drop_fresh(void)
+{
+    for (unsigned i = between.twins; i-- > 0; ) if (between.twin[i].fresh) twin_drop(&between.twin[i]);
+}
+
+/* NULL if all twins are there. Nothing waits here for the GPU, and with a time
+ * limit not for the driver either: then pc_vk_between_prepare makes what is
+ * missing. Without a limit it is made here, all or nothing. */
+static const char *between_twins(const RtColor *shown, uint64_t latest_ns, int *surfaces)
+{
+    static TwinNeed need[TWINS];
+    if (rt_presents < between.rest) return "graphics memory needed elsewhere";
+    const unsigned n = twin_needs(shown, need);
+    if (n > TWINS) return "too many surfaces";
+    const unsigned missing = twin_match(need, n);
+    /* A picture needs a framebuffer for each surface at most, and one for each
+     * of its uses with another depth. They pile up while the title's change
+     * places. */
+    if (missing || between.frames + 2 * n > TWIN_FRAMES) {
+        if (missing && latest_ns) {
+            *surfaces = 1;
+            return "no time for new surfaces";
+        }
         if (!between_done(0)) return "surfaces still in use";
         between_frames_drop();
     }
-    for (unsigned i = between.twins; missing && i-- > 0; )      /* of other sizes, not used for a while */
-        if (!between.twin[i].title && between.twin[i].used + TWIN_REST < rt_presents) twin_drop(&between.twin[i]);
-    had = between.twins;
+    if (missing) twins_drop_old();
+    const unsigned had = between.twins;
     for (unsigned j = 0; j < n; ++j) {
         if (!need[j].title) continue;
-        if (between.twins == TWINS || !twin_make(&between.twin[between.twins], need[j].w, need[j].h, need[j].format,
-                                                 need[j].aspect, between_limit(shown))) {
-            const uint64_t left = rt_available();
+        if (!twin_add(&need[j], shown)) {
             while (between.twins > had) twin_drop(&between.twin[between.twins - 1]);
-            between.rest = rt_presents + TWIN_REST;
-            if (!between.refused_room) LOG("[BETWEEN] no room for %ux%u beside %llu MiB of at most %llu MiB and with "
-                "%llu MiB left of %llu MiB for surfaces: only the title's pictures are shown", need[j].w, need[j].h,
-                (unsigned long long)(between.bytes >> 20), (unsigned long long)(between_limit(shown) >> 20),
-                (unsigned long long)(left >> 20), (unsigned long long)(rt_budget >> 20));
-            between.refused_room = 1;
+            twins_drop_fresh();
+            twin_refused(&need[j], shown);
             return "no room for its surfaces";
         }
-        between.twin[between.twins++].title = need[j].title;
+        between.twin[between.twins - 1].title = need[j].title;
     }
     between.refused_room = 0;
     for (unsigned i = 0; i < between.twins; ++i) {
         between.twin[i].layout = VK_IMAGE_LAYOUT_UNDEFINED;
-        if (between.twin[i].title) between.twin[i].used = rt_presents;
+        if (between.twin[i].title) between.twin[i].used = rt_presents, between.twin[i].fresh = 0;
     }
     return NULL;
+}
+
+/* While the title's picture waits for its turn, with all its work at the GPU:
+ * what the following ones need, one surface after the other for as long as
+ * there is time. What is not made now is made in the next wait. If the memory
+ * does not suffice for all of it, none of it stays. A call to the driver cannot
+ * be cut short, so each is only begun with twice the time of the longest one of
+ * late to spare, and half a millisecond. One long call is forgotten little by
+ * little when it stops the others, or it would stop them for good. */
+static int between_time_for(uint64_t before_ns)
+{
+    if (clock_ns() + 2u * between.make_ns + 500000u <= before_ns) return 1;
+    between.make_ns -= between.make_ns / 8u;
+    return 0;
+}
+
+int pc_vk_between_prepare(uint64_t before_ns)
+{
+    static TwinNeed need[TWINS];
+    RtColor *c = rt_presented;
+    unsigned sets, made = 0;
+    if (!between_time_for(before_ns) || vk.frame_open || between.early != vk.frame) return 0;
+    if (pc_vk_between_off() || rt_presents < between.rest || between.shown || between_against(c, &sets)) return 0;
+    const unsigned n = twin_needs(c, need);
+    const uint64_t begun = clock_ns();
+    if (n > TWINS || !twin_match(need, n) || !between_time_for(before_ns) || !between_commands()) return 0;
+    int stale = 0;
+    for (unsigned i = 0; i < between.twins; ++i)
+        stale |= !between.twin[i].title && between.twin[i].used + TWIN_REST < rt_presents;
+    if (stale && between_time_for(before_ns) && between_done(0)) {
+        between_frames_drop();
+        twins_drop_old();
+    }
+    for (unsigned j = 0; j < n && !vk.device_failed; ++j) {
+        if (!need[j].title) continue;
+        if (!between_time_for(before_ns)) break;
+        if (!twin_add(&need[j], c)) {
+            twins_drop_fresh();
+            twin_refused(&need[j], c);
+            return -1;
+        }
+        Twin *t = &between.twin[between.twins - 1];
+        t->title = need[j].title;       /* taken, for this look */
+        t->fresh = 1;
+        t->used = rt_presents;
+        ++made;
+    }
+    if (between.log && made) LOG("[BETWEEN] %u surfaces made ahead in %llu us, longest %llu us", made,
+                                 (unsigned long long)(clock_ns() - begun) / 1000,
+                                 (unsigned long long)between.make_ns / 1000);
+    return (int)made;
 }
 
 static void twin_layout(Twin *t, VkImageLayout to)
@@ -953,6 +1082,7 @@ static int between_record(const RtColor *c, PcVkBetweenBank bank, const Twin **s
     uint32_t place = 0;
     for (size_t i = 0; i < kept.end; ++i) {
         HeldCommand k = kept.list[i];
+        if (!(i & 63u)) later_poll();
         RtColor *color_of;
         RtDepth *depth_of;
         if (between_copied(&k, &color_of, &depth_of)) {
@@ -1064,15 +1194,21 @@ static int between_submit(void)
     return device_ok(result, "submit the second picture");
 }
 
-/* 1 when it has signaled, 0 when it has not by then, -1 on an error. */
+/* 1 when it has signaled, 0 when it has not by then, -1 on an error. The time
+ * of a title's picture that is still to be shown can come meanwhile. */
 static int between_wait(VkFence fence, uint64_t latest_ns)
 {
-    uint64_t left = MAXSPIN_FENCE_TIMEOUT_NS;
-    if (latest_ns) {
+    VkResult r;
+    for (;;) {
+        uint64_t left = MAXSPIN_FENCE_TIMEOUT_NS;
         const uint64_t now = clock_ns();
-        left = latest_ns > now ? latest_ns - now : 0;
+        if (latest_ns) left = latest_ns > now ? latest_ns - now : 0;
+        const int turn = later.waiting && (!latest_ns || later.due < latest_ns);
+        if (turn) left = later.due > now ? later.due - now : 0;
+        r = vkWaitForFences(vk.dev, 1, &fence, VK_TRUE, left);
+        if (!turn || r != VK_TIMEOUT) break;
+        (void)later_present();
     }
-    const VkResult r = vkWaitForFences(vk.dev, 1, &fence, VK_TRUE, left);
     if (r == VK_TIMEOUT && latest_ns) return 0;
     return device_ok(r, "wait for the second picture") ? 1 : -1;
 }
@@ -1081,23 +1217,42 @@ static int between_wait(VkFence fence, uint64_t latest_ns)
  * the second one is recorded. Then the time that the first one really took
  * tells whether the second can be ready in time. If not, it is not submitted
  * and nothing of it is left to wait for. */
+void pc_vk_between_parts(int on) { frame_parts = on && !sn_enabled && !vsj_backend_enabled(); }
+
+/* The rest of the title's picture goes to the GPU now, and what was kept of it
+ * stays good for a second one. */
+void pc_vk_between_submit(void)
+{
+    if (!vk.ready || vk.device_failed || !vk.frame_open || !rt_display_resolved || pc_vk_between_off()) return;
+    frame_enqueue(VK_NULL_HANDLE, VK_NULL_HANDLE);
+    if (!vk.device_failed && vk.work->serial) between.early = vk.frame;
+}
+
+uint64_t pc_vk_between_title(uint64_t latest_ns)
+{
+    FrameSlot *slot = vk.work;
+    if (vk.device_failed || vk.frame_open || !slot->serial || between_wait(slot->fence, latest_ns) != 1) return 0;
+    return clock_ns() - slot->submitted_ns;
+}
+
 PcVkBetweenResult pc_vk_draw_between(PcVkBetweenBank bank, uint64_t latest_ns, PcVkBetweenCost *cost)
 {
     RtColor *c = rt_presented;
     unsigned sets;
-    *cost = (PcVkBetweenCost){ PC_VK_NS_UNKNOWN, PC_VK_NS_UNKNOWN };
+    *cost = (PcVkBetweenCost){ PC_VK_NS_UNKNOWN, PC_VK_NS_UNKNOWN, PC_VK_NS_UNKNOWN, 0 };
     between.shown = NULL;
     const char *against = pc_vk_between_off();
     if (against || (against = between_against(c, &sets))) return between_refuse(against);
     /* What an earlier one left in flight. */
     if (between_slot && !between_done(0)) return between_refuse("the last one is not finished");
-    if (!between_commands()) return between_refuse("no memory");
-    if ((against = between_twins(c, latest_ns))) return between_refuse(against);
-    kept.on = 0;
-
+    /* First of all the title's work. Nothing of this holds it back. */
     FrameSlot *slot = vk.work;
-    frame_enqueue(VK_NULL_HANDLE, VK_NULL_HANDLE);
+    pc_vk_between_submit();
     if (vk.device_failed || !slot->serial) return between_refuse("title's picture not submitted");
+    if (!between_commands()) return between_refuse("no memory");
+    if ((against = between_twins(c, latest_ns, &cost->surfaces))) return between_refuse(against);
+    kept.on = 0;
+    between.early = 0;                  /* its list is used up */
     const VkCommandBufferBeginInfo bi = { .sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO,
                                           .flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT };
     if (!device_ok(vkResetCommandPool(vk.dev, between.pool, 0), "reset second picture") ||
@@ -1120,6 +1275,7 @@ PcVkBetweenResult pc_vk_draw_between(PcVkBetweenBank bank, uint64_t latest_ns, P
         return PC_VK_BETWEEN_NO_TIME;
     }
     cost->title_ns = between_title_ns(slot);
+    cost->left_ns = clock_ns() - slot->submitted_ns;
 
     /* Half a millisecond for the submission and the wake-up. */
     const uint64_t begun = clock_ns();
@@ -1180,6 +1336,200 @@ static void between_told(const ScanoutRequest *asked, uint64_t queued_ns)
     pthread_mutex_lock(&gpu_lock);
     gpu_event(&event);
     pthread_mutex_unlock(&gpu_lock);
+}
+
+/* ── Two pictures at once ──────────────────────────────────────────────── */
+
+void pc_vk_between_pairs(int on)
+{
+    between_pairs = on != 0;
+    if (on && vk.swap && vk.swap_n < 4 && vk.present_mode != VK_PRESENT_MODE_FIFO_KHR) vk.must_replace_swap = 1;
+}
+
+int pc_vk_can_keep(void) { return between_pairs && vk.window_requested && vk.swap_n >= 4 && !pc_vk_between_off(); }
+void pc_vk_between_keep(uint64_t due_ns) { between.keep = due_ns; }
+
+static int between_keep_begin(int have)
+{
+    if (!between.keep) return 0;
+    if (have && pc_vk_can_keep() && !later.waiting) return 1;
+    between.keep = 0;
+    between.refusal = have ? "the window cannot keep one" : "no image of the window free";
+    return 0;
+}
+
+/* Whether the window can take the picture in between as well. The title's has
+ * an image already. The other one waits for nothing. */
+static int between_pair_begin(uint32_t *image)
+{
+    if (!between.shown) return 0;
+    if (between_slot || !between_done(0)) {
+        between.refusal = "the last one is not finished";
+        return 0;
+    }
+    VkOffset3D to[2];
+    present_rect(vk.swap_ext.width, vk.swap_ext.height, to);
+    const uint32_t width = (uint32_t)(to[1].x - to[0].x), height = (uint32_t)(to[1].y - to[0].y);
+    if (output_choose(width, height) == OUTPUT_AREA &&
+        (!reduce.ready || reduce.width != width || reduce.height != height)) {
+        between.refusal = "window size";
+        return 0;
+    }
+    const VkResult r = vkAcquireNextImageKHR(vk.dev, vk.swap, 0, between.acquired, VK_NULL_HANDLE, image);
+    if (r == VK_SUCCESS || r == VK_SUBOPTIMAL_KHR) {
+        if (*image < vk.swap_n) return 1;
+        device_ok(VK_ERROR_INITIALIZATION_FAILED, "acquired image index outside chain");
+    } else if (r == VK_ERROR_OUT_OF_DATE_KHR) vk.must_replace_swap = 1;
+    else if (r != VK_TIMEOUT && r != VK_NOT_READY) wsi_error("acquire", r);
+    between.refusal = "no image of the window free";
+    return 0;
+}
+
+/* Into the open recording, before the title's own. */
+static int between_pair_draw(uint32_t image, WindowPicture *picture)
+{
+    const Twin *t = between.shown;
+    image_layout(draw_cmd(), vk.swap_img[image], VK_IMAGE_ASPECT_COLOR_BIT,
+                 VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
+    reduce.other = 1;
+    const int drawn = window_blit(t->img, t->view, image, picture);
+    reduce.other = 0;
+    if (!drawn) return 0;
+    image_layout(draw_cmd(), vk.swap_img[image], VK_IMAGE_ASPECT_COLOR_BIT,
+                 VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_PRESENT_SRC_KHR);
+    return 1;
+}
+
+/* An image whose content is submitted already, with the given names. 1 if the
+ * window accepted it. */
+static int window_give(uint32_t image, uint64_t present_id, uint64_t source_id, uint32_t kind, uint64_t *queued_ns,
+                       ScanoutRequest *asked)
+{
+    const uint64_t was_present = gpu_present_id, was_source = gpu_source_id;
+    const uint32_t was_picture = gpu_picture;
+    VkPresentInfoKHR pi = { .sType = VK_STRUCTURE_TYPE_PRESENT_INFO_KHR,
+        .waitSemaphoreCount = 1, .pWaitSemaphores = &vk.swap_ready[image],
+        .swapchainCount = 1, .pSwapchains = &vk.swap, .pImageIndices = &image };
+    pi.pNext = scanout_request(asked);
+    const VkResult r = vkQueuePresentKHR(vk.queue, &pi);
+    LARGE_INTEGER q;
+    const int timed = QueryPerformanceCounter(&q);
+    const int queued = r == VK_SUCCESS || r == VK_SUBOPTIMAL_KHR;
+    *queued_ns = timed ? ticks_ns(q.QuadPart) : clock_ns();
+    if (r == VK_ERROR_DEVICE_LOST) device_ok(r, "present");
+    gpu_present_id = present_id;
+    gpu_source_id = source_id;
+    gpu_picture = kind;
+    if (queued && kind == PC_VK_PICTURE_BETWEEN) between_told(asked, *queued_ns);
+    else if (queued) scanout_queued(asked, *queued_ns, PC_VK_NS_UNKNOWN, 0);
+    else if (asked->id && !vk.device_failed && r != VK_ERROR_OUT_OF_DATE_KHR && r != VK_ERROR_SURFACE_LOST_KHR)
+        scanout_refuse("an image was refused", (int)r);
+    gpu_present_id = was_present;
+    gpu_source_id = was_source;
+    gpu_picture = was_picture;
+    pc_present_observe(&g_queue_stats, queued, timed ? q.QuadPart : 0);
+    if (!queued) {
+        /* The title's next present replaces the chain. */
+        vk.must_replace_swap = 1;
+        if (r != VK_ERROR_OUT_OF_DATE_KHR) wsi_error("present", r);
+    }
+    return queued;
+}
+
+/* Both are submitted, and the picture in between goes to the window. 0 if that
+ * refused it, and then the title's goes at once. The two can share the image
+ * that they are reduced into: the title's is in it now. */
+static int between_pair_present(uint32_t image, const WindowPicture *picture, const WindowPicture *title)
+{
+    ScanoutRequest asked = {0};
+    uint64_t queued_ns;
+    between.shown = NULL;
+    pair_blit = vk.work->serial;
+    if (!window_give(image, 0, between.before, PC_VK_PICTURE_BETWEEN, &queued_ns, &asked)) {
+        between.refusal = "window refused it";
+        return 0;
+    }
+    between.took = 1;
+    if (picture->from == title->from) last_picture_overwritten();
+    else last_picture_shown(picture);
+    return 1;
+}
+
+static void later_keep(uint32_t image, const WindowPicture *picture)
+{
+    later.waiting = 1;
+    later.image = image;
+    later.due = between.keep;
+    later.present_id = gpu_present_id;
+    last_picture_kept(picture);
+}
+
+/* It is told of once, now that it is certain what became of it. */
+static void later_told(PcVkResult result, uint64_t queued_ns)
+{
+    later.waiting = 0;
+    later.told = 1;
+    later.out = (PcVkKept){ later.present_id, later.due, result == PC_VK_QUEUED ? queued_ns : PC_VK_NS_UNKNOWN, result };
+    title_queued_ns = later.out.queued_ns;
+    gpu_present_kept(result, result == PC_VK_QUEUED ? queued_ns : clock_ns());
+}
+
+static int later_present(void)
+{
+    ScanoutRequest asked = {0};
+    uint64_t queued_ns;
+    if (!later.waiting) return 0;
+    /* The host can be closing, and then nothing uses the queue any more. */
+    if (vk.device_failed || !vk.swap || !queue_client_enter()) {
+        later_told(PC_VK_SKIPPED, 0);
+        last_picture_kept(NULL);
+        return -1;
+    }
+    const int queued = window_give(later.image, later.present_id, later.present_id, PC_VK_PICTURE_TITLE, &queued_ns,
+                                   &asked);
+    if (queued) last_picture_kept_shown();
+    else last_picture_kept(NULL);
+    queue_client_leave();
+    later_told(queued ? PC_VK_QUEUED : PC_VK_SKIPPED, queued_ns);
+    return queued ? 1 : -1;
+}
+
+void pc_vk_drop_later(void)
+{
+    if (!later.waiting) return;
+    later.spare = 1;
+    later.spare_image = later.image;
+    last_picture_kept(NULL);
+    later_told(PC_VK_SKIPPED, 0);
+}
+
+/* The image of one that was left out, and what its new content has to wait for. */
+static int later_spare(uint32_t *image, VkSemaphore *ready)
+{
+    if (!later.spare) return 0;
+    later.spare = 0;
+    *image = later.spare_image;
+    *ready = vk.swap_ready[*image];
+    return 1;
+}
+
+/* The chain is replaced. */
+static void later_forget(void)
+{
+    pc_vk_drop_later();
+    later.spare = 0;
+}
+
+int pc_vk_between_took(void) { return between.took; }
+void pc_vk_between_forget(void) { between.shown = NULL; }
+uint64_t pc_vk_later_due(void) { return later.waiting ? later.due : 0; }
+int pc_vk_show_later(void) { return later_present(); }
+int pc_vk_kept_outcome(PcVkKept *out)
+{
+    if (!later.told) return 0;
+    later.told = 0;
+    *out = later.out;
+    return 1;
 }
 
 static PcVkResult between_present(PcVkFrame *frame)

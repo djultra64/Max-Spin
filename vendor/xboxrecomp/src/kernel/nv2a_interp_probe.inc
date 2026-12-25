@@ -853,14 +853,15 @@ static void probe_finish(void)
 
 /* The signature of the batch about to be drawn. No addresses: dynamic streams
  * and targets rotate. The counts are left out, so the same object with another
- * count is known. */
-static uint64_t probe_signature(unsigned list, unsigned actor, unsigned inlined, uint32_t *textures)
+ * count is known. sized: with the size of what it can cover, which grows while
+ * a window of a replay comes in. */
+static uint64_t probe_signature(unsigned list, unsigned actor, unsigned inlined, int sized, uint32_t *textures)
 {
     uint32_t word[48], n = 0;
     word[n++] = list | actor << 8 | inlined << 16;
     word[n++] = s_gpu.prim;
     word[n++] = nv2a_vsh_active() ? nv2a_vsh_program_hash() : 0;
-    word[n++] = s_gpu.clip_w | s_gpu.clip_h << 16;
+    word[n++] = sized ? s_gpu.clip_w | s_gpu.clip_h << 16 : 0;
     word[n++] = s_gpu.format;
     word[n++] = s_gpu.blend_enable | s_gpu.depth_test << 1 | s_gpu.depth_mask << 2 | s_gpu.alpha_test << 3;
     word[n++] = s_gpu.blend_sfactor | s_gpu.blend_dfactor << 16;
@@ -930,7 +931,7 @@ static void probe_begin(void)
     if (t->view_count > s->views) s->views = t->view_count;
     s->flags |= t->flags;
 
-    d->soft = probe_signature(d->list, d->actor, d->inlined, &d->textures);
+    d->soft = probe_signature(d->list, d->actor, d->inlined, 1, &d->textures);
     d->key = probe_mix(d->soft, (uint64_t)s_gpu.idx_count << 32 | (s_gpu.imm_count + s_gpu.inline_count));
     probe.open = d;
 }

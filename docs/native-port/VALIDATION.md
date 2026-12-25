@@ -463,6 +463,7 @@ USA, ejecutar en cada plataforma las siguientes pruebas.
 python -m pytest tests/test_pc_display_clock.py tests/test_frame_queue.py
 python native-linux/tests/check_display_tick.py --generated native-linux/src/recomp
 cmake --build BUILD --target topspin_display_tick_test topspin_display_service_test
+cmake --build BUILD --target topspin_between_turns_test
 python tests/check_native_display_links.py BUILD_IMAGES
 ```
 
@@ -630,7 +631,16 @@ Usar una copia de desarrollo y los programas sintéticos de CMake.
 - Imagen intermedia. `topspin_vulkan_rt_regression second_picture` comprueba
   que solo se mueve el dibujo pedido, que la superficie del título no cambia y
   que su imagen vuelve después, también cuando la segunda se abandona por falta de
-  tiempo. `native-linux/tests/pc_flip_wait.c` cubre la espera con plazo. En
+  tiempo. `second_picture_made_ahead` deja 7 ms por paso y comprueba que las
+  superficies se crean antes, `second_picture_in_parts` divide la grabación en
+  partes y `second_picture_first` muestra la imagen intermedia en el turno de la
+  del título, en una ventana sin pantalla, y comprueba cada aviso, su orden y su
+  momento. `second_picture_too_many` llena la lista de superficies y
+  `kept_picture_quit` cierra con una imagen pendiente.
+  `topspin_between_turns_test` recorre esperas completas con un reloj propio:
+  comienzo y todos los finales de una repetición, retrasos, vistas y juego en
+  vivo.
+  `native-linux/tests/pc_flip_wait.c` cubre la espera con plazo. En
   partida, `TOPSPIN_INTERP=1` escribe una línea `[BETWEEN]` por pasaje: pasos
   del título (`steps`), imágenes empezadas (`attempted`), mostradas (`shown`),
   omitidas por el límite de tiempo (`limit`) y por otras causas (`other`).
@@ -638,7 +648,13 @@ Usar una copia de desarrollo y los programas sintéticos de CMake.
   deben ser cero. `clock` cuenta las veces que el propio reloj de pantalla se
   desplazó; también ocurre en juego en directo. La línea con `late_us` dice
   cuál fue: `cause=between` termina el pasaje, `cause=clock` solo omite unos
-  pasos.
+  pasos. En una repetición los dos primeros retrasos solo omiten unos pasos.
+  `made` cuenta las superficies creadas por adelantado, `kept` las imágenes del
+  título de una repetición que salieron un refresco después y `left_out` las que
+  cedieron su turno a la siguiente. Con `TOPSPIN_INTERP_LOG=1`, cada toma de una
+  repetición escribe `[BETWEEN-SHOT]` con el menor y el mayor retraso de sus
+  imágenes, que deben coincidir. `TOPSPIN_INTERP_ROOM_US=5000` deja en
+  las escenas entre 5 y 8 ms por paso, como una tarjeta más lenta.
   El tiempo de GPU de la segunda imagen solo está en esa línea, no en
   `[GPU-FRAME]`.
 - V09. `tests/check_native_mode_supervisor.py` con `--present`,

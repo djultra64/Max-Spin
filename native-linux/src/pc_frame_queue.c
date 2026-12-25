@@ -342,6 +342,8 @@ typedef struct {
 static _Thread_local Stages stages[IN_FLIGHT];
 static _Thread_local HostPresent incoming;
 static HostPresent current;
+static HostPresent kept;                /* returned as PC_VK_KEPT, its event is still to come */
+static uint64_t returned_at, kept_at;   /* pc_vk_present did, for `current` and for `kept` */
 static uint64_t latest_return, checkpoint;
 static JoinedFrame pending_frames[IN_FLIGHT];
 static unsigned first_frame, frame_count;
@@ -491,6 +493,26 @@ void pc_frame_post_return(uint64_t sdl_ns, uint64_t exec_ns, uint32_t shaders,
     current.shaders = shaders;
     current.pipelines = pipelines;
     current.result = result;
+    returned_at = pc_frame_clock_ns();
+}
+
+/* The outcome of a kept picture comes with an event of its own. That of the one
+ * before it is among those just drained. */
+static void keep_current(void)
+{
+    if (!current.post || current.result != PC_VK_KEPT) return;
+    if (kept.post) ++missing_queue;
+    kept = current;
+    kept_at = returned_at;
+    current = (HostPresent){0};
+}
+
+void pc_frame_kept_lost(void)
+{
+    if (!kept.post) return;
+    const PcVkFrameEvent e = { .version = PC_VK_FRAME_EVENT_VERSION, .kind = PC_VK_EVENT_QUEUED,
+        .result = PC_VK_SKIPPED, .present_id = kept.tag.present_id, .time_ns = pc_frame_clock_ns(), .later = 1 };
+    pc_frame_gpu_event(&e);
 }
 
 /* Render-owner statistics. The two last-success timestamps deliberately
@@ -981,8 +1003,14 @@ void pc_frame_gpu_event(const PcVkFrameEvent *e)
     }
     if (e->kind == PC_VK_EVENT_QUEUED) {
         if (!e->present_id) ++unknown_ids;
-        if (!current.post || e->present_id != current.tag.present_id ||
-            e->result != current.result || (e->present_id && pending_id(e->present_id))) {
+        HostPresent *host = e->later ? &kept : &current;
+        if (e->later) {
+            /* Everything counts from when the window got it, or did not. */
+            if (e->time_ns != PC_VK_NS_UNKNOWN && e->time_ns > kept_at) host->post += e->time_ns - kept_at;
+            host->result = e->result;
+        }
+        if (!host->post || e->present_id != host->tag.present_id ||
+            e->result != host->result || (e->present_id && pending_id(e->present_id))) {
             ++unmatched;
             return;
         }
@@ -993,8 +1021,8 @@ void pc_frame_gpu_event(const PcVkFrameEvent *e)
             publish_ready();
         }
         JoinedFrame *f = &pending_frames[(first_frame+frame_count++)%IN_FLIGHT];
-        *f = (JoinedFrame){.host=current, .queue=*e};
-        current = (HostPresent){0};
+        *f = (JoinedFrame){.host=*host, .queue=*e};
+        *host = (HostPresent){0};
         const PcFrameTag *t = &f->host.tag;
         if (t->flags & PC_TAG_MIXED) ++mixed;
         f->sample = (PcFrameSample){
@@ -1034,6 +1062,7 @@ void pc_frame_gpu_event(const PcVkFrameEvent *e)
 void pc_frame_drain_done(uint64_t lost)
 {
     lost_events = lost;
+    keep_current();
     report_closed();
     if (current.post) {
         ++missing_queue;

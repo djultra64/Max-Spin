@@ -10,6 +10,7 @@
 #include <string.h>
 #ifndef REFERENCE_ONLY
 #include "kernel/pc_display.h"
+#include "d3d/pc_vulkan.h"
 static PcDisplayService service;
 void pc_display_connect(PcDisplayService fn) { service = fn; }
 static PcFrameService submit;
@@ -248,6 +249,51 @@ static void check_next_flip(void)
 #endif
 }
 
+/* A picture that is shown later is counted once, when the window has got it or
+ * never will, and with the time of that. */
+static void queue_event(uint64_t id, int result, uint64_t at, int later)
+{
+    const PcVkFrameEvent e = { .version = PC_VK_FRAME_EVENT_VERSION, .kind = PC_VK_EVENT_QUEUED, .result = result,
+                               .present_id = id, .time_ns = at, .later = (uint32_t)later };
+    pc_frame_gpu_event(&e);
+}
+static void returned(uint64_t id, int result)
+{
+    const PcFrameTag tag = { .present_id = id, .version = PC_FRAME_TAG_VERSION, .sequence = 77, .interval = 2,
+        .phase = PC_TAG_PHASE_REPLAY, .update = (uint32_t)id,
+        .valid = PC_TAG_HAS_PRESENT | PC_TAG_HAS_SEQUENCE | PC_TAG_HAS_PHASE | PC_TAG_HAS_UPDATE | PC_TAG_HAS_INTERVAL };
+    pc_frame_host_callbacks()->present(&tag,NULL);
+    CHECK(pc_frame_take_present() == id);
+    pc_frame_post_return(1000000u*id,PC_FRAME_NS_UNKNOWN,0,0,result);
+}
+static void check_kept(void)
+{
+    const PcFrameTag tag = { .version = PC_FRAME_TAG_VERSION, .sequence = 77, .update = 1,
+                             .valid = PC_TAG_HAS_SEQUENCE | PC_TAG_HAS_UPDATE };
+    PcFrameSample got[8];
+    CHECK(pc_frame_sequence_begin(&tag));
+#define TOLD() pc_frame_sequence_samples(77,0,got,8)
+    returned(1,PC_VK_KEPT);
+    pc_frame_drain_done(0);
+    CHECK(!TOLD());                     /* not before it is certain */
+    returned(2,PC_VK_KEPT);             /* the outcome of the first is drained with the second */
+    queue_event(1,PC_VK_QUEUED,pc_frame_clock_ns(),1);
+    pc_frame_drain_done(0);
+    CHECK(TOLD() == 1 && got[0].present_id == 1 && got[0].result == PC_VK_QUEUED);
+    returned(3,PC_VK_QUEUED);           /* the second made way for it */
+    queue_event(2,PC_VK_SKIPPED,pc_frame_clock_ns(),1);
+    queue_event(3,PC_VK_QUEUED,pc_frame_clock_ns(),0);
+    pc_frame_drain_done(0);
+    CHECK(TOLD() == 3 && got[1].present_id == 2 && got[1].result == PC_VK_SKIPPED);
+    CHECK(got[2].present_id == 3 && got[2].result == PC_VK_QUEUED);
+    returned(4,PC_VK_KEPT);             /* and the game ends */
+    pc_frame_drain_done(0);
+    pc_frame_kept_lost();
+    pc_frame_kept_lost();
+    CHECK(TOLD() == 4 && got[3].present_id == 4 && got[3].result == PC_VK_SKIPPED);
+#undef TOLD
+}
+
 /* Which of the two made a picture late: the one in between or the clock. */
 static void check_late_cause(void)
 {
@@ -266,7 +312,92 @@ static void check_late_cause(void)
     /* Both at once is not excused. */
     CHECK(CAUSE(.ended=slot-9*ms,.released=slot+5*ms,.presented=slot+10*ms,.drawn=1) == BETWEEN_PRESENT);
     CHECK(CAUSE(.ended=slot-9*ms,.released=slot+5*ms,.presented=slot+6*ms,.waited=1) == BETWEEN_WAITED);
+    /* A replay's, that is kept until 17 ms later on purpose. */
+    CHECK(CAUSE(.due=slot+17*ms,.ended=slot+ms,.released=slot,.presented=slot+18*ms,.drawn=1,.again=1) == BETWEEN_IN_TIME);
+    CHECK(CAUSE(.due=slot+17*ms,.ended=slot+18*ms,.released=slot,.presented=slot+18*ms,.drawn=1) == BETWEEN_OVERRAN);
+    CHECK(CAUSE(.due=slot+17*ms,.ended=slot-ms,.released=slot,.presented=slot+22*ms,.drawn=1) == BETWEEN_PRESENT);
+    CHECK(CAUSE(.due=slot+17*ms,.ended=slot-ms,.released=slot+5*ms,.presented=slot+17*ms,.drawn=1) == BETWEEN_CLOCK);
 #undef CAUSE
+}
+
+/* Given late to the window, and what the display says of it. */
+static void check_shown_late(void)
+{
+    const int64_t ms = 1000000, refresh = 16666667;
+    BetweenUsual usual = {0};
+    for (unsigned i = 0; i < 4; ++i) between_usual_add(&usual, 14*ms, refresh);
+    CHECK(between_shown_late(&usual,14*ms,refresh) < 0);    /* too few to know */
+    between_usual_add(&usual, 15*ms, refresh);
+    CHECK(!between_shown_late(&usual,14*ms,refresh) && !between_shown_late(&usual,20*ms,refresh));
+    CHECK(between_shown_late(&usual,31*ms,refresh) > 0 && between_shown_late(&usual,48*ms,refresh) > 0);
+    /* However many are late, that does not become what is usual. */
+    for (unsigned i = 0; i < 3*BETWEEN_USUAL; ++i) between_usual_add(&usual, 31*ms, refresh);
+    CHECK(between_usual(&usual) == 14*ms && between_shown_late(&usual,31*ms,refresh) > 0);
+    /* If the first ones were late the others show it. */
+    usual.n = 0;
+    for (unsigned i = 0; i < BETWEEN_USUAL; ++i) between_usual_add(&usual, 31*ms, refresh);
+    for (unsigned i = 0; i < BETWEEN_USUAL_LEAST; ++i) between_usual_add(&usual, 14*ms, refresh);
+    CHECK(between_usual(&usual) == 14*ms && between_shown_late(&usual,31*ms,refresh) > 0);
+}
+
+/* The verdict on one picture, whatever the driver tells or does not. */
+static void check_seen(void)
+{
+    const int64_t ms = 1000000, refresh = 16666667;
+    BetweenUsual none = {0}, usual = {0};
+    for (unsigned i = 0; i < 6; ++i) between_usual_add(&usual, 14*ms, refresh);
+    CHECK(between_seen(&usual,1,0,0,0,refresh) == WATCH_WAIT && between_seen(&usual,1,7,0,0,refresh) == WATCH_WAIT);
+    CHECK(between_seen(&usual,1,8,0,0,refresh) == WATCH_LATE && between_seen(&usual,0,8,0,0,refresh) == WATCH_FINE);
+    CHECK(between_seen(&usual,1,0,-1,0,refresh) == WATCH_LATE && between_seen(&usual,0,0,-1,0,refresh) == WATCH_FINE);
+    CHECK(between_seen(&usual,1,0,1,15*ms,refresh) == WATCH_FINE && between_seen(&usual,1,0,1,31*ms,refresh) == WATCH_LATE);
+    CHECK(between_seen(&usual,0,0,1,15*ms,refresh) == WATCH_FINE && between_seen(&usual,0,0,1,31*ms,refresh) == WATCH_MISSED);
+    /* With nothing to compare with the window's time stands. */
+    CHECK(between_seen(&none,1,0,1,14*ms,refresh) == WATCH_LATE && between_seen(&none,0,0,1,31*ms,refresh) == WATCH_FINE);
+}
+
+/* What a step without a picture in between costs the ones after it. */
+static void check_pause(void)
+{
+    const uint32_t least[] = {0,1,2,4,8,16,16};
+    BetweenPause p = {0};
+    for (unsigned i = 0; i < 7; ++i) {
+        between_pause_failed(&p,16);
+        CHECK(p.left == least[i]);
+    }
+    /* One step in four too tight: never a pause. */
+    p = (BetweenPause){0};
+    for (unsigned i = 0; i < 40; ++i) {
+        if (i % 4) between_pause_shown(&p); else between_pause_failed(&p,16);
+        CHECK(!p.left);
+    }
+    /* A long pause is worked off by pictures shown. */
+    p.next = 16;
+    for (unsigned i = 0; i < 5; ++i) between_pause_shown(&p);
+    CHECK(!p.next);
+    /* When a step is tried at all. */
+    BetweenPlan plan = {0};
+    CHECK(between_plan(&plan,0) == PLAN_TRY && between_plan(&plan,1) == PLAN_DOUBT);
+    plan.pause.left = 2;
+    plan.calm = 1;
+    CHECK(between_plan(&plan,1) == PLAN_DOUBT && plan.pause.left == 2);
+    CHECK(between_plan(&plan,0) == PLAN_PAUSE && between_plan(&plan,0) == PLAN_PAUSE);
+    CHECK(between_plan(&plan,0) == PLAN_CALM && between_plan(&plan,0) == PLAN_TRY);
+    /* The clock never ends a passage. A delay does, a replay forgives two. */
+    for (unsigned i = 0; i < 9; ++i) between_plan_delayed(&plan,BETWEEN_CLOCK,1,6);
+    CHECK(!plan.ended && plan.calm == 6 && !plan.delays);
+    between_plan_delayed(&plan,BETWEEN_PRESENT,3,6);
+    between_plan_delayed(&plan,BETWEEN_LOST,3,6);
+    CHECK(!plan.ended);
+    between_plan_delayed(&plan,BETWEEN_WAITED,3,6);
+    CHECK(plan.ended && between_plan(&plan,0) == PLAN_ENDED);
+    plan = (BetweenPlan){0};
+    between_plan_delayed(&plan,BETWEEN_MISSED,1,6);
+    CHECK(!plan.ended && plan.calm == 6);
+    between_plan_delayed(&plan,BETWEEN_MISSED,1,6);
+    CHECK(plan.ended);
+    plan = (BetweenPlan){0};
+    between_plan_delayed(&plan,BETWEEN_OVERRAN,1,6);
+    CHECK(plan.ended);
 }
 #endif
 
@@ -280,7 +411,11 @@ int main(void)
     if (!topspin_display_init(OWNER) || !service) return 2;
     reject_unknown();
     check_next_flip();
+    check_kept();
     check_late_cause();
+    check_shown_late();
+    check_seen();
+    check_pause();
 #endif
     check_requests();
     unsigned long long legacy = 0;

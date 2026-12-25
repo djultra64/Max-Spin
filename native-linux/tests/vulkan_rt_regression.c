@@ -12,6 +12,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <vulkan/vulkan.h>
 #include "d3d8_xbox.h"
 #include "d3d8_combiners.h"
 #include "d3d8_vk.h"
@@ -90,6 +91,7 @@ static void set_env(const char *name, const char *value)
 }
 
 /* num/den raster density, as render_config.c requests it for 720p * num/den. */
+static unsigned g_canvas_width = 1280, g_canvas_height = 720;
 static int device(unsigned num, unsigned den)
 {
     D3DPRESENT_PARAMETERS pp;
@@ -99,7 +101,7 @@ static int device(unsigned num, unsigned den)
     if (num != den && !d3d8_vk_set_guest_raster_scale(num, den)) return 0;
     d3d = xbox_Direct3DCreate8(0);
     memset(&pp, 0, sizeof pp);
-    pp.BackBufferWidth = 1280; pp.BackBufferHeight = 720;
+    pp.BackBufferWidth = g_canvas_width; pp.BackBufferHeight = g_canvas_height;
     if (!d3d || FAILED(d3d->lpVtbl->CreateDevice(d3d, 0, 0, NULL, 0, &pp, &g_dev))) return 0;
     g_dev->lpVtbl->SetRenderState(g_dev, D3DRS_CULLMODE, D3DCULL_NONE);
     g_dev->lpVtbl->SetRenderState(g_dev, D3DRS_ZENABLE, 0);
@@ -1030,7 +1032,7 @@ static void second_picture_unwritten(void)
         {"everything cleared", NULL}, {"a part of the color cleared", NULL},
         {"only the depth cleared", NULL}, {"stencil kept from before", "stencil not cleared"},
         {"a rectangle over everything", NULL}, {"a rectangle over almost everything", NULL},
-        {"depth of another surface", "shared depth"}, {"cleared after it was finished", "changed after it was finished"},
+        {"depth of another surface", NULL}, {"cleared after it was finished", "changed after it was finished"},
         {"drawn into after it was finished", "changed after it was finished"}};
     PcVkMesh mesh = {PC_VK_TRIANGLES, 0xA5510006, 1, vs, moving, 1, 1, {1,1}, square, 4, indices, 6, 7, NULL};
     const uint32_t color = 0x80100000u, zeta = 0x80500000u, other = 0x80900000u;
@@ -1298,6 +1300,447 @@ static void second_picture_gives_way(void)
     pc_vk_keep_draws(0);
 }
 
+static const char g_moved_vs[] =
+    VS_OUT_DECL
+    "cbuffer C : register(b1) { float4 c[192]; };\n"
+    "VS_OUT main(float4 pos : ATTR0) {\n"
+    "    VS_OUT o = (VS_OUT)0; o.pos = float4(pos.xy + c[97].xy, 0.25, 1); o.diffuse = c[98];\n"
+    "    return o;\n}";
+static float g_moved[192 * 4];
+static const float g_square[] = {-0.1f,-0.1f,0,1, 0.1f,-0.1f,0,1, 0.1f,0.1f,0,1, -0.1f,0.1f,0,1};
+static const uint16_t g_corners[] = {0,1,2,0,2,3};
+
+static uint32_t small_color(unsigned view, unsigned i) { return view ? 0xFF00FFu : i & 1 ? 0x00FF00u : 0xFF0000u; }
+
+/* A picture with one red square on the right, that the second one has in the
+ * middle. In each of two views `surface_count` surfaces of 64x64 are drawn
+ * before, one after the other, and each is sampled at once. The first
+ * g_own_depths have a depth of their own, the others one for all. In the second
+ * view they have other colors. */
+static unsigned g_own_depths;
+static void moved_step(uint32_t color, unsigned revision, unsigned surface_count)
+{
+    PcVkMesh mesh = {PC_VK_TRIANGLES, 0xA551000B, 1, g_moved_vs, g_moved, 1, 1, {1,1}, g_square, 4, g_corners, 6, 7,
+                     NULL};
+    g_moved[97 * 4] = 0.5f; g_moved[98 * 4] = 1; g_moved[98 * 4 + 3] = 1;
+    memcpy(g_half, g_moved, sizeof g_half);
+    g_half[97 * 4] = 0;
+    CHECK(select_surface(surface(color, 0x80500000u, 640, 480, 0x128)) == 1, "select");
+    g_dev->lpVtbl->Clear(g_dev, 0, NULL, D3DCLEAR_TARGET | D3DCLEAR_ZBUFFER | D3DCLEAR_STENCIL, 0xFF000030u, 1.0f, 0);
+    mesh.constant_revision = revision;
+    for (unsigned n = 0; n < 2 * surface_count; ++n) {
+        const unsigned i = n % surface_count, view = n / surface_count;
+        const uint32_t at = 0x80900000u + i * 0x10000u;
+        CHECK(select_surface(surface(at, 0x81900000u + (i < g_own_depths ? i + 1 : 0) * 0x10000u, 64, 64, 0x128)) == 1, "select a small one");
+        g_dev->lpVtbl->Clear(g_dev, 0, NULL, D3DCLEAR_TARGET | D3DCLEAR_ZBUFFER | D3DCLEAR_STENCIL, 0xFF000000u, 1.0f, 0);
+        g_dev->lpVtbl->SetRenderState(g_dev, D3DRS_ZENABLE, 1);
+        g_dev->lpVtbl->SetRenderState(g_dev, D3DRS_ZWRITEENABLE, 1);
+        g_dev->lpVtbl->SetRenderState(g_dev, D3DRS_ZFUNC, D3DCMP_LESSEQUAL);
+        quad(0, 0, 64, 32, 0.5f, 0xFF000000u | small_color(view, i), 0, 0, 1, 1);
+        quad(0, 0, 64, 64, 0.75f, 0xFFFFFFFFu, 0, 0, 1, 1);     /* behind it: only the lower half shows */
+        g_dev->lpVtbl->SetRenderState(g_dev, D3DRS_ZENABLE, 0);
+        CHECK(select_surface(surface(color, 0x80500000u, 640, 480, 0x128)) == 1, "select the picture again");
+        CHECK(d3d8_vk_rt_bind(0, at, 64, 64, D3DFMT_LIN_A8R8G8B8) == 1, "sample it");
+        quad(i * 8.f, view ? 440.f : 0.f, i * 8.f + 8, view ? 480.f : 40.f, 0, 0xFFFFFFFFu, 0, 0, 1, 1);
+        g_dev->lpVtbl->SetTexture(g_dev, 0, NULL);
+    }
+    CHECK(pc_vk_draw_mesh(&mesh) == PC_VK_MESH_DRAWN, "moving draw");
+    pc_vk_stage_display(color);
+}
+
+/* Every spectator of a replay has a small surface of its own, and one depth
+ * serves them all. Each view draws them again. */
+static void second_picture_small_ones(void)
+{
+    enum { SMALL = 60 };
+    const uint32_t color = 0x80100000u;
+    PcVkFrame frame;
+    PcVkBetweenCost cost;
+    if (!device(1, 1)) { CHECK(0, "no Vulkan device"); return; }
+    pc_vk_keep_draws(1);
+    for (unsigned step = 0; step < 4; ++step) {
+        moved_step(color, step + 1, SMALL);
+        const PcVkBetweenResult result = pc_vk_draw_between(half_bank, 0, &cost);
+        if (step) CHECK(result == PC_VK_BETWEEN_DRAWN && pc_vk_between_redone() == SMALL, "step %u: %s, %u redone", step,
+                        pc_vk_between_refusal(), pc_vk_between_redone());
+        for (unsigned second = step == 3; second < 2; --second) {
+            CHECK(second || pc_vk_select_display(color) == 1, "select the title's picture");
+            CHECK((second ? pc_vk_present_between(&frame) : pc_vk_present(&frame)) == PC_VK_OFFSCREEN, "present");
+            if (step != 3) break;
+            CHECK(canvas_pixel(&frame, second ? 320 : 480, 240) == 0xFF0000u, "%u: the draw", second);
+            for (unsigned i = 0; i < 2 * SMALL; ++i) {
+                const unsigned x = i % SMALL * 8 + 4, y = i / SMALL * 440, near_color = small_color(i / SMALL, i % SMALL);
+                CHECK(canvas_pixel(&frame, x, y + 10) == near_color, "%u: %u, near", second, i);
+                CHECK(canvas_pixel(&frame, x, y + 30) == 0xFFFFFFu, "%u: %u, behind", second, i);
+            }
+        }
+    }
+    pc_vk_keep_draws(0);
+}
+
+/* A long picture goes to the GPU in parts, and its rest before the second one is
+ * prepared. Both pictures are the same as in one piece. */
+static void second_picture_in_parts(void)
+{
+    enum { SMALL = 78 };
+    const uint32_t color = 0x80100000u;
+    PcVkFrame frame;
+    PcVkBetweenCost cost;
+    if (!device(1, 1)) { CHECK(0, "no Vulkan device"); return; }
+    pc_vk_keep_draws(1);
+    pc_vk_between_parts(1);
+    for (unsigned step = 0; step < 12; ++step) {
+        const int look = step == 5 || step == 11;
+        moved_step(color, step + 1, SMALL);
+        pc_vk_between_submit();
+        CHECK(pc_vk_between_prepare(1) == 0, "nothing to make without time");
+        const uint64_t left = step % 3 == 2 ? pc_vk_between_title(0) : 1;
+        CHECK(left > 0 && left < 1000000000u, "its end");
+        const PcVkBetweenResult result = pc_vk_draw_between(half_bank, 0, &cost);
+        /* Reading the canvas divides the next one. */
+        if (step && step != 6) CHECK(result == PC_VK_BETWEEN_DRAWN && pc_vk_between_redone() == SMALL, "step %u: %s", step,
+                                     pc_vk_between_refusal());
+        if (result == PC_VK_BETWEEN_DRAWN)
+            CHECK(cost.title_ns && cost.title_ns < 1000000000u && cost.left_ns < 1000000000u, "their times");
+        for (unsigned second = look; second < 2; --second) {
+            CHECK(second || pc_vk_select_display(color) == 1, "select the title's picture");
+            CHECK((second ? pc_vk_present_between(&frame) : pc_vk_present(&frame)) == PC_VK_OFFSCREEN, "present");
+            if (!look) break;
+            CHECK(canvas_pixel(&frame, second ? 320 : 480, 240) == 0xFF0000u, "%u: the draw", second);
+            CHECK(canvas_pixel(&frame, second ? 480 : 320, 240) == 0x000030u, "%u: not elsewhere", second);
+            for (unsigned i = 0; i < 2 * SMALL; ++i) {
+                const unsigned x = i % SMALL * 8 + 4, y = i / SMALL * 440, near_color = small_color(i / SMALL, i % SMALL);
+                CHECK(canvas_pixel(&frame, x, y + 10) == near_color, "%u: %u, near", second, i);
+                CHECK(canvas_pixel(&frame, x, y + 30) == 0xFFFFFFu, "%u: %u, behind", second, i);
+            }
+        }
+        if (step == 8) pc_vk_between_parts(0);
+    }
+    CHECK(!pc_vk_between_delayed(), "%u waits for it", pc_vk_between_delayed());
+    pc_vk_keep_draws(0);
+}
+
+static uint64_t now_ns(void)
+{
+    LARGE_INTEGER at, hz;
+    QueryPerformanceCounter(&at);
+    QueryPerformanceFrequency(&hz);
+    return (uint64_t)at.QuadPart / (uint64_t)hz.QuadPart * 1000000000u +
+           (uint64_t)at.QuadPart % (uint64_t)hz.QuadPart * 1000000000u / (uint64_t)hz.QuadPart;
+}
+
+/* As many surfaces as fit the list of them, and more. The last places are
+ * taken by one that is in it already, and by others that have no place. */
+static void second_picture_too_many(void)
+{
+    static const struct { unsigned count, own; int fits; } steps[] = {
+        /* 159 and 160, with the picture's color, its depth and the canvas. */
+        { 78, 78, 1 }, { 79, 77, 1 },
+        { 79, 78, 0 }, { 79, 79, 0 }, { 80, 78, 0 }, { 96, 96, 0 }, { 79, 77, 1 } };
+    const uint32_t color = 0x80100000u;
+    PcVkFrame frame;
+    PcVkBetweenCost cost;
+    unsigned revision = 0;
+    if (!device(1, 1)) { CHECK(0, "no Vulkan device"); return; }
+    pc_vk_keep_draws(1);
+    for (unsigned i = 0; i < sizeof steps / sizeof *steps; ++i)
+        for (unsigned again = 0; again < 4; ++again) {
+            g_own_depths = steps[i].own;
+            moved_step(color, ++revision, steps[i].count);
+            pc_vk_between_submit();
+            const int made = pc_vk_between_prepare(now_ns() + 1000000000u);
+            const PcVkBetweenResult result = pc_vk_draw_between(half_bank, 0, &cost);
+            if (steps[i].fits) CHECK(again < 2 || result == PC_VK_BETWEEN_DRAWN, "%u with %u depths: %s", steps[i].count,
+                                     steps[i].own, pc_vk_between_refusal());
+            else {
+                CHECK(!made && result == PC_VK_BETWEEN_REFUSED, "%u with %u depths are drawn", steps[i].count, steps[i].own);
+                CHECK(again < 2 || !strcmp(pc_vk_between_refusal(), "too many surfaces"), "%u with %u depths: %s",
+                      steps[i].count, steps[i].own, pc_vk_between_refusal());
+            }
+            CHECK(pc_vk_select_display(color) == 1, "select the title's picture");
+            CHECK(pc_vk_present(&frame) == PC_VK_OFFSCREEN, "present");
+        }
+    CHECK(canvas_pixel(&frame, 480, 240) == 0xFF0000u, "the title's draw");
+    g_own_depths = 0;
+    pc_vk_keep_draws(0);
+}
+
+/* Never more than seven milliseconds left, as in close-ups on a slower card.
+ * That is too little to make surfaces in it, so they are made ahead, in the
+ * wait after a picture that had none, also in several parts. */
+static void second_picture_made_ahead(void)
+{
+    enum { SMALL = 40, LEFT = 7000000 };
+    const uint32_t color = 0x80100000u;
+    PcVkFrame frame;
+    PcVkBetweenCost cost;
+    unsigned made = 0, parts = 0, drawn = 0;
+    int complete = 0;
+    if (!device(1, 1)) { CHECK(0, "no Vulkan device"); return; }
+    pc_vk_keep_draws(1);
+    for (unsigned step = 0; step < 90; ++step) {
+        const int ahead = step > 5;
+        moved_step(color, step + 1, SMALL);
+        const PcVkBetweenResult result = pc_vk_draw_between(half_bank, now_ns() + LEFT, &cost);
+        const int without = !strcmp(pc_vk_between_refusal(), "no time for new surfaces");
+        if (result == PC_VK_BETWEEN_DRAWN) ++drawn;
+        else if (step > 1 && !made) CHECK(without, "step %u: %s", step, pc_vk_between_refusal());
+        else if (complete) CHECK(!without, "step %u: again without", step);     /* a slow machine has no time to draw */
+        CHECK(ahead || result != PC_VK_BETWEEN_DRAWN, "step %u: drawn without surfaces", step);
+        CHECK(pc_vk_between_prepare(now_ns()) == 0, "made with no time");
+        if (ahead && result != PC_VK_BETWEEN_DRAWN) {
+            const uint64_t before = now_ns() + PC_VK_PREPARE_NS;        /* as the executor asks for it */
+            const int n = pc_vk_between_prepare(before);
+            CHECK(n >= 0 && now_ns() < before + 1000000u, "step %u: %d made, too late", step, n);
+            if (n > 0) made += (unsigned)n, ++parts;
+            else complete = made != 0;
+        }
+        CHECK(pc_vk_select_display(color) == 1, "select the title's picture");
+        CHECK(pc_vk_present(&frame) == PC_VK_OFFSCREEN, "present");
+        if (step == 89) {
+            CHECK(canvas_pixel(&frame, 480, 240) == 0xFF0000u, "the title's draw");
+            CHECK(canvas_pixel(&frame, 4, 470) == 0xFFFFFFu, "and its small ones");
+        }
+    }
+    printf("  %u surfaces in %u parts, %u drawn\n", made, parts, drawn);
+    CHECK(made >= SMALL + 2 && (drawn > 40 || complete), "%u made in %u parts, %u drawn", made, parts, drawn);
+    pc_vk_keep_draws(0);
+}
+
+/* Without room for all of them none is kept, and there is a rest. */
+static void second_picture_no_room_ahead(void)
+{
+    const uint32_t color = 0x80100000u;
+    PcVkFrame frame;
+    unsigned refused = 0, more = 0;
+    set_env("RECOMP_RT_BUDGET_MB", "16");
+    if (!device(1, 1)) { CHECK(0, "no Vulkan device"); return; }
+    CHECK(select_surface(surface(0x82000000u, 0x82800000u, 1280, 720, 0x128)) == 1, "a target of the title's");
+    clear(0xFF00FF00u);
+    pc_vk_keep_draws(1);
+    for (unsigned step = 0; step < 150; ++step) {
+        moved_step(color, step + 1, 40);
+        pc_vk_between_submit();
+        const int n = pc_vk_between_prepare(now_ns() + 100000000u);
+        if (n < 0) ++refused;
+        more += n > 0;
+        CHECK(pc_vk_select_display(color) == 1, "select the title's picture");
+        CHECK(pc_vk_present(&frame) == PC_VK_OFFSCREEN, "present");
+    }
+    CHECK(refused >= 1 && refused <= 2 && !more, "%u refused, %u made", refused, more);
+    uint8_t *p = read_surface(0x82000000u, 1280, 720);
+    CHECK(p != NULL, "the title's target is there");
+    if (p) CHECK_PIXEL(p, 1280, 640, 360, 0x00FF00u);
+    free(p);
+    pc_vk_keep_draws(0);
+}
+
+/* A window without a screen. */
+static int bare_surface(void *instance, void *out, void *user)
+{
+    const VkHeadlessSurfaceCreateInfoEXT info = { .sType = VK_STRUCTURE_TYPE_HEADLESS_SURFACE_CREATE_INFO_EXT };
+    PFN_vkCreateHeadlessSurfaceEXT make = (PFN_vkCreateHeadlessSurfaceEXT)
+        vkGetInstanceProcAddr((VkInstance)instance, "vkCreateHeadlessSurfaceEXT");
+    (void)user;
+    return make && make((VkInstance)instance, &info, NULL, (VkSurfaceKHR *)out) == VK_SUCCESS;
+}
+static int g_bare_width = 640, g_bare_height = 480;
+static void bare_size(int *w, int *h, void *user) { (void)user; *w = g_bare_width; *h = g_bare_height; }
+
+/* 1 if there is such a window here, with images enough and that shows the
+ * newest one. */
+static int bare_window(uint32_t color)
+{
+    static const char *const names[] = { "VK_KHR_surface", "VK_EXT_headless_surface" };
+    static D3D8VkHost host = { .instance_extensions = names, .instance_extension_count = 2,
+                               .create_surface = bare_surface, .drawable_size = bare_size };
+    VkExtensionProperties known[64];
+    uint32_t n = 64, found = 0;
+    PcVkFrame frame;
+    vkEnumerateInstanceExtensionProperties(NULL, &n, known);
+    for (uint32_t i = 0; i < n; ++i) found += !strcmp(known[i].extensionName, names[1]);
+    if (!found) { printf("  no windows without a screen here: skipped\n"); return 0; }
+    d3d8_vk_set_host(&host);
+    pc_vk_between_pairs(1);
+    if (!device(1, 1)) { CHECK(0, "no Vulkan device"); return 0; }
+    pc_vk_keep_draws(1);
+    for (unsigned step = 0; step < 3; ++step) {
+        moved_step(color, step + 1, 0);
+        CHECK(pc_vk_select_display(color) == 1, "select the title's picture");
+        pc_vk_identify_present(step + 1);
+        pc_vk_present(&frame);
+    }
+    if (pc_vk_can_keep()) return 1;
+    printf("  the window cannot keep a picture (%s): skipped\n", pc_vk_between_off() ? pc_vk_between_off() : "images");
+    return 0;
+}
+
+typedef struct { uint64_t present, source; int32_t result; uint32_t picture, later; } Told;
+static Told g_expected[256];
+static unsigned g_expected_n;
+static void expect_told(uint64_t present, uint64_t source, PcVkResult result, uint32_t picture, uint32_t later)
+{
+    g_expected[g_expected_n++] = (Told){ present, source, result, picture, later };
+}
+
+/* The second picture in the title's turn, and the title's one refresh later, or
+ * left out. Each is told of once, in this order and with what became of it. */
+static void second_picture_first(void)
+{
+    static PcVkFrameEvent events[512];
+    enum { STEPS = 49 };
+    const uint32_t color = 0x80100000u;
+    PcVkFrame frame;
+    PcVkBetweenCost cost;
+    PcVkKept out;
+    uint64_t kept_id = 0, handed[STEPS + 8] = {0};
+    unsigned no_image = 0;
+    int begun = 0;
+    if (!bare_window(color)) return;
+    pc_vk_frame_events(events, 512, NULL);
+    for (uint64_t id = 4; id < 4 + STEPS; ++id) {
+        const unsigned kind = id % 8;
+        if (!begun) moved_step(color, (unsigned)id, 0);
+        begun = 0;
+        if (kind == 6 && id > 20) {
+            /* The window has another size: the chain goes, with what it kept. */
+            g_bare_width = g_bare_width == 640 ? 320 : 640;
+            g_bare_height = g_bare_width * 3 / 4;
+        }
+        int second = 0;
+        if (kind != 4) {
+            if (kind == 0 && kept_id) while (now_ns() < pc_vk_later_due()) { }
+            const PcVkBetweenResult result = pc_vk_draw_between(half_bank, 0, &cost);
+            second = result == PC_VK_BETWEEN_DRAWN;
+            if (kind == 0 && kept_id) {                 /* the one before was due in this */
+                CHECK(!pc_vk_later_due() && pc_vk_kept_outcome(&out) && out.present_id == kept_id &&
+                      out.result == PC_VK_QUEUED, "step %u: the one before", (unsigned)id);
+                expect_told(kept_id, kept_id, PC_VK_QUEUED, PC_VK_PICTURE_TITLE, 1);
+                kept_id = 0;
+            }
+            CHECK(second || (kind >= 6 && id > 20), "step %u: %s", (unsigned)id, pc_vk_between_refusal());
+        }
+        const uint64_t due = now_ns() + (kind == 7 ? 1000000u : 6000000u);
+        pc_vk_between_keep(kind == 5 ? 0 : due);
+        pc_vk_identify_present(id);
+        CHECK(pc_vk_select_display(color) == 1, "select the title's picture");
+        const PcVkResult presented = pc_vk_present(&frame);
+        if (kept_id) {                                  /* it made way for this one */
+            CHECK(pc_vk_kept_outcome(&out) && out.present_id == kept_id && out.result == PC_VK_SKIPPED &&
+                  out.queued_ns == PC_VK_NS_UNKNOWN, "step %u: the one before", (unsigned)id);
+            expect_told(kept_id, kept_id, PC_VK_SKIPPED, PC_VK_PICTURE_TITLE, 1);
+            kept_id = 0;
+        }
+        CHECK(!pc_vk_kept_outcome(&out), "told twice");
+        if (kind == 5 || presented != PC_VK_KEPT) {
+            CHECK(kind == 5 || (kind == 6 && id > 20), "step %u: result %d, %s", (unsigned)id, presented,
+                  pc_vk_between_refusal());
+            CHECK(!pc_vk_later_due() && !pc_vk_between_took() && pc_vk_title_queued_ns() <= now_ns(), "shown as ever");
+            expect_told(id, id, presented, PC_VK_PICTURE_TITLE, 0);
+            continue;
+        }
+        CHECK(pc_vk_later_due() == due && pc_vk_title_queued_ns() == PC_VK_NS_UNKNOWN, "it is not shown yet");
+        /* With one image left over from the step before, the window can be out of
+         * them for a moment. Then there is only the title's. */
+        if (kind == 3 && second && !pc_vk_between_took() && !strcmp(pc_vk_between_refusal(), "no image of the window free")) {
+            second = 0;
+            ++no_image;
+        }
+        CHECK(pc_vk_between_took() == second, "step %u: %s", (unsigned)id, pc_vk_between_refusal());
+        if (second) expect_told(0, id - 1, PC_VK_QUEUED, PC_VK_PICTURE_BETWEEN, 0);
+        kept_id = id;
+        switch (kind) {
+        case 0: case 4: case 6:                         /* in its time, once */
+            while (now_ns() < due) { }
+            break;
+        case 1:                                         /* with the next one half recorded, and late */
+            moved_step(color, (unsigned)id + 1, 0);
+            begun = 1;
+            while (now_ns() < due + 16000000u) { }
+            break;
+        case 2:                                         /* the next one has its turn */
+            pc_vk_drop_later();
+            CHECK(!pc_vk_later_due() && !pc_vk_show_later(), "left out");
+            CHECK(pc_vk_kept_outcome(&out) && out.result == PC_VK_SKIPPED && out.present_id == id, "and told");
+            expect_told(id, id, PC_VK_SKIPPED, PC_VK_PICTURE_TITLE, 1);
+            kept_id = 0;
+            continue;
+        case 3: continue;                               /* the next present does it */
+        case 7: continue;                               /* the next picture in between does */
+        }
+        CHECK(pc_vk_show_later() == 1 && !pc_vk_later_due() && !pc_vk_show_later(), "shown, and only once");
+        CHECK(pc_vk_kept_outcome(&out) && out.present_id == id && out.due_ns == due && out.result == PC_VK_QUEUED,
+              "step %u: what became of it", (unsigned)id);
+        CHECK(out.queued_ns >= due + (kind == 1 ? 16000000u : 0) && out.queued_ns <= now_ns() &&
+              out.queued_ns == pc_vk_title_queued_ns(), "when");
+        handed[id - 4] = out.queued_ns;
+        expect_told(id, id, PC_VK_QUEUED, PC_VK_PICTURE_TITLE, 1);
+        kept_id = 0;
+    }
+    if (kept_id) {
+        CHECK(pc_vk_show_later() == 1, "the last one");
+        expect_told(kept_id, kept_id, PC_VK_QUEUED, PC_VK_PICTURE_TITLE, 1);
+    }
+    const uint32_t n = pc_vk_frame_events(events, 512, NULL);
+    unsigned at = 0, retired[STEPS + 8] = {0};
+    for (uint32_t i = 0; i < n; ++i) {
+        const PcVkFrameEvent *e = &events[i];
+        if (e->kind == PC_VK_EVENT_RETIRED && e->present_id >= 4 && e->present_id < 4 + STEPS) ++retired[e->present_id - 4];
+        if (e->kind != PC_VK_EVENT_QUEUED) continue;
+        const Told *x = &g_expected[at];
+        CHECK(at < g_expected_n && e->present_id == x->present && e->source_id == x->source && e->result == x->result &&
+              e->picture == x->picture && e->later == x->later, "told %u: %llu of %llu, result %d, kind %u, later %u", at,
+              (unsigned long long)e->present_id, (unsigned long long)e->source_id, e->result, e->picture, e->later);
+        if (e->later && e->result == PC_VK_QUEUED && handed[e->present_id - 4])
+            CHECK(e->time_ns == handed[e->present_id - 4], "its time");
+        if (e->present_id) CHECK(!retired[e->present_id - 4], "retired before it was told");
+        ++at;
+    }
+    CHECK(at == g_expected_n, "%u of %u told", at, g_expected_n);
+    CHECK(no_image <= 2, "%u times no image", no_image);
+    for (unsigned i = 0; i < STEPS - 2; ++i) CHECK(retired[i] == 1, "%u retired %u times", i + 4, retired[i]);
+    printf("  %u told\n", at);
+    pc_vk_keep_draws(0);
+}
+
+/* The mode ends with a picture kept. What the window leaves behind is what it
+ * was given last, and never the one that it did not get. */
+static void kept_picture_at_the_end(int width, int shown, int reduced)
+{
+    const uint32_t color = 0x80100000u;
+    PcVkFrame frame;
+    PcVkBetweenCost cost;
+    uint32_t w = 0, h = 0;
+    g_bare_width = width;
+    g_bare_height = width * 3 / 4;
+    if (reduced) g_canvas_width = 2560, g_canvas_height = 1920;     /* then both go through one smaller image */
+    if (!bare_window(color)) return;
+    for (unsigned step = 0; step < 3; ++step) {
+        moved_step(color, 10 + step, 0);
+        const PcVkBetweenResult result = pc_vk_draw_between(half_bank, 0, &cost);
+        CHECK(!step || result == PC_VK_BETWEEN_DRAWN, "%s", pc_vk_between_refusal());
+        pc_vk_between_keep(now_ns() + 5000000u);
+        pc_vk_identify_present(10 + step);
+        CHECK(pc_vk_select_display(color) == 1, "select the title's picture");
+        CHECK(pc_vk_present(&frame) == PC_VK_KEPT, "kept");
+        if (step < 2 || shown) CHECK(pc_vk_show_later() == 1, "shown");
+    }
+    CHECK(shown || pc_vk_between_took(), "the second one took its turn");
+    pc_vk_shutdown();
+    CHECK(pc_vk_show_later() <= 0, "shown after the end");
+    const uint8_t *p = pc_vk_last_picture(UINT64_C(1) << 30, &w, &h);
+    printf("  %d wide, %s: %s\n", width, shown ? "both shown" : "one kept", p ? "a picture" : "none");
+    CHECK(p || (!shown && reduced), "no last picture");
+    if (!p) return;
+    const uint8_t *middle = p + ((size_t)h / 2 * w + w / 2) * 4, *right = p + ((size_t)h / 2 * w + w * 3 / 4) * 4;
+    CHECK(w == (uint32_t)width && (middle[2] > 200) == !shown && (right[2] > 200) == shown, "of the wrong one: %u %u",
+          middle[2], right[2]);
+}
+static void kept_picture_quit(void) { kept_picture_at_the_end(640, 0, 0); }
+static void kept_picture_quit_reduced(void) { kept_picture_at_the_end(960, 0, 1); }
+static void kept_picture_shown_quit(void) { kept_picture_at_the_end(640, 1, 0); }
+static void kept_picture_shown_quit_reduced(void) { kept_picture_at_the_end(960, 1, 1); }
+
 static const struct { const char *name; void (*run)(void); } g_cases[] = {
 #define CASE(x) { #x, x }
     CASE(basic_surface_and_alias),
@@ -1329,6 +1772,16 @@ static const struct { const char *name; void (*run)(void); } g_cases[] = {
     CASE(second_picture_parts),
     CASE(second_picture_keeps_state),
     CASE(second_picture_gives_way),
+    CASE(second_picture_small_ones),
+    CASE(second_picture_in_parts),
+    CASE(second_picture_too_many),
+    CASE(second_picture_made_ahead),
+    CASE(second_picture_no_room_ahead),
+    CASE(second_picture_first),
+    CASE(kept_picture_quit),
+    CASE(kept_picture_quit_reduced),
+    CASE(kept_picture_shown_quit),
+    CASE(kept_picture_shown_quit_reduced),
 };
 
 int main(int argc, char **argv)

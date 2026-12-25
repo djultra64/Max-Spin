@@ -3,9 +3,9 @@
 ## Versión 0.3.0
 
 El juego en vivo va a 60 imágenes por segundo. Las repeticiones y las escenas
-entre puntos conservan las 30 del original. Está planificado subir su ritmo con
-una interpolación en el lado del PC, sin añadir pasos al título. No tiene
-versión ni fecha. La introducción a 60 sigue en diagnóstico.
+entre puntos conservan las 30 del original. `interpolation=on` las muestra a 60
+con una interpolación en el lado del PC, sin añadir pasos al título. Es una
+prueba y está desactivada por defecto. La introducción a 60 sigue en diagnóstico.
 
 El final de las escenas y repeticiones, el contorno de los recortes, el ritmo y el
 registro ya se comprobaron en juego, y el sonido con medidores y grabaciones. La

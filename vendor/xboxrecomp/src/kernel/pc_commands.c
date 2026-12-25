@@ -286,7 +286,7 @@ int pc_frame_tag_mark(uint32_t at, const PcFrameTag *tag)
         PcFrameTag *t = &m->tag;
         pc_frame_tag_init(t);
         t->flags = tag->flags & (PC_TAG_WHOLE | PC_TAG_INTERMEDIATE |
-                                 PC_TAG_DISCONTINUITY | PC_TAG_VERIFIED_SCENE);
+                                 PC_TAG_DISCONTINUITY | PC_TAG_VERIFIED_SCENE | PC_TAG_VIEW_CUT);
 #define COPY_FIELD(bit, field) if (tag->valid & bit) { t->field = tag->field; t->valid |= bit; }
         COPY_FIELD(PC_TAG_HAS_PHASE, phase)
         COPY_FIELD(PC_TAG_HAS_SEQUENCE, sequence)
