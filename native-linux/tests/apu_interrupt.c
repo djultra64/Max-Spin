@@ -30,6 +30,11 @@ int xbox_PhysicalNamespaceEnabled(void) { return 0; }
 #define BRIDGE_MEM32(address) (*(volatile uint32_t *)(memory + (address)))
 RECOMP_TLS uint32_t g_eax, g_ecx, g_edx, g_ebx, g_esi, g_edi, g_ebp, g_esp, g_seh_ebp;
 RECOMP_TLS uint32_t g_xbox_kernel_caller;
+/* One thread here is the title, and always has the processor. */
+#ifndef _WIN32
+#define guest_turn_keep() 1
+#define guest_turn_keep_end(kept) ((void)(kept))
+#endif
 uint32_t g_xbox_code_lo, g_xbox_code_hi;
 static int level, masked, on_worker;
 int xbox_IrqlCurrent(void) { return level; }
@@ -51,6 +56,8 @@ static int kernel_raise_interrupt(uint32_t vector)
     g_xbox_kernel_caller = 0xDEAD;
     return claimed;
 }
+static int bridge_va_mapped(uint32_t va, uint32_t bytes) { return va >= 0x1000 && va + bytes <= MEMORY; }
+#include "kernel/interrupt_service.inc"
 #include "kernel/pending_interrupt.inc"
 
 /* ---- The driver ---- */

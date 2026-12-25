@@ -56,7 +56,10 @@ static void apu_wait_look(int level)
         return;
     /* Return addresses only: which routine waits, and from where. */
     for (int i = 0; i < 256 && n < APU_WAIT_STACK; i++) {
-        uint32_t v = BRIDGE_MEM32(g_esp + (uint32_t)i * 4u);
+        const uint32_t at = g_esp + (uint32_t)i * 4u;
+        if (!bridge_va_mapped(at, 4))
+            break;
+        uint32_t v = BRIDGE_MEM32(at);
         if (v >= g_xbox_code_lo && v < g_xbox_code_hi)
             stack[n++] = v;
     }
@@ -75,12 +78,14 @@ static void apu_wait_look(int level)
  * alone, for comparison. */
 void xbox_InterruptPoint(void)
 {
-    static int nested = -1;
+    static int known = -1;              /* any guest thread can be the first */
+    int nested = __atomic_load_n(&known, __ATOMIC_RELAXED);
     const int level = xbox_IrqlCurrent();
 
     if (nested < 0) {
         const char *value = getenv("RECOMP_APU_NESTED_IRQ");
         nested = !(value && *value == '0');
+        __atomic_store_n(&known, nested, __ATOMIC_RELAXED);
     }
     if (apu_wait_trace_on())
         apu_wait_look(level);

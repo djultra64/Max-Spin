@@ -45,10 +45,13 @@ static void leave(void) { __atomic_store_n(&busy, 0, __ATOMIC_RELEASE); }
 
 int apu_wait_trace_on(void)
 {
-    static int on = -1;
+    /* Asked by the mixer and by guest threads. Whoever is first, all find the same. */
+    static int known = -1;
+    int on = __atomic_load_n(&known, __ATOMIC_RELAXED);
     if (on < 0) {
         const char *value = getenv("RECOMP_APU_WAIT_TRACE");
         on = value && *value == '1';
+        __atomic_store_n(&known, on, __ATOMIC_RELAXED);
     }
     return on;
 }
@@ -162,12 +165,13 @@ int apu_wait_poll(uint32_t caller, int level, int worker)
 void apu_wait_report(const uint32_t *stack, int count)
 {
     static const char *const names[] = { "on", "off", "idle", "line", "front", "isr", "isr-end" };
-    static Event copy[RING];
-    unsigned next;
+    Event copy[SHOWN];          /* the last ones; two threads can report at once */
+    unsigned shown;
 
     enter();
-    memcpy(copy, t.ring, sizeof copy);
-    next = t.next;
+    shown = t.next < SHOWN ? t.next : SHOWN;
+    for (unsigned i = 0; i < shown; i++)
+        copy[i] = t.ring[(t.next - shown + i) % RING];
     leave();
     fprintf(stderr, "[APU-WAIT] thread %lu (%s) at level %d polls the time from 0x%08X since %lld us,"
             " %u polls so far; stack", (unsigned long)GetCurrentThreadId(),
@@ -176,8 +180,8 @@ void apu_wait_report(const uint32_t *stack, int count)
     for (int i = 0; i < count; i++)
         fprintf(stderr, " %08X", stack[i]);
     fputc('\n', stderr);
-    for (unsigned i = next > SHOWN ? next - SHOWN : 0; i < next; i++) {
-        const Event *e = &copy[i % RING];
+    for (unsigned i = 0; i < shown; i++) {
+        const Event *e = &copy[i];
         fprintf(stderr, "[APU-WAIT]   %+10.3f ms thread %lu %s %X %X %X\n",
                 (e->us - polling.first_us) / 1000.0, e->thread, names[e->kind], e->a, e->b, e->c);
     }
