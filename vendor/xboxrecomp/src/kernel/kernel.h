@@ -840,6 +840,11 @@ int     xbox_DispatchLockTry(void);
 void    xbox_DispatchLockLeave(void);
 void    xbox_IrqlInterruptThread(void);
 int     xbox_IrqlPreemptible(void);
+int     xbox_IrqlCurrent(void);                 /* this thread's level */
+int     xbox_IrqlOnInterruptThread(void);
+/* A place where a running guest thread takes a pending device interrupt that
+ * its level allows (pending_interrupt.inc). Called by polling kernel calls. */
+void    xbox_InterruptPoint(void);
 KIRQL   __stdcall xbox_KeRaiseIrqlToSynchLevel(void);
 uint32_t xbox_PhysicalToVirtual(uint32_t pa);
 uint32_t xbox_PhysMapGeneration(void);

@@ -313,6 +313,9 @@ int xbox_IrqlPreemptible(void)
     return !g_interrupt_thread && g_current_irql < DISPATCH_LEVEL;
 }
 
+int xbox_IrqlCurrent(void) { return (int)g_current_irql; }
+int xbox_IrqlOnInterruptThread(void) { return g_interrupt_thread; }
+
 /* Crossing DISPATCH_LEVEL takes or drops the lock. */
 static void irql_changed(KIRQL old, KIRQL now)
 {

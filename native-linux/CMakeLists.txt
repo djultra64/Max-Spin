@@ -288,6 +288,15 @@ if(WIN32)
     target_link_libraries(topspin_command_wake_test PRIVATE synchronization)
 endif()
 target_include_directories(topspin_display_service_test PRIVATE "${SDK}/src")
+# A stop that waits for the APU's interrupt, with the real voice processor.
+add_executable(topspin_apu_interrupt_test EXCLUDE_FROM_ALL tests/apu_interrupt.c
+    "${SDK}/src/apu/apu_vp.c" "${SDK}/src/apu/apu_dsp.c" "${SDK}/src/apu/apu_wait_trace.c")
+target_include_directories(topspin_apu_interrupt_test PRIVATE "${SDK}/src" "${SDK}/src/apu" "${SDK}/src/nv2a")
+if(WIN32)
+    target_link_libraries(topspin_apu_interrupt_test PRIVATE platform winmm)
+else()
+    target_link_libraries(topspin_apu_interrupt_test PRIVATE platform m)
+endif()
 # Native intro-movie overlay: direct surface mapping, executor and the real
 # canvas with synthetic pictures. tests/overlay_guest.py covers the guest side.
 add_executable(topspin_overlay_plane_test EXCLUDE_FROM_ALL tests/overlay_plane.c

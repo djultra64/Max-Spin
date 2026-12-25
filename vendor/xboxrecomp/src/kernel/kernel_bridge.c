@@ -1630,8 +1630,8 @@ static void bridge_KeQueryPerformanceFrequency(void)
 /* ── KeQuerySystemTime (ordinal 128) ─────────────────────── */
 static void bridge_KeQuerySystemTime(void)
 {
-    uint32_t time_ptr = STACK_ARG(0);
-    xbox_KeQuerySystemTime(XBOX_TO_NATIVE(time_ptr));
+    xbox_KeQuerySystemTime(XBOX_TO_NATIVE(STACK_ARG(0)));
+    xbox_InterruptPoint();   /* titles poll this at raised IRQL for their ISR */
     g_eax = 0;
 }
 
@@ -3213,6 +3213,19 @@ static DWORD kernel_timer_wait(HANDLE event)
 #include "pc_deadline_wait.h"
 #endif
 
+#include "pending_interrupt.inc"
+
+/* Between deferred routines, on the interrupt worker. */
+static void kernel_apu_service(void)
+{
+    for (int k = 0; k < APU_INTERRUPT_ROUNDS && xbox_ApuIrqPending(); k++) {
+        int claimed = kernel_apu_deliver(0);
+        kernel_drain_dpcs();
+        if (claimed < 0)
+            break;
+    }
+}
+
 static DWORD WINAPI kernel_timer_thread(LPVOID unused)
 {
     int slot = xbox_worker_stack_alloc();
@@ -3281,24 +3294,11 @@ static DWORD WINAPI kernel_timer_thread(LPVOID unused)
                 kernel_drain_dpcs();
         }
         kernel_drain_dpcs();   /* deferred work, before due timers */
-        {
-            /* The APU's line (vector 5), level-triggered like the GPU's: while
-             * it is up, call DirectSound's service routine, which clears the
-             * status and queues its deferred work (patch 0068). */
-            extern int xbox_ApuIrqPending(void);
-            static unsigned apu_irqs;
-            int k;
-            for (k = 0; k < 4 && xbox_ApuIrqPending(); k++) {
-                int claimed = kernel_raise_interrupt(5);
-                if (apu_irqs++ < 5 || apu_irqs % 10000 == 0)
-                    fprintf(stderr, "  [APU] interrupt -> ISR %s (#%u)\n",
-                            claimed < 0 ? "not callable" : claimed ? "claimed it"
-                            : "declined it", apu_irqs);
-                kernel_drain_dpcs();
-                if (claimed < 0)
-                    break;
-            }
-        }
+        /* The APU's line (vector 5), level-triggered like the GPU's: while it is
+         * up, call DirectSound's service routine, which clears the status and
+         * queues its deferred work (patch 0068). A deferred routine that waits
+         * for the APU takes the interrupt itself, at xbox_InterruptPoint. */
+        kernel_apu_service();
         now = (long long)GetTickCount64();
         {
             /* Logs are buffered (the port sets that up); push them out once a
