@@ -600,6 +600,8 @@ Some captures need a path that starts with `/` and only work on Linux.
 | `RECOMP_GUEST_LOCK` | `0` | `1` lets one game thread run at a time with an older lock. Linux only. |
 | `RECOMP_CMDLINE` `RECOMP_DSP_ACK` `RECOMP_FMV_HOST` `RECOMP_FMV_DUMP` | not set | Start arguments, sound processor replies and movie playback of the runtime library. |
 | `RECOMP_APU_TRACE` `RECOMP_APU_LEVEL` `RECOMP_APU_PCM` `RECOMP_APU_VOICE_PCM` `RECOMP_APU_MIXDOWN` `RECOMP_APU_DSP_ACK` | not set | Reports, recordings and mixing of the sound. |
+| `RECOMP_APU_WAIT_TRACE` | not set | `1` reports how long the game waits for a stopped sound, and what the sound processor did meanwhile. |
+| `RECOMP_APU_NESTED_IRQ` | `1` | `0` returns to the older delivery of the sound processor's interrupts, which can stop a match for half a second. |
 | `RECOMP_RENDER_SCALE` | `2` | Used only when no resolution was chosen. Max Spin always chooses one. |
 
 </details>
