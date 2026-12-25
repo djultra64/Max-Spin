@@ -659,7 +659,11 @@ Usar una copia de desarrollo y los programas sintéticos de CMake.
   cuánto falta entonces para el refresco de la pantalla, 0 si el controlador no
   lo indica, y `moved`, cuántas veces una imagen desigual adelantó las
   entregas. `TOPSPIN_INTERP_ROOM_US=5000` deja en
-  las escenas entre 5 y 8 ms por paso, como una tarjeta más lenta.
+  las escenas entre 5 y 8 ms por paso, como una tarjeta más lenta, y
+  `1800-3400` entre 1,8 y 3,4 ms. `TOPSPIN_INTERP_PHASE_US=1400:1600` hace que
+  las repeticiones cuenten con un refresco 1,4 ms después de cada pulso y
+  entreguen sus imágenes hasta 1,6 ms tarde; la línea `[BETWEEN] test:` repite
+  los valores aceptados.
   El tiempo de GPU de la segunda imagen solo está en esa línea, no en
   `[GPU-FRAME]`.
 - V09. `tests/check_native_mode_supervisor.py` con `--present`,

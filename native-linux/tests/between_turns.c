@@ -193,9 +193,8 @@ PcVkBetweenResult pc_vk_draw_between(PcVkBetweenBank bank, uint64_t latest, PcVk
     for (const uint64_t end = now + v.second_ns; now < end; now += MS / 4)
         if (v.waiting && now >= v.kept_due) pc_vk_show_later();         /* as the renderer does in its work */
     *cost = (PcVkBetweenCost){ v.title_ns, v.second_ns, title_time(), 0 };
-    v.ready = 1;
-    (void)latest;
-    return PC_VK_BETWEEN_DRAWN;
+    v.ready = now <= latest;
+    return v.ready ? PC_VK_BETWEEN_DRAWN : PC_VK_BETWEEN_LATE;
 }
 int pgraph_d3d11_between_available(void) { return 1; }
 int pgraph_d3d11_between(int present)
@@ -709,6 +708,52 @@ static void check_display(void)
     CHECK(mid.delayed == 3 && mid.plan.ended && !mid.hold.moved, "%u delays", mid.delayed);
 }
 
+/* The switches with which another machine's conditions are tried on this one. */
+static void check_switches(void)
+{
+    uint64_t ns[2];
+    CHECK(!between_numbers(NULL, '-', ns) && !between_numbers("", '-', ns) && !between_numbers("x", '-', ns) &&
+          !between_numbers("12-", '-', ns) && !between_numbers("1-2-3", '-', ns) && !between_numbers("12:3", '-', ns) &&
+          !between_numbers("-3", '-', ns) && !between_numbers("30001", '-', ns));
+    CHECK(between_numbers("5000", '-', ns) == 1 && ns[0] == 5 * MS);
+    CHECK(between_numbers("1400:1600", ':', ns) == 2 && ns[0] == 1400000 && ns[1] == 1600000);
+    /* What is left for scenes, for a second picture that takes 2 or 4 ms. */
+    static const struct { const char *room; uint64_t second; unsigned least, most; } want[] = {
+        { "5000", 2 * MS, 36, 39 }, { "4800-6400", 4 * MS, 30, 39 }, { "1800-3400", 2500000, 10, 30 }, { "1800-3400", 4 * MS, 0, 0 } };
+    for (unsigned i = 0; i < sizeof want / sizeof *want; ++i) {
+        BEGIN();
+        between_tests(want[i].room, NULL);
+        v.title_ns = 6 * MS;
+        v.rest_ns = 300000;
+        v.second_ns = want[i].second;
+        run(SCENE(3, .cut = 1), 40);
+        EXPECT(2, id, NOW);
+        CHECK(between_shown() >= want[i].least && between_shown() <= want[i].most && !mid.delayed,
+              "room %s: %u of 39", want[i].room, between_shown());
+        run(LIVE(1), 4);
+        run(REPLAY(1, .cut = 1), 20);
+        CHECK(!mid.delayed && !between_test.phased, "replays are not held back");
+    }
+    /* A display that tells nothing, with the refresh 1.4 ms after the beat and
+     * hand-overs up to 1.6 ms late. */
+    for (int on = 0; on < 2; ++on) {
+        BEGIN();
+        phase = 1400000;
+        between_tests(NULL, on ? "1400:1600" : "14000:1600");
+        for (unsigned i = 0; i < 300; ++i) {
+            jitter = (int)(i * 7919u % 2000u) * 1000;
+            run(REPLAY(1, .cut = !i), 1);
+        }
+        jitter = 0;
+        settle(R);
+        unsigned n = 0;
+        for (unsigned i = 2; i < v.n; ++i) n += refresh_of(v.shown[i].at) - refresh_of(v.shown[i - 1].at) != R;
+        CHECK((on ? !n && mid.hold.lead == 2600000 : n > 20 && !mid.hold.lead) && between_shown() == 299 && !mid.delayed,
+              "refresh known %d: %u uneven of %u, lead %llu us", on, n, between_shown(), (unsigned long long)mid.hold.lead / 1000);
+    }
+    between_tests(NULL, NULL);
+}
+
 /* A step without room costs itself. */
 static void check_room(void)
 {
@@ -891,6 +936,7 @@ int main(void)
     check_display();
     check_room();
     check_heavy();
+    check_switches();
     check_prepare();
     check_live();
     check_views();

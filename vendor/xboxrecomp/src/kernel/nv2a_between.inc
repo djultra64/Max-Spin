@@ -51,9 +51,12 @@
  *
  * TOPSPIN_INTERP_LOG=1 writes a line for every step, with everything that
  * speaks against a picture before it and not only the first of it.
- * TOPSPIN_INTERP_ROOM_US is for tests on a fast machine: it holds each step
- * back until only so much time is left for the picture in between, and up to
- * 3 ms more. */
+ * Two are for tests on another machine than the one in question. With
+ * TOPSPIN_INTERP_ROOM_US each scene's picture counts as complete only when so
+ * much time is left for the one in between: A-B for four values from A to B, or
+ * A for up to 3 ms more. TOPSPIN_INTERP_PHASE_US=N lets replays take the display
+ * for one that refreshes N us after each beat of the clock, and N:M hands their
+ * pictures over up to M us late as well. */
 #include "../d3d/pc_vulkan.h"
 #include "nv2a_between_late.h"
 #include "nv2a_between_hold.h"
@@ -68,7 +71,7 @@ enum { BT_DRAWS = 2560, BT_BANKS = 2048, BT_VIEWS = 32, BT_WINDOW = 32, BT_NONE 
        BT_SILENT = 30,                  /* other images that end a passage */
        BT_REFRESH = 16666667,           /* ns */
        BT_GRACE = 3000000,              /* ns after the refresh: later is not halfway any more */
-       BT_TURN = 1000000,               /* ns after its turn in a replay until which one is still shown */
+       BT_TURN = 2000000,               /* ns after its turn in a replay until which one is still shown */
        BT_RETRY = 200000,               /* ns that the clock can be ahead of the queue at a tick */
        BT_MARGIN = 2000000 };           /* ns kept free before the slot */
 typedef struct {
@@ -142,8 +145,51 @@ static int between_closed;              /* it is not one of those concerned */
 static int between_two;                 /* the last one was shown for two refreshes */
 static int between_log;
 static int between_replays;             /* they are included */
-static uint64_t between_room;           /* ns, TOPSPIN_INTERP_ROOM_US */
+static struct {                         /* ns, see above */
+    uint64_t room, room_more;           /* 0: none */
+    int phased;
+    uint64_t phase, late;
+    unsigned handed;
+} between_test;
 static unsigned between_loose;          /* for the log: draws of it that name no passage */
+
+/* "A" or "A<mark>B" in us: how many there are, 0 also for more than 30 ms. */
+static int between_numbers(const char *value, char mark, uint64_t ns[2])
+{
+    char *end = NULL;
+    int n = 0;
+    while (value && *value >= '0' && *value <= '9') {
+        const unsigned long long us = strtoull(value, &end, 10);
+        if (us > 30000) return 0;
+        ns[n++] = us * 1000u;
+        if (!*end) return n;
+        value = n < 2 && *end == mark ? end + 1 : NULL;
+    }
+    return 0;
+}
+
+static void between_tests(const char *room, const char *phase)
+{
+    uint64_t ns[2] = {0};
+    memset(&between_test, 0, sizeof between_test);
+    const int rooms = between_numbers(room, '-', ns);
+    if (rooms && ns[0]) {
+        between_test.room = ns[0];
+        between_test.room_more = rooms == 1 ? 3000000u : ns[1] > ns[0] ? ns[1] - ns[0] : 0;
+    }
+    const int phases = between_numbers(phase, ':', ns);
+    if (phases) {
+        between_test.phased = 1;
+        between_test.phase = ns[0] % HOLD_REFRESH;
+        between_test.late = phases == 2 ? ns[1] : 0;
+    }
+    if (rooms || phases)
+        fprintf(stderr, "[BETWEEN] test: room_us=%llu..%llu refresh_us=%lld late_us=%llu\n",
+                (unsigned long long)between_test.room / 1000,
+                (unsigned long long)(between_test.room + between_test.room_more) / 1000,
+                between_test.phased ? (long long)between_test.phase / 1000 : -1,
+                (unsigned long long)between_test.late / 1000);
+}
 
 static int between_mode(void)
 {
@@ -156,10 +202,9 @@ static int between_mode(void)
             const char *log = getenv("TOPSPIN_INTERP_LOG");
             between_log = log && !strcmp(log, "1");
             pc_vk_between_log(between_log);
-            const char *replays = getenv("TOPSPIN_INTERP_REPLAY"), *room = getenv("TOPSPIN_INTERP_ROOM_US");
+            const char *replays = getenv("TOPSPIN_INTERP_REPLAY");
             between_replays = mode == 2 && !(replays && !strcmp(replays, "0"));
-            between_room = room ? strtoull(room, NULL, 10) * 1000u : 0;
-            if (between_room > 30000000u) between_room = 0;
+            between_tests(getenv("TOPSPIN_INTERP_ROOM_US"), getenv("TOPSPIN_INTERP_PHASE_US"));
             for (unsigned i = 0; i < 2; ++i)
                 if (!(mid.step[i] = calloc(1, sizeof *mid.step[i]))) mode = 0;
             fprintf(stderr, "[BETWEEN] %s\n", !mode ? "no memory" : mode == 1 ? "camera pan before a match" :
@@ -951,6 +996,12 @@ static void between_outcome(const PcFrameTag *next)
     if (!over) between_late(BETWEEN_LOST, BT_REFRESH, mid.turn.phase, mid.turn.sequence);
 }
 
+/* TOPSPIN_INTERP_PHASE_US: this hand-over is late. */
+static void between_test_late(void)
+{
+    if (between_test.late) nv2a_flip_rest(between_test.handed++ * UINT64_C(104729000) % between_test.late);
+}
+
 /* The title's picture that is kept, when its time has come. Asked at every
  * draw, between commands, in the waits for them and in all other waits. */
 static void between_later(int now)
@@ -958,6 +1009,7 @@ static void between_later(int now)
     if (!mid.later) return;
     if (pc_vk_later_due()) {
         if (!now && pc_commands_now() < mid.later) return;
+        between_test_late();
         (void)pc_vk_show_later();
     }
     between_outcome(NULL);
@@ -1042,7 +1094,10 @@ static void between_released(const PcFrameTag *tag, int waited)
     const int told = between_deadline(&gone);
     const uint64_t epoch = mid.slot ? mid.flip.epoch : between_turn.epoch;
     uint64_t flip = 0, refresh = 0;
-    if (replay && told && !pc_vk_next_refresh(gone.after, &flip, &refresh)) refresh = 0;
+    if (replay && told && between_test.phased) {
+        flip = gone.after + between_test.phase;
+        refresh = HOLD_REFRESH;
+    } else if (replay && told && !pc_vk_next_refresh(gone.after, &flip, &refresh)) refresh = 0;
     const BetweenRelease r = { .replay = replay, .cut = (tag->flags & PC_TAG_DISCONTINUITY) != 0,
                                .wanted = between_replays && !mid.plan.ended,
                                .possible = replay && between_interval(tag) == 2 && pc_vk_can_keep(),
@@ -1260,6 +1315,7 @@ static void between_try(BetweenStep *old, BetweenStep *now)
         /* It takes the turn of the title's, which is kept, see between_released.
          * That can be let go meanwhile: its own turn is a refresh later. */
         between_until(turn);
+        between_test_late();
         const uint64_t at = pc_commands_now();
         if (at > turn + BT_TURN) {
             pc_vk_between_forget();
@@ -1342,16 +1398,16 @@ static void between_prepare(void)
 static void between_test_room(const BetweenStep *now)
 {
     PcFlipSlot flip = {0};
-    if (!nv2a_flip_stalled() || !between_deadline(&flip)) return;
+    if (!between_test.room || !nv2a_flip_stalled() || !between_deadline(&flip)) return;
     const uint64_t end = flip.due - between_expect(&mid.present, 1000000) - BT_MARGIN;
     const uint64_t latest = end < flip.before + BT_GRACE ? end : flip.before + BT_GRACE;
     const int left = guest_turn_leave();
-    (void)nv2a_flip_wait_until(latest - between_room - now->update % 4u * 1000000u);
+    (void)nv2a_flip_wait_until(latest - between_test.room - now->update % 4u * between_test.room_more / 3);
     guest_turn_return(left);
 }
 
-/* A picture of a scene or replay that has none before it. Waiting for its end here, and not
- * after its present, leaves the next one that much more time. */
+/* A picture of a scene or replay that has none before it. Waiting for its end
+ * here, and not after its present, leaves the next one that much more time. */
 static void between_title_end(void)
 {
     PcFlipSlot flip = {0};
@@ -1385,7 +1441,7 @@ static void between_show(const PcFrameTag *tag)
         return;
     }
     const int replay = between_replays && between_on && now->n && now->phase == PC_TAG_PHASE_REPLAY;
-    if (between_room && between_on && now->n && two && !replay) between_test_room(now);
+    if (between_on && now->n && two && !replay) between_test_room(now);
     const int early = between_on && now->n && between_early(now->phase) && (replay || two);
     if (early && nv2a_flip_stalled()) {
         mid.submitted = pc_commands_now();
