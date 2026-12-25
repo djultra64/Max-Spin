@@ -78,9 +78,9 @@ Notable changes to Max Spin. Dates are GitHub publication dates (UTC).
   not measured on Windows. Set `TOPSPIN_HELPERS=0` to turn the threads off.
 
 ### Fixed
+
 - Matches no longer stop for half a second when a sound that has just been cut off
   starts again. This could happen about once per match.
-
 - The Player Creator no longer closes or freezes after you look through many
   DNA samples ([#5]).
 - Hair and hats show correctly in the Salon after you change the style. In
