@@ -84,7 +84,7 @@ static struct {
     char also[600];                     /* and one for each kind of reason */
     const char *refusal;
     int took;                           /* the last present showed the second picture first */
-} between = { .share = 256, .make_ns = 2000000 };
+} between = { .share = 256, .make_ns = 500000 };
 
 /* The title's picture that is shown later than asked: complete in an image of
  * the window, and given to it when its time comes. If the next one has its turn
@@ -898,8 +898,14 @@ static const char *between_twins(const RtColor *shown, uint64_t latest_ns, int *
  * there is time. What is not made now is made in the next wait. If the memory
  * does not suffice for all of it, none of it stays. A call to the driver cannot
  * be cut short, so each is only begun with twice the time of the longest one of
- * late to spare, and 1 ms. */
-static int between_time_for(uint64_t before_ns) { return clock_ns() + 2u * between.make_ns + 1000000u <= before_ns; }
+ * late to spare, and half a millisecond. One long call is forgotten little by
+ * little when it stops the others, or it would stop them for good. */
+static int between_time_for(uint64_t before_ns)
+{
+    if (clock_ns() + 2u * between.make_ns + 500000u <= before_ns) return 1;
+    between.make_ns -= between.make_ns / 8u;
+    return 0;
+}
 
 int pc_vk_between_prepare(uint64_t before_ns)
 {

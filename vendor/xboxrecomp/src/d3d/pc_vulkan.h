@@ -171,6 +171,7 @@ int pc_vk_kept_outcome(PcVkKept *out);          /* once for each that was kept: 
  * the wait after a picture that got none, and only once pc_vk_between_submit
  * has given all of it to the GPU. How many were made, -1 if the memory does not
  * suffice. pc_vk_draw_between makes none if it has a time limit. */
+enum { PC_VK_PREPARE_NS = 3000000 };            /* what one wait gives for it */
 int pc_vk_between_prepare(uint64_t before_ns);
 /* When the title's last picture was given to the window, PC_VK_NS_UNKNOWN if it
  * was not, or not yet. */

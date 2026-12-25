@@ -62,8 +62,7 @@ enum { BT_DRAWS = 2560, BT_BANKS = 2048, BT_VIEWS = 32, BT_WINDOW = 32, BT_NONE 
        BT_SILENT = 30,                  /* other images that end a passage */
        BT_REFRESH = 16666667,           /* ns */
        BT_GRACE = 3000000,              /* ns after the refresh: later is not halfway any more */
-       BT_MARGIN = 2000000,             /* ns kept free before the slot */
-       BT_PREPARE = 3000000 };          /* ns for surfaces in one wait */
+       BT_MARGIN = 2000000 };           /* ns kept free before the slot */
 typedef struct {
     uint64_t key;
     float point[4];                     /* the first vertex, for a skinned one where its bone puts it */
@@ -1227,7 +1226,7 @@ static void between_prepare(void)
     if (!nv2a_flip_stalled()) return;
     const uint64_t slot = between_deadline(&due), now = pc_commands_now();
     if (!slot || slot > now + 3 * BT_REFRESH || slot < now + BT_LATE) return;
-    uint64_t before = slot - BT_LATE < now + BT_PREPARE ? slot - BT_LATE : now + BT_PREPARE;
+    uint64_t before = slot - BT_LATE < now + PC_VK_PREPARE_NS ? slot - BT_LATE : now + PC_VK_PREPARE_NS;
     if (mid.later && mid.later < before) before = mid.later;
     mid.slot = slot;
     const int left = guest_turn_leave();

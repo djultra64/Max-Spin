@@ -1489,7 +1489,7 @@ static void second_picture_made_ahead(void)
         CHECK(ahead || result != PC_VK_BETWEEN_DRAWN, "step %u: drawn without surfaces", step);
         CHECK(pc_vk_between_prepare(now_ns()) == 0, "made with no time");
         if (ahead && result != PC_VK_BETWEEN_DRAWN) {
-            const uint64_t before = now_ns() + LEFT;
+            const uint64_t before = now_ns() + PC_VK_PREPARE_NS;        /* as the executor asks for it */
             const int n = pc_vk_between_prepare(before);
             CHECK(n >= 0 && now_ns() < before + 1000000u, "step %u: %d made, too late", step, n);
             if (n > 0) made += (unsigned)n, ++parts;
