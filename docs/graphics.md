@@ -97,14 +97,19 @@ once and the scene plays at 30.
 
 A replay takes too long to draw for a picture in between to be ready before the
 game's next one. There it is shown in place of that one, which follows one
-refresh later. So in a replay the picture is 16.7 ms later than the sound,
-always by the same amount, except for the first image of a replay and of each
-shot. What comes before and after a replay keeps its time. If you skip a replay,
-its last image can be missing. `TOPSPIN_INTERP_REPLAY=0` leaves replays at 30.
+refresh later. All of the game's own images in a replay are shown one refresh
+later than usual, also those without a picture in between, so in a replay the
+picture is 16.7 ms later than the sound, always by the same amount. The image
+before the replay stays one refresh longer. What follows a replay keeps its
+time. If its first image comes at the refresh of the replay's last one, as when
+live play begins at 60, that last one is left out. If the window cannot keep an
+image for later, the rest of that shot is shown as usual at 30.
+`TOPSPIN_INTERP_REPLAY=0` leaves replays at 30.
 
 The image right after a cut stays for two refreshes. Some of the crowd, light and
 overlays still change 30 times per second, and so does the position of a small
-view in a replay while it comes in or grows. What it shows moves at 60.
+view in a replay while it comes in or grows. What it shows moves at 60, except
+in the step in which it cuts, or if the game does not say which view it is.
 
 ## Replays and cutscenes
 
