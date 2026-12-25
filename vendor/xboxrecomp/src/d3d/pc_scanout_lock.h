@@ -68,7 +68,7 @@ typedef struct {
     uint64_t good;                  /* when the last certain time was taken */
     uint64_t grid, other;           /* a refresh, and one off that grid */
     uint32_t off_grid;              /* one bit for each of the last images */
-    unsigned agree, run, half, failures, corrections, returns, misses;
+    unsigned agree, run, half, failures, undone, corrections, returns, misses;
     int votes, judging, placed;     /* placed: brought to that wait before */
     PcScanoutState mode;            /* WAITING if the refresh is suitable, else why not */
     PcScanoutState state;
@@ -259,10 +259,24 @@ static inline void pc_scanout_queued(PcScanoutLock *lock, uint64_t queued)
     }
 }
 
+/* The clock has moved and the wait has not. The next one would not do better
+ * by itself. */
+static inline void pc_scanout_in_vain(PcScanoutLock *lock, uint64_t now)
+{
+    lock->run = lock->undone = 0;
+    lock->resume = now + (PC_SCANOUT_PAUSE << lock->failures);
+    pc_scanout_set(lock, PC_SCANOUT_NO_EFFECT, ++lock->failures < 3 ? "the correction changed nothing"
+                                                                    : "three corrections changed nothing");
+}
+
 /* An image that waits a refresh longer than the one before it, with the same
  * time between them: the driver let a refresh pass although the image was
- * there. The next correction leaves clearly more than that was not enough. */
-static inline void pc_scanout_compare(PcScanoutLock *lock, int certain, uint64_t queued, int64_t wait_ns)
+ * there. The next correction leaves clearly more than that was not enough.
+ *
+ * After a passage at half the rate a driver did so three times in two seconds.
+ * How long images waited before it says nothing of how far the clock has to
+ * go now, nor whether the last correction worked, unless each is undone. */
+static inline void pc_scanout_compare(PcScanoutLock *lock, int certain, uint64_t queued, int64_t wait_ns, uint64_t now)
 {
     const int64_t period = 1000000000 / 60, gap = (int64_t)(queued - lock->beat), more = wait_ns - lock->wait;
     if (certain && lock->wait > 0 && gap > period * 7 / 8 && gap < period * 9 / 8 && more > lock->refresh * 3 / 4) {
@@ -270,6 +284,9 @@ static inline void pc_scanout_compare(PcScanoutLock *lock, int certain, uint64_t
         const int64_t rest = lock->wait + lock->refresh / 4;
         if (rest > PC_SCANOUT_REST && rest > lock->rest && lock->wait < PC_SCANOUT_REST_MOST)
             lock->rest = rest < PC_SCANOUT_REST_MOST ? rest : PC_SCANOUT_REST_MOST;
+        lock->run = 0;
+        if (lock->judging && ++lock->undone >= 2) pc_scanout_in_vain(lock, now);
+        lock->judging = 0;
     }
     lock->wait = certain ? wait_ns : 0;
     lock->beat = queued;
@@ -282,7 +299,7 @@ static inline void pc_scanout_image(PcScanoutLock *lock, int certain, uint64_t q
                                     int64_t shift, uint64_t now)
 {
     if (certain) lock->good = now;
-    if (lock->refresh) pc_scanout_compare(lock, certain, queued, wait_ns);
+    if (lock->refresh) pc_scanout_compare(lock, certain, queued, wait_ns, now);
     if (lock->state == PC_SCANOUT_NO_EFFECT && lock->failures < 3 && now >= lock->resume)
         pc_scanout_set(lock, PC_SCANOUT_WAITING, "another try after a pause");
     if (lock->mode != PC_SCANOUT_WAITING || pc_scanout_moving(lock) || lock->state == PC_SCANOUT_NO_EFFECT
@@ -299,16 +316,11 @@ static inline void pc_scanout_image(PcScanoutLock *lock, int certain, uint64_t q
         lock->judging = 0;
         const int64_t moved = lock->target - lock->origin;
         if (least <= lock->before - moved / 2) {
-            lock->failures = 0;
+            lock->failures = lock->undone = 0;
             /* One image that took long can hide how long the others waited. */
             lock->placed = least <= PC_SCANOUT_LONG;
         } else {
-            /* The clock has moved and the wait has not. The next one would not
-             * do better by itself. */
-            lock->run = 0;
-            lock->resume = now + (PC_SCANOUT_PAUSE << lock->failures);
-            pc_scanout_set(lock, PC_SCANOUT_NO_EFFECT, ++lock->failures < 3 ? "the correction changed nothing"
-                                                                            : "three corrections changed nothing");
+            pc_scanout_in_vain(lock, now);
             return;
         }
     }

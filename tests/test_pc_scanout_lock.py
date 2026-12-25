@@ -246,6 +246,24 @@ int main(void) {
     images(&lock, &now, 200, 16666667, 16000000);   /* the display is a little slower */
     CHECK(lock.state == PC_SCANOUT_WATCHING);
 
+    /* As seen after a replay: refreshes pass although the images are there. One
+     * in the middle of a run: the clock goes as far as it has to now. */
+    pc_scanout_begin(&lock, "start");
+    pc_scanout_mode(&lock, 16666667, 16666667);
+    images(&lock, &now, 12, 16666667, 31000000);
+    images(&lock, &now, 23, 16666667, 47000000);
+    CHECK(lock.state != PC_SCANOUT_DRAINING);
+    images(&lock, &now, 1, 16666667, 47000000);
+    CHECK(lock.state == PC_SCANOUT_DRAINING && lock.target == 38000000 && lock.before == 47000000);
+    CHECK(pc_scanout_pace(&lock, 0, now, &target) && !pc_scanout_pace(&lock, target, now, &target));
+    images(&lock, &now, 14, 16666667, 9000000);     /* another one right after it */
+    images(&lock, &now, 24, 16666667, 25666667);
+    CHECK(lock.state == PC_SCANOUT_DRAINING && !lock.failures);
+    CHECK(pc_scanout_pace(&lock, 0, now, &target) && !pc_scanout_pace(&lock, target, now, &target));
+    images(&lock, &now, 14, 16666667, 9000000);     /* undone again: it does not help here */
+    images(&lock, &now, 60, 16666667, 25666667);
+    CHECK(lock.state == PC_SCANOUT_NO_EFFECT && lock.failures == 1);
+
     begin(&lock, &now);
     pc_scanout_mode(&lock, 16666700, 16666700); /* the driver improved its figure */
     CHECK(lock.state == PC_SCANOUT_DRAINING);
@@ -348,11 +366,12 @@ def test_the_displacement_ends_at_its_limit(simulate):
 
 
 def test_an_image_too_many_twice_a_minute_never_reaches_the_limit(simulate):
-    # As often as in the menus. An hour of that is 1.4 s longer.
+    # As often as in the menus. An hour of that is 2 s longer. Few of them need
+    # a second, short movement.
     result = simulate(60, 3600, 30, 1)
     assert result['state'] == 'watching'
     assert result['highest'] < LIMIT / 2
-    assert result['slow'] == 0 and 110 <= result['corrections'] <= 121
+    assert result['slow'] == 0 and 110 <= result['corrections'] <= 125
 
 
 def test_images_are_not_left_where_they_miss_refreshes(simulate):

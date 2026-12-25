@@ -312,7 +312,8 @@ int main(void)
         present(i < 3 ? 1 : 2);
         table[i].ready = 1;
         next();
-        CHECK(!moves || (target > 16000000 && target < 17000000));
+        /* As far as the images of now need it, not the three before them. */
+        CHECK(!moves || (target > 33000000 && target < 34000000));
     }
     CHECK(pc_vk_pace(0, &target) && scanout.lock.corrections == 1 && strstr(log_text, "draining"));
     pc_vk_display_changed();
