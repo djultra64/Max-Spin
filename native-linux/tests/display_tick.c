@@ -334,6 +334,8 @@ static void check_late_cause(void)
     CHECK(CAUSE(.due=slot+17*ms,.ended=slot+ms,.released=slot,.presented=slot+18*ms,.drawn=1,.again=1) == BETWEEN_IN_TIME);
     CHECK(CAUSE(.due=slot+17*ms,.ended=slot+18*ms,.released=slot,.presented=slot+18*ms,.drawn=1) == BETWEEN_OVERRAN);
     CHECK(CAUSE(.due=slot+17*ms,.ended=slot-ms,.released=slot,.presented=slot+22*ms,.drawn=1) == BETWEEN_PRESENT);
+    CHECK(CAUSE(.due=slot+17*ms,.ended=slot-ms,.released=slot,.presented=slot+17*ms,.drawn=1,.waited=1) == BETWEEN_IN_TIME);
+    CHECK(CAUSE(.due=slot+17*ms,.ended=slot-ms,.released=slot,.presented=slot+22*ms,.drawn=1,.waited=1) == BETWEEN_PRESENT);
     CHECK(CAUSE(.due=slot+17*ms,.ended=slot-ms,.released=slot+5*ms,.presented=slot+17*ms,.drawn=1) == BETWEEN_CLOCK);
 #undef CAUSE
 }

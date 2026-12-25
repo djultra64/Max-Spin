@@ -82,6 +82,7 @@ static struct {
     uint64_t title_ns, second_ns, prepare_ns;
     uint64_t rest_ns;                   /* of the title's picture that went in parts, once it is complete */
     int went;                           /* this one did */
+    int busy;                           /* the title's copy finds the slot of the one in between in use */
     PcVkBetweenResult result;           /* of the next drawing */
     int display;                        /* the driver tells its times: 0 no, 1 yes, 2 never answers */
     uint64_t missed;                    /* this picture is shown a refresh late */
@@ -120,6 +121,7 @@ int pc_vk_kept_outcome(PcVkKept *out)
 static void renderer_present(uint64_t id)
 {
     v.took = 0;
+    v.waits += v.busy != 0;
     pc_vk_drop_later();
     now += 200000;
     if (v.keep && !v.refuse_keep) {
@@ -574,6 +576,19 @@ static void check_delays(void)
     run(SCENE(3), 1);
     v.late_ns = 0;
     CHECK(mid.delayed == 1 && mid.plan.ended, "without display times the window's decide: %u", mid.delayed);
+
+    /* The title's copy has to wait for that of the one in between. A replay's
+     * picture is only due a refresh later, a scene's is not. */
+    BEGIN();
+    v.busy = 1;
+    run(REPLAY(1, .cut = 1), 40);
+    settle(R);
+    EXPECT(2, id, LATER);
+    CHECK(between_shown() == 39 && !mid.delayed, "%u in between, %u delays", between_shown(), mid.delayed);
+    BEGIN();
+    v.busy = 1;
+    run(SCENE(3, .cut = 1), 12);
+    CHECK(between_shown() == 1 && mid.delayed == 1 && mid.plan.ended, "%u in between, %u delays", between_shown(), mid.delayed);
 
     /* With display times: late at the window, in time on the screen. */
     BEGIN();

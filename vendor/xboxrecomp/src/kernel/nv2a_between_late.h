@@ -7,6 +7,8 @@
  *  - so does work of it that the game's own has to wait for afterwards, or if
  *    the window gets the picture too long after it was let go. What the call
  *    does after that, as a copy for a screenshot, does not count,
+ *    A replay's that is kept has a refresh left for such a wait, so only its
+ *    own time counts,
  *  - a picture that is let go late while nothing was at work any more was held
  *    by the clock itself. It moves now and then, also in live play.
  * If both happen the attempt is blamed. A picture that the window got too late
@@ -37,7 +39,7 @@ static inline BetweenCause between_cause(const BetweenTurn *t, uint64_t late, ui
     const uint64_t let_go = t->released > t->slot ? t->released : t->slot;
     const uint64_t from = t->due > let_go ? t->due : let_go;
     if (t->due ? t->ended > t->due : t->again || t->ended > t->slot) return BETWEEN_OVERRAN;
-    if (t->waited) return BETWEEN_WAITED;
+    if (t->waited && !t->due) return BETWEEN_WAITED;
     if (t->drawn && t->presented > from + late) return BETWEEN_PRESENT;
     return let_go > t->slot + moved ? BETWEEN_CLOCK : BETWEEN_IN_TIME;
 }
