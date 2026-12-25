@@ -23,6 +23,7 @@ static unsigned errors, test_line;
 /* ── The clock and the display ─────────────────────────────────────────── */
 static uint64_t now, slot, tick, release_at;    /* release_at: the picture is let go, 0 if it was at once */
 static int slot_known, clock_silent;    /* the host knows the request; the clock says nothing at all */
+static uint64_t untold;                 /* the request is known this long after each tick */
 static int jitter;                      /* the clock lets go this much later than it said */
 static uint64_t id;                     /* of the picture */
 static uint64_t pc_commands_now(void) { return now; }
@@ -47,7 +48,7 @@ static int next_flip(PcFlipSlot *s)
                            .serial = (uint32_t)id, .released = 1 };
         return 1;
     }
-    if (!nv2a_flip_stalled()) return 0;
+    if (!nv2a_flip_stalled() || (now + 8 * R - slot) % R < untold) return 0;
     *s = (PcFlipSlot){ .epoch = 1, .before = slot - R, .due = slot, .after = slot + R, .serial = (uint32_t)id };
     return 1;
 }
@@ -788,6 +789,27 @@ static void check_room(void)
     EXPECT(2, id, LATER);
 }
 
+/* A picture that is complete just after a tick, when its slot is not told yet. */
+static void check_untold(void)
+{
+    for (uint64_t late = 300000; late <= 900000; late += 300000) {
+        BEGIN();
+        run(REPLAY(1, .cut = 1), 2);
+        untold = late;
+        run(REPLAY(1, .work = R + 100000), 30);
+        CHECK(between_shown() == 31 && !mid.delayed, "told %llu us after: %u of 31", (unsigned long long)late / 1000, between_shown());
+        settle(R);
+        EXPECT(2, id, LATER);
+        BEGIN();
+        run(SCENE(3, .cut = 1), 2);
+        untold = late;
+        run(SCENE(3), 30);
+        CHECK(between_shown() == 31 && !mid.delayed, "told %llu us after: %u of 31", (unsigned long long)late / 1000, between_shown());
+        EXPECT(2, id, NOW);
+    }
+    untold = 0;
+}
+
 /* A close-up with many draws: 6 ms on the GPU, and complete 3 ms before the
  * refresh in between. In parts only the last 1.5 ms are left, and the second one
  * takes 2.5. What scenes and replays take is known apart. */
@@ -950,6 +972,7 @@ int main(void)
     check_clock();
     check_display();
     check_room();
+    check_untold();
     check_heavy();
     check_switches();
     check_prepare();

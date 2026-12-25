@@ -72,7 +72,8 @@ enum { BT_DRAWS = 2560, BT_BANKS = 2048, BT_VIEWS = 32, BT_WINDOW = 32, BT_NONE 
        BT_REFRESH = 16666667,           /* ns */
        BT_GRACE = 3000000,              /* ns after the refresh: later is not halfway any more */
        BT_TURN = 2000000,               /* ns after its turn in a replay until which one is still shown */
-       BT_RETRY = 200000,               /* ns that the clock can be ahead of the queue at a tick */
+       BT_RETRY = 200000,               /* ns between two looks when the clock is ahead of the queue at a tick, */
+       BT_RETRIES = 5,                  /* and how many */
        BT_MARGIN = 2000000 };           /* ns kept free before the slot */
 typedef struct {
     uint64_t key;
@@ -1158,23 +1159,26 @@ static int between_deadline(PcFlipSlot *slot)
     return host->next_flip && host->next_flip(slot);
 }
 
-/* The slot of this attempt as it is by now. */
-static int between_known(void)
+/* At a tick the timer can have published it while the matching queue serial is
+ * still being serviced. A picture that is complete just then has a slot, but it
+ * is not known yet. Give that publication a bounded time, interruptible by
+ * release of the title. The guest CPU must have been left: it can be needed for
+ * that. A missing slot says nothing about the cost of drawing the next pair. */
+static int between_deadline_soon(PcFlipSlot *slot)
 {
-    return between_deadline(&mid.flip) ||
-           (nv2a_flip_wait_until(pc_commands_now() + BT_RETRY) && between_deadline(&mid.flip));
+    for (unsigned i = 0; i < BT_RETRIES; ++i) {
+        if (between_deadline(slot)) return 1;
+        if (!nv2a_flip_wait_until(pc_commands_now() + BT_RETRY)) break;
+    }
+    return between_deadline(slot);
 }
 
-/* At the intermediate beat the timer can have published its tick while
- * the matching queue serial is still being serviced. Give that publication
- * one bounded retry, interruptible by release of the title. A missing slot
- * says nothing about the cost of drawing the next pair. */
+/* The slot of this attempt as it is by now. */
+static int between_known(void) { return between_deadline_soon(&mid.flip); }
+
 static int between_wait_slot(uint64_t due)
 {
-    if (!nv2a_flip_wait_until(due)) return 0;
-    if (!between_deadline(&mid.flip)) {
-        if (!nv2a_flip_wait_until(due + BT_RETRY) || !between_deadline(&mid.flip)) return 0;
-    }
+    if (!nv2a_flip_wait_until(due) || !between_deadline_soon(&mid.flip)) return 0;
     return !mid.flip.released && nv2a_flip_stalled();
 }
 
@@ -1210,7 +1214,13 @@ static int between_give(uint64_t at)
 static void between_try(BetweenStep *old, BetweenStep *now)
 {
     PcFlipSlot flip = {0};
-    uint64_t slot = between_deadline(&flip) ? flip.due : 0, due = flip.before;
+    int known = between_deadline(&flip);
+    if (!known) {
+        const int left = guest_turn_leave();
+        known = between_deadline_soon(&flip) && !flip.released;
+        guest_turn_return(left);
+    }
+    uint64_t slot = known ? flip.due : 0, due = flip.before;
     const uint64_t begun = pc_commands_now();
     const uint64_t recent = pc_vk_recent_gpu_ns(), present = between_expect(&mid.present, 1000000);
     if (!slot || slot > begun + 3 * BT_REFRESH || !recent) {
@@ -1300,7 +1310,7 @@ static void between_try(BetweenStep *old, BetweenStep *now)
     }
     mid.drawn = result == PC_VK_BETWEEN_DRAWN || result == PC_VK_BETWEEN_LATE;
     /* Whatever comes of it, the title's own picture is not to wait. */
-    const int known = between_known();
+    known = between_known();
     if (known) {
         slot = mid.slot = mid.flip.due;
         due = mid.flip.before;
