@@ -99,6 +99,7 @@ typedef struct {
 typedef struct {
     uint32_t setup, cut, counter;       /* the title's identity of the shot */
     uint32_t shots, expected, returned, missed, blinks, empty;
+    uint32_t cut_at;                    /* the update that began the last shot */
     int32_t absent;                     /* updates since it was last expected */
     uint8_t known;
     uint16_t rect[4], inner[4], viewport[4]; /* last ones */
@@ -559,6 +560,7 @@ static int leap(const Applied *a, const Applied *b, float *step)
 static void new_shot(unsigned view)
 {
     ++s.camera[view].shots;
+    s.camera[view].cut_at = m.serial;
     memset(s.presence[view],0,sizeof s.presence[view]);
 }
 
@@ -670,7 +672,8 @@ static void enter(uint32_t view, uint32_t pass)
     m.tag.valid &= ~(PC_TAG_HAS_VIEW | PC_TAG_HAS_PASS | PC_TAG_HAS_ACTOR);
     if (pass) m.tag.valid |= PC_TAG_HAS_PASS;
     if (known) m.tag.valid |= PC_TAG_HAS_VIEW;
-    m.tag.flags &= ~PC_TAG_VERIFIED_SCENE;
+    m.tag.flags &= ~(PC_TAG_VERIFIED_SCENE | PC_TAG_VIEW_CUT);
+    if (known && view && view < VIEWS && s.camera[view].cut_at == m.serial) m.tag.flags |= PC_TAG_VIEW_CUT;
     mark();
 }
 

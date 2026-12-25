@@ -63,7 +63,11 @@ enum {
     /* Joined work disagreed: the disagreeing fields are cleared. The draws of an
      * image disagree only if two of them claim different values. One that leaves
      * a field unknown does not deny it. */
-    PC_TAG_MIXED          = 1u << 4
+    PC_TAG_MIXED          = 1u << 4,
+    /* The view of this work is a small one that shows another shot than in the
+     * update before, or that was not there. Of the work alone, never of a
+     * whole presentation. */
+    PC_TAG_VIEW_CUT       = 1u << 5
 };
 
 typedef struct PcFrameTag {
