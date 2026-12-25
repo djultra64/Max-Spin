@@ -7,8 +7,8 @@
       "files": [
         {
           "path": "src/kernel/kernel_bridge.c",
-          "baseline_sha256": "3c182f5a383c43bc4469d103ccf8bbc6468f0b883700f24174635fa8badc0565",
-          "result_sha256": "07829b398fc75a0034fbfafb4a19246b46fd76a1eae7250d35db5752aff91b48"
+          "baseline_sha256": "5e31fb0598b2edae2bc34d73d77fe844ce0a5bd6fe14ca20cf7db4d439ab6f1d",
+          "result_sha256": "76ff540c066feae378b903758d19551d3d2383390fe7cda77d4693b1d537b18c"
         },
         {
           "path": "src/kernel/kernel_rtl.c",
@@ -27,8 +27,8 @@
         },
         {
           "path": "src/kernel/nv2a_pb_exec.c",
-          "baseline_sha256": "c67cfc0e56668561decba9b6d7cf36acf85e0948cb483702e678e755f1061655",
-          "result_sha256": "86938fa9aaf4f7be0b39def3bd3af0e17b8a1b952004ca4d83d01be7c918930c"
+          "baseline_sha256": "d411672a1e57da9d9f018316e9a6eeb1a52463d668e47c5dcce4ab41a185aad0",
+          "result_sha256": "ab8c0a8f30f1aff0be5c2677b1029b0ab60244923ce1509ca53d92a43d4c7930"
         },
         {
           "path": "src/kernel/xbox_memory_layout.c",
@@ -53,8 +53,8 @@
       "files": [
         {
           "path": "src/kernel/kernel_bridge.c",
-          "baseline_sha256": "07829b398fc75a0034fbfafb4a19246b46fd76a1eae7250d35db5752aff91b48",
-          "result_sha256": "f9c3cf2b4c922f2cd42beaa6db6dd050de8931f5dd50819a8c810e95961db121"
+          "baseline_sha256": "76ff540c066feae378b903758d19551d3d2383390fe7cda77d4693b1d537b18c",
+          "result_sha256": "c8c61683e75e3b00239c1683875762325f8e9cd997e6ece38cd67bbb7f0e4b09"
         },
         {
           "path": "src/kernel/kernel_file.c",
