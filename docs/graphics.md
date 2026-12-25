@@ -84,8 +84,10 @@ and remove the lines before using it with an older version.
 With `interpolation`, Max Spin draws a picture between two of the game's own and
 shows it only if that cannot delay the game's next one. It has only been tried
 on one Linux PC and one Windows PC. With `on`, busy close-ups in doubles can stay
-at 30 because there is no time left for the extra picture. If a picture of the game ever has to wait for
-one of these, there are none in the rest of that scene. There are none at all
+at 30 because there is no time left for the extra picture. The GPU gets the
+pictures of these scenes in parts while they are still being drawn, which leaves
+more. If a picture of the game ever has to wait for one of these, there are none
+in the rest of that scene. There are none at all
 unless the window can replace an image that it has not shown yet
 (`present_mode=MAILBOX` or `IMMEDIATE` in `MaxSpin.log`), or while a display
 curve or a video is in use or something is drawn over the window.

@@ -80,6 +80,8 @@ static struct {
     unsigned draws, submits, prepares, parts_on, waits, made, missing;
     int parts, keeping;
     uint64_t title_ns, second_ns, prepare_ns;
+    uint64_t rest_ns;                   /* of the title's picture that went in parts, once it is complete */
+    int went;                           /* this one did */
     PcVkBetweenResult result;           /* of the next drawing */
     int display;                        /* the driver tells its times: 0 no, 1 yes, 2 never answers */
     uint64_t missed;                    /* this picture is shown a refresh late */
@@ -134,6 +136,7 @@ static void renderer_present(uint64_t id)
     v.ready = 0;
     v.keep = 0;
     v.submit_at = 0;
+    v.went = 0;
 }
 uint64_t pc_vk_title_queued_ns(void) { return v.queued; }
 int pc_vk_title_shown(uint64_t id, uint64_t *flip)
@@ -156,15 +159,16 @@ void pc_vk_between_log(int on) { (void)on; }
 const char *pc_vk_between_check(char *s, uint32_t n) { if (n) *s = 0; return "ok"; }
 const char *pc_vk_between_detail(void) { return ""; }
 void pc_vk_between_rest(void) {}
-void pc_vk_between_parts(int on) { v.parts = on; v.parts_on += on != 0; }
+void pc_vk_between_parts(int on) { v.parts = on; v.parts_on += on != 0; v.went |= on != 0; }
+static uint64_t title_time(void) { return v.went && v.rest_ns ? v.rest_ns : v.title_ns; }
 void pc_vk_keep_draws(int on) { v.keeping = on; }
 uint64_t pc_vk_recent_gpu_ns(void) { return v.title_ns; }
 void pc_vk_between_submit(void) { ++v.submits; if (!v.submit_at) v.submit_at = now; }
 uint64_t pc_vk_between_title(uint64_t latest)
 {
-    const uint64_t end = v.submit_at + v.title_ns;
+    const uint64_t end = v.submit_at + title_time();
     if (now < end && end < latest) now = end;
-    return v.title_ns;
+    return title_time();
 }
 int pc_vk_between_prepare(uint64_t before)
 {
@@ -185,9 +189,10 @@ PcVkBetweenResult pc_vk_draw_between(PcVkBetweenBank bank, uint64_t latest, PcVk
     if (v.missing) return PC_VK_BETWEEN_REFUSED;
     if (!v.submit_at) v.submit_at = now;
     if (v.result != PC_VK_BETWEEN_DRAWN) return v.result;
-    for (const uint64_t end = now + v.title_ns + v.second_ns; now < end; now += MS / 4)
+    if (now < v.submit_at + title_time()) now = v.submit_at + title_time();
+    for (const uint64_t end = now + v.second_ns; now < end; now += MS / 4)
         if (v.waiting && now >= v.kept_due) pc_vk_show_later();         /* as the renderer does in its work */
-    *cost = (PcVkBetweenCost){ v.title_ns, v.second_ns, v.title_ns, 0 };
+    *cost = (PcVkBetweenCost){ v.title_ns, v.second_ns, title_time(), 0 };
     v.ready = 1;
     (void)latest;
     return PC_VK_BETWEEN_DRAWN;
@@ -723,6 +728,31 @@ static void check_room(void)
     EXPECT(2, id, LATER);
 }
 
+/* A close-up with many draws: 6 ms on the GPU, and complete 3 ms before the
+ * refresh in between. In parts only the last 1.5 ms are left, and the second one
+ * takes 2.5. What scenes and replays take is known apart. */
+static void check_heavy(void)
+{
+    for (int parts = 0; parts < 2; ++parts) {
+        BEGIN();
+        v.title_ns = 6 * MS;
+        v.second_ns = 2500000;
+        v.rest_ns = parts ? 1500000 : 0;
+        run(SCENE(3, .cut = 1, .work = 13600000), 40);
+        EXPECT(2, id, NOW);
+        CHECK((parts ? between_shown() > 30 : !between_shown()) && !mid.delayed, "in parts %d: %u of 39", parts, between_shown());
+    }
+    CHECK(v.parts_on > 30, "%u in parts", v.parts_on);
+    const BetweenCosts scene = mid.costs[0];
+    v.second_ns = 5 * MS;
+    run(REPLAY(1, .cut = 1), 20);
+    CHECK(!memcmp(&scene, &mid.costs[0], sizeof scene) && mid.costs[1].second.n, "a replay's are another");
+    v.second_ns = 2500000;
+    const unsigned before = between_shown();
+    run(SCENE(4, .cut = 1, .work = 13600000), 10);
+    CHECK(between_shown() == before + 9, "%u of 9 after a replay", between_shown() - before);
+}
+
 /* Surfaces are only made after the title's work went to the GPU, for a step
  * that lacked them, and it answers for the time. */
 static void check_prepare(void)
@@ -860,6 +890,7 @@ int main(void)
     check_clock();
     check_display();
     check_room();
+    check_heavy();
     check_prepare();
     check_live();
     check_views();

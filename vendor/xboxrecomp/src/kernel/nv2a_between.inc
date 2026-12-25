@@ -31,8 +31,13 @@
  * They are handed over at even distances and not at the ticks of the clock.
  * Whatever follows it has its own time. See nv2a_between_hold.h.
  *
- * Only what is known to be a replay's is touched. Live play is neither recorded
- * nor sent to the GPU in parts, from its first command on. A small view that
+ * The pictures of scenes and replays go to the GPU in parts, so that it has done
+ * most of the work when the last draw is recorded. Of a scene with many draws
+ * that can be what makes room. What the pictures of each kind took is kept while
+ * the other kind is shown.
+ *
+ * Only what is known to be of such a passage is touched. Live play is neither
+ * recorded nor sent in parts, from its first command on. A small view that
  * the title does not name, or that has just cut, stays as in the new step.
  *
  * TOPSPIN_INTERP=1 turns it on, TOPSPIN_INTERP=pan only for the pan. Off by
@@ -85,6 +90,9 @@ typedef struct {
 } BetweenStep;
 /* The last few times of one thing. */
 typedef struct { uint64_t ns[BT_TIMES]; uint32_t n; } BetweenTimes;
+/* Beside the GPU's work, of the title's picture, and of the second one on the
+ * GPU. guess: how often that was only assumed and too long, see between_unknown. */
+typedef struct { BetweenTimes cpu, title, second; unsigned guess; } BetweenCosts;
 static struct {
     BetweenStep *step[2];               /* previous, current */
     double half[BT_VIEWS][4][4];        /* for each view, clip position of the new step to the picture's */
@@ -92,9 +100,8 @@ static struct {
     float out[NV2A_VSH_CONSTANTS][4];
     uint16_t last_bank, last_pair_bank;
     uint8_t last_how, last_base, last_dots, last_view;
-    /* Beside the GPU's work, of the second picture on the GPU, and of its
-     * present. */
-    BetweenTimes cpu, title, second, present;
+    BetweenCosts costs[2];              /* of a replay in the second */
+    BetweenTimes present;               /* of the second picture's */
     uint32_t empty;
     BetweenPlan plan;
     /* For the line of the current passage. */
@@ -111,7 +118,7 @@ static struct {
     struct { uint64_t id, slot, by; uint32_t phase, sequence; unsigned age; int doubted, drawn; } watch[8];
     unsigned watched;                   /* how many so far */
     BetweenUsual usual;
-    uint64_t submitted;                 /* a replay's picture went to the GPU, before the search */
+    uint64_t submitted;                 /* the picture of a scene or replay went to the GPU, before the search */
     uint64_t slot;                      /* of the title's picture that an attempt was made before, or 0 */
     PcFlipSlot flip;                    /* the same as the clock told it last, and which request it is */
     uint64_t over;                      /* the attempt was over */
@@ -173,6 +180,12 @@ static int between_wanted(const PcFrameTag *t)
            ((between_log || between_replays) && t->phase == PC_TAG_PHASE_REPLAY);
 }
 
+/* The title's pictures of these go to the GPU before the search, not after it. */
+static int between_early(uint32_t phase)
+{
+    return between_mode() == 2 && (phase == PC_TAG_PHASE_REACTION || (between_replays && phase == PC_TAG_PHASE_REPLAY));
+}
+
 /* From now until the end of this picture. */
 static void between_arm(void)
 {
@@ -192,7 +205,7 @@ static void between_tag(const PcFrameTag *t)
     if (between_wanted(t)) {
         if (!between_on) between_arm();
         /* The next pictures in between need the GPU early. */
-        pc_vk_between_parts(t->phase == PC_TAG_PHASE_REPLAY && mid.hold.state == HOLD_ON);
+        pc_vk_between_parts(t->phase == PC_TAG_PHASE_REPLAY ? mid.hold.state == HOLD_ON : between_early(t->phase) && between_two);
         return;
     }
     between_closed = 1;
@@ -790,6 +803,12 @@ static void between_forget(BetweenTimes *t)
     if (n) t->ns[most] = t->ns[most] / 2;
 }
 
+static BetweenCosts *between_costs(void) { return &mid.costs[mid.phase == PC_TAG_PHASE_REPLAY]; }
+
+/* What the second picture takes on the GPU while none was measured. As long as
+ * the title's, but one that is never tried for that is never measured. */
+static uint64_t between_unknown(uint64_t title) { return title >> between_costs()->guess; }
+
 static void between_limit(const char *why)
 {
     ++mid.limited;
@@ -1104,14 +1123,15 @@ static int between_wait_slot(uint64_t due)
     return !mid.flip.released && nv2a_flip_stalled();
 }
 
-/* When it would be ready if it was as slow as the slowest of the last ones. In
- * a replay the title's picture is on the GPU already (mid.submitted). */
+/* When it would be ready if it was as slow as the slowest of the last ones. The
+ * title's picture can be on the GPU already (mid.submitted). */
 static uint64_t between_ready_ns(uint64_t recent)
 {
-    const uint64_t now = pc_commands_now(), title = between_expect(&mid.title, recent);
-    if (!mid.submitted) return now + title + between_expect(&mid.second, title);
+    const BetweenCosts *c = between_costs();
+    const uint64_t now = pc_commands_now(), title = between_expect(&c->title, recent);
+    if (!mid.submitted) return now + title + between_expect(&c->second, between_unknown(title));
     const uint64_t ended = mid.submitted + title;
-    return (ended > now ? ended : now) + between_expect(&mid.second, recent);
+    return (ended > now ? ended : now) + between_expect(&c->second, between_unknown(recent));
 }
 
 /* The window gets the picture in between. 1 if it took it. */
@@ -1136,7 +1156,7 @@ static void between_try(BetweenStep *old, BetweenStep *now)
 {
     PcFlipSlot flip = {0};
     uint64_t slot = between_deadline(&flip) ? flip.due : 0, due = flip.before;
-    uint64_t begun = pc_commands_now();
+    const uint64_t begun = pc_commands_now();
     const uint64_t recent = pc_vk_recent_gpu_ns(), present = between_expect(&mid.present, 1000000);
     if (!slot || slot > begun + 3 * BT_REFRESH || !recent) {
         between_limit(slot ? "gpu time unknown" : "slot unknown");
@@ -1168,18 +1188,13 @@ static void between_try(BetweenStep *old, BetweenStep *now)
     }
     const uint64_t end = replay ? turn - present : slot - present - BT_MARGIN;
     const uint64_t latest = replay || end < due + BT_GRACE ? end : due + BT_GRACE;
-    if (between_room && !replay) {
-        const int left = guest_turn_leave();
-        (void)nv2a_flip_wait_until(latest - between_room - now->update % 4u * 1000000u);
-        guest_turn_return(left);
-        begun = pc_commands_now();
-        between_later(0);
-    }
-    if (between_ready_ns(recent) + between_expect(&mid.cpu, 1000000) > latest) {
+    BetweenCosts *const costs = between_costs();
+    if (between_ready_ns(recent) + between_expect(&costs->cpu, 1000000) > latest) {
         between_limit("no room");
-        between_forget(&mid.cpu);
-        between_forget(&mid.title);
-        between_forget(&mid.second);
+        between_forget(&costs->cpu);
+        between_forget(&costs->title);
+        between_forget(&costs->second);
+        if (!costs->second.n && costs->guess < 3) ++costs->guess;
         between_forget(&mid.present);
         return;
     }
@@ -1202,7 +1217,7 @@ static void between_try(BetweenStep *old, BetweenStep *now)
     const int same = between_known() && !mid.flip.released && mid.flip.due >= slot &&
                      (replay || mid.flip.before >= due);
     if (!same || between_ready_ns(recent) > latest) {
-        between_time(&mid.cpu, pc_commands_now() - begun);
+        between_time(&costs->cpu, pc_commands_now() - begun);
         between_limit(same ? "no time after the search" : "slot unavailable");
         guest_turn_return(left);
         return;
@@ -1216,15 +1231,15 @@ static void between_try(BetweenStep *old, BetweenStep *now)
         uint64_t title = mid.submitted ? cost.left_ns : cost.title_ns;
         if (title == PC_VK_NS_UNKNOWN) title = 0;
         const uint64_t cpu = spent > title + second ? spent - title - second : 0;
-        if (title) between_time(&mid.title, title);
+        if (title) between_time(&costs->title, title);
         if (second) {
-            between_time(&mid.second, second);
+            between_time(&costs->second, second);
             ++mid.timed;
             mid.cpu_sum += cpu;
             mid.title_sum += title;
             mid.second_sum += second;
         }
-        if (title) between_time(&mid.cpu, cpu);
+        if (title) between_time(&costs->cpu, cpu);
         mid.redone += pc_vk_between_redone();
         if (spent / 1000 > mid.most_us) mid.most_us = (uint32_t)(spent / 1000);
     }
@@ -1322,7 +1337,20 @@ static void between_prepare(void)
     if (made > 0) mid.made += (uint32_t)made;
 }
 
-/* A replay's picture that has none before it. Waiting for its end here, and not
+/* TOPSPIN_INTERP_ROOM_US: as if the title's picture had been complete only now.
+ * Its last part is not at the GPU yet. */
+static void between_test_room(const BetweenStep *now)
+{
+    PcFlipSlot flip = {0};
+    if (!nv2a_flip_stalled() || !between_deadline(&flip)) return;
+    const uint64_t end = flip.due - between_expect(&mid.present, 1000000) - BT_MARGIN;
+    const uint64_t latest = end < flip.before + BT_GRACE ? end : flip.before + BT_GRACE;
+    const int left = guest_turn_leave();
+    (void)nv2a_flip_wait_until(latest - between_room - now->update % 4u * 1000000u);
+    guest_turn_return(left);
+}
+
+/* A picture of a scene or replay that has none before it. Waiting for its end here, and not
  * after its present, leaves the next one that much more time. */
 static void between_title_end(void)
 {
@@ -1333,7 +1361,7 @@ static void between_title_end(void)
     const int left = guest_turn_leave();
     const uint64_t took = pc_vk_between_title(before);
     guest_turn_return(left);
-    if (took) between_time(&mid.title, took);
+    if (took) between_time(&between_costs()->title, took);
 }
 
 /* The new picture is complete and waits for its display slot. */
@@ -1357,7 +1385,9 @@ static void between_show(const PcFrameTag *tag)
         return;
     }
     const int replay = between_replays && between_on && now->n && now->phase == PC_TAG_PHASE_REPLAY;
-    if (replay && nv2a_flip_stalled()) {
+    if (between_room && between_on && now->n && two && !replay) between_test_room(now);
+    const int early = between_on && now->n && between_early(now->phase) && (replay || two);
+    if (early && nv2a_flip_stalled()) {
         mid.submitted = pc_commands_now();
         pc_vk_between_submit();
     }
@@ -1371,9 +1401,6 @@ static void between_show(const PcFrameTag *tag)
          * the next mark or name tells what follows it (mid.adrift). */
         if (now->phase != mid.phase || now->sequence != mid.sequence) {
             between_line();
-            /* What a replay costs says nothing of the others. */
-            if ((now->phase == PC_TAG_PHASE_REPLAY) != (mid.phase == PC_TAG_PHASE_REPLAY))
-                mid.cpu.n = mid.title.n = mid.second.n = 0;
             mid.phase = now->phase;
             mid.sequence = now->sequence;
             mid.plan = (BetweenPlan){0};
@@ -1421,7 +1448,7 @@ static void between_show(const PcFrameTag *tag)
             searched = mid.slot != 0;
         }
         if (mid.surfaces) between_prepare();
-        if (replay && !mid.paired) between_title_end();
+        if (replay ? !mid.paired : early && !mid.slot) between_title_end();
         if (between_log) {
             const int held = !now->n;
             now->n = drawn;
