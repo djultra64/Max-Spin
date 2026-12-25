@@ -191,13 +191,29 @@ int main(void) {
     begin(&lock, &now);
     /* Only once the images are shown 20 ms apart. */
     pc_scanout_mode(&lock, 20000000, 20000000);
-    CHECK(lock.state == PC_SCANOUT_DRAINING && lock.refresh == 16666667);
+    CHECK(!pc_scanout_pace(&lock, 0, now, &target) && lock.refresh == 16666667);
     images(&lock, &now, 20, 16666667, 8000000);
     CHECK(lock.mode == PC_SCANOUT_WAITING && lock.refresh == 16666667);
     images(&lock, &now, 7, 20000000, 8000000);
     CHECK(lock.mode == PC_SCANOUT_WAITING);
     images(&lock, &now, 1, 20000000, 8000000);
     CHECK(lock.state == PC_SCANOUT_RATE && lock.refresh == 20000000 && !pc_scanout_pace(&lock, 0, now, &target));
+    /* A conflicting declaration is enough, even when the votes tie. */
+    for (unsigned i = 0; i < 2; ++i) {
+        begin(&lock, &now);
+        const uint64_t period = i ? 8333333 : 17000000;
+        pc_scanout_mode(&lock, period, period);
+        CHECK(!pc_scanout_pace(&lock, 0, now, &target));
+        images(&lock, &now, 120, i ? 16666667 : period, 28000000);
+        CHECK(!pc_scanout_pace(&lock, 0, now, &target) && lock.offered);
+        pc_scanout_mode(&lock, 16666667, 16666667);
+        CHECK(!pc_scanout_pace(&lock, 0, now, &target) && !lock.run);
+    }
+    pc_scanout_begin(&lock, "start");
+    pc_scanout_mode(&lock, 17000000, 17000000);
+    pc_scanout_mode(&lock, 16666667, 16666667);
+    images(&lock, &now, 120, 16666667, 26000000);
+    CHECK(!pc_scanout_pace(&lock, 0, now, &target));
     /* At once if the display itself changed. */
     begin(&lock, &now);
     pc_scanout_forget(&lock, "changed");
@@ -263,6 +279,28 @@ int main(void) {
     images(&lock, &now, 14, 16666667, 9000000);     /* undone again: it does not help here */
     images(&lock, &now, 60, 16666667, 25666667);
     CHECK(lock.state == PC_SCANOUT_NO_EFFECT && lock.failures == 1);
+
+    /* Silence and variable timing cannot erase an absolute retry or stop. */
+    const uint64_t retry = lock.resume;
+    now += 2000000000;
+    CHECK(!pc_scanout_pace(&lock, 0, now, &target));
+    pc_scanout_reset(&lock, "silent");
+    images(&lock, &now, 80, 16666667, 28000000);
+    CHECK(lock.resume == retry && !pc_scanout_pace(&lock, 0, now, &target));
+    now = retry;
+    pc_scanout_in_vain(&lock, now);
+    CHECK(lock.resume == now + 2 * PC_SCANOUT_PAUSE);
+    now = lock.resume;
+    pc_scanout_in_vain(&lock, now);
+    CHECK(lock.disabled && lock.failures == 3);
+    for (unsigned i = 0; i < 80; ++i) pc_scanout_in_vain(&lock, now);
+    now += 4 * PC_SCANOUT_PAUSE;
+    pc_scanout_mode(&lock, 16666667, 20000000);
+    pc_scanout_mode(&lock, 16666667, 16666667);
+    images(&lock, &now, 120, 16666667, 28000000);
+    CHECK(lock.disabled && lock.failures == 3 && !pc_scanout_pace(&lock, 0, now, &target));
+    begin(&lock, &now);
+    CHECK(!lock.disabled && pc_scanout_pace(&lock, 0, now, &target));
 
     /* A time that is missing now and then. Every other one is too many. */
     for (int every = 15; every >= 2; every -= 13) {

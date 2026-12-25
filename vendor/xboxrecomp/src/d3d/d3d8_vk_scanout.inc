@@ -186,13 +186,8 @@ static void scanout_device(void)
     const char *trace = getenv("RECOMP_SCANOUT_TRACE");
     if (scanout.device && trace && *trace && (scanout.trace = fopen(trace, "a")) != NULL)
         fputs("serial,present_id,called_ns,queued_ns,done_ns,flip_ns,shift_ns,picture,outcome\n", scanout.trace);
-    /* Proven on Windows only. RECOMP_SCANOUT_CLOCK overrides either default. */
     const char *option = getenv("RECOMP_SCANOUT_CLOCK");
-#ifdef _WIN32
-    scanout.steer = !option || strcmp(option, "0");
-#else
     scanout.steer = option && !strcmp(option, "1");
-#endif
 }
 
 /* Flags for a new window chain, 0 if its surface cannot tell. */

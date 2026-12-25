@@ -18,8 +18,8 @@
  *
  * This is not a lock to the display. While images wait for less than that, the
  * clock is left alone. How far it may be from its own schedule is limited here
- * and, whatever is asked, by the timer (pc_frame_clock.h), which also takes the
- * displacement over with time. In scenes at half the rate, where each image has
+ * and, whatever is asked, by the timer (pc_frame_clock.h), which caps total forward
+ * movement for the worker. In scenes at half the rate, where each image has
  * a refresh to spare, the clock is moved back by a whole one.
  *
  * Only arithmetic here, in nanoseconds. No device, clock or thread. */
@@ -57,6 +57,7 @@ typedef enum {
 
 typedef struct {
     int64_t refresh;                /* of a display with a fixed one, or 0 */
+    int64_t spent;                  /* positive steps taken in this worker */
     int64_t target, origin;         /* of a movement, and where it began */
     int64_t low, before;            /* shortest wait of this run, and before a correction */
     int64_t rest;                   /* the wait that the next correction leaves, 0 for the usual one */
@@ -69,6 +70,7 @@ typedef struct {
     uint64_t grid, other;           /* a refresh, and one off that grid */
     uint32_t off_grid;              /* one bit for each of the last images */
     unsigned agree, run, unknown, half, failures, undone, corrections, returns, misses;
+    int disabled;
     int votes, judging, placed;     /* placed: brought to that wait before */
     PcScanoutState mode;            /* WAITING if the refresh is suitable, else why not */
     PcScanoutState state;
@@ -108,6 +110,17 @@ static inline void pc_scanout_reset(PcScanoutLock *lock, const char *reason)
     pc_scanout_set(lock, lock->mode, reason);
 }
 
+/* A late batch breaks the control run. Keep the independent diagnostic
+ * grid so a dubious first result after the gap cannot anchor a new one. */
+static inline void pc_scanout_expire(PcScanoutLock *lock)
+{
+    lock->run = lock->half = lock->unknown = 0;
+    lock->queued = lock->good = lock->settled = 0;
+    lock->judging = 0;
+    lock->wait = 0;
+    pc_scanout_set(lock, lock->mode, "no recent display times");
+}
+
 static inline void pc_scanout_begin(PcScanoutLock *lock, const char *reason)
 {
     const unsigned changes = lock->changes, corrections = lock->corrections, returns = lock->returns,
@@ -140,10 +153,10 @@ static inline void pc_scanout_take_mode(PcScanoutLock *lock, uint64_t duration_n
     const int64_t change = refresh > lock->refresh ? refresh - lock->refresh : lock->refresh - refresh;
     const int other = mode != lock->mode || change > nominal / 2000;
     lock->refresh = refresh;        /* drivers keep improving their figure a little */
+    const int conflict = lock->offered != 0;
     lock->offered = 0;
-    if (!other) return;
+    if (!other && !conflict) return;
     lock->mode = mode;
-    lock->failures = 0;
     pc_scanout_reset(lock, mode == PC_SCANOUT_WAITING ? "fixed refresh close to 60 Hz" :
         mode == PC_SCANOUT_RATE ? "not close to 60 Hz" :
         mode == PC_SCANOUT_VARIABLE ? "variable refresh" : "refresh not known");
@@ -162,12 +175,16 @@ static inline void pc_scanout_mode(PcScanoutLock *lock, uint64_t duration_ns, ui
     }
     const int64_t apart = refresh > lock->offered ? refresh - lock->offered : lock->offered - refresh;
     if (apart > refresh / 64) lock->votes = 0;
+    if (!lock->offered || apart > refresh / 64)
+        pc_scanout_reset(lock, "conflicting refresh reported");
     lock->offered = refresh;
 }
 
 /* The display itself changed. Whatever the driver tells next is taken. */
 static inline void pc_scanout_forget(PcScanoutLock *lock, const char *reason)
 {
+    lock->mode = PC_SCANOUT_UNKNOWN;
+    lock->votes = 0;
     lock->refresh = lock->offered = 0;
     lock->rest = 0;
     lock->flip = 0;
@@ -264,9 +281,12 @@ static inline void pc_scanout_queued(PcScanoutLock *lock, uint64_t queued)
 static inline void pc_scanout_in_vain(PcScanoutLock *lock, uint64_t now)
 {
     lock->run = lock->undone = 0;
-    lock->resume = now + (PC_SCANOUT_PAUSE << lock->failures);
-    pc_scanout_set(lock, PC_SCANOUT_NO_EFFECT, ++lock->failures < 3 ? "the correction changed nothing"
-                                                                    : "three corrections changed nothing");
+    if (lock->failures < 3) ++lock->failures;
+    lock->disabled = lock->failures == 3;
+    const uint64_t pause = lock->failures == 1 ? PC_SCANOUT_PAUSE : 2 * PC_SCANOUT_PAUSE;
+    lock->resume = now > UINT64_MAX - pause ? UINT64_MAX : now + pause;
+    pc_scanout_set(lock, PC_SCANOUT_NO_EFFECT, lock->disabled ? "three corrections changed nothing"
+                                                             : "the correction changed nothing");
 }
 
 /* An image that waits a refresh longer than the one before it, with the same
@@ -298,7 +318,12 @@ static inline void pc_scanout_compare(PcScanoutLock *lock, int certain, uint64_t
 static inline void pc_scanout_image(PcScanoutLock *lock, int certain, uint64_t queued, int64_t wait_ns,
                                     int64_t shift, uint64_t now)
 {
-    if (certain) lock->good = now;
+    if (lock->offered || lock->disabled || now < lock->resume) return;
+    if (now > queued && now - queued >= PC_SCANOUT_FRESH) {
+        pc_scanout_expire(lock);
+        return;
+    }
+    if (certain) lock->good = queued;
     if (lock->refresh) pc_scanout_compare(lock, certain, queued, wait_ns, now);
     if (lock->state == PC_SCANOUT_NO_EFFECT && lock->failures < 3 && now >= lock->resume)
         pc_scanout_set(lock, PC_SCANOUT_WAITING, "another try after a pause");
@@ -321,6 +346,7 @@ static inline void pc_scanout_image(PcScanoutLock *lock, int certain, uint64_t q
         const int64_t moved = lock->target - lock->origin;
         if (least <= lock->before - moved / 2) {
             lock->failures = lock->undone = 0;
+            lock->resume = 0;
             /* One image that took long can hide how long the others waited. */
             lock->placed = least <= PC_SCANOUT_LONG;
         } else {
@@ -337,11 +363,12 @@ static inline void pc_scanout_image(PcScanoutLock *lock, int certain, uint64_t q
     }
     /* On a display a little faster than the clock the wait shrinks by itself. */
     const int fast = lock->refresh + 5000 < 1000000000 / 60;
-    const int64_t left = PC_SCANOUT_LIMIT - shift, rest = fast ? PC_SCANOUT_REST_MOST : lock->rest ? lock->rest : PC_SCANOUT_REST;
+    const int64_t left = PC_SCANOUT_LIMIT - (lock->spent > shift ? lock->spent : shift);
+    const int64_t rest = fast ? PC_SCANOUT_REST_MOST : lock->rest ? lock->rest : PC_SCANOUT_REST;
     int64_t amount = least - rest;
     if (amount > left) amount = left;
     /* Part of the way does not help and would be lost. */
-    if (least - amount > PC_SCANOUT_REST_MOST) {
+    if (amount <= 1000 || least - amount > PC_SCANOUT_REST_MOST) {
         pc_scanout_set(lock, extra ? PC_SCANOUT_LIMITED : PC_SCANOUT_WATCHING, "the clock is as far back as it may be");
         return;
     }
@@ -356,11 +383,15 @@ static inline void pc_scanout_image(PcScanoutLock *lock, int certain, uint64_t q
 /* Before a present. Returns 1 with the target if the clock has to move. */
 static inline int pc_scanout_pace(PcScanoutLock *lock, int64_t shift, uint64_t now, int64_t *target)
 {
-    if (lock->mode != PC_SCANOUT_WAITING) return 0;
+    if (lock->mode != PC_SCANOUT_WAITING || lock->offered || lock->disabled || now < lock->resume) return 0;
     const uint64_t age = lock->good && now > lock->good ? now - lock->good : 0;
-    if (pc_scanout_moving(lock) ? age > PC_SCANOUT_FRESH : age > 4u * (uint64_t)PC_SCANOUT_FRESH) {
+    if (age >= PC_SCANOUT_FRESH) {
         if (lock->state == PC_SCANOUT_RETURNING) lock->placed = 0;  /* somewhere on the way */
-        pc_scanout_reset(lock, "no display times lately");
+        pc_scanout_expire(lock);
+        return 0;
+    }
+    if (pc_scanout_moving(lock) && lock->target > shift + 1000 && lock->spent >= PC_SCANOUT_LIMIT - 1000) {
+        pc_scanout_set(lock, PC_SCANOUT_LIMITED, "worker allowance spent");
         return 0;
     }
     if (lock->state == PC_SCANOUT_RETURNING && !lock->half && lock->target < lock->origin) {
