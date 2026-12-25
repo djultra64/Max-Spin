@@ -20,6 +20,7 @@
  */
 
 #include "apu_state.h"
+#include "apu_wait_trace.h"
 #ifndef _WIN32
 #include <unistd.h>
 #endif
@@ -135,7 +136,7 @@ uint8_t *mcpx_apu_phys(uint64_t addr)
  * IRQ handling (stubbed - no PCI bus in standalone)
  * ============================================================ */
 
-/* Level-triggered APU line; delivered by the kernel timer's vector-5 path. */
+/* Level-triggered APU line, delivered by kernel/pending_interrupt.inc. */
 static volatile LONG s_irq_line;
 int xbox_ApuIrqPending(void)
 {
@@ -150,11 +151,13 @@ static void update_irq(MCPXAPUState *d)
         ((d->regs[NV_PAPU_ISTS] & ~NV_PAPU_ISTS_GINTSTS) &
          d->regs[NV_PAPU_IEN])) {
         qatomic_or(&d->regs[NV_PAPU_ISTS], NV_PAPU_ISTS_GINTSTS);
-        InterlockedExchange(&s_irq_line, 1);
+        if (!InterlockedExchange(&s_irq_line, 1))
+            apu_wait_event(APU_WAIT_LINE, 1, d->regs[NV_PAPU_ISTS], d->regs[NV_PAPU_FECTL]);
         pci_irq_assert(PCI_DEVICE(d));
     } else {
         qatomic_and(&d->regs[NV_PAPU_ISTS], ~NV_PAPU_ISTS_GINTSTS);
-        InterlockedExchange(&s_irq_line, 0);
+        if (InterlockedExchange(&s_irq_line, 0))
+            apu_wait_event(APU_WAIT_LINE, 0, d->regs[NV_PAPU_ISTS], d->regs[NV_PAPU_FECTL]);
         pci_irq_deassert(PCI_DEVICE(d));
     }
 }
@@ -207,6 +210,8 @@ void mcpx_apu_write(void *opaque, hwaddr addr, uint64_t val,
     case NV_PAPU_FECTL:
     case NV_PAPU_SECTL:
         qatomic_set(&d->regs[addr], (uint32_t)val);
+        if (addr == NV_PAPU_FECTL)
+            apu_wait_event(APU_WAIT_FRONT, (uint32_t)val, 0, 0);
         /* Starting the APU has to start the frame thread.
          *
          * The thread idles on pause_requested, which init sets and only the

@@ -21,6 +21,7 @@
 
 #include "apu_state.h"
 #include "fpconv.h"
+#include "apu_wait_trace.h"
 
 /* #define DEBUG_MCPX */
 
@@ -181,10 +182,28 @@ static void set_hrir_coeff_tar(MCPXAPUState *d, int channel, int coeff_idx,
  * Front-End method dispatch
  * ============================================================ */
 
+static void trace_method(MCPXAPUState *d, uint32_t method, uint32_t argument)
+{
+    if (method == NV1BA0_PIO_VOICE_ON) {
+        apu_wait_event(APU_WAIT_ON, argument & NV1BA0_PIO_VOICE_ON_HANDLE, 0, 0);
+    } else if (method == NV1BA0_PIO_VOICE_OFF) {
+        const uint16_t v = (uint16_t)(argument & NV1BA0_PIO_VOICE_OFF_HANDLE);
+        apu_wait_event(APU_WAIT_OFF, v, voice_get_mask(d, v, NV_PAVS_VOICE_PAR_STATE, 0xFFFFFFFFu),
+                       voice_get_mask(d, v, NV_PAVS_VOICE_CFG_FMT, 0xFFFFFFFFu));
+    } else if (method == SE2FE_IDLE_VOICE) {
+        const bool waiting = (d->regs[NV_PAPU_FECTL] & NV_PAPU_FECTL_FEMETHMODE_TRAPPED) &&
+                             d->regs[NV_PAPU_FEDECMETH] == SE2FE_IDLE_VOICE;
+        apu_wait_event(APU_WAIT_IDLE, argument, waiting ? d->regs[NV_PAPU_FEDECPARAM] : 0xFFFFFFFFu,
+                       (d->regs[NV_PAPU_FETFORCE1] & NV_PAPU_FETFORCE1_SE2FE_IDLE_VOICE) != 0);
+    }
+}
+
 static void fe_method(MCPXAPUState *d, uint32_t method, uint32_t argument)
 {
     unsigned int slot;
 
+    if (apu_wait_trace_on())
+        trace_method(d, method, argument);
     d->regs[NV_PAPU_FEDECMETH] = method;
     d->regs[NV_PAPU_FEDECPARAM] = argument;
     unsigned int selected_handle, list;
