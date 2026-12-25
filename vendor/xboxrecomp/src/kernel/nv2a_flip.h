@@ -15,3 +15,5 @@ void nv2a_flip_wait(void);
 /* The same until a time on the pc_commands_now clock at most. 1 if still
  * stalled then. The caller has already left the guest's turn. */
 int nv2a_flip_wait_until(uint64_t deadline_ns);
+/* A short rest on the way to a time, for at most so long. */
+void nv2a_flip_rest(uint64_t ns);

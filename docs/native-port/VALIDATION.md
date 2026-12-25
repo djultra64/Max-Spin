@@ -652,8 +652,13 @@ Usar una copia de desarrollo y los programas sintéticos de CMake.
   `made` cuenta las superficies creadas por adelantado, `kept` las imágenes del
   título de una repetición que salieron un refresco después y `left_out` las que
   cedieron su turno a la siguiente. Con `TOPSPIN_INTERP_LOG=1`, cada toma de una
-  repetición escribe `[BETWEEN-SHOT]` con el menor y el mayor retraso de sus
-  imágenes, que deben coincidir. `TOPSPIN_INTERP_ROOM_US=5000` deja en
+  repetición escribe `[BETWEEN-SHOT]`: `behind_us`, el menor y el mayor retraso
+  de sus imágenes desde el pulso del reloj, que varía con este; `late_us`, el
+  mayor retraso de una entrega desde su hora prevista, que debe ser menor de
+  1 ms; `lead_us`, cuánto antes del pulso se entregan; `before_refresh_us`,
+  cuánto falta entonces para el refresco de la pantalla, 0 si el controlador no
+  lo indica, y `moved`, cuántas veces una imagen desigual adelantó las
+  entregas. `TOPSPIN_INTERP_ROOM_US=5000` deja en
   las escenas entre 5 y 8 ms por paso, como una tarjeta más lenta.
   El tiempo de GPU de la segunda imagen solo está en esa línea, no en
   `[GPU-FRAME]`.

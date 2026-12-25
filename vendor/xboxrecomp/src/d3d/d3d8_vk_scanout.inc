@@ -93,6 +93,18 @@ static uint64_t scanout_generation(int invalidate)
 
 void pc_vk_display_changed(void) { (void)scanout_generation(1); }
 
+int pc_vk_next_refresh(uint64_t after_ns, uint64_t *at_ns, uint64_t *refresh_ns)
+{
+    const PcScanoutLock *lock = &scanout.lock;
+    const uint64_t refresh = lock->refresh > 0 ? (uint64_t)lock->refresh : 0, flip = scanout.sure.flip, now = clock_ns();
+    if (!scanout.chain || atomic_load(&scanout_hidden) || !scanout.sure.serial || !refresh || lock->offered ||
+        lock->mode != PC_SCANOUT_WAITING || scanout.sure.generation != scanout_generation(0) ||
+        now > flip + PC_SCANOUT_FRESH) return 0;
+    *refresh_ns = refresh;
+    *at_ns = after_ns < flip ? flip - (flip - after_ns) / refresh * refresh : flip + ((after_ns - flip) / refresh + 1u) * refresh;
+    return 1;
+}
+
 void pc_vk_display_visible(int visible)
 {
     if (atomic_exchange(&scanout_hidden, !visible) != !visible) pc_vk_display_changed();

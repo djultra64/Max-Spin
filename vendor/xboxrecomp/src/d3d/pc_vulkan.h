@@ -178,6 +178,10 @@ int pc_vk_between_prepare(uint64_t before_ns);
 uint64_t pc_vk_title_queued_ns(void);
 /* When it reached the display: 1 known, 0 not known yet, -1 never known. */
 int pc_vk_title_shown(uint64_t present_id, uint64_t *flip_ns);
+/* The first refresh of the display after this time, and how long one is. Worked
+ * out from the last certain display time, and 0 unless that is less than a
+ * quarter of a second old and the refresh a fixed one close to 60 Hz. */
+int pc_vk_next_refresh(uint64_t after_ns, uint64_t *at_ns, uint64_t *refresh_ns);
 const char *pc_vk_between_refusal(void);        /* why the last one was not drawn or shown */
 /* How often work of the title's had to wait for that of a second picture. */
 unsigned pc_vk_between_delayed(void);

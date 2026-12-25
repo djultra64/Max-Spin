@@ -29,6 +29,7 @@ static uint64_t pc_commands_now(void) { return now; }
 static int guest_turn_leave(void) { return 1; }
 static void guest_turn_return(int left) { (void)left; }
 static int nv2a_flip_stalled(void) { return now < release_at; }
+static void nv2a_flip_rest(uint64_t ns) { now += ns; }
 static int nv2a_flip_wait_until(uint64_t t)
 {
     if (now < release_at && now < t) now = t < release_at ? t : release_at;
@@ -52,6 +53,21 @@ static int next_flip(PcFlipSlot *s)
 }
 static const PcFrameCallbacks host = { .next_flip = next_flip };
 const PcFrameCallbacks *pc_frame_callbacks(void) { return &host; }
+
+/* The display's refresh, this long after each beat of the clock. */
+static uint64_t phase, beat_from, latch;    /* latch: what a picture needs before it */
+static uint64_t refresh_of(uint64_t at)
+{
+    return (at + latch - beat_from - phase + R - 1) / R * R + beat_from + phase;
+}
+static int tells;                       /* the driver tells the refresh */
+int pc_vk_next_refresh(uint64_t after, uint64_t *at, uint64_t *refresh)
+{
+    if (!tells) return 0;
+    *refresh = R;
+    *at = (after - beat_from - phase) / R * R + R + beat_from + phase;
+    return 1;
+}
 
 /* ── The renderer ──────────────────────────────────────────────────────── */
 typedef struct { uint64_t at, id; } Shown;      /* id: 0 for one in between */
@@ -127,7 +143,7 @@ int pc_vk_title_shown(uint64_t id, uint64_t *flip)
     for (unsigned i = v.n; i-- > 0; )
         if (v.shown[i].id == id) {
             if (now < v.shown[i].at + 20 * MS) return 0;
-            *flip = v.shown[i].at + 10 * MS + (v.missed == id ? R : 0);
+            *flip = phase ? refresh_of(v.shown[i].at) : v.shown[i].at + 10 * MS + (v.missed == id ? R : 0);
             return 1;
         }
     return -1;
@@ -325,11 +341,12 @@ static void begin(unsigned line)
     v.title_ns = v.second_ns = 3 * MS;
     v.result = PC_VK_BETWEEN_DRAWN;
     v.queued = PC_VK_NS_UNKNOWN;
-    jitter = clock_silent = 0;
+    jitter = clock_silent = tells = 0;
+    phase = latch = 0;
     between_on = between_closed = between_two = 0;
     between_turn = (PcFlipSlot){0};
     now += 100 * MS;
-    tick = now;
+    beat_from = tick = now;
     release_at = 0;
     id = 0;
     picture(&OF(LIVE, 1));
@@ -619,7 +636,8 @@ static void check_clock(void)
             EXPECT(late + 1, id, replay ? LATER : NOW);
             const int64_t at = behind(late), want = (int64_t)((replay ? R : 0) + (skip ? R : replay ? 0 : 5 * MS));
             CHECK(at >= want && at < want + (int64_t)MS, "%lld us after its slot", (long long)at / 1000);
-            CHECK(mid.clock == 1 && !mid.delayed && !mid.plan.ended && !mid.left_out && between_shown() > shown + 10,
+            /* A replay is not handed over at the ticks, so only a beat that is left out counts there. */
+            CHECK(mid.clock == (!replay || skip) && !mid.delayed && !mid.plan.ended && !mid.left_out && between_shown() > shown + 10,
                   "replay %d, skip %d: clock %u, delays %u, left out %u", replay, skip, mid.clock, mid.delayed, mid.left_out);
         }
     BEGIN();
@@ -637,6 +655,53 @@ static void check_clock(void)
     run(REPLAY(1), 6);
     EXPECT(2, 7, LATER);
     EXPECT(8, id, NOW);
+}
+
+/* On a display with its refresh so long after the beats. The ticks come up to
+ * 2 ms late, and so does each hand-over by a little less. How many pictures of a
+ * replay did not stay for one refresh. */
+static unsigned uneven(unsigned line, uint64_t at, int told, uint64_t needs, uint64_t late, unsigned pictures)
+{
+    begin(line);
+    phase = at;
+    tells = told;
+    latch = needs;
+    v.display = told;
+    for (unsigned i = 0; i < pictures; ++i) {
+        jitter = (int)(i * 7919u % 2000u) * 1000;
+        v.late_ns = late ? i * 104729u % late : 0;
+        run(REPLAY(1, .cut = !i), 1);
+    }
+    jitter = 0;
+    settle(R);
+    unsigned n = 0;
+    for (unsigned i = 2; i < v.n; ++i) n += refresh_of(v.shown[i].at) - refresh_of(v.shown[i - 1].at) != R;
+    CHECK(between_shown() + 1 >= pictures && !mid.delayed && !mid.plan.ended && !mid.left_out,
+          "phase %llu us, told %d: %u in between, %u delays", (unsigned long long)at / 1000, told, between_shown(), mid.delayed);
+    return n;
+}
+static void check_display(void)
+{
+    /* Where it tells its refresh, none at any phase, also with hand-overs that are late. */
+    for (uint64_t at = 100000; at < R; at += 100000) {
+        const unsigned n = uneven(__LINE__, at, 1, 0, 1500000, 120);
+        CHECK(!n && mid.hold.lead <= 5 * MS, "phase %llu us: %u uneven, lead %llu us", (unsigned long long)at / 1000, n,
+              (unsigned long long)mid.hold.lead / 1000);
+    }
+    /* Where it does not, only a hand-over that is late itself can miss one:
+     * late ticks alone are nothing. */
+    for (uint64_t at = 800000; at < R; at += 100000) CHECK(!uneven(__LINE__, at, 0, 0, 0, 120), "phase %llu us", (unsigned long long)at / 1000);
+    for (uint64_t at = 1800000; at < R; at += 100000) CHECK(!uneven(__LINE__, at, 0, 0, 1500000, 120), "phase %llu us", (unsigned long long)at / 1000);
+    /* This one needs more time before the refresh than expected. That moves the
+     * hand-over, and does not end the replay. */
+    const unsigned n = uneven(__LINE__, 1400000, 1, 3500000, 1500000, 300);
+    CHECK(n && n < 40 && mid.hold.moved && mid.hold.left >= 6 * MS, "%u uneven, moved %u", n, mid.hold.moved);
+    /* More than can be moved for: the third that is left ends it as ever. */
+    BEGIN();
+    v.display = 1;
+    run(REPLAY(1, .cut = 1), 10);
+    for (unsigned i = 0; i < 3; ++i) { v.missed = id + 1; run(REPLAY(1), 10); }
+    CHECK(mid.delayed == 3 && mid.plan.ended && !mid.hold.moved, "%u delays", mid.delayed);
 }
 
 /* A step without room costs itself. */
@@ -793,6 +858,7 @@ int main(void)
     check_never_back();
     check_delays();
     check_clock();
+    check_display();
     check_room();
     check_prepare();
     check_live();

@@ -133,6 +133,7 @@ void nv2a_flip_increment_write(void) {abort();}
 void nv2a_flip_wait(void) {abort();}
 int nv2a_flip_stalled(void) {return 0;}
 int nv2a_flip_wait_until(uint64_t deadline) {(void)deadline;abort();}
+void nv2a_flip_rest(uint64_t ns) {(void)ns;abort();}
 
 static void method(unsigned offset,uint32_t value) {nv2a_pb_exec_method(0,offset,value);}
 static void real_value(unsigned offset,float x)

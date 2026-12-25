@@ -1594,7 +1594,7 @@ static void second_picture_first(void)
     PcVkBetweenCost cost;
     PcVkKept out;
     uint64_t kept_id = 0, handed[STEPS + 8] = {0};
-    unsigned no_image = 0;
+    unsigned no_image = 0, before = 0;
     int begun = 0;
     if (!bare_window(color)) return;
     pc_vk_frame_events(events, 512, NULL);
@@ -1619,6 +1619,19 @@ static void second_picture_first(void)
                 kept_id = 0;
             }
             CHECK(second || (kind >= 6 && id > 20), "step %u: %s", (unsigned)id, pc_vk_between_refusal());
+        }
+        /* Or it is given to the window before the title's picture is let go. */
+        if (second && id % 3 == 1) {
+            pc_vk_identify_between(id - 1);
+            if (pc_vk_present_between(&frame) == PC_VK_QUEUED) {
+                expect_told(0, id - 1, PC_VK_QUEUED, PC_VK_PICTURE_BETWEEN, 0);
+                ++before;
+            } else {
+                CHECK(!strcmp(pc_vk_between_refusal(), "no image of the window free") || !strcmp(pc_vk_between_refusal(), "window size"),
+                      "step %u: %s", (unsigned)id, pc_vk_between_refusal());
+                pc_vk_between_forget();
+            }
+            second = 0;
         }
         const uint64_t due = now_ns() + (kind == 7 ? 1000000u : 6000000u);
         pc_vk_between_keep(kind == 5 ? 0 : due);
@@ -1698,6 +1711,7 @@ static void second_picture_first(void)
     }
     CHECK(at == g_expected_n, "%u of %u told", at, g_expected_n);
     CHECK(no_image <= 2, "%u times no image", no_image);
+    CHECK(before > STEPS / 5, "%u before", before);
     for (unsigned i = 0; i < STEPS - 2; ++i) CHECK(retired[i] == 1, "%u retired %u times", i + 4, retired[i]);
     printf("  %u told\n", at);
     pc_vk_keep_draws(0);

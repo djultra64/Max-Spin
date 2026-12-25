@@ -71,6 +71,17 @@ int nv2a_flip_stalled(void) {
     uint32_t s=nv2a_flip_surface();
     return nv2a_flip_enabled() && ((s>>28)&7u) && (((s>>24)&7u)==((s>>20)&7u));
 }
+void nv2a_flip_rest(uint64_t ns) {
+#ifdef _WIN32
+    if (ns < 2000000) SwitchToThread();     /* as above */
+    else Sleep((DWORD)(ns / 1000000) - 1);
+#elif defined(__linux__)
+    nanosleep(&(struct timespec){ .tv_nsec = ns < 8000000 ? (long)ns : 8000000 }, NULL);
+#else
+    (void)ns;
+    Sleep(1);
+#endif
+}
 void nv2a_flip_wait(void) {
     for (;;) {
         uint32_t seen = atomic_load_explicit(&frame_sequence, memory_order_acquire);

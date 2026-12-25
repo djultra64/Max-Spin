@@ -84,8 +84,7 @@ and remove the lines before using it with an older version.
 With `interpolation`, Max Spin draws a picture between two of the game's own and
 shows it only if that cannot delay the game's next one. It has only been tried
 on one Linux PC and one Windows PC. With `on`, busy close-ups in doubles can stay
-at 30 because there is no time left for the extra picture, and in some replays
-the images are not evenly spaced. If a picture of the game ever has to wait for
+at 30 because there is no time left for the extra picture. If a picture of the game ever has to wait for
 one of these, there are none in the rest of that scene. There are none at all
 unless the window can replace an image that it has not shown yet
 (`present_mode=MAILBOX` or `IMMEDIATE` in `MaxSpin.log`), or while a display
@@ -102,7 +101,12 @@ game's next one. There it is shown in place of that one, which follows one
 refresh later. All of the game's own images in a replay are shown one refresh
 later than usual, also those without a picture in between, so in a replay the
 picture is 16.7 ms later than the sound, always by the same amount. The image
-before the replay stays one refresh longer. What follows a replay keeps its
+before the replay stays one refresh longer. They are handed to the display at
+even distances and not at the ticks of the game's clock, which come up to 2 ms
+late. Where the graphics driver tells when images reach the display, Max Spin
+also keeps 4 ms or more between that moment and the display's refresh, by giving
+them out up to 5 ms earlier. If a picture still stays too long it moves them
+further, up to 8 ms before the refresh. What follows a replay keeps its
 time. If its first image comes at the refresh of the replay's last one, as when
 live play begins at 60, that last one is left out. If the window cannot keep an
 image for later, the rest of that shot is shown as usual at 30.
