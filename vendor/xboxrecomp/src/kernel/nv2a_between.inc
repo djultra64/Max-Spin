@@ -388,6 +388,9 @@ static int between_order(const void *a, const void *b)
     return (x > y) - (x < y);
 }
 
+/* The title's picture that is kept can be due in the middle of the search. */
+static void between_later(int now);
+
 /* The camera's half step in one view. Everything that stands still moves by the
  * same change of clip space, wherever it is and in view or not. So one matrix
  * must take the new matrix of most draws to the old one. Players do not count.
@@ -414,6 +417,7 @@ static int between_camera_of(const BetweenStep *old, const BetweenStep *now, uns
     for (unsigned w = 0, next = 0; w < BT_WORLDS && best * 2 < pairs; ++w) {
         double a[4][4], b[4][4], back[4][4], whole[4][4];
         unsigned fit = 0, in_front = 0;
+        between_later(0);
         while (next < pairs && tried[next]) ++next;
         if (next == pairs) break;
         const BetweenDraw *d = &now->draw[list[next]];
@@ -581,6 +585,7 @@ static void between_settle(BetweenStep *old, BetweenStep *now)
         BetweenDraw *d = &now->draw[i];
         double m[4][4];
         first[i] = BT_NONE;
+        if (!(i & 127u)) between_later(0);
         if (d->pair == BT_NONE) continue;
         if (mid.still & (1u << d->view)) {
             d->pair = BT_NONE;
@@ -596,6 +601,7 @@ static void between_settle(BetweenStep *old, BetweenStep *now)
         BetweenDraw *d = &now->draw[i];
         double best = BT_NEAR;
         if (first[i] == BT_NONE) continue;
+        between_later(0);
         for (uint32_t j = 0; j < old->n; ++j) {
             if (old->draw[j].key != d->key || old->draw[j].pair != BT_NONE) continue;
             const double distance_cm = between_moved(old, &old->draw[j], now, d);

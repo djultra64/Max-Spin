@@ -1588,17 +1588,18 @@ static void expect_told(uint64_t present, uint64_t source, PcVkResult result, ui
 static void second_picture_first(void)
 {
     static PcVkFrameEvent events[512];
-    enum { STEPS = 43 };
+    enum { STEPS = 49 };
     const uint32_t color = 0x80100000u;
     PcVkFrame frame;
     PcVkBetweenCost cost;
     PcVkKept out;
     uint64_t kept_id = 0, handed[STEPS + 8] = {0};
+    unsigned no_image = 0;
     int begun = 0;
     if (!bare_window(color)) return;
     pc_vk_frame_events(events, 512, NULL);
     for (uint64_t id = 4; id < 4 + STEPS; ++id) {
-        const unsigned kind = id % 7;
+        const unsigned kind = id % 8;
         if (!begun) moved_step(color, (unsigned)id, 0);
         begun = 0;
         if (kind == 6 && id > 20) {
@@ -1608,11 +1609,18 @@ static void second_picture_first(void)
         }
         int second = 0;
         if (kind != 4) {
+            if (kind == 0 && kept_id) while (now_ns() < pc_vk_later_due()) { }
             const PcVkBetweenResult result = pc_vk_draw_between(half_bank, 0, &cost);
             second = result == PC_VK_BETWEEN_DRAWN;
-            CHECK(second || (kind == 6 && id > 20) || kind == 0, "step %u: %s", (unsigned)id, pc_vk_between_refusal());
+            if (kind == 0 && kept_id) {                 /* the one before was due in this */
+                CHECK(!pc_vk_later_due() && pc_vk_kept_outcome(&out) && out.present_id == kept_id &&
+                      out.result == PC_VK_QUEUED, "step %u: the one before", (unsigned)id);
+                expect_told(kept_id, kept_id, PC_VK_QUEUED, PC_VK_PICTURE_TITLE, 1);
+                kept_id = 0;
+            }
+            CHECK(second || (kind >= 6 && id > 20), "step %u: %s", (unsigned)id, pc_vk_between_refusal());
         }
-        const uint64_t due = now_ns() + 6000000u;
+        const uint64_t due = now_ns() + (kind == 7 ? 1000000u : 6000000u);
         pc_vk_between_keep(kind == 5 ? 0 : due);
         pc_vk_identify_present(id);
         CHECK(pc_vk_select_display(color) == 1, "select the title's picture");
@@ -1632,6 +1640,12 @@ static void second_picture_first(void)
             continue;
         }
         CHECK(pc_vk_later_due() == due && pc_vk_title_queued_ns() == PC_VK_NS_UNKNOWN, "it is not shown yet");
+        /* With one image left over from the step before, the window can be out of
+         * them for a moment. Then there is only the title's. */
+        if (kind == 3 && second && !pc_vk_between_took() && !strcmp(pc_vk_between_refusal(), "no image of the window free")) {
+            second = 0;
+            ++no_image;
+        }
         CHECK(pc_vk_between_took() == second, "step %u: %s", (unsigned)id, pc_vk_between_refusal());
         if (second) expect_told(0, id - 1, PC_VK_QUEUED, PC_VK_PICTURE_BETWEEN, 0);
         kept_id = id;
@@ -1652,6 +1666,7 @@ static void second_picture_first(void)
             kept_id = 0;
             continue;
         case 3: continue;                               /* the next present does it */
+        case 7: continue;                               /* the next picture in between does */
         }
         CHECK(pc_vk_show_later() == 1 && !pc_vk_later_due() && !pc_vk_show_later(), "shown, and only once");
         CHECK(pc_vk_kept_outcome(&out) && out.present_id == id && out.due_ns == due && out.result == PC_VK_QUEUED,
@@ -1682,6 +1697,7 @@ static void second_picture_first(void)
         ++at;
     }
     CHECK(at == g_expected_n, "%u of %u told", at, g_expected_n);
+    CHECK(no_image <= 2, "%u times no image", no_image);
     for (unsigned i = 0; i < STEPS - 2; ++i) CHECK(retired[i] == 1, "%u retired %u times", i + 4, retired[i]);
     printf("  %u told\n", at);
     pc_vk_keep_draws(0);

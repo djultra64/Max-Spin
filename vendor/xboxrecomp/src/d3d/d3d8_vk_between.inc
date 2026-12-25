@@ -99,6 +99,8 @@ static struct {
 } later;
 static int between_pairs;               /* pc_vk_between_pairs */
 static int later_present(void);
+/* Asked in all longer work of this file: it is not to be late for that. */
+static void later_poll(void) { if (later.waiting && clock_ns() >= later.due) (void)later_present(); }
 
 const char *pc_vk_between_refusal(void) { return between.refusal ? between.refusal : "none"; }
 unsigned pc_vk_between_redone(void) { return between.redone; }
@@ -405,6 +407,7 @@ static const char *between_mark(RtColor *shown)
     do {
         const uint32_t look = ++between.look;
         RtColor *c = NULL;
+        later_poll();
         uint32_t state = 0;
         unsigned draws = 0;
         added = 0;
@@ -513,6 +516,7 @@ static const char *between_prove(RtColor *shown, unsigned *sets)
         if (rt_depths[i]->packed) rt_depths[i]->packed->again.ready = 0;
     }
     for (size_t i = 0; i < kept.end; ++i) {
+        if (!(i & 255u)) later_poll();
         const HeldCommand *k = &kept.list[i];
         RtColor *color;
         RtDepth *depth;
@@ -1078,6 +1082,7 @@ static int between_record(const RtColor *c, PcVkBetweenBank bank, const Twin **s
     uint32_t place = 0;
     for (size_t i = 0; i < kept.end; ++i) {
         HeldCommand k = kept.list[i];
+        if (!(i & 63u)) later_poll();
         RtColor *color_of;
         RtDepth *depth_of;
         if (between_copied(&k, &color_of, &depth_of)) {

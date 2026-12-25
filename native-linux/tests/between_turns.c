@@ -152,7 +152,8 @@ PcVkBetweenResult pc_vk_draw_between(PcVkBetweenBank bank, uint64_t latest, PcVk
     if (v.missing) return PC_VK_BETWEEN_REFUSED;
     if (!v.submit_at) v.submit_at = now;
     if (v.result != PC_VK_BETWEEN_DRAWN) return v.result;
-    now += v.title_ns + v.second_ns;
+    for (const uint64_t end = now + v.title_ns + v.second_ns; now < end; now += MS / 4)
+        if (v.waiting && now >= v.kept_due) pc_vk_show_later();         /* as the renderer does in its work */
     *cost = (PcVkBetweenCost){ v.title_ns, v.second_ns, v.title_ns, 0 };
     v.ready = 1;
     (void)latest;
@@ -378,6 +379,13 @@ static void check_constant(void)
     settle(R);
     EXPECT(2, id, LATER);
     CHECK(between_shown() > 25 && mid.delayed == 0, "%u in between", between_shown());
+
+    /* The one before is due while the picture in between is drawn. */
+    BEGIN();
+    run(REPLAY(1, .cut = 1, .work = 14 * MS), 20);
+    settle(R);
+    EXPECT(2, id, LATER);
+    CHECK(between_shown() == 19 && !mid.delayed && !mid.left_out, "%u in between", between_shown());
 
     /* One that is finished after its slot, and ticks that come late. */
     BEGIN();
