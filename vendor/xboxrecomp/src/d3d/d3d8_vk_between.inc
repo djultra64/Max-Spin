@@ -1194,6 +1194,8 @@ static int between_submit(void)
     return device_ok(result, "submit the second picture");
 }
 
+#define BETWEEN_COARSE_NS 3000000u
+
 /* 1 when it has signaled, 0 when it has not by then, -1 on an error. The time
  * of a title's picture that is still to be shown can come meanwhile. */
 static int between_wait(VkFence fence, uint64_t latest_ns)
@@ -1204,10 +1206,19 @@ static int between_wait(VkFence fence, uint64_t latest_ns)
         const uint64_t now = clock_ns();
         if (latest_ns) left = latest_ns > now ? latest_ns - now : 0;
         const int turn = later.waiting && (!latest_ns || later.due < latest_ns);
-        if (turn) left = later.due > now ? later.due - now : 0;
+        /* A wait of the driver can end 3 ms after its time. So the last of the
+         * way to a turn is taken in short steps. */
+        if (turn) left = later.due > now + BETWEEN_COARSE_NS ? later.due - now - BETWEEN_COARSE_NS : 0;
         r = vkWaitForFences(vk.dev, 1, &fence, VK_TRUE, left);
         if (!turn || r != VK_TIMEOUT) break;
-        (void)later_present();
+        if (clock_ns() >= later.due) (void)later_present();
+        else if (!left) {
+#ifdef _WIN32
+            SwitchToThread();
+#else
+            nanosleep(&(struct timespec){ .tv_nsec = 50000 }, NULL);
+#endif
+        }
     }
     if (r == VK_TIMEOUT && latest_ns) return 0;
     return device_ok(r, "wait for the second picture") ? 1 : -1;
