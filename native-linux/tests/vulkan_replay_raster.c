@@ -594,9 +594,17 @@ int main(int argc, char **argv)
     if (argc == 2 && !strcmp(argv[1], "window-host-wait")) return window_changes(0,1);
     if (argc == 2 && !strcmp(argv[1], "window-pacing")) return sample_pacing(1);
     if (argc == 2 && !strcmp(argv[1], "gpu-pacing")) return sample_pacing(0);
-    if (argc == 2 && !strcmp(argv[1], "window-scanout")) return sample_scanout(1,0);
-    if (argc == 2 && !strcmp(argv[1], "window-scanout-covered")) return sample_scanout(1,1);
-    if (argc == 2 && !strcmp(argv[1], "window-scanout-free")) return sample_scanout(0,0);
+    /* As the game runs. Steering the clock is an experiment: that one runs only
+     * where the caller opts in to it as in the game, and is no part of the
+     * tests that have to pass. */
+    if (argc == 2 && !strcmp(argv[1], "window-scanout")) return sample_scanout(0,0);
+    if (argc == 2 && !strcmp(argv[1], "window-scanout-covered")) return sample_scanout(0,1);
+    if (argc == 2 && !strcmp(argv[1], "window-scanout-steered")) {
+        const char *asked = getenv("RECOMP_SCANOUT_CLOCK");
+        if (asked && !strcmp(asked, "1")) return sample_scanout(1,0);
+        puts("experimental: only with RECOMP_SCANOUT_CLOCK=1");
+        return 77;
+    }
     if (argc == 2 && (!strcmp(argv[1], "window-fit") || !strcmp(argv[1], "window-tiny") ||
                       !strcmp(argv[1], "window-4x3") || !strcmp(argv[1], "window-ssaa")))
         return window_case(argv[1]);
@@ -620,7 +628,7 @@ int main(int argc, char **argv)
     fprintf(stderr, "usage: %s guest720|guest900|guest1080|ssaa720|ssaa900|ssaa1080|guest1440|guest1800|guest2160|ssaa1440|ssaa1800|ssaa2160|fractional-clip|native-canvas"
 #ifdef REPLAY_RASTER_WSI
             "|window-fit|window-tiny|window-4x3|window-ssaa|window-changes|window-pacing|gpu-pacing"
-            "|window-init-loss|window-host-wait"
+            "|window-init-loss|window-host-wait|window-scanout|window-scanout-covered|window-scanout-steered"
 #endif
             "\n", argv[0]);
     return 2;

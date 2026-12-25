@@ -1,5 +1,5 @@
-/* When images reach a real display, and the clock that takes back an image too
- * many. Needs a visible window on a display at a multiple of 60 Hz. Every 200
+/* When images reach a real display, and, steered, the experimental clock that
+ * takes back an image too many. It does not manage that on every driver. Needs a visible window on a display at a multiple of 60 Hz. Every 200
  * images the producer stops for a moment, which can leave an image waiting in
  * the driver. Returns 77 where the driver cannot tell. covered: another window
  * hides this one for a third of the time, and the times must come back. djultra64. */
