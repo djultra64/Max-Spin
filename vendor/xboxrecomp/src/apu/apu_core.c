@@ -142,14 +142,29 @@ int xbox_ApuIrqPending(void)
 {
     return InterlockedCompareExchange(&s_irq_line, 0, 0) != 0;
 }
+static bool irq_wanted(MCPXAPUState *d)
+{
+    const uint32_t enabled = qatomic_read(&d->regs[NV_PAPU_IEN]);
+    return (enabled & NV_PAPU_ISTS_GINTSTS) &&
+           (qatomic_read(&d->regs[NV_PAPU_ISTS]) & ~NV_PAPU_ISTS_GINTSTS & enabled);
+}
+/* From the registers, for the caller that is about to call the title: the line
+ * may have been answered by another one since it was looked at. */
+int xbox_ApuIrqLive(void)
+{
+    return g_state && irq_wanted(g_state);
+}
+/* The frame thread raises a source while the title acknowledges another. The
+ * last one here sees both, so the line ends up as the registers say. */
+static volatile LONG s_irq_busy;
 static void update_irq(MCPXAPUState *d)
 {
+    while (InterlockedExchange(&s_irq_busy, 1))
+        ;
     if (d->regs[NV_PAPU_FECTL] & NV_PAPU_FECTL_FEMETHMODE_TRAPPED) {
         qatomic_or(&d->regs[NV_PAPU_ISTS], NV_PAPU_ISTS_FETINTSTS);
     }
-    if ((d->regs[NV_PAPU_IEN] & NV_PAPU_ISTS_GINTSTS) &&
-        ((d->regs[NV_PAPU_ISTS] & ~NV_PAPU_ISTS_GINTSTS) &
-         d->regs[NV_PAPU_IEN])) {
+    if (irq_wanted(d)) {
         qatomic_or(&d->regs[NV_PAPU_ISTS], NV_PAPU_ISTS_GINTSTS);
         if (!InterlockedExchange(&s_irq_line, 1))
             apu_wait_event(APU_WAIT_LINE, 1, d->regs[NV_PAPU_ISTS], d->regs[NV_PAPU_FECTL]);
@@ -160,6 +175,7 @@ static void update_irq(MCPXAPUState *d)
             apu_wait_event(APU_WAIT_LINE, 0, d->regs[NV_PAPU_ISTS], d->regs[NV_PAPU_FECTL]);
         pci_irq_deassert(PCI_DEVICE(d));
     }
+    InterlockedExchange(&s_irq_busy, 0);
 }
 
 /* ============================================================
@@ -206,6 +222,10 @@ void mcpx_apu_write(void *opaque, hwaddr addr, uint64_t val,
         qatomic_and(&d->regs[NV_PAPU_ISTS], ~(uint32_t)val);
         update_irq(d);
         qemu_cond_broadcast(&d->cond);
+        break;
+    case NV_PAPU_IEN:       /* masking or unmasking a source moves the line */
+        qatomic_set(&d->regs[NV_PAPU_IEN], (uint32_t)val);
+        update_irq(d);
         break;
     case NV_PAPU_FECTL:
     case NV_PAPU_SECTL:

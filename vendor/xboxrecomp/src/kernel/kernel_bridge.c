@@ -3050,7 +3050,7 @@ static void bridge_KeInitializeInterrupt(void)
  * a title connects a handful, so the whole thing is smaller than the comment.
  */
 #define XBOX_MAX_VECTORS 32
-static uint32_t g_connected_isr[XBOX_MAX_VECTORS];   /* KINTERRUPT guest VA */
+static _Atomic uint32_t g_connected_isr[XBOX_MAX_VECTORS];   /* KINTERRUPT guest VA */
 
 /* BOOLEAN KeConnectInterrupt(PKINTERRUPT Interrupt) */
 static void bridge_KeConnectInterrupt(void)
@@ -5150,8 +5150,8 @@ static void bridge_KeCancelTimer(void)
 /* ── KeDisconnectInterrupt (ordinal 100, 1 arg) */
 static void bridge_KeDisconnectInterrupt(void)
 {
-    g_eax = (uint32_t)xbox_KeDisconnectInterrupt(
-        (PXBOX_KINTERRUPT)XBOX_TO_NATIVE(STACK_ARG(0)));
+    isr_forget(g_connected_isr, XBOX_MAX_VECTORS, STACK_ARG(0));
+    g_eax = (uint32_t)xbox_KeDisconnectInterrupt((PXBOX_KINTERRUPT)XBOX_TO_NATIVE(STACK_ARG(0)));
 }
 
 /* ── KeSetBasePriorityThread (ordinal 143, 2 args) */

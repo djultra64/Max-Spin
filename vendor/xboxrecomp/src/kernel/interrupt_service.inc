@@ -8,6 +8,8 @@
  * are its own, so neither keeps another thread out. The claim does. Its owner
  * also keeps the guest CPU until the routine has returned: on Windows because
  * it owns a host lock, on other hosts through guest_turn_keep. */
+#include <stdatomic.h>
+
 #ifdef _WIN32
 #define isr_keep_turn()      1
 #define isr_keep_end(kept)   ((void)(kept))
@@ -64,4 +66,14 @@ static inline int isr_raise(uint32_t vector, int answered, int *claimed)
     *claimed = kernel_raise_interrupt(vector);
     isr_leave(kept);
     return 1;
+}
+
+/* A disconnected object leaves its slot, unless another one was connected there
+ * since. */
+static inline void isr_forget(_Atomic uint32_t *slot, unsigned slots, uint32_t object)
+{
+    for (unsigned i = 0; i < slots; ++i) {
+        uint32_t mine = object;
+        if (mine) atomic_compare_exchange_strong(&slot[i], &mine, 0u);
+    }
 }

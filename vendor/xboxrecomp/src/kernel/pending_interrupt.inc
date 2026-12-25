@@ -18,7 +18,8 @@
 #define APU_INTERRUPT_VECTOR 5u
 #define APU_INTERRUPT_ROUNDS 4      /* level-triggered: again while it is up */
 
-extern int xbox_ApuIrqPending(void);
+extern int xbox_ApuIrqPending(void);    /* the line, as last published */
+extern int xbox_ApuIrqLive(void);       /* the enabled sources, now */
 extern RECOMP_TLS uint32_t g_ebp;
 
 /* Call the title's service routine once. Negative when it was not called; the
@@ -30,6 +31,11 @@ static int kernel_apu_deliver(int nested)
 
     if (!isr_enter(nested, &kept))
         return -1;
+    /* Another thread can have answered since the line was looked at. */
+    if (!xbox_ApuIrqLive()) {
+        isr_leave(kept);
+        return -1;
+    }
     apu_wait_event(APU_WAIT_ISR_BEGIN, (uint32_t)nested, 0, 0);
     claimed = kernel_raise_interrupt(APU_INTERRUPT_VECTOR);
     apu_wait_event(APU_WAIT_ISR_END, (uint32_t)nested, (uint32_t)claimed, 0);
