@@ -297,6 +297,13 @@ if(WIN32)
 else()
     target_link_libraries(topspin_apu_interrupt_test PRIVATE platform m)
 endif()
+# Who runs during a service routine: the kernel bridge itself, its interrupt
+# levels and the guest CPU of the hosts that have no threads of one processor.
+if(NOT WIN32)
+    add_executable(topspin_interrupt_point_test EXCLUDE_FROM_ALL tests/interrupt_point.c)
+    target_include_directories(topspin_interrupt_point_test PRIVATE "${SDK}/src" "${SDK}/src/kernel" "${SDK}/src/apu" "${SDK}/src/nv2a")
+    target_link_libraries(topspin_interrupt_point_test PRIVATE xbox_kernel xbox_video xbox_apu xbox_d3d8 xbox_nv2a xbox_usb xbox_input platform m)
+endif()
 # Native intro-movie overlay: direct surface mapping, executor and the real
 # canvas with synthetic pictures. tests/overlay_guest.py covers the guest side.
 add_executable(topspin_overlay_plane_test EXCLUDE_FROM_ALL tests/overlay_plane.c
