@@ -1,0 +1,738 @@
+/* The picture in between through whole waits for the display, with a clock, a
+ * display and a renderer of its own: which image gets which refresh at the
+ * start and at every end of a replay, what counts as a delay, what is tried and
+ * which views move. The code under test is nv2a_between.inc itself, called as
+ * the executor calls it. djultra64. */
+#include <math.h>
+#include <stdarg.h>
+#include <stddef.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include "kernel/pc_frame_tag.h"
+#include "kernel/nv2a_vsh_interp.h"
+#include "d3d/pc_vulkan.h"
+
+static unsigned errors, test_line;
+#define CHECK(x, ...) do { if (!(x) && errors++ < 12) { fprintf(stderr, "line %d (from %u): %s: ", __LINE__, test_line, #x); \
+    fprintf(stderr, "" __VA_ARGS__); fputc('\n', stderr); } } while (0)
+#define MS 1000000ull
+#define R 16666667ull
+
+/* ── The clock and the display ─────────────────────────────────────────── */
+static uint64_t now, slot, tick, release_at;    /* release_at: the picture is let go, 0 if it was at once */
+static int slot_known;
+static uint64_t pc_commands_now(void) { return now; }
+static int guest_turn_leave(void) { return 1; }
+static void guest_turn_return(int left) { (void)left; }
+static int nv2a_flip_stalled(void) { return now < release_at; }
+static int nv2a_flip_wait_until(uint64_t t)
+{
+    if (now < release_at && now < t) now = t < release_at ? t : release_at;
+    return now < release_at;
+}
+static uint64_t next_flip(uint64_t *before) { *before = slot - R; return slot_known && nv2a_flip_stalled() ? slot : 0; }
+static const PcFrameCallbacks host = { .next_flip = next_flip };
+const PcFrameCallbacks *pc_frame_callbacks(void) { return &host; }
+
+/* ── The renderer ──────────────────────────────────────────────────────── */
+typedef struct { uint64_t at, id; } Shown;      /* id: 0 for one in between */
+static struct {
+    Shown shown[4096];
+    unsigned n;
+    uint64_t kept, kept_due, keep, queued, late_ns, submit_at, prepare_before;
+    int waiting, told, ready, took, can_keep, refuse_keep, window_refuses;
+    PcVkKept out;
+    unsigned draws, submits, prepares, parts_on, waits, made, missing;
+    int parts, keeping;
+    uint64_t title_ns, second_ns, prepare_ns;
+    PcVkBetweenResult result;           /* of the next drawing */
+    int display;                        /* the driver tells its times: 0 no, 1 yes, 2 never answers */
+    uint64_t missed;                    /* this picture is shown a refresh late */
+    PcVkBetweenBank bank;
+} v;
+static void show(uint64_t id) { v.shown[v.n++] = (Shown){ now, id }; }
+static void told(PcVkResult result)
+{
+    v.waiting = 0;
+    v.told = 1;
+    v.out = (PcVkKept){ v.kept, v.kept_due, result == PC_VK_QUEUED ? now : PC_VK_NS_UNKNOWN, result };
+}
+int pc_vk_can_keep(void) { return v.can_keep; }
+int pc_vk_between_took(void) { return v.took; }
+void pc_vk_between_forget(void) { v.ready = 0; }
+void pc_vk_between_pairs(int on) { (void)on; }
+void pc_vk_between_keep(uint64_t due) { v.keep = due; }
+uint64_t pc_vk_later_due(void) { return v.waiting ? v.kept_due : 0; }
+int pc_vk_show_later(void)
+{
+    if (!v.waiting) return 0;
+    now += v.late_ns;
+    if (v.window_refuses) { told(PC_VK_SKIPPED); return -1; }
+    show(v.kept);
+    told(PC_VK_QUEUED);
+    return 1;
+}
+void pc_vk_drop_later(void) { if (v.waiting) told(PC_VK_SKIPPED); }
+int pc_vk_kept_outcome(PcVkKept *out)
+{
+    if (!v.told) return 0;
+    v.told = 0;
+    *out = v.out;
+    return 1;
+}
+static void renderer_present(uint64_t id)
+{
+    v.took = 0;
+    pc_vk_drop_later();
+    now += 200000;
+    if (v.keep && !v.refuse_keep) {
+        if (v.ready) { show(0); v.took = 1; }
+        v.waiting = 1;
+        v.kept = id;
+        v.kept_due = v.keep;
+        v.queued = PC_VK_NS_UNKNOWN;
+    } else {
+        now += v.late_ns;
+        show(id);
+        v.queued = now;
+    }
+    v.ready = 0;
+    v.keep = 0;
+    v.submit_at = 0;
+}
+uint64_t pc_vk_title_queued_ns(void) { return v.queued; }
+int pc_vk_title_shown(uint64_t id, uint64_t *flip)
+{
+    if (!v.display) return -1;
+    if (v.display == 2) return 0;
+    for (unsigned i = v.n; i-- > 0; )
+        if (v.shown[i].id == id) {
+            if (now < v.shown[i].at + 20 * MS) return 0;
+            *flip = v.shown[i].at + 10 * MS + (v.missed == id ? R : 0);
+            return 1;
+        }
+    return -1;
+}
+unsigned pc_vk_between_delayed(void) { return v.waits; }
+unsigned pc_vk_between_redone(void) { return 0; }
+const char *pc_vk_between_refusal(void) { return "a reason"; }
+const char *pc_vk_between_off(void) { return NULL; }
+void pc_vk_between_log(int on) { (void)on; }
+const char *pc_vk_between_check(char *s, uint32_t n) { if (n) *s = 0; return "ok"; }
+const char *pc_vk_between_detail(void) { return ""; }
+void pc_vk_between_rest(void) {}
+void pc_vk_between_parts(int on) { v.parts = on; v.parts_on += on != 0; }
+void pc_vk_keep_draws(int on) { v.keeping = on; }
+uint64_t pc_vk_recent_gpu_ns(void) { return v.title_ns; }
+void pc_vk_between_submit(void) { ++v.submits; if (!v.submit_at) v.submit_at = now; }
+uint64_t pc_vk_between_title(uint64_t latest)
+{
+    const uint64_t end = v.submit_at + v.title_ns;
+    if (now < end && end < latest) now = end;
+    return v.title_ns;
+}
+int pc_vk_between_prepare(uint64_t before)
+{
+    ++v.prepares;
+    CHECK(v.submit_at, "surfaces before the title's own work");
+    v.prepare_before = before;
+    now += v.prepare_ns;
+    const unsigned made = v.missing;
+    v.missing = 0;
+    v.made += made;
+    return (int)made;
+}
+PcVkBetweenResult pc_vk_draw_between(PcVkBetweenBank bank, uint64_t latest, PcVkBetweenCost *cost)
+{
+    *cost = (PcVkBetweenCost){ PC_VK_NS_UNKNOWN, PC_VK_NS_UNKNOWN, PC_VK_NS_UNKNOWN, v.missing != 0 };
+    v.bank = bank;
+    ++v.draws;
+    if (v.missing) return PC_VK_BETWEEN_REFUSED;
+    if (!v.submit_at) v.submit_at = now;
+    if (v.result != PC_VK_BETWEEN_DRAWN) return v.result;
+    now += v.title_ns + v.second_ns;
+    *cost = (PcVkBetweenCost){ v.title_ns, v.second_ns, v.title_ns, 0 };
+    v.ready = 1;
+    (void)latest;
+    return PC_VK_BETWEEN_DRAWN;
+}
+int pgraph_d3d11_between_available(void) { return 1; }
+int pgraph_d3d11_between(int present)
+{
+    if (!present) return 1;
+    if (!v.ready) return 0;
+    v.ready = 0;
+    now += 200000;
+    show(0);
+    return 1;
+}
+void pgraph_d3d11_replay_id(uint32_t id) { (void)id; }
+void pgraph_d3d11_replay_screen(const float corner[6][4]) { (void)corner; }
+
+/* ── What the executor has beside it ───────────────────────────────────── */
+enum { IP_EMPTY, IP_FLAT, IP_RIGID, IP_SKINNED, IP_ODD, IP_SCREEN, IP_KINDS };
+enum { IP_NONE = 0xffff };
+typedef struct { uint8_t kind, base, dots, n_index, input[4], part[4]; } ProbeProgram;
+static struct { ProbeProgram program[4]; } probe = { .program = { [1] = { IP_RIGID, 96, 1, 0, {0}, {0} } } };
+static struct { uint32_t imm_count, inline_count; } s_gpu;
+typedef Nv2aVshOutput NvVshOutput;
+static PcFrameTag current;              /* of the draw */
+static float bank[NV2A_VSH_CONSTANTS][4];
+static uint32_t bank_revision;
+static const PcFrameTag *probe_tag(void) { return &current; }
+static unsigned probe_program(void) { return 1; }
+static uint64_t probe_mix(uint64_t h, uint64_t w) { h = (h ^ w) * UINT64_C(0x9E3779B97F4A7C15); return h ^ (h >> 32); }
+static uint32_t mesh;
+static uint64_t probe_signature(unsigned list, unsigned actor, unsigned inlined, int sized, uint32_t *textures)
+{ (void)inlined; (void)sized; (void)textures; return probe_mix(probe_mix(list, actor), mesh); }
+const float *nv2a_vsh_constants(uint32_t *revision) { *revision = bank_revision; return bank[0]; }
+int nv2a_vsh_run_ready(const float in[NV2A_VSH_INPUTS][4], Nv2aVshOutput *out) { (void)in; (void)out; return 0; }
+void nv2a_pb_between_poll(void);
+#include "kernel/nv2a_between.inc"
+
+/* ── The title ─────────────────────────────────────────────────────────── */
+typedef struct {
+    uint32_t phase, sequence, interval; /* interval 0: 2 */
+    int cut;
+    uint64_t work;                      /* ns until it is finished, 0: 9 ms */
+    int unknown;                        /* names no phase */
+    int views;                          /* 0: one, 1: two, 2: it does not say */
+    uint32_t inset;                     /* flags of the second view's draws; 1u << 31: they name no view */
+    float inset_cam;
+} Picture;
+static uint64_t id;
+static uint32_t update;
+static float camera;
+static uint64_t slot_of[4096];
+static int jitter;                      /* the clock lets go this much later than it said */
+
+/* 40 things that stand still, seen by a camera that moves with each step. */
+static void draws(uint32_t view, float cam, double size, uint32_t flags, int named, unsigned actors, int shadow)
+{
+    static const float point[4] = { 1, 1, 1, 1 };
+    static const uint16_t index[12];
+    for (unsigned i = 0; i < 40u + actors; ++i) {
+        const float x = (float)(i % 8) * 90 - 300, y = (float)(i / 8) * 60 - 100, z = 900 + (float)(i % 5) * 40;
+        memset(bank, 0, sizeof bank);
+        bank[58][0] = (float)(320 * size);
+        bank[58][1] = (float)(240 * size);
+        const float rows[4][4] = { { 2, 0, 0, 2 * (x - cam) }, { 0, 2, 0, 2 * y }, { 0, 0, 1, z - 10 }, { 0, 0, 1, z } };
+        memcpy(bank[96], rows, sizeof rows);
+        if (i >= 40 && shadow) memcpy(bank[99], (const float[4]){ 0, 0, 0, 1 }, sizeof bank[99]);
+        ++bank_revision;
+        mesh = i;
+        const uint32_t valid = current.valid;
+        current.flags = flags;
+        if (named) current.valid |= PC_TAG_HAS_VIEW, current.view = view;
+        if (i >= 40) current.valid |= PC_TAG_HAS_ACTOR, current.actor = i - 39;
+        if (between_on) between_draw(point, 100, 1, 5, index, 12);
+        current.valid = valid;
+        current.flags = 0;
+    }
+}
+
+/* One picture as the executor sees it: tags, draws, the wait and the present. */
+static void picture(const Picture *asked)
+{
+    Picture whole = *asked, *const p = &whole;
+    if (!p->interval) p->interval = 2;
+    if (!p->work) p->work = 9 * MS;
+    PcFrameTag t = { .present_id = ++id, .version = 1, .valid = PC_TAG_HAS_PRESENT | PC_TAG_HAS_INTERVAL,
+                     .interval = p->interval };
+    ++update;
+    if (!p->unknown) {
+        t.valid |= PC_TAG_HAS_PHASE | PC_TAG_HAS_SEQUENCE | PC_TAG_HAS_UPDATE | PC_TAG_HAS_SHOT;
+        t.phase = p->phase;
+        t.sequence = p->sequence;
+        t.update = update;
+        t.shot = 1;
+        if (p->views != 2) t.valid |= PC_TAG_HAS_VIEW_COUNT, t.view_count = 1 + (p->views == 1);
+    }
+    if (p->cut) t.flags |= PC_TAG_DISCONTINUITY;
+    current = t;
+    current.flags = 0;
+    if (between_use) between_tag(&t);
+    /* The work, with a look at the clock now and then. */
+    const uint64_t end = now + p->work;
+    while (now < end) {
+        now += end - now < MS / 2 ? end - now : MS / 2;
+        if (mid.later) between_later(0);
+    }
+    camera += 2;
+    draws(0, camera, 1, p->cut ? PC_TAG_DISCONTINUITY : 0, 1, 0, 0);
+    if (p->views == 1) draws(1, p->inset_cam ? p->inset_cam : camera, 0.3, p->inset & 0xff, !(p->inset >> 31), 0, 0);
+    /* The display. */
+    const uint64_t due = tick + p->interval * R;
+    slot = due;
+    slot_of[id] = due;
+    release_at = due > now ? due + (uint64_t)jitter : 0;
+    tick = due > now ? due : now;
+    if (between_mode()) between_show(&t);
+    between_later_wait(&t);
+    const int waited = nv2a_flip_stalled();
+    if (now < release_at) now = release_at + 100000;
+    release_at = 0;
+    if (between_use) between_released(&t, waited);
+    renderer_present(id);
+    if (between_use) between_presented(&t);
+}
+static void run(Picture p, unsigned n)
+{
+    for (unsigned i = 0; i < n; ++i) {
+        picture(&p);
+        p.cut = 0;
+    }
+}
+static void settle(uint64_t ns)
+{
+    const uint64_t end = now + ns;
+    while (now < end) { now += MS / 2; if (mid.later) between_later(0); }
+}
+#define REPLAY(seq, ...) (Picture){ .phase = PC_TAG_PHASE_REPLAY, .sequence = seq, ## __VA_ARGS__ }
+#define SCENE(seq, ...) (Picture){ .phase = PC_TAG_PHASE_REACTION, .sequence = seq, ## __VA_ARGS__ }
+#define LIVE(n) (Picture){ .phase = PC_TAG_PHASE_LIVE, .interval = n }
+#define OF(what, n) (Picture){ .phase = PC_TAG_PHASE_ ## what, .interval = n }
+
+static void begin(unsigned line)
+{
+    test_line = line;
+    BetweenStep *const a = mid.step[0], *const b = mid.step[1];
+    memset(&mid, 0, sizeof mid);
+    memset(&v, 0, sizeof v);
+    mid.step[0] = a;
+    mid.step[1] = b;
+    if (a) a->n = a->banks = 0, b->n = b->banks = b->revision = b->cut_views = b->view_count = 0;
+    v.can_keep = slot_known = 1;
+    v.title_ns = v.second_ns = 3 * MS;
+    v.result = PC_VK_BETWEEN_DRAWN;
+    v.queued = PC_VK_NS_UNKNOWN;
+    jitter = 0;
+    between_on = between_closed = between_two = 0;
+    between_let_go = 0;
+    now += 100 * MS;
+    tick = now;
+    release_at = 0;
+    id = 0;
+    picture(&OF(LIVE, 1));
+}
+#define BEGIN() begin(__LINE__)
+
+/* When this picture was shown after its slot, or -1 if never. Twice is an error. */
+static int64_t behind(uint64_t which)
+{
+    int64_t at = -1;
+    unsigned times = 0;
+    for (unsigned i = 0; i < v.n; ++i) if (v.shown[i].id == which) ++times, at = (int64_t)(v.shown[i].at - slot_of[which]);
+    CHECK(times < 2, "picture %llu shown %u times", (unsigned long long)which, times);
+    return at;
+}
+static unsigned between_shown(void) { unsigned n = 0; for (unsigned i = 0; i < v.n; ++i) n += !v.shown[i].id; return n; }
+enum { NOW, LATER, NEVER };
+static void expect(unsigned line, uint64_t from, uint64_t to, int when)
+{
+    test_line = line;
+    for (uint64_t i = from; i <= to; ++i) {
+        const int64_t at = behind(i), want = when == LATER ? (int64_t)R : 0;
+        if (when == NEVER) CHECK(at == -1, "picture %llu was shown", (unsigned long long)i);
+        else CHECK(at >= want && at < want + (int64_t)MS, "picture %llu: %lld us after its slot", (unsigned long long)i,
+                   (long long)at / 1000);
+    }
+    /* Nothing goes back. */
+    uint64_t last = 0;
+    for (unsigned i = 0; i < v.n; ++i) {
+        if (v.shown[i].id) {
+            CHECK(v.shown[i].id > last, "order");
+            last = v.shown[i].id;
+        }
+        if (i) CHECK(v.shown[i].at >= v.shown[i - 1].at, "time");
+    }
+}
+#define EXPECT(...) expect(__LINE__, __VA_ARGS__)
+
+/* The first picture of a replay and every other come one refresh later, with a
+ * picture in between or without. */
+static void check_constant(void)
+{
+    BEGIN();
+    run(LIVE(1), 5);                                    /* 1..6 */
+    run(REPLAY(1, .cut = 1), 40);                       /* 7..46 */
+    run(LIVE(1), 5);
+    EXPECT(2, 6, NOW);
+    EXPECT(7, 45, LATER);
+    EXPECT(47, 51, NOW);
+    CHECK(between_shown() == 39 && mid.delayed == 0, "%u in between, %u delays", between_shown(), mid.delayed);
+
+    /* Shown, failed, shown: attempts without a picture, refusals, pauses. */
+    BEGIN();
+    run(REPLAY(1, .cut = 1), 6);
+    for (unsigned i = 0; i < 30; ++i) {
+        v.result = i % 3 ? PC_VK_BETWEEN_DRAWN : i % 2 ? PC_VK_BETWEEN_NO_TIME : PC_VK_BETWEEN_REFUSED;
+        run(REPLAY(1), 1);
+    }
+    v.result = PC_VK_BETWEEN_NO_TIME;
+    run(REPLAY(1), 40);
+    v.result = PC_VK_BETWEEN_DRAWN;
+    run(REPLAY(1, .cut = 1), 20);                       /* a cut in the replay */
+    settle(R);
+    EXPECT(2, id, LATER);
+    CHECK(between_shown() > 25 && mid.delayed == 0, "%u in between", between_shown());
+
+    /* One that is finished after its slot, and ticks that come late. */
+    BEGIN();
+    run(REPLAY(1, .cut = 1), 6);
+    run(REPLAY(1, .work = 34 * MS), 1);
+    run(REPLAY(1), 6);
+    jitter = 1500000;
+    run(REPLAY(1), 6);
+    jitter = 0;
+    settle(R);
+    EXPECT(2, 7, LATER);
+    EXPECT(8, 8, LATER);
+    EXPECT(9, id, LATER);
+}
+
+/* Whatever comes after a replay has its own time, and the last picture of the
+ * replay makes way for it. */
+static void check_ends(void)
+{
+    static const struct { const char *what; Picture next; int last; } ends[] = {
+        { "end or skip, live at 60", { .phase = PC_TAG_PHASE_LIVE, .interval = 1 }, NEVER },
+        { "end or skip, live at 30", { .phase = PC_TAG_PHASE_LIVE, .interval = 2 }, LATER },
+        { "live, finished at once", { .phase = PC_TAG_PHASE_LIVE, .interval = 1, .work = MS }, NEVER },
+        { "a wipe", { .phase = PC_TAG_PHASE_WIPE, .interval = 1 }, NEVER },
+        { "pause menu", { .phase = PC_TAG_PHASE_PAUSED, .interval = 1 }, NEVER },
+        { "instant replay menu", { .phase = PC_TAG_PHASE_PAUSED, .interval = 2 }, LATER },
+        { "another mode", { .unknown = 1, .interval = 1 }, NEVER },
+        { "another mode, loading", { .phase = PC_TAG_PHASE_LOAD, .interval = 2 }, LATER },
+        { "after the last point: a scene", { .phase = PC_TAG_PHASE_REACTION, .sequence = 9, .interval = 2 }, LATER },
+        { "after the last point: walk-on", { .phase = PC_TAG_PHASE_INTRO, .interval = 2 }, LATER },
+    };
+    for (unsigned e = 0; e < sizeof ends / sizeof *ends; ++e)
+        for (unsigned length = 1; length < 5; ++length)
+            for (int known = 0; known < 2; ++known) {   /* also if the host does not know the slot */
+                const unsigned before = errors;
+                BEGIN();
+                run(LIVE(1), 3);                        /* ..4 */
+                run(REPLAY(1, .cut = 1), length);       /* 5.. */
+                slot_known = known;
+                run(ends[e].next, 4);
+                settle(2 * R);
+                EXPECT(5, 4 + length - 1, LATER);
+                EXPECT(4 + length, 4 + length, ends[e].last);
+                EXPECT(5 + length, 8 + length, NOW);
+                CHECK(!mid.later && mid.hold.state == HOLD_NONE && !v.waiting, "nothing is left");
+                if (errors != before) fprintf(stderr, "  %s, %u pictures, slot %d\n", ends[e].what, length, known);
+            }
+    /* Back to back: each has its own, and the first of the next is not lost. */
+    BEGIN();
+    run(REPLAY(1, .cut = 1), 8);
+    run(REPLAY(2, .cut = 1), 8);
+    run(REPLAY(3), 8);                                  /* without a mark */
+    run(LIVE(1), 3);
+    EXPECT(2, 24, LATER);
+    EXPECT(26, 28, NOW);
+    CHECK(between_shown() == 21, "%u in between", between_shown());
+    /* The game quits with one kept: nobody asks any more. */
+    BEGIN();
+    run(REPLAY(1, .cut = 1), 3);
+    CHECK(mid.later && v.waiting, "one is kept");
+    /* The tick lets the next one go before it was expected. */
+    BEGIN();
+    run(REPLAY(1, .cut = 1), 5);                        /* ..6 */
+    tick -= R;
+    slot_known = 0;
+    run(LIVE(2), 1);
+    EXPECT(7, 7, NOW);
+    EXPECT(6, 6, NEVER);
+}
+
+/* Inside a shot it ends once and does not begin again. After a pause the title
+ * marks a cut; without that mark the rest of it stays at its own time. */
+static void check_never_back(void)
+{
+    BEGIN();
+    run(REPLAY(1, .cut = 1), 5);                        /* 2..6 */
+    v.refuse_keep = 1;
+    run(REPLAY(1), 1);
+    v.refuse_keep = 0;
+    run(REPLAY(1), 10);                                 /* ..17 */
+    run(REPLAY(1, .cut = 1), 5);                        /* 18..22 */
+    v.can_keep = 0;
+    run(REPLAY(1), 1);
+    v.can_keep = 1;
+    run(REPLAY(1), 5);                                  /* ..28 */
+    run(OF(PAUSED, 1), 4);                              /* 29..32 */
+    run(REPLAY(1), 5);                                  /* ..37 */
+    run(OF(PAUSED, 1), 4);                              /* 38..41 */
+    run(REPLAY(1, .cut = 1), 5);                        /* 42..46 */
+    run(REPLAY(1, .interval = 1), 1);
+    run(REPLAY(1), 5);                                  /* 48..52 */
+    settle(2 * R);
+    EXPECT(2, 6, LATER);
+    EXPECT(7, 17, NOW);
+    EXPECT(18, 22, LATER);
+    EXPECT(23, 41, NOW);
+    EXPECT(42, 45, LATER);
+    EXPECT(46, 46, NEVER);                              /* its successor had the same refresh */
+    EXPECT(47, 52, NOW);
+}
+
+/* What counts as a delay, from the window and from the display. */
+static void check_delays(void)
+{
+    /* Kept, and given to the window too late: twice forgiven, then no more in
+     * between, and at the next shot the replay goes back to its own time. */
+    BEGIN();
+    run(REPLAY(1, .cut = 1), 8);
+    for (unsigned i = 0; i < 3; ++i) {
+        CHECK(mid.delayed == i && !mid.plan.ended, "%u delays", mid.delayed);
+        run(REPLAY(1), 1);
+        v.late_ns = 5 * MS;
+        settle(R);
+        v.late_ns = 0;
+        run(REPLAY(1), 9);
+    }
+    CHECK(mid.delayed == 3 && mid.plan.ended && mid.hold.state == HOLD_ON, "%u delays", mid.delayed);
+    const unsigned draws_then = v.draws;
+    uint64_t from = id + 1;
+    run(REPLAY(1), 5);
+    settle(R);
+    EXPECT(from, id, LATER);
+    from = id + 1;
+    run(REPLAY(1, .cut = 1), 5);
+    EXPECT(from, id, NOW);
+    CHECK(v.draws == draws_then, "tried again");
+    /* The next replay begins anew. */
+    from = id + 1;
+    run(REPLAY(2, .cut = 1), 5);
+    settle(R);
+    EXPECT(from, id, LATER);
+
+    /* The window refuses the one that was kept. */
+    BEGIN();
+    run(REPLAY(1, .cut = 1), 4);
+    settle(R);
+    run(REPLAY(1), 1);
+    v.window_refuses = 1;
+    settle(R);
+    v.window_refuses = 0;
+    CHECK(mid.left_out == 1 && mid.delayed == 1, "%u left out, %u delays", mid.left_out, mid.delayed);
+
+    /* A scene: at its own time, one before it. The first delay ends it. */
+    BEGIN();
+    run(SCENE(3, .cut = 1), 12);
+    EXPECT(2, id, NOW);
+    CHECK(between_shown() == 11 && !mid.held_back, "%u in between", between_shown());
+    v.late_ns = 5 * MS;
+    run(SCENE(3), 1);
+    v.late_ns = 0;
+    CHECK(mid.delayed == 1 && mid.plan.ended, "without display times the window's decide: %u", mid.delayed);
+
+    /* With display times: late at the window, in time on the screen. */
+    BEGIN();
+    v.display = 1;
+    run(SCENE(3, .cut = 1), 12);
+    v.late_ns = 5 * MS;
+    run(SCENE(3), 1);
+    v.late_ns = 0;
+    CHECK(mid.watch[(mid.watched - 1) % 8].doubted, "not yet decided");
+    run(SCENE(3), 4);
+    CHECK(!mid.delayed && !mid.plan.ended, "%u delays", mid.delayed);
+    /* And in time at the window, a refresh late on the screen: the first can
+     * have another reason, the second ends it. */
+    for (unsigned i = 1; i < 3; ++i) {
+        v.missed = id + 1;
+        run(SCENE(3), 10);
+        CHECK(mid.delayed == i && mid.plan.ended == (i == 2), "%u delays", mid.delayed);
+    }
+
+    /* A driver that never answers: it is waited for, but not for ever, and
+     * nothing is tried meanwhile. */
+    BEGIN();
+    v.display = 2;
+    run(REPLAY(1, .cut = 1), 6);
+    run(REPLAY(1), 1);
+    v.late_ns = 5 * MS;
+    settle(R);
+    v.late_ns = 0;
+    run(REPLAY(1), 1);                                  /* asks for it; this one was let go at its tick */
+    const unsigned then = v.draws;
+    run(REPLAY(1), 5);
+    CHECK(v.draws == then && !mid.delayed, "tried while in doubt");
+    run(REPLAY(1), 5);
+    CHECK(mid.delayed == 1, "%u delays", mid.delayed);
+    run(REPLAY(1), 8);
+    CHECK(v.draws > then, "never again");
+
+    /* What was left over of one passage does not touch the next. */
+    BEGIN();
+    run(SCENE(3, .cut = 1), 4);
+    run(SCENE(3, .work = 34 * MS), 1);                  /* the title's own is late */
+    CHECK(mid.plan.calm, "calm");
+    const unsigned before = v.draws;
+    run(REPLAY(1, .cut = 1), 2);
+    CHECK(v.draws == before + 1 && !mid.plan.calm, "the replay is tried at once");
+}
+
+/* A step without room costs itself. */
+static void check_room(void)
+{
+    BEGIN();
+    run(SCENE(3, .cut = 1), 6);
+    const unsigned shown = between_shown();
+    for (unsigned i = 0; i < 40; ++i) run(SCENE(3, .work = i % 4 ? 9 * MS : 17 * MS), 1);
+    CHECK(between_shown() == shown + 30 && !mid.delayed && !mid.plan.calm, "%u of 40", between_shown() - shown);
+    EXPECT(2, id, NOW);
+    /* In a replay too, and the rest is as late as ever. */
+    BEGIN();
+    run(REPLAY(1, .cut = 1), 6);
+    const unsigned first = between_shown();
+    for (unsigned i = 0; i < 40; ++i) run(REPLAY(1, .work = i % 4 ? 9 * MS : 30 * MS), 1);
+    settle(R);
+    CHECK(between_shown() >= first + 28, "%u of 40", between_shown() - first);
+    EXPECT(2, id, LATER);
+}
+
+/* Surfaces are only made after the title's work went to the GPU, for a step
+ * that lacked them, and it answers for the time. */
+static void check_prepare(void)
+{
+    BEGIN();
+    v.missing = 40;
+    run(SCENE(3, .cut = 1), 1);
+    CHECK(!v.prepares, "at a cut");
+    const uint64_t at = tick + 2 * R;
+    run(SCENE(3), 1);
+    CHECK(v.prepares == 1 && v.made == 40 && v.prepare_before <= at - 4 * MS, "made %u", v.made);
+    run(SCENE(3), 5);
+    CHECK(v.prepares == 1 && between_shown() == 5 && !mid.delayed, "%u in between", between_shown());
+    /* A call that takes longer than all there is. */
+    v.missing = 1;
+    v.prepare_ns = 40 * MS;
+    run(SCENE(3), 1);
+    CHECK(mid.overran == 1 && mid.plan.ended, "%u", mid.overran);
+    BEGIN();
+    run(SCENE(3, .cut = 1), 4);
+    v.missing = 1;                                      /* and one that comes to nothing */
+    v.prepare_ns = 40 * MS;
+    run(SCENE(3), 1);
+    CHECK(mid.overran == 1, "%u", mid.overran);
+}
+
+/* Live play costs nothing: no list, no parts, no work at the GPU. */
+static void check_live(void)
+{
+    BEGIN();
+    run(REPLAY(1, .cut = 1), 10);
+    CHECK(v.parts_on, "a replay goes to the GPU in parts");
+    PcFrameTag live = { .valid = PC_TAG_HAS_PHASE, .phase = PC_TAG_PHASE_LIVE };
+    current = (PcFrameTag){ .valid = PC_TAG_HAS_PHASE, .phase = PC_TAG_PHASE_REPLAY, .sequence = 1 };
+    between_tag(&current);
+    CHECK(v.parts && v.keeping, "in it");
+    between_tag(&live);
+    CHECK(!v.parts && !v.keeping && !between_on, "the first live command ends it");
+    run(LIVE(1), 1);
+    const unsigned submits = v.submits, draws_then = v.draws, parts = v.parts_on, prepares = v.prepares;
+    run(LIVE(1), 50);
+    run(LIVE(2), 50);
+    CHECK(v.submits == submits && v.draws == draws_then && v.parts_on == parts && v.prepares == prepares && !v.keeping &&
+          !mid.step[0]->n && !mid.step[1]->n, "work in live play");
+    EXPECT(13, id, NOW);
+    /* Nor is a replay in parts that is shown at its own time. */
+    BEGIN();
+    v.can_keep = 0;
+    run(REPLAY(1, .cut = 1), 10);
+    CHECK(!v.parts_on && !v.draws, "%u in parts", v.parts_on);
+}
+
+/* Which views move. The camera of the second one is another. */
+static int moves(unsigned first)
+{
+    const float *rows;
+    unsigned n = 0;
+    for (unsigned i = first; i < first + 40; ++i) n += between_bank(i + 1, 0, &rows) != 0;
+    return n == 40 ? 1 : n ? -1 : 0;
+}
+static void check_views(void)
+{
+    const Picture two = REPLAY(1, .views = 1);
+    struct { const char *what; Picture p; int drawn, second; } cases[] = {
+        { "both known", two, 1, 1 },
+        { "the second not named", two, 1, 0 },
+        { "the second begins a shot", two, 1, 0 },
+        { "the title does not say how many", two, 0, 0 },
+        { "one view", two, 1, 1 },
+    };
+    cases[1].p.inset = 1u << 31;
+    cases[2].p.inset = PC_TAG_VIEW_CUT;
+    cases[3].p.views = 2;
+    cases[4].p.views = 0;
+    for (unsigned i = 0; i < 5; ++i) {
+        BEGIN();
+        Picture first = cases[i].p;
+        first.cut = 1;
+        first.inset &= 1u << 31;
+        run(first, 1);
+        v.draws = 0;
+        /* As in picture(), up to the search. */
+        run(cases[i].p, 1);
+        CHECK((int)v.draws == cases[i].drawn, "%s: %u drawn", cases[i].what, v.draws);
+        if (!cases[i].drawn || cases[i].p.views != 1) continue;
+        /* The steps have changed places. */
+        BetweenStep *const x = mid.step[0];
+        mid.step[0] = mid.step[1];
+        mid.step[1] = x;
+        CHECK(moves(0) == 1, "%s: the first view", cases[i].what);
+        CHECK(moves(40) == cases[i].second, "%s: the second view is %d", cases[i].what, moves(40));
+        mid.step[1] = mid.step[0];
+        mid.step[0] = x;
+    }
+    /* The view that fills the picture cuts by itself. */
+    BEGIN();
+    BetweenStep *old = mid.step[0], *new = mid.step[1];
+    for (unsigned shadow = 0; shadow < 3; ++shadow) {
+        for (unsigned s = 0; s < 2; ++s) {
+            current = (PcFrameTag){ .valid = PC_TAG_HAS_PHASE | PC_TAG_HAS_VIEW_COUNT, .phase = PC_TAG_PHASE_REPLAY,
+                                    .sequence = 1, .view_count = 2 };
+            BetweenStep *const target = s ? new : old;
+            mid.step[1] = target;
+            target->n = target->banks = target->revision = target->cut_views = target->view_count = 0;
+            between_on = 1;
+            camera += 2;
+            draws(0, camera, 1, 0, 1, 2, 1);            /* two shadows of players in the first */
+            draws(1, camera, 0.3, s ? PC_TAG_VIEW_CUT : 0, 1, shadow ? 2 : 0, shadow == 2);
+        }
+        mid.step[0] = old;
+        for (uint32_t i = 0; i < new->n; ++i) new->draw[i].pair = BT_NONE;
+        between_pair(old, new);
+        const int ok = between_camera(old, new);
+        /* 0: it shows no player, 1: players without shadows of their own, 2: with them */
+        CHECK(ok == (shadow != 1), "shadow %u: %d, %s", shadow, ok, mid.why ? mid.why : "");
+        new->cut_views = 1;
+        CHECK(!between_camera(old, new) && !strcmp(mid.why, "cut"), "a cut of the first view");
+    }
+    between_on = 0;
+}
+
+int main(void)
+{
+#ifdef _WIN32
+    _putenv("TOPSPIN_INTERP=1");
+#else
+    setenv("TOPSPIN_INTERP", "1", 1);
+#endif
+    now = 1000 * MS;
+    between_mode();
+    check_constant();
+    check_ends();
+    check_never_back();
+    check_delays();
+    check_room();
+    check_prepare();
+    check_live();
+    check_views();
+    printf("%s, %u errors\n", errors ? "FAILED" : "ok", errors);
+    return errors != 0;
+}
