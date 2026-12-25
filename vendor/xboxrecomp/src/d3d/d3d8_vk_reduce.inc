@@ -30,7 +30,8 @@ static struct {
         Ring size;                      /* uint4: canvas, then output */
         VkDescriptorSet set;
         VkImageView source;             /* view the set names */
-    } slot[FRAME_SLOTS];
+    } slot[2 * FRAME_SLOTS];            /* the second half: another picture in the same recording */
+    int other;                          /* that one is being drawn */
 } reduce;
 
 static int reduce_failed(const char *what)
@@ -88,14 +89,15 @@ static int reduce_objects_make(void)
     if (vkCreatePipelineLayout(vk.dev, &plci, NULL, &reduce.layout) != VK_SUCCESS)
         return REDUCE_FAIL(reduce.layout, "pipeline layout");
     const VkDescriptorPoolSize sizes[] = {
-        { VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, FRAME_SLOTS },
-        { VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, FRAME_SLOTS } };
+        { VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 2 * FRAME_SLOTS },
+        { VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, 2 * FRAME_SLOTS } };
     const VkDescriptorPoolCreateInfo dpci = {
         .sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO,
-        .maxSets = FRAME_SLOTS, .poolSizeCount = 2, .pPoolSizes = sizes };
+        .maxSets = 2 * FRAME_SLOTS, .poolSizeCount = 2, .pPoolSizes = sizes };
     if (vkCreateDescriptorPool(vk.dev, &dpci, NULL, &reduce.pool) != VK_SUCCESS)
         return REDUCE_FAIL(reduce.pool, "descriptor pool");
-    for (unsigned i = 0; i < vk.slot_count; ++i) {
+    for (unsigned i = 0; i < 2 * FRAME_SLOTS; ++i) {
+        if (i % FRAME_SLOTS >= vk.slot_count) continue;
         const VkDescriptorSetAllocateInfo ai = {
             .sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO,
             .descriptorPool = reduce.pool, .descriptorSetCount = 1,
@@ -164,7 +166,7 @@ static int reduce_make(void)
     if (reduce.layout) vkDestroyPipelineLayout(vk.dev, reduce.layout, NULL);
     if (reduce.set_layout) vkDestroyDescriptorSetLayout(vk.dev, reduce.set_layout, NULL);
     if (reduce.pass) vkDestroyRenderPass(vk.dev, reduce.pass, NULL);
-    for (unsigned i = 0; i < FRAME_SLOTS; ++i) ring_destroy(&reduce.slot[i].size);
+    for (unsigned i = 0; i < 2 * FRAME_SLOTS; ++i) ring_destroy(&reduce.slot[i].size);
     memset(reduce.slot, 0, sizeof reduce.slot);
     reduce.pipeline = VK_NULL_HANDLE;
     reduce.pool = VK_NULL_HANDLE;
@@ -245,7 +247,7 @@ static OutputKind output_choose(uint32_t width, uint32_t height)
 static int reduce_draw(VkImage from, VkImageView view, uint32_t width, uint32_t height)
 {
     if (!view || !reduce_make() || !reduce_image(width, height)) return 0;
-    const unsigned at = (unsigned)(vk.work - vk.slots);
+    const unsigned at = (unsigned)(vk.work - vk.slots) + (reduce.other ? FRAME_SLOTS : 0);
     const uint32_t size[4] = { vk.tw, vk.th, width, height };
     memcpy(reduce.slot[at].size.map, size, sizeof size);
     /* This slot's previous submission has retired: its set is free to change. */

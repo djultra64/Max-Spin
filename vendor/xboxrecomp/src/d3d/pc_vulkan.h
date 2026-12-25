@@ -119,6 +119,7 @@ typedef enum {
 typedef struct {
     uint64_t title_ns;          /* GPU time of the title's picture */
     uint64_t second_ns;         /* from the second one's submission to its end */
+    uint64_t left_ns;           /* from the last submission of the title's to its end */
 } PcVkBetweenCost;              /* PC_VK_NS_UNKNOWN if not measured */
 void pc_vk_keep_draws(int keep);
 /* Why there can be none whatever is drawn, or NULL: how the window shows
@@ -128,8 +129,39 @@ const char *pc_vk_between_off(void);
  * is drawn. latest_ns, on the clock of PcVkFrameEvent, is when the second one
  * must be finished, and the end of any wait; 0 for no limit. */
 PcVkBetweenResult pc_vk_draw_between(PcVkBetweenBank bank, uint64_t latest_ns, PcVkBetweenCost *cost);
+/* For pictures that take most of their time to record. While it is on, what is
+ * recorded goes to the GPU in parts. pc_vk_between_submit gives it the rest, as
+ * soon as the picture is complete and before the matrices of the second one are
+ * known. pc_vk_between_title waits for its end and tells how long that took
+ * since then, 0 if it had not ended by latest_ns. */
+void pc_vk_between_parts(int on);
+void pc_vk_between_submit(void);
+uint64_t pc_vk_between_title(uint64_t latest_ns);
 /* Shows it, once. Never waits: PC_VK_SKIPPED if the window cannot have it now. */
 PcVkResult pc_vk_present_between(PcVkFrame *frame);
+/* The other order, for a passage in which the title's pictures may come later:
+ * the next pc_vk_present shows the second picture in place of the title's, and
+ * keeps the title's until it is asked for, which should be at title_due_ns. If
+ * the window has no two images free it shows the title's alone, as ever.
+ * pc_vk_later_due is that time while one is kept, else 0. pc_vk_show_later
+ * gives it to the window, from anywhere on the render thread, also with draws
+ * half recorded: it only queues an image that is finished. behind_ns: how long
+ * after its time. 0 if none was kept, -1 if the window refused it. The next
+ * pc_vk_present does it too, and so do waits of pc_vk_draw_between. */
+void pc_vk_between_pairs(int on);               /* before the first: the window needs an image more */
+void pc_vk_between_pair(uint64_t title_due_ns);
+uint64_t pc_vk_later_due(void);
+int pc_vk_show_later(uint64_t *behind_ns);
+void pc_vk_later_counts(uint32_t *shown, uint32_t *lost, uint64_t *behind_ns);
+/* Images that the second pictures of the following steps need and that do not
+ * exist yet, for as long as before_ns allows. For the wait after a picture that
+ * got none. How many were made, -1 if the memory does not suffice. */
+int pc_vk_between_prepare(uint64_t before_ns);
+/* When the title's last picture was given to the window, PC_VK_NS_UNKNOWN if it
+ * was not. If a second picture took its turn, when that one was. */
+uint64_t pc_vk_title_queued_ns(void);
+/* When it reached the display: 1 known, 0 not known yet, -1 never known. */
+int pc_vk_title_shown(uint64_t present_id, uint64_t *flip_ns);
 const char *pc_vk_between_refusal(void);        /* why the last one was not drawn or shown */
 /* How often work of the title's had to wait for that of a second picture. */
 unsigned pc_vk_between_delayed(void);
