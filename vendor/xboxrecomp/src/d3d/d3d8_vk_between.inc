@@ -135,7 +135,10 @@ static void between_frames_drop(void)
 static int twin_drop(Twin *t)
 {
     if (!last_picture_release(t->img)) return 0;
-    if (display_effect && display_effect == t->img) display_effect = VK_NULL_HANDLE;
+    if (display_effect && display_effect == t->img) {
+        display_effect = VK_NULL_HANDLE;
+        vk.canvas_present_submission = 0; /* the receipt cannot name the canvas underneath */
+    }
     for (unsigned i = 0; i < 2 * FRAME_SLOTS; ++i)
         if (reduce.slot[i].source == t->view) reduce.slot[i].source = VK_NULL_HANDLE;
     if (t->sample && t->sample != t->view) vkDestroyImageView(vk.dev, t->sample, NULL);
@@ -1828,7 +1831,8 @@ static PcVkResult between_present(PcVkFrame *frame)
         between.shown = NULL;
         display_effect = t->img;
         vk.canvas_present_submission = vk.frame;
-        if (frame) *frame = (PcVkFrame){ rt_presents, vk.tw, vk.th, PC_VK_OFFSCREEN };
+        ++read_receipt;
+        if (frame) *frame = (PcVkFrame){ read_receipt, vk.tw, vk.th, PC_VK_OFFSCREEN };
         return PC_VK_OFFSCREEN;
     }
     const char *off = pc_vk_between_off();
@@ -1886,7 +1890,8 @@ static PcVkResult between_present(PcVkFrame *frame)
     }
     last_picture_shown(&picture);
     between.shown = NULL;
-    if (frame) *frame = (PcVkFrame){ rt_presents, vk.tw, vk.th, PC_VK_QUEUED };
+    ++read_receipt;
+    if (frame) *frame = (PcVkFrame){ read_receipt, vk.tw, vk.th, PC_VK_QUEUED };
     return PC_VK_QUEUED;
 }
 

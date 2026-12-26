@@ -20,7 +20,7 @@ typedef enum {
 } PcVkResult;
 
 typedef struct {
-    uint64_t serial;
+    uint64_t serial;              /* readback identity, including intermediate pictures */
     uint32_t width, height;       /* actual canvas pixels, before scaling to the window */
     PcVkResult result;
 } PcVkFrame;

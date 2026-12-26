@@ -1374,7 +1374,7 @@ static void second_picture_small_ones(void)
 {
     enum { SMALL = 60 };
     const uint32_t color = 0x80100000u;
-    PcVkFrame frame;
+    PcVkFrame frame, previous = {0};
     PcVkBetweenCost cost;
     if (!device(1, 1)) { CHECK(0, "no Vulkan device"); return; }
     pc_vk_keep_draws(1);
@@ -1386,7 +1386,11 @@ static void second_picture_small_ones(void)
         for (unsigned second = step == 3; second < 2; --second) {
             CHECK(second || pc_vk_select_display(color) == 1, "select the title's picture");
             CHECK((second ? pc_vk_present_between(&frame) : pc_vk_present(&frame)) == PC_VK_OFFSCREEN, "present");
-            if (step != 3) break;
+            if (step != 3) { previous = frame; break; }
+            PcVkPixels stale = {0};
+            CHECK(previous.serial && previous.serial != frame.serial && !pc_vk_read_rgba(&previous, &stale) &&
+                  !stale.rgba, "old receipt after %s", second ? "intermediate" : "original");
+            previous = frame;
             CHECK(canvas_pixel(&frame, second ? 320 : 480, 240) == 0xFF0000u, "%u: the draw", second);
             for (unsigned i = 0; i < 2 * SMALL; ++i) {
                 const unsigned x = i % SMALL * 8 + 4, y = i / SMALL * 440, near_color = small_color(i / SMALL, i % SMALL);

@@ -170,6 +170,10 @@ static int display_readback(void)
     if (!vk.ready || !vk.readback.map || (uint64_t)vk.tw * vk.th * 4 > vk.readback.size)
         return 0;
     const int completed = !vk.frame_open && vk.canvas_present_submission == vk.frame;
+    /* Diagnostics can inspect many pixels of one displayed image. A new
+     * presentation can replace it even without a new canvas submission. */
+    if (completed && vk.display_read_submission && vk.display_read_submission == vk.frame &&
+        vk.display_read_receipt == read_receipt) return 1;
     frame_begin();
     if (!vk.frame_open) return 0;
     pass_end();
@@ -178,10 +182,12 @@ static int display_readback(void)
         .imageExtent = { vk.tw, vk.th, 1 } };
     vkCmdCopyImageToBuffer(draw_cmd(), display_effect, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
                            vk.readback.buf, 1, &region);
-    frame_submit();
-    if (vk.device_failed || !device_ok(ring_invalidate(&vk.readback), "invalidate display readback"))
+    gpu_work.copies[COPY_READ]++;
+    if (!frame_flush(FLUSH_READ) || !device_ok(ring_invalidate(&vk.readback), "invalidate display readback"))
         return 0;
     vk.canvas_read_submission = 0;     /* the buffer no longer holds the canvas */
+    vk.display_read_submission = vk.frame;
+    vk.display_read_receipt = read_receipt;
     if (completed) vk.canvas_present_submission = vk.frame;
     return 1;
 }

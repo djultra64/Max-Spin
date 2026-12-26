@@ -370,6 +370,7 @@ static RtDepth **rt_depths;
 static RtColor **rt_colors;
 static unsigned rt_color_n,rt_depth_n,rt_color_cap,rt_depth_cap;
 static uint64_t rt_gpu_bytes,rt_budget,rt_serial,rt_presents;
+static uint64_t read_receipt; /* includes intermediate pictures, unlike target aging */
 static uint64_t rt_budget_extended;
 static void **rt_index_prepare(void **old,unsigned cap,unsigned n,unsigned limit,unsigned *next_cap)
 {
@@ -512,6 +513,7 @@ static struct {
     VkCommandBuffer cmd, cmd_up; /* active slot aliases for draw helpers */
     int      frame_open, in_pass;
     uint64_t canvas_read_submission;
+    uint64_t display_read_submission, display_read_receipt;
     uint64_t canvas_present_submission;
     uint64_t frame;
 
@@ -4917,9 +4919,9 @@ static int canvas_readback(void)
     image_layout(draw_cmd(), vk.color, VK_IMAGE_ASPECT_COLOR_BIT,
                  VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
     gpu_work.copies[COPY_READ]++;
-    frame_flush(FLUSH_READ);
-    if (vk.device_failed || !device_ok(ring_invalidate(&vk.readback), "invalidate canvas readback"))
+    if (!frame_flush(FLUSH_READ) || !device_ok(ring_invalidate(&vk.readback), "invalidate canvas readback"))
         return 0;
+    vk.display_read_submission = 0;
     vk.canvas_read_submission = vk.frame;
     if (completed) vk.canvas_present_submission = vk.frame;
     return 1;
@@ -4929,7 +4931,7 @@ int pc_vk_read_rgba(const PcVkFrame *frame, PcVkPixels *pixels)
 {
     if (!pixels) return 0;
     *pixels = (PcVkPixels){0};
-    if (!frame || !frame->serial || frame->serial != rt_presents ||
+    if (!frame || !frame->serial || frame->serial != read_receipt || vk.device_failed ||
         frame->width != vk.tw || frame->height != vk.th || vk.frame_open ||
         vk.canvas_present_submission != vk.frame ||
         !(display_effect ? display_readback() : canvas_readback()))
@@ -6721,6 +6723,7 @@ static PcVkResult canvas_present(void)
     rt_display_resolved=0;
     rt_missing_at_completion=0;
     rt_presents++; /* ages render targets for reclaim */
+    ++read_receipt;
     display_effect = VK_NULL_HANDLE;
     if (scene_source_active()) {
         dpt_source_only();
@@ -6942,7 +6945,7 @@ PcVkResult pc_vk_present(PcVkFrame *frame)
     vsj_backend_boundary(VSJ_HOST_LEAVE, 0, 0);
     if (result != PC_VK_FAILED) {
         vk.canvas_present_submission = vk.frame;
-        if (frame) *frame = (PcVkFrame){rt_presents, vk.tw, vk.th, result};
+        if (frame) *frame = (PcVkFrame){read_receipt, vk.tw, vk.th, result};
     }
     result = gpu_present_close(result);
     /* The image itself was reported above. What became of the ones before it
@@ -8102,6 +8105,7 @@ static int canvas_parts_make(void)
 static void canvas_parts_drop(void)
 {
     between_drop();
+    vk.canvas_read_submission = vk.display_read_submission = vk.canvas_present_submission = 0;
     ring_destroy(&vk.readback);
     if (vk.fb) vkDestroyFramebuffer(vk.dev, vk.fb, NULL);
     rt_image_destroy(vk.depth, vk.depth_mem, vk.depth_view);
