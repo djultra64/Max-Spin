@@ -2,7 +2,7 @@
 
 Notable changes to Max Spin. Dates are GitHub publication dates (UTC).
 
-## [0.3.0] - 2026-12-XX
+## [0.3.0] - 2026-12-26
 
 ### Added
 
@@ -24,7 +24,8 @@ Notable changes to Max Spin. Dates are GitHub publication dates (UTC).
   visible difference. Set `RECOMP_CUTOUT_AA=0` for the old look.
 - **Frame interpolation** in RecompLauncher and **Interpolation** in Graphics
   Options. Adaptive can add frames to the opening pan, player entrances,
-  scenes between points and replays. The game keeps its original timing.
+  scenes between points, replays and Training results. The game keeps its
+  original timing. Some shots still run at 30 FPS.
   Interpolated replays add one refresh of video delay and may still look
   uneven. See [frame interpolation](docs/graphics.md#frame-interpolation).
 - New profiles created by Max Spin select Adaptive. Existing files keep
@@ -51,10 +52,9 @@ Notable changes to Max Spin. Dates are GitHub publication dates (UTC).
 - In automated play sessions, live play stayed at 60 images per second. On
   Windows with a GeForce RTX 2060 6 GB, at 1920 × 1080 with SSAA 2×2, 0.12% of
   the images were late, and 99% took 17.00 ms or less. On Linux with a Radeon
-  RX 9070 XT, at 3840 × 2160 with SSAA 2×2, 0.07% were late. Both were measured
-  before the last fixes, which are for Career tournaments and for the window on
-  Windows. Each figure comes from one PC, and the Linux session ran without a
-  real display.
+  RX 9070 XT, at 3840 × 2160 with SSAA 2×2, 0.07% were late. These measurements
+  predate the final interpolation, Career and window changes. Each figure
+  comes from one PC, and the Linux session ran without a real display.
 - On Windows, `MaxSpin.log` is written line by line and by a separate thread. It
   used to be written one character at a time by the parts of the game themselves.
   What the game wrote stays in the file even if its process is killed.
@@ -80,7 +80,11 @@ Notable changes to Max Spin. Dates are GitHub publication dates (UTC).
 - Replays discard an extra image if the window refuses it or the previous
   original is lost. Interpolation also skips repeated animation steps and
   checks each player's shadow separately in split views.
-
+- Adaptive follows the racket, ball, trail and shadows in compatible replay
+  shots. It checks each camera view separately and gives the original image
+  priority when the next display deadline is too close.
+- Moving a window to another monitor can restore interpolation after display
+  delays. The new monitor must confirm six consecutive originals on time.
 - Matches no longer stop for half a second when a sound that has just been cut off
   starts again. This could happen about once per match.
 - The Player Creator no longer closes or freezes after you look through many

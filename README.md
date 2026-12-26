@@ -19,6 +19,10 @@ package, see [Getting started](#getting-started).
 
 ## What's new in v0.3.0
 
+- **Adaptive interpolation** is on for new profiles. It can add frames to
+  camera pans, player entrances, scenes between points, replays and Training
+  results while preserving the original game speed. Existing profiles keep
+  their settings. See [frame interpolation](docs/graphics.md#frame-interpolation).
 - **Player Creator:** looking through many DNA samples no longer makes the
   game close or freeze. Hair and hats show correctly in the Salon after you
   change the style.

@@ -122,6 +122,12 @@ counts in the log without restarting the pause. A separate miss can stop
 interpolation for the rest of the scene. A delay caused by drawing the extra
 image stops interpolation in the scene immediately.
 
+If only the display reported delays, moving the window to a different
+monitor can allow one retry in the same scene. Max Spin waits for six
+consecutive originals to reach the new screen on time. Resizing the window
+on the same monitor does not trigger a retry. In a replay, the next extra
+image may have to wait for a camera cut.
+
 The window must support replacing an image before it appears on screen
 (`present_mode=MAILBOX` or `IMMEDIATE` in `MaxSpin.log`). Interpolation
 needs at least three window images. Replays need four so the game can
