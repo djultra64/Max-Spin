@@ -125,6 +125,13 @@ repeticiones históricas de W1 hubo 3141 intentos y 3 976 946 ajustes de
 constantes. Estos recuentos indican la frecuencia de la ruta. La duración
 de las copias no se midió en esas partidas.
 
+**G08 · Constantes de geometría.** En W1, `banks` suma 5 844 765 cambios
+de banco, 4 093 625 de ellos en repeticiones. No se registraba cuántos
+solo conservaban una pose. Se copiaban las 192 filas incluso en esos pasos.
+Al preparar un jugador se volvía a copiar el banco entero antes de
+sobrescribir los huesos. La revisión 29 reduce ambas copias. No cambia el
+tamaño del banco recibido por Vulkan.
+
 **G02 y G08 · Turnos de pantalla.** En una repetición de dobles en Windows,
 17 cálculos de coste descartaron la imagen extra antes del envío a la GPU.
 Las pausas posteriores ocuparon 198 de 250 pasos. En Linux, 78 de 1832 pasos

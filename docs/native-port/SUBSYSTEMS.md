@@ -61,6 +61,14 @@ la ruta del original. Con la captura ya cerrada, `between_record` lee
 los comandos en su sitio y sustituye localmente el destino de un pase,
 el descriptor o el desplazamiento de sus constantes cuando cambian.
 
+`between_draw` toma el primer vértice del banco completo. Para guardar
+solo la pose conserva las filas 0 a 104, incluidas la ventana, la matriz
+de proyección y la matriz de mundo. Si el mismo banco se usa con otra base
+que necesite más filas, se completa la copia. `pose_only` impide usar ese
+paso como origen de una carga a Vulkan. `between_bones` calcula las medias
+por filas directamente en el destino, conserva las filas 58 y 59 y deja
+intacta la matriz de luz en profundidad.
+
 Durante la búsqueda de cámara y de poses, `BetweenSearch` reserva tiempo
 para la GPU y la entrega. Si se agota el plazo o cambia la pantalla,
 se descarta el cálculo de todas las vistas. `between_settle` agrupa los

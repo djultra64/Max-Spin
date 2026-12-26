@@ -35,6 +35,9 @@ pueda crear todas las imágenes en un turno.
 Al comparar el coste de envío, separar las primeras imágenes con tuberías
 pendientes de los tramos que ya tienen todo preparado. Conservar los
 recuentos de dibujos y las esperas del original al evaluar el cambio.
+En repeticiones de dobles comparar también el tiempo de CPU con cantidades
+similares de bancos y mallas con huesos. `banks` cuenta revisiones. Una
+revisión puede alimentar varios dibujos y reutilizar su resultado.
 
 En Training, cotejar `[TRAINING-PAN]` con `training-load` y `training-wait`
 de `[BETWEEN]` en ambos sistemas cuando haya una sesión del usuario.

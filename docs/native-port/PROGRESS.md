@@ -90,6 +90,9 @@ mantiene su turno en la repetición y corta el historial. En dobles, la
 historia admite hasta 2560 cambios de constantes por imagen. Las vistas
 detenidas comprueban las sombras por jugador. La caché de matrices distingue
 la transformación adicional de la raqueta.
+La [revisión 29](VALIDATION.md#cadencia-revisión-29) reduce a 1680 bytes
+la copia de una pose sin grabación y evita copiar las filas que se
+recalculan en las mallas con huesos.
 
 En la [revisión 15](VALIDATION.md#cadencia-revisión-15) el planificador
 puede interrumpir la búsqueda de poses para dejar paso al original. El

@@ -2,6 +2,27 @@
 
 ## Versión 0.3.0
 
+### Cadencia, revisión 29
+
+En el objeto optimizado de Windows, la captura anterior pedía `0xc00`
+bytes a `memcpy` por revisión incluso al guardar una pose sin comandos.
+Con `f76f381` pide `0x690` en ese caso. En una malla con huesos pasa de
+cargar todo el banco antes de mezclar a leer y escribir una fila por vector.
+Clang emite `movups`, `addps` y `mulps`. Las copias restantes en color son
+1504 o 1488 bytes según la base. En profundidad son 1568 o 1552 bytes.
+Las medias también leen las dos poses. Las cifras no miden el tráfico
+total de memoria ni la duración de la imagen.
+
+`between_turns` comparó los 3072 bytes de la salida en las ocho combinaciones
+de base 96 o 97, dos disposiciones y pase de color o profundidad. Verificó
+el último hueso de las filas 189 a 191, la reutilización con otra base y
+el rechazo de un banco parcial hasta el siguiente paso completo. Windows
+con Clang y Linux con GCC 16.2.1 dieron cero errores. Ambos generaron
+operaciones de cuatro componentes. En Linux GCC indicó un posible exceso
+al pasar la primera fila a `between_bone` con un parámetro dimensionado
+para 192 filas. Se verificó el tamaño de 3072 bytes del banco. Paridad
+declarada de 33 capacidades.
+
 ### Cadencia, revisión 28
 
 En Windows, antes de conectar la nueva ruta, el productor confundía la
