@@ -122,6 +122,11 @@ En la [revisión 21](VALIDATION.md#cadencia-revisión-21), si la imagen
 nueva incluye una sombra de pelota identificada, ambas partes solo se
 mueven juntas. El plano de la pista debe ser el mismo en ambos pasos.
 
+La [revisión 22](VALIDATION.md#cadencia-revisión-22) amplía los dos modos
+de interpolación de cámara a la entrada de Training. Separa la carga y
+la espera de entrada. Al salir de cada imagen deja de grabar hasta que
+otra marca confirme el inicio de la cancha. No cambia la lección.
+
 **0.3.0 · Jugadores en los cambios de cámara.** En algunos cortes el título
 oculta o mueve a los jugadores una o dos imágenes antes de mover la cámara. El
 presentador repite la imagen anterior en las escenas entre puntos y al terminar

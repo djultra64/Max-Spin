@@ -30,6 +30,12 @@ rachas de `no time for new surfaces` con `made` y la duración de cada espera.
 El ahorro de la segunda lectura de comandos no garantiza que el controlador
 pueda crear todas las imágenes en un turno.
 
+En Training, cotejar `[TRAINING-PAN]` con `training-load` y `training-wait`
+de `[BETWEEN]` en ambos sistemas cuando haya una sesión del usuario.
+Distinguir carga instantánea, transición activa, falta de marcas y rechazo
+por tiempo. Observar si el texto permanece fijo y la primera entrada en
+la lección responde sin demora.
+
 En las repeticiones de saques, golpes y botes, contrastar `visible`,
 `matrices` y `sent` de `[REPLAY-BALL]`
 con `ball_pairs`, `ball_kept` y `ball_draws`. Observar la continuidad entre

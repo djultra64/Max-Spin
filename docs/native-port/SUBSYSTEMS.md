@@ -17,6 +17,14 @@ descartados. `nv2a_between_hold.h` limita la entrega al siguiente pulso real.
 predicciones si detecta frecuencia variable. El ritmo de simulación de E06
 se mantiene independiente de las imágenes añadidas por G08.
 
+**G08 · Panorámicas de Training.** `TrainingPan.cmake` coteja los cuerpos
+de `40CF0`, `3E470` y `1B9A00` antes de instrumentar las copias de compilación.
+`training_pan.c` marca la escena, el inicio de la interfaz y la vuelta al
+estado neutro en el cursor exacto del búfer. Una secuencia empieza en cada
+fase y se corta ante una marca fallida. `pan_source` distingue Training de
+Game. El ejecutor exige una vista, actualización completa, intervalo dos y
+fin de escena confirmado. No reserva el turno siguiente para un original.
+
 **G08 · Interpolación de partidos.** En `main.c`, el registro del presentador
 depende de la imagen verificada, la cola, el reloj y el envío de comandos.
 En `nv2a_between.inc` se cotejan la fase, la secuencia y la actualización
@@ -59,7 +67,7 @@ se vuelve a dibujar con sus constantes originales y queda fuera del cálculo.
 **G08 · Pelota.** `scene_rate_adapter.c` comprueba el registro aplicado y la
 ruta de dibujo del modelo visible. `replay_ball.h` guarda hasta 16 pasos
 de seis vistas por proceso. El ejecutor lee una copia por secuencia, paso y
-vista mediante `PcFrameCallbacks` v4. `PcFrameTag` sigue ocupando 88 bytes.
+vista mediante `PcFrameCallbacks` v5. `PcFrameTag` sigue ocupando 88 bytes.
 `PcReplayBall` lleva la matriz del modelo, la de la cámara y el producto
 seleccionado. Cada vista conserva su conjunto para comprobar el programa
 que usó cada material.

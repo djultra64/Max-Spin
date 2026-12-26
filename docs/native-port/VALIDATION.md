@@ -2,6 +2,22 @@
 
 ## Versión 0.3.0
 
+### Cadencia, revisión 22
+
+En Windows, `between_turns` y `training_pan` terminaron con salida 0.
+Se aplicaron las nueve inserciones a las copias de dos unidades de Training.
+Se comprobó su sintaxis con las opciones de Windows, junto a `main.c` y
+`pc_frame_queue.c`. Una modificación de `1B9A00` en otra copia rechazó
+las tres funciones y conservó la lista original.
+
+En Linux, `between_turns`, `training_pan` y `replay_ball` terminaron con
+salida 0 en `20dd43b`. En ambos sistemas el productor registró dos marcas
+fallidas al recibir un cursor desalineado. El ejecutor añadió tres imágenes
+en cuatro pasos de carga y dos en tres pasos de espera. No cruzó las fases
+ni la marca ausente. El intervalo uno y las imágenes de lección quedaron
+sin intermedias y se mantuvo el turno de los originales. Son pruebas de CPU
+con comandos y tiempos sintéticos. Falta observar el resultado en pantalla.
+
 ### Cadencia, revisión 21
 
 En `d0570ca`, `between_turns` y `replay_ball` terminaron con salida 0
@@ -10,7 +26,7 @@ mismo punto horizontal que la pelota y a la altura del suelo. Si cambia
 el plano, el modelo o la proyección, o falta el dato de la sombra, ambos
 grupos conservan las constantes originales. El productor reconoce la
 cámara correcta aunque los punteros de subida aún indiquen el pase
-anterior. La comprobación de Linux se agrupa con la siguiente revisión.
+anterior. En Linux, la revisión 22 también pasó estos dos casos.
 
 ### Cadencia, revisión 20
 

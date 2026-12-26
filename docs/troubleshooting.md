@@ -365,6 +365,15 @@ steering state in `clock` and the measured output rate in `screen`.
 `RECOMP_SCANOUT=0` disables display timing and steering. With timing available,
 `RECOMP_SCANOUT_TRACE=<file>` records individual image results.
 
+### Training camera
+
+When the opening camera finishes, `[TRAINING-PAN]` reports how many updates
+ran during loading (`load`) and while waiting for input (`wait`). The
+`tagged` count records completed scene and overlay markers. A nonzero
+`lost-marks` means the game could not place some markers in the command
+buffer. Check `shown` in `[BETWEEN] training-load` and `[BETWEEN] training-wait`
+for the extra frames actually drawn. A lesson can start without either pan.
+
 ### Replays and scenes
 
 A match writes one line at the start of each replay or scene between points, and

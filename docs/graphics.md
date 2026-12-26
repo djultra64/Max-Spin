@@ -89,8 +89,8 @@ session's settings.
 
 | Mode | Where Max Spin tries to draw an extra frame |
 | --- | --- |
-| Adaptive | Opening camera pan, player entrances, scenes between points and replays |
-| Pan only | Opening camera pan before a match |
+| Adaptive | Opening camera pans in matches and Training, player entrances, scenes between points and match replays |
+| Pan only | Opening camera pans in matches and Training |
 | Off | Nowhere |
 
 Adaptive aims for 60 FPS by drawing an image halfway between two originals.
@@ -98,6 +98,12 @@ Live play keeps its own 60 FPS target. A busy scene can stay at 30 FPS
 when time or graphics memory runs short. The renderer checks again as the
 scene changes. Interpolated replays add about 16.7 ms of video delay at 60 Hz.
 Motion quality still needs verification across matches and graphics cards.
+
+In Training, the camera can move while the court loads and while the game
+waits for input. Each part starts with an original frame. The renderer
+needs two complete views of the court in the same part to add a frame.
+It leaves the prompts and the timing of the lesson alone. A short load can
+finish before there is a pair to use.
 
 In a replay, Max Spin can finish the original image and estimate that the
 extra one would miss its turn. If there is still time to spare, it skips at

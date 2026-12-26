@@ -23,6 +23,15 @@ imagen ya estaba en cola al llegar el primer aviso. La revisión 12 de
 el recuento de imágenes tardías. Las esperas y los excesos de tiempo del
 propio presentador se evalúan por separado. La cadencia visible sigue abierta.
 
+**G08 · Cámara de Training.** El mismo movimiento de cámara (`745F0`)
+puede formar parte de la lección. Solo las dos llamadas de `40CF0`,
+con retornos `40EBA` y `40FDF`, identifican la carga y la espera. En
+`3E470` la cancha termina antes de la transición y los avisos. El punto
+de retorno, el dueño de la escena y la ausencia de transición se validan
+en cada paso. Una etiqueta imprecisa podría aplicar la cámara a la interfaz.
+Se exige una marca posterior en la misma actualización y se abandona la
+pareja si falta. Queda por observar la cobertura en una sesión del usuario.
+
 **G08 · Pelota en las repeticiones.** En los registros históricos W1 y W2
 hubo 5022 imágenes de repetición y 4980 aplicaciones de un registro. Una
 posición presente en memoria no basta para identificar una muestra nueva.
