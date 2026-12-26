@@ -39,7 +39,7 @@ void __wrap_sub_00162830(void);
 static uint32_t word(unsigned p) { uint32_t n; memcpy(&n,memory+p,4); return n; }
 static void put(unsigned p, uint32_t n) { memcpy(memory+p,&n,4); }
 static unsigned updates, advances, renders, checks, errors;
-enum { NORMAL, FIRST, SAME, FREEZE, EXCHANGE, JUMP, GROUP_HELD, TWICE, BAD_CALL, LATE_CHANGE,
+enum { NORMAL, FIRST, SAME, FREEZE, EXCHANGE, LATE_START, JUMP, GROUP_HELD, TWICE, BAD_CALL, LATE_CHANGE,
        ALSO_SCENE, LOST_OWNER, BAD_RETURN };
 static unsigned action;
 
@@ -55,15 +55,18 @@ void __real_sub_00162830(void)
 {
     ++advances;
     if (action!=GROUP_HELD) put(GROUP+12,word(GROUP+12)+1);
-    if (action==FIRST || action==EXCHANGE) {
+    if (action==FIRST || action==EXCHANGE || action==LATE_START) {
         const unsigned shot = action==FIRST ? C : NEXT;
         put(E+0x78,shot);
-        put(shot+12,1);
+        put(shot+12,action==LATE_START ? 2 : 1);
     } else if (action==FREEZE) {
         /* 1646F0 holds the camera and rewinds by one before 164AB0 increments. */
         memory[K+0x20]=1;
         put(C+12,word(C+8)-1);
-    } else if (action!=SAME) put(C+12,word(C+12)+(action==JUMP ? 2 : 1));
+    } else if (action!=SAME) {
+        const unsigned shot = word(E+0x78)==NEXT ? NEXT : C;
+        put(shot+12,word(shot+12)+(action==JUMP ? 2 : 1));
+    }
     if (action==LOST_OWNER) put(C+0x14,E+4);
     g_esp+=action==BAD_RETURN ? 4 : 8;
 }
@@ -130,8 +133,9 @@ int main(void)
     g_xbox_mem_offset=(ptrdiff_t)(uintptr_t)memory;
     topspin_scene_rate_init(1,TOPSPIN_CINEMATIC_60);
     const unsigned scene=PC_TAG_PHASE_REACTION;
-    for (unsigned id=0x16; id<=0x17; ++id) {
-        start(id,1);
+    const unsigned groups[]={0x16,0x17,0x19};
+    for (unsigned i=0; i<sizeof groups/sizeof *groups; ++i) {
+        start(groups[i],1);
         put(E+0x78,0);
         check(FIRST,1,1,scene);
         check(NORMAL,1,0,scene);
@@ -150,8 +154,28 @@ int main(void)
         memory[K+0x20]=0; put(C+12,10);
         check(NORMAL,1,1,scene);
         check(EXCHANGE,1,1,scene);
+        check(ALSO_SCENE,1,0,scene);
         event(0);
     }
+    /* The outgoing Victory reaches its exact duration. Only the first
+     * tick of a different shot can open the Cup sequence. */
+    start(0x16,0);
+    put(C+12,89);
+    check(NORMAL,0,-1,scene);         /* 90 is not a drawable position */
+    check(EXCHANGE,1,1,scene);
+    check(NORMAL,1,0,scene);
+    event(0);
+    for (unsigned i=0; i<5; ++i) {
+        start(0x16,i==0);
+        put(C+12,i==1 ? 91 : 90);
+        memory[C+0x130]=i==2;
+        check(i==3 ? LATE_START : i==4 ? NORMAL : EXCHANGE,0,-1,scene);
+        event(0);
+    }
+    start(0x19,1);
+    check(ALSO_SCENE,1,1,scene);
+    event(0x10019); check(ALSO_SCENE,0,-1,scene);
+    event(0);
     start(0x16,0);                    /* Victory has no freeze flag */
     check(NORMAL,1,1,scene);
     check(NORMAL,1,0,scene);

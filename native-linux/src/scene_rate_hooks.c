@@ -46,7 +46,13 @@ static double refresh = 60;             /* vertical blanks in a second */
  * the title itself counts them. Without a clock to watch it is unseen. */
 enum { STEP, PAUSED, HELD, UNSEEN, KINDS };
 
-/* A Game result can hold its final shot while its group still counts. */
+/* The end of a match and the speedometer can hold their final shot while
+ * the group clock continues. Other groups keep their existing clocks. */
+static int scene_can_freeze(uint32_t id)
+{
+    return id == 0x16 || id == 0x17 || id == 0x19;
+}
+
 typedef struct {
     uint32_t engine, group, elapsed, camera, shot, step, duration;
 } ResultShot;
@@ -138,10 +144,10 @@ static int application(uint32_t app)
 /* 161FD0 selects the group. Its B0007 event is queued, so the event alone
  * cannot identify a shot. Check the active group and its own shot array.
  * The first tick may publish the shot inside 162830 (161BF0). */
-static int result_shot(uint32_t engine, ResultShot *out)
+static int result_shot(uint32_t engine, int before_update, ResultShot *out)
 {
     const uint32_t app = match.app, id = match.result_id;
-    if ((id != 0x16 && id != 0x17) || !application(app)) return 0;
+    if (!scene_can_freeze(id) || !application(app)) return 0;
     const uint32_t manager = word(app+0x6414);
     if (!object(manager,0x10b4,0x236c48) || word(manager+4) != 0x236c44 ||
         word(manager+0x10b0) != app+0x120 || engine != manager+0x10 ||
@@ -162,20 +168,25 @@ static int result_shot(uint32_t engine, ResultShot *out)
         !*address(shot+4) || !*address(shot+0x10) || *address(shot+0x130)) return 0;
     out->step = word(shot+12);
     out->duration = word(shot+8);
-    return out->duration > 1 && out->duration <= INT32_MAX && out->step < out->duration;
+    if (out->duration <= 1 || out->duration > INT32_MAX) return 0;
+    /* 164AB0 can leave a non-looping shot at its duration. 165B80
+     * retires it on the next call. It is never a drawable endpoint. */
+    return out->step < out->duration ||
+           (before_update && out->step == out->duration && !*address(shot+0x160));
 }
 
 /* 1646F0 at the freeze rewinds the shot by one before 164AB0 increments
  * it. Require the actual step, not the flag that describes its ending. */
 static int result_advanced(const ResultShot *before, ResultShot *after)
 {
-    if (!result_shot(before->engine,after) || !after->shot || before->group != after->group ||
+    if (!result_shot(before->engine,0,after) || !after->shot || before->group != after->group ||
         before->elapsed+1 != after->elapsed || before->camera != after->camera) return 0;
     if (before->shot != after->shot) {
         if (after->step != 1) return 0;
         topspin_motion_discontinuity();
     } else {
-        if (before->duration != after->duration || before->step+1 != after->step) return 0;
+        if (before->step == before->duration || before->duration != after->duration ||
+            before->step+1 != after->step) return 0;
         if (memcmp(before,&match.result,sizeof *before)) topspin_motion_discontinuity();
     }
     return 1;
@@ -261,11 +272,11 @@ void topspin_scene_event(void)
             begin_phase(phase,app);
         }
         if (phase == PC_FRAME_SCENE && match.phase == phase && match.app == app) {
-            /* ECCA4 tests the low word. Require the complete index to match
-             * the active table before trusting either final scene. */
+            /* ECCA4 tests the low word. Keep the complete index for
+             * verification against the active table in result_shot. */
             const uint32_t id = group & 0xffffu;
-            if (match.result_id || id == 0x16 || id == 0x17) {
-                match.result_id = id == 0x16 || id == 0x17 ? group : 0;
+            if (match.result_id || scene_can_freeze(id)) {
+                match.result_id = scene_can_freeze(id) ? group : 0;
                 match.result.engine = match.result_calls = 0;
                 topspin_motion_discontinuity();
             }
@@ -358,7 +369,7 @@ void __wrap_sub_00162830(void)
     const uint32_t result = match.result_id, sp = g_esp;
     ResultShot shot;
     const int observed = result && known && (caller(0xf58cc,8) || caller(0xf5a96,8)) &&
-                         word(sp+4) == match.app+0x120 && result_shot(engine,&shot);
+                         word(sp+4) == match.app+0x120 && result_shot(engine,1,&shot);
     if (result) ++match.result_calls;
     __real_sub_00162830();
     if (!known || match.sequence != sequence || !topspin_motion_read(engine+0x70,&same) ||
@@ -384,7 +395,7 @@ void topspin_scene_render(void)
         if (match.result_id) {
             ResultShot now;
             if (!whole || phase != PC_TAG_PHASE_REACTION || match.result_calls != 1 ||
-                !match.result.engine || !result_shot(match.result.engine,&now) ||
+                !match.result.engine || !result_shot(match.result.engine,0,&now) ||
                 memcmp(&now,&match.result,sizeof now)) {
                 match.result.engine = 0;
                 whole = 0;
