@@ -149,7 +149,9 @@ modelo rígido. En una repetición adelantada, permite aprovechar el tiempo
 anterior a la entrega que ya está cubierto por el margen posterior.
 La espera del original conserva su turno. La [revisión 26](VALIDATION.md#cadencia-revisión-26)
 excluye las entregas rechazadas y las medidas de otra pantalla. Comprueba
-también el margen que queda al despertar.
+también el margen que queda al despertar. La [revisión 27](VALIDATION.md#cadencia-revisión-27)
+pausa los intentos al confirmarse que una intermedia sustituyó a su original.
+La falta de información de pantalla por sí sola deja intacto el presupuesto.
 
 **0.3.0 · Jugadores en los cambios de cámara.** En algunos cortes el título
 oculta o mueve a los jugadores una o dos imágenes antes de mover la cámara. El

@@ -2,6 +2,28 @@
 
 ## Versión 0.3.0
 
+### Cadencia, revisión 27
+
+Con `397c500` se usaron las tablas de respuestas de
+`test_pc_scanout_times.py` y el reloj de `between_turns`, sin dibujar.
+Las cabeceras de ambos sistemas admitían la revisión 3 de
+`VK_EXT_present_timing`. Windows ejecutó la prueba de tabla con pytest.
+Linux compiló y ejecutó directamente la misma fuente C.
+
+| Sistema | Tabla de tiempos | Turnos |
+| --- | --- | --- |
+| Windows · Clang | 1 prueba superada | 0 errores |
+| Linux · GCC 16.2.1 | 0 fallos | 0 errores |
+
+En Windows se reprodujeron antes del arreglo un fallo de consulta y dos
+de reacción. Ahora se distingue el original 9 desplazado por su intermedia
+de una identificación distinta, un refresco disponible y dos imágenes
+ausentes. Se descartó la evidencia al cambiar de generación o de modo
+fijo a variable. La respuesta con 40 ms de retraso sobre dos originales
+en cola produjo dos pérdidas, una sola pausa y la vuelta a las entregas.
+No se añadió ninguna hora ficticia al cálculo de la cadencia. Paridad
+declarada de 33 capacidades.
+
 ### Cadencia, revisión 26
 
 En Windows, antes de corregir el presupuesto, `between_turns` detectó cinco

@@ -100,6 +100,13 @@ puede reducir una previsión alta al reintentar, con límite de 1 ms. Si el
 dibujo usó el tiempo adicional, `between_delivery_fits` comprueba al
 despertar el vencimiento más temprano entre el inicial y el actualizado.
 
+`pc_vk_title_shown` solo devuelve `PC_VK_TITLE_REPLACED` en pantalla fija
+y con la misma generación si se confirmó una única ausencia entre dos
+refrescos y la imagen siguiente es intermedia con el mismo `source_id`.
+`between_watch` cuenta el original en `displaced`. Si ya había otros
+originales en cola, sus pérdidas se agrupan en una sola pausa. Una entrega
+tardía a la ventana mantiene su tratamiento independiente.
+
 **G08 · Pelota.** `scene_rate_adapter.c` comprueba el registro aplicado y la
 ruta de dibujo del modelo visible. `replay_ball.h` guarda hasta 16 pasos
 de seis vistas por proceso. El ejecutor lee una copia por secuencia, paso y

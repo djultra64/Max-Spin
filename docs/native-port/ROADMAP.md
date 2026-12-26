@@ -17,8 +17,10 @@ primer fotograma al volver al juego o abrir la pausa. En las repeticiones
 de dobles más costosas, distinguir los descartes por estimación (`estimates`)
 de los plazos vencidos y comprobar cuántos pasos quedan sin turno confirmado
 (`slot unknown`) o pierden la reserva al despertar (`hand-over margin lost`).
-Medir imágenes distintas en pantalla y su duración además
-de los pulsos del reloj.
+Medir imágenes distintas en pantalla y su duración además de los pulsos
+del reloj. Contrastar `displaced` con `replaced` y `no_time` al revisar
+los registros del usuario. El primero solo cuenta originales atribuibles
+a su propia imagen intermedia en el tramo supervisado.
 
 Al comparar los registros de repeticiones, separar los pasos sin confirmar
 de las imágenes rechazadas por falta de tiempo. Revisar los cambios de

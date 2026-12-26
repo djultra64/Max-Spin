@@ -66,6 +66,13 @@ Los descartes repetidos reducían ambos y un despertar tardío podía gastar
 el margen concedido. El nuevo cálculo exige que la reserva siga disponible
 al terminar la espera en la misma pantalla.
 
+**G08 · Originales sin tiempo de pantalla.** Los registros W1 y W2 suman
+96 y 21 resultados `no_time` respectivamente y cero sustituciones
+confirmadas en ambos. Si entre dos refrescos consecutivos falta un único
+original y el siguiente dibujo es su intermedia, el controlador sí aporta
+una prueba de sustitución. Antes esa señal no llegaba al programador.
+La revisión 27 conserva la distinción sin deducir una hora de pantalla.
+
 **G08 · Pelota en las repeticiones.** En los registros históricos W1 y W2
 hubo 5022 imágenes de repetición y 4980 aplicaciones de un registro. Una
 posición presente en memoria no basta para identificar una muestra nueva.
