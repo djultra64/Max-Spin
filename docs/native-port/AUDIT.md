@@ -61,6 +61,10 @@ espera el turno para entregar la imagen intermedia. Se descontaba el
 coste de entrega antes del turno incluso cuando cabía después con los
 2 ms de reserva intactos. El plazo de dibujo ahora puede llegar hasta el
 turno en ese caso. La comprobación final de Vulkan conserva sus 500 µs.
+La revisión 26 separa los tiempos reales de las estimaciones de reintento.
+Los descartes repetidos reducían ambos y un despertar tardío podía gastar
+el margen concedido. El nuevo cálculo exige que la reserva siga disponible
+al terminar la espera en la misma pantalla.
 
 **G08 · Pelota en las repeticiones.** En los registros históricos W1 y W2
 hubo 5022 imágenes de repetición y 4980 aplicaciones de un registro. Una

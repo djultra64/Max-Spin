@@ -2,6 +2,25 @@
 
 ## Versión 0.3.0
 
+### Cadencia, revisión 26
+
+En Windows, antes de corregir el presupuesto, `between_turns` detectó cinco
+fallos. Se aceptaban dos rechazos como entregas, se heredaban tiempos de
+otra pantalla y se perdía la reserva al repetir intentos o despertar tarde.
+
+| Sistema con `0f9f33c` | `between_turns` | Casos de margen |
+| --- | --- | --- |
+| Windows · Clang | 0 errores | 7 de 7 |
+| Linux · GCC 16.2.1 | 0 errores | 7 de 7 |
+
+Dos series de veinte descartes mantuvieron fuera las entregas de 700 y
+1700 µs cuando solo cabían 600 y 1600 µs. La previsión de la segunda
+bajó a 1 ms y la medición siguió en 1700 µs. Al despertar 500 µs tarde se
+retiró la imagen que habría dejado 1900 µs de reserva. Cada original
+conservó su turno. Los dos rechazos del host y el cambio de pantalla
+pasaron las comprobaciones de historial. Reloj controlado, sin dibujo.
+Paridad declarada de 33 capacidades.
+
 ### Cadencia, revisión 25
 
 En Windows, antes del cambio, el ensayo de un cuarto de vuelta falló en

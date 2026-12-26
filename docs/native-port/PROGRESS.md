@@ -147,7 +147,9 @@ La [revisión 25](VALIDATION.md#cadencia-revisión-25) mantiene la longitud
 de la raqueta al girar cuando sus proyecciones coinciden con un solo
 modelo rígido. En una repetición adelantada, permite aprovechar el tiempo
 anterior a la entrega que ya está cubierto por el margen posterior.
-La espera del original conserva su turno.
+La espera del original conserva su turno. La [revisión 26](VALIDATION.md#cadencia-revisión-26)
+excluye las entregas rechazadas y las medidas de otra pantalla. Comprueba
+también el margen que queda al despertar.
 
 **0.3.0 · Jugadores en los cambios de cámara.** En algunos cortes el título
 oculta o mueve a los jugadores una o dos imágenes antes de mover la cámara. El

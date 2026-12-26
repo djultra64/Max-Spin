@@ -94,7 +94,11 @@ actual del mapa de profundidad o la proyección intermedia de la pista.
 El presupuesto de repetición solo permite dibujar hasta el turno cuando
 hay adelanto de pantalla, al menos dos muestras de coste de entrega y
 espacio posterior para la entrega más la reserva del original. Si hay un
-original pendiente, sigue rigiendo el límite anterior.
+original pendiente, sigue rigiendo el límite anterior. `mid.present` conserva
+las ocho últimas entregas correctas de la pantalla actual. `mid.estimate`
+puede reducir una previsión alta al reintentar, con límite de 1 ms. Si el
+dibujo usó el tiempo adicional, `between_delivery_fits` comprueba al
+despertar el vencimiento más temprano entre el inicial y el actualizado.
 
 **G08 · Pelota.** `scene_rate_adapter.c` comprueba el registro aplicado y la
 ruta de dibujo del modelo visible. `replay_ball.h` guarda hasta 16 pasos

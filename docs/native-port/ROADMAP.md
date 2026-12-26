@@ -16,7 +16,8 @@ interpolación se recupera tras un retraso aislado y que no se retrasa el
 primer fotograma al volver al juego o abrir la pausa. En las repeticiones
 de dobles más costosas, distinguir los descartes por estimación (`estimates`)
 de los plazos vencidos y comprobar cuántos pasos quedan sin turno confirmado
-(`slot unknown`). Medir imágenes distintas en pantalla y su duración además
+(`slot unknown`) o pierden la reserva al despertar (`hand-over margin lost`).
+Medir imágenes distintas en pantalla y su duración además
 de los pulsos del reloj.
 
 Al comparar los registros de repeticiones, separar los pasos sin confirmar
