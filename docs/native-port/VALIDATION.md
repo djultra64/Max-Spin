@@ -2,6 +2,21 @@
 
 ## Versión 0.3.0
 
+### Cadencia, revisión 43
+
+`between_turns` reproducía el bloqueo que seguía a la salida anterior.
+Con `TOPSPIN_INTERP_REPLAY=1` el caso de CPU pasó en Windows y Linux.
+En ambos apareció un solo aviso `resumed after 6 confirmed originals
+on another output`. El siguiente retraso de 16 666 µs en la pantalla
+detuvo los intentos hasta acabar la secuencia. Los originales conservaron
+sus turnos y su orden.
+
+El mismo caso distingue tamaño y salida. Excluye tiempos desconocidos,
+ausencia de refresco fijo, ventana incompatible, una pose repetida entre
+dos rachas cortas, una espera de la intermedia y originales sustituidos.
+Los identificadores y tiempos proceden del modelo de turnos. Falta observar
+la transición física entre dos monitores en ambos sistemas.
+
 ### Cadencia, revisión 42
 
 `topspin_vulkan_replay_raster window-filter` inyecta un rechazo al

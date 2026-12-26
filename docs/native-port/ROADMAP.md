@@ -12,8 +12,10 @@ En el paneo del estadio, distinguir el final de la carga, la preparación
 de superficies, el primer intento y el primer turno ocupado. Comparar
 cuántos pasos separan estos hitos en los registros de ambos sistemas.
 Si hay cambios de monitor en los registros del usuario, contrastar el
-valor `refresh` de `[DISPLAY]` con la entrega de originales y la vuelta
-de las imágenes intermedias en el siguiente plano de la repetición.
+valor `refresh` de `[DISPLAY]` con la entrega de originales. Tras un bloqueo
+por retraso de pantalla, distinguir el aviso `resumed after 6 confirmed
+originals` de la primera intermedia que llegue a verse. Una repetición
+puede tener que esperar al próximo corte.
 En repeticiones con más de dos mil dibujos por paso, contrastar el tiempo
 de búsqueda y los descartes con el número de mallas reasignadas (`again`),
 sin pareja (`lone`) y de jugadores inmóviles (`players`).

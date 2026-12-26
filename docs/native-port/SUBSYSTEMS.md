@@ -37,6 +37,13 @@ renderizador descarta nuevas parejas, incluso al recrear la cadena.
 conserva una ventana válida. La selección de MAILBOX, IMMEDIATE o FIFO
 se mantiene independiente.
 
+`pc_vk_display_output` identifica la salida por el monitor Win32 o el
+identificador de SDL. La generación del reloj invalida los tiempos incluso
+al redimensionar. `between_recover` exige otra salida conocida, refresco
+fijo próximo a 60 Hz y seis originales completos con números de imagen y
+paso consecutivos. Conserva el contador de retrasos y la decisión de
+retención de la toma. Los cambios de secuencia reinician la regla.
+
 `nv2a_between.inc` utiliza un byte por dibujo anterior en `taken`. Lo
 reinicia al empezar cada búsqueda, aunque la anterior se interrumpiera.
 Las parejas solo se escriben en la imagen actual. `nv2a_interp_probe.inc`

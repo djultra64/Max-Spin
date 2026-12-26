@@ -404,8 +404,14 @@ counts late images that were already queued when the display reported a
 miss. These are included in `delayed`. A `cause=backlog` line does not add
 another pause. A `cause=clock` line records a change in the display clock.
 
-`metadata_only` counts complete steps that skipped pose capture after
-interpolation stopped for the rest of a scene. Temporary pauses keep the
+If only the display reported late images, moving to another monitor can
+allow one retry in the same sequence. `resumed after 6 confirmed originals`
+means the new display confirmed six consecutive originals on time. A replay
+can still wait for a camera cut before adding a picture. Resizing the window
+on the same monitor does not allow a retry.
+
+`metadata_only` counts complete steps that skipped pose capture while
+interpolation was stopped in a scene. Temporary pauses keep the
 last pose. Detailed logging keeps all poses for inspection. When the GPU
 needs more surfaces, `detail` in `[BETWEEN-STEP]` reports how many were
 prepared in the available time. `matched requirements` means that Max Spin

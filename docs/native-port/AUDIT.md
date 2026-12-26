@@ -23,6 +23,12 @@ imagen ya estaba en cola al llegar el primer aviso. La revisión 12 de
 el recuento de imágenes tardías. Las esperas y los excesos de tiempo del
 propio presentador se evalúan por separado. La cadencia visible sigue abierta.
 
+Una recreación de la cadena, una pausa del reloj y un traslado a otra
+pantalla invalidan las mediciones por igual. El bloqueo por retrasos de
+pantalla sobrevivía incluso a un traslado real. La recuperación compara
+la salida comunicada por la ventana y exige seis originales puntuales.
+Una sustitución confirmada de un original sigue impidiendo el reintento.
+
 En un modo de 50 Hz caben cinco refrescos por cada seis entregas a 60.
 Con MAILBOX, una imagen adicional puede sustituir al propio original
 antes del refresco. La decisión usa la frecuencia activa del monitor,
