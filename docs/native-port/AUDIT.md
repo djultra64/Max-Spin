@@ -23,6 +23,14 @@ imagen ya estaba en cola al llegar el primer aviso. La revisión 12 de
 el recuento de imágenes tardías. Las esperas y los excesos de tiempo del
 propio presentador se evalúan por separado. La cadencia visible sigue abierta.
 
+**G08 · Pelota en las repeticiones.** En los registros históricos W1 y W2
+hubo 5022 imágenes de repetición y 4980 aplicaciones de un registro. Una
+posición presente en memoria no basta para identificar una muestra nueva.
+Además, el umbral general de 30 cm por paso deja fuera una pelota rápida.
+La revisión 19 admite hasta 300 cm únicamente para su modelo visible, con
+los dos registros, el grupo de materiales y el cambio de cámara confirmados.
+La sombra proyectada y la estela siguen rutas distintas.
+
 **G08 · Preparación de superficies.** Un registro anterior de Windows contiene
 88 descartes por superficies ausentes. En 47 de ellos ocurrió lo mismo en el
 paso anterior. Los 65 casos de repetición suman 91 220 dibujos. Si quedaba

@@ -56,6 +56,14 @@ la de luz. Para proyectar la raqueta se verifica en los dos extremos el
 producto de la cámara y la matriz de mundo. La interfaz con pase identificado
 se vuelve a dibujar con sus constantes originales y queda fuera del cálculo.
 
+**G08 · Pelota.** `scene_rate_adapter.c` comprueba el registro aplicado y la
+ruta de dibujo del modelo visible. `replay_ball.h` guarda hasta 16 pasos
+de seis vistas por proceso. El ejecutor lee una copia por secuencia, paso y
+vista mediante `PcFrameCallbacks` v2. `PcFrameTag` sigue ocupando 88 bytes.
+Si la copia está ocupada o hay posiciones contradictorias, la vista conserva
+la pelota original. `between_ball_pair` separa cámara y modelo, verifica
+el movimiento respecto de la pista e interpola el centro del grupo completo.
+
 **G02 / G08 · Cola de pantalla.** En `N/pc_frame_queue.c`, el hilo del
 temporizador observa los dos puntos de llamada a `topspin_complete_frames`.
 Asocia cada solicitud a su búfer, intervalo y posición en la cola. Cuando la

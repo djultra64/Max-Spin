@@ -30,6 +30,12 @@ rachas de `no time for new surfaces` con `made` y la duración de cada espera.
 El ahorro de la segunda lectura de comandos no garantiza que el controlador
 pueda crear todas las imágenes en un turno.
 
+En las repeticiones de saques, golpes y botes, contrastar `[REPLAY-BALL]`
+con `ball_pairs`, `ball_kept` y `ball_draws`. Observar la continuidad entre
+pelota, raqueta, sombra y estela por separado en la vista principal y en
+los recuadros. La prueba de CPU confirma la proyección entre dos puntos.
+No reconstruye una colisión ni mide la trayectoria real.
+
 En un primer plano con giro o zoom, observar si la mano mantiene la
 empuñadura y si cuerpo, raqueta y sombra avanzan juntos. En dobles,
 comprobar también los recuadros y sus bordes. Las pruebas geométricas

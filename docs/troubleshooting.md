@@ -402,6 +402,14 @@ An actual wait that times out can still lead to `pause after failures`.
 `slot unknown` means the scheduler could not confirm a display slot. The
 original image keeps its turn in all three cases.
 
+For the ball, `[REPLAY-BALL]` counts samples with a position in `applied`,
+mesh traversals in `model` and confirmed visible traversals in `visible`.
+The six `sent` counts give the main view first, then the insets. A single
+ball can use several materials. In `[BETWEEN]`, `ball_pairs` counts views
+with a confirmed midpoint and `ball_kept` counts views where the ball kept
+its original projection. `ball_draws` counts material updates during drawing.
+These counts describe work on the extra image. Check `shown` for delivery.
+
 The `[REPLAY-TRACE] end <replay|scene> seq=<n> ...` line counts what the
 game drew in that sequence.
 

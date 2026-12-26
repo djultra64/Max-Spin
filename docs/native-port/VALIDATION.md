@@ -2,6 +2,22 @@
 
 ## Versión 0.3.0
 
+### Cadencia, revisión 19
+
+En `8865ebd`, `topspin_between_turns_test` y `topspin_replay_ball_test`
+terminaron con salida 0 en Windows y Linux. Con 150 cm de avance, media
+vuelta y un aumento de zoom de 1 a 1,2, el centro proyectado queda en
+82,5 y la escala en X conserva su magnitud de 1,1. Los dos materiales
+usaron el mismo punto en las dos disposiciones de las constantes. Antes
+del cambio fallaban esas cuatro comprobaciones en Windows.
+
+El caso de marcas usa memoria sintética. Distingue la sombra, comprueba
+la restauración del pase y rechaza un registro ausente, una posición
+incoherente y dos transformaciones distintas en una misma vista. El caso
+del ejecutor incluye saltos, recuadros, cambios de material, datos
+caducados y un programa desconocido. No hubo sesiones de juego. Queda
+pendiente observar la ruta del modelo y su aspecto en repeticiones reales.
+
 ### Cadencia, revisión 18
 
 En `6145224`, `between_turns.c` terminó con `ok, 0 errors` en Windows

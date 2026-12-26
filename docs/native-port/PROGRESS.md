@@ -112,6 +112,11 @@ superficies que faltan sin volver a analizar todos los dibujos del mismo
 original. El primer paso de una secuencia nueva vuelve a capturar poses
 aunque en la anterior se haya suspendido la interpolación hasta el final.
 
+La [revisión 19](VALIDATION.md#cadencia-revisión-19) sitúa la pelota de
+una repetición entre sus dos posiciones y la proyecta con la cámara de
+ese instante. Conserva el giro y la escala de la imagen nueva para evitar
+que la pelota se aplane. La cobertura por vista sigue pendiente de medir.
+
 **0.3.0 · Jugadores en los cambios de cámara.** En algunos cortes el título
 oculta o mueve a los jugadores una o dos imágenes antes de mover la cámara. El
 presentador repite la imagen anterior en las escenas entre puntos y al terminar
