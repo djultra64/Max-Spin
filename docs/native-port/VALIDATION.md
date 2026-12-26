@@ -2,6 +2,27 @@
 
 ## Versión 0.3.0
 
+### Cadencia, revisión 16
+
+Se ejecutaron tres casos acotados en `78a557b`. Los tres devolvieron 0 en
+ambos sistemas. `between_turns.c` comprueba ocho combinaciones de opciones
+y que la vuelta desde FIFO permite grabar de nuevo con las poses anteriores.
+Ese caso de CPU no dibuja.
+
+| Sistema y GPU física | `topspin_vulkan_rt_regression second_picture` | `topspin_vulkan_replay_raster window-kept` |
+| --- | --- | --- |
+| Windows, RTX 2060, Vulkan 1.4.341 | Cancelación tras 15 de 82 dibujos y recuperación | 1 cadena, 5 adquisiciones, 5 entregas, 0 fallos |
+| Linux, RX 9070 XT, RADV 1.4.363 | Cancelación tras 15 de 82 dibujos y recuperación | Wayland, 1 cadena, 5 adquisiciones, 5 entregas, 0 fallos |
+
+El primer caso gráfico usa un lienzo sin ventana. Con un plazo ya vencido
+ni siquiera comprueba la lista de dibujos. Al cambiar la generación durante
+la grabación, la imagen parcial nunca se presenta. El caso lee los píxeles
+del original y de la siguiente imagen intermedia válida. El segundo caso
+abre una ventana oculta de 320 × 180 con MAILBOX y cuatro imágenes desde
+la solicitud inicial. Los dos procesos de Linux registraron el aviso de
+conformidad de RADV. Quedan sin medir el arranque real del partido, los
+modos de presentación de otros controladores y los FPS en juego.
+
 ### Cadencia, revisión 15
 
 En `73a8c57`, `between_turns.c` terminó con `ok, 0 errors` y salida 0 en

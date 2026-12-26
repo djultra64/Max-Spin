@@ -100,8 +100,12 @@ interpolation for the rest of the scene. A delay caused by drawing the extra
 image stops interpolation in the scene immediately.
 
 The window must support replacing an image before it appears on screen
-(`present_mode=MAILBOX` or `IMMEDIATE` in `MaxSpin.log`). A display curve,
-video or overlay can also prevent interpolation.
+(`present_mode=MAILBOX` or `IMMEDIATE` in `MaxSpin.log`). Interpolation
+needs at least three window images. Replays need four so the game can
+reserve the original. Max Spin requests them when opening a match with
+replay interpolation enabled. If the driver provides fewer images, the
+affected scenes keep their normal timing. A display curve, video or
+overlay can also prevent interpolation.
 
 The renderer checks each pair of original images before adding one. A cut,
 pause or repeated animation step breaks the pair. Interpolation can resume

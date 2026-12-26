@@ -90,6 +90,11 @@ puede interrumpir la búsqueda de poses para dejar paso al original. El
 registro de pasos ya no vuelve a buscar la cámara ni a validar superficies
 solo para explicar por qué se omitió una imagen.
 
+La [revisión 16](VALIDATION.md#cadencia-revisión-16) solicita la cuarta
+imagen de ventana al abrir el partido si se permiten las repeticiones
+interpoladas. Vulkan comprueba el plazo y la pantalla durante la preparación
+del dibujo. Con una ventana FIFO se omite la grabación adicional.
+
 **0.3.0 · Jugadores en los cambios de cámara.** En algunos cortes el título
 oculta o mueve a los jugadores una o dos imágenes antes de mover la cámara. El
 presentador repite la imagen anterior en las escenas entre puntos y al terminar

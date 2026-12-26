@@ -25,6 +25,14 @@ dibujos libres por clave y resuelve los empates por orden de emisión.
 El historial de poses sobrevive a una pausa del planificador. La grabación
 de comandos para repetir el dibujo se reanuda al terminar la pausa.
 
+`pc_between_options.h` comparte la selección de escenas entre la ventana
+y el ejecutor. `pc_vk_between_pairs` solicita espacio para un original
+retenido al crear la cadena. Una petición tardía aprovecha solo la capacidad
+disponible. `BetweenBudget` controla el plazo y la generación de pantalla al
+revisar las dependencias de superficies, grabar los comandos privados y
+admitir el envío. Al descartar una grabación parcial se recupera el espacio
+de constantes y la siguiente grabación reinicia su propio grupo de comandos.
+
 **G02 / G08 · Cola de pantalla.** En `N/pc_frame_queue.c`, el hilo del
 temporizador observa los dos puntos de llamada a `topspin_complete_frames`.
 Asocia cada solicitud a su búfer, intervalo y posición en la cola. Cuando la

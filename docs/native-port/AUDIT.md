@@ -37,6 +37,12 @@ del registro anterior de Windows, 225 búsquedas de cámara servían solo
 para completar el registro. La revisión 15 elimina ese trabajo. Se
 desconoce cuánto tiempo consumía y cuántos plazos se recuperan en juego.
 
+**G08 · Apertura del partido.** En el registro anterior de Windows Vulkan
+creaba una cadena de tres imágenes, vaciaba la cola y pedía cuatro al
+activarse la primera repetición de comandos. La revisión 16 realiza la
+petición al abrir el partido. Un límite de tres imágenes del controlador
+sigue impidiendo reservar el original en una repetición.
+
 **Base 0.2.0.** Se priorizaron la instalación de la ISO USA, la
 entrada desde el menú, el reinicio, la persistencia de Carrera y el
 acceso a Exhibición. [Pruebas en juego de la base R26](PC-2026-12.md).
