@@ -71,6 +71,7 @@ enum { BT_DRAWS = 2560, BT_VIEWS = 32, BT_WINDOW = 32, BT_NONE = 0xffff, BT_WORL
        BT_CALM = 6,                     /* steps left out after the title or the clock was late by itself */
        BT_FORGIVEN = 3,                 /* a replay, where nobody plays, ends at this delay and not at the first */
        BT_TIMES = 8,
+       BT_POSE_ROWS = 97 + 8,           /* bones, viewport, projection and world in a previous step */
        BT_NEAR = 30, BT_FAR = 150,      /* cm that a draw can move in a step, see between_settle */
        BT_BALL_CM = 300, BT_BALL_PARTS = 16,
        BT_LATE = 4000000,               /* ns from its slot until the title's present must be done */
@@ -111,6 +112,7 @@ typedef struct {
     float bank[BT_DRAWS][NV2A_VSH_CONSTANTS][4];   /* at most one revision per draw */
     uint32_t n, banks, revision, phase, sequence, update, shot;
     int full;
+    int pose_only;                      /* a bank omits the tail needed only by the renderer */
     int metadata_only;                  /* no more attempts in this confirmed passage */
     int training_overlay;               /* Training reached the boundary before the wipe and HUD */
     unsigned training_players;          /* identified visible players in a lesson result */
@@ -345,7 +347,7 @@ static void between_arm(void)
 static void between_reset_step(BetweenStep *s)
 {
     s->n = s->banks = s->revision = 0;
-    s->full = s->cut = s->placed = s->metadata_only = s->training_overlay = 0;
+    s->full = s->pose_only = s->cut = s->placed = s->metadata_only = s->training_overlay = 0;
     s->training_players = 0;
     s->view_count = s->cut_views = s->ball_views = 0;
 }
@@ -547,14 +549,23 @@ static void between_draw(const float *vertices, uint32_t count, uint32_t used, u
     if (ball) between_ball_part(s, t, p, ball - 1);
     if (!p || (p->kind != IP_RIGID && p->kind != IP_SKINNED)) return;
     uint32_t revision, textures = 0;
-    const float *bank = nv2a_vsh_constants(&revision);
+    const float (*bank)[4] = (const float (*)[4])nv2a_vsh_constants(&revision);
     if (!s->banks || revision != s->revision) {
         if (s->banks == BT_DRAWS) {
             s->full = 1;
             return;
         }
-        memcpy(s->bank[s->banks++], bank, sizeof s->bank[0]);
+        /* Only the current recorded step supplies a whole shader bank.
+         * probe_classify identifies projection rows 96 or 97. The last
+         * row used from a previous pose is its world's fourth row. */
+        const int pose = !mid.recording && p->base + 8 <= BT_POSE_ROWS;
+        s->pose_only |= pose;
+        memcpy(s->bank[s->banks++], bank, pose ? BT_POSE_ROWS * sizeof *bank : sizeof s->bank[0]);
         s->revision = revision;
+    } else if (s->pose_only && p->base + 8 > BT_POSE_ROWS) {
+        /* A different program can use the same revision. */
+        memcpy(s->bank[s->banks-1]+BT_POSE_ROWS, bank+BT_POSE_ROWS,
+               (NV2A_VSH_CONSTANTS-BT_POSE_ROWS) * sizeof *bank);
     }
     const unsigned view = t->valid & PC_TAG_HAS_VIEW ? t->view & 31u : 31u;
     /* A sorted copy can change slot. Its mesh key must be independent of
@@ -567,7 +578,8 @@ static void between_draw(const float *vertices, uint32_t count, uint32_t used, u
                                                  s_gpu.imm_count || s_gpu.inline_count,
                                                  t->phase != PC_TAG_PHASE_REPLAY, &textures), count), indices);
     memcpy(d->point, vertices, sizeof d->point);
-    if (p->kind == IP_SKINNED) between_bone(p, s->bank[s->banks - 1], vertices, used, d->point);
+    /* Relative addressing may select a high row even in a pose-only step. */
+    if (p->kind == IP_SKINNED) between_bone(p, bank, vertices, used, d->point);
     d->bank = (uint16_t)(s->banks - 1);
     d->program = (uint16_t)program;
     d->pair = BT_NONE;
@@ -1398,13 +1410,37 @@ static int between_settle(BetweenStep *old, BetweenStep *now, BetweenSearch *sea
     return 1;
 }
 
-/* The bones, all of them before the matrix. */
-static void between_bones(const BetweenDraw *d, const float old[NV2A_VSH_CONSTANTS][4])
+/* The palette lies on both sides of the viewport. Write each output
+ * row once. The colour pass replaces the projection right afterwards,
+ * whereas the shadow pass keeps the new light's projection. */
+static inline void between_bone_span(float (*restrict out)[4], const float (*now)[4],
+                                     const float (*old)[4], unsigned rows)
 {
-    for (unsigned r = 0; r < d->base; ++r) {
-        if (r == 58 || r == 59) continue;       /* viewport */
-        for (unsigned c = 0; c < 4; ++c) mid.out[r][c] = 0.5f * (mid.out[r][c] + old[r][c]);
+#if defined(__GNUC__) || defined(__clang__)
+    /* One vector per row. Vectorizing across rows would gather each
+     * column separately and transpose it again on the way out. */
+    typedef float Row __attribute__((vector_size(16)));
+    for (unsigned r=0; r<rows; ++r) {
+        Row x, y;
+        memcpy(&x, now[r], sizeof x);
+        memcpy(&y, old[r], sizeof y);
+        const Row half = 0.5f * (x + y);
+        memcpy(out[r], &half, sizeof half);
     }
+#else
+    for (unsigned r=0; r<rows; ++r) for (unsigned c=0; c<4; ++c)
+        out[r][c] = 0.5f * (now[r][c] + old[r][c]);
+#endif
+}
+
+static void between_bones(const BetweenDraw *d, const float (*now)[4], const float (*old)[4], int light)
+{
+    const unsigned base = d->base;    /* 96 or 97 */
+    const unsigned tail = light ? base : base + 4;
+    between_bone_span(mid.out, now, old, 58);
+    memcpy(mid.out+58, now+58, 2*sizeof *now);
+    between_bone_span(mid.out+60, now+60, old+60, base-60);
+    memcpy(mid.out+tail, now+tail, (NV2A_VSH_CONSTANTS-tail)*sizeof *now);
 }
 
 /* What a player carries, as the racket, has a second matrix behind the first:
@@ -1474,17 +1510,19 @@ static int between_cast(const BetweenDraw *d, const BetweenDraw *a, const double
 {
     const BetweenStep *old = mid.step[0], *now = mid.step[1];
     if (!a || !d->actor || !d->subject || !d->shadow || !a->shadow || between_deep(b)) return 0;
-    memcpy(mid.out, now->bank[d->bank], sizeof mid.out);
     mid.last_how = 0;
-    if (d->kind == IP_SKINNED) between_bones(d, old->bank[a->bank]);
-    else if (mid.subject[d->subject].turning) between_turned(d);
+    if (d->kind == IP_SKINNED) between_bones(d, now->bank[d->bank], old->bank[a->bank], 1);
     else {
-        double x[4][4], half[4][4];
-        between_matrix(old, a, x);
-        between_multiply(mid.subject[d->subject].relight, x, half);
-        for (unsigned r = 0; r < 4; ++r)
-            for (unsigned c = 0; c < 4; ++c)
-                *(d->dots ? &mid.out[d->base + r][c] : &mid.out[d->base + c][r]) = (float)(0.5 * (half[r][c] + b[r][c]));
+        memcpy(mid.out, now->bank[d->bank], sizeof mid.out);
+        if (mid.subject[d->subject].turning) between_turned(d);
+        else {
+            double x[4][4], half[4][4];
+            between_matrix(old, a, x);
+            between_multiply(mid.subject[d->subject].relight, x, half);
+            for (unsigned r = 0; r < 4; ++r)
+                for (unsigned c = 0; c < 4; ++c)
+                    *(d->dots ? &mid.out[d->base + r][c] : &mid.out[d->base + c][r]) = (float)(0.5 * (half[r][c] + b[r][c]));
+        }
     }
     *rows = mid.out[0];
     ++mid.cast;
@@ -1494,8 +1532,9 @@ static int between_cast(const BetweenDraw *d, const BetweenDraw *a, const double
 static int between_bank(uint32_t id, int light, const float **rows)
 {
     BetweenStep *old = mid.step[0], *now = mid.step[1];
-    if (!id || id > now->n) return 0;
+    if (!id || id > now->n || now->pose_only) return 0;
     const BetweenDraw *d = &now->draw[id - 1];
+    if (d->kind == IP_SKINNED && (d->base < 60 || d->base + 4 > NV2A_VSH_CONSTANTS)) return 0;
     const BetweenDraw *a = d->pair == BT_NONE ? NULL : &old->draw[d->pair];
     /* A rejected group might contain a program without a replay id.
      * Its other materials must also keep the original projection. */
@@ -1554,9 +1593,9 @@ static int between_bank(uint32_t id, int light, const float **rows)
         between_matrix(old, a, m);
         for (unsigned r = 0; r < 4; ++r) for (unsigned c = 0; c < 4; ++c) m[r][c] = 0.5 * (m[r][c] + b[r][c]);
     } else between_multiply(mid.half[d->view], b, m);
-    memcpy(mid.out, now->bank[d->bank], sizeof mid.out);
-    if (how == BT_SKINNED) between_bones(d, old->bank[a->bank]);
-    else if (how == BT_CARRIED && between_world(mid.out, d->base + 4u) && between_world(old->bank[a->bank], a->base + 4u)) {
+    if (how == BT_SKINNED) between_bones(d, now->bank[d->bank], old->bank[a->bank], 0);
+    else memcpy(mid.out, now->bank[d->bank], sizeof mid.out);
+    if (how == BT_CARRIED && between_world(mid.out, d->base + 4u) && between_world(old->bank[a->bank], a->base + 4u)) {
         between_carried(d, a, b, m);
         for (unsigned r = 4; r < 8; ++r)
             for (unsigned c = 0; c < 4; ++c)
@@ -2146,7 +2185,7 @@ static void between_try(BetweenStep *old, BetweenStep *now)
         between_limit("shown at its own time");
         return;
     }
-    if (!mid.recording) {
+    if (!mid.recording || now->pose_only) {
         between_limit("draws not recorded");
         return;
     }

@@ -1540,6 +1540,7 @@ static void check_ball(void)
         a->cut_views = b->cut_views = 0;
         for (unsigned s = 0; s < 2; ++s) {
             mid.step[1] = s ? b : a;
+            mid.recording = (int)s;
             /* Fault cases stay inside the generic 30 cm radius where possible. */
             const float spin = s && fault <= DOTS ? -1 : 1, zoom = s ? 1.2f : 1;
             const float x = !s ? 0 : fault == LEAP ? 350 : (fault == CAMERA_ONLY || fault == PRODUCT) ? 1 :
@@ -1631,6 +1632,7 @@ static void check_ball_cast(void)
         BetweenStep *a = mid.step[0], *b = mid.step[1];
         for (unsigned s = 0; s < 2; ++s) {
             mid.step[1] = s ? b : a;
+            mid.recording = (int)s;
             current = (PcFrameTag){ .version = PC_FRAME_TAG_VERSION, .phase = PC_TAG_PHASE_REPLAY, .sequence = 450+fault,
                 .valid = PC_TAG_HAS_PHASE | PC_TAG_HAS_UPDATE | PC_TAG_HAS_SEQUENCE | PC_TAG_HAS_PASS | PC_TAG_HAS_VIEW,
                 .flags = PC_TAG_WHOLE, .update = 1+s };
@@ -1715,6 +1717,7 @@ static void check_ball_trail(void)
         BetweenStep *a = mid.step[0], *b = mid.step[1];
         for (unsigned s = 0; s < 2; ++s) {
             mid.step[1] = s ? b : a;
+            mid.recording = (int)s;
             current = (PcFrameTag){ .version = PC_FRAME_TAG_VERSION, .phase = PC_TAG_PHASE_REPLAY, .sequence = 300+trial,
                 .valid = PC_TAG_HAS_PHASE | PC_TAG_HAS_UPDATE | PC_TAG_HAS_SEQUENCE | PC_TAG_HAS_VIEW |
                          PC_TAG_HAS_VIEW_COUNT | PC_TAG_HAS_PASS, .view_count = views,
@@ -1936,12 +1939,91 @@ static void check_actor_light(void)
     }
 }
 
+/* A pose-only step may still reference the last three rows while it
+ * is being captured. It must never supply the renderer's current bank. */
+static void check_pose_bank(void)
+{
+    BEGIN();
+    const ProbeProgram saved = probe.program[1];
+    probe.program[1] = (ProbeProgram){ .kind=IP_SKINNED, .base=97, .n_index=1, .input={1} };
+    BetweenStep *s = mid.step[1];
+    current = (PcFrameTag){ .valid=PC_TAG_HAS_PHASE | PC_TAG_HAS_SEQUENCE | PC_TAG_HAS_UPDATE,
+                            .phase=PC_TAG_PHASE_REPLAY, .sequence=41, .update=1 };
+    const float point[24] = { 2,3,5,1, 93 };
+    const uint16_t tri[3] = { 0,1,2 };
+    memset(bank,0,sizeof bank);
+    memset(s->bank[0],0,sizeof bank);
+    bank[99][3] = 1;
+    bank[104][0] = 42;
+    bank[105][0] = 123;
+    for (unsigned i=0; i<3; ++i) bank[NV2A_VSH_CONSTANTS-3+i][i] = 1;
+    s_gpu.color_offset = 1;
+    ++bank_revision;
+    mid.recording = 0;
+    between_draw(point,3,3,5,tri,3);
+    CHECK(s->n == 1 && s->banks == 1 && !memcmp(s->draw[0].point,point,4*sizeof(float)), "lost high bone");
+    CHECK(!memcmp(s->bank[0],bank,105*sizeof bank[0]) && !s->bank[0][105][0] &&
+          !s->bank[0][NV2A_VSH_CONSTANTS-1][2], "copied unused pose rows");
+    const float *rows = NULL;
+    mid.recording = 1;
+    CHECK(!between_bank(1,0,&rows), "uploaded an incomplete history bank");
+    mid.recording = 0;
+    probe.program[1].base = 106;
+    between_draw(point,3,3,5,tri,3);
+    CHECK(s->n == 2 && s->banks == 1 && !memcmp(s->bank[0],bank,sizeof bank),
+          "lost other program rows on a shared revision");
+    probe.program[1].base = 97;
+    mid.recording = 1;
+    between_reset_step(s);
+    between_draw(point,3,3,5,tri,3);
+    CHECK(s->n == 1 && !memcmp(s->bank[0],bank,sizeof bank) && between_bank(1,0,&rows) == 1,
+          "recording did not restore the full bank");
+    probe.program[1] = saved;
+}
+
+/* Compare all 192 rows against the original two-pass arithmetic,
+ * including the viewport, the matrix, and untouched shader parameters. */
+static void check_bone_banks(void)
+{
+    for (unsigned mode=0; mode<8; ++mode) {
+        BEGIN();
+        const unsigned base=96+(mode&1), dots=(mode>>1)&1, shadow=mode>>2;
+        BetweenStep *a=mid.step[0], *b=mid.step[1];
+        a->n=b->n=a->banks=b->banks=1;
+        a->draw[0]=b->draw[0]=(BetweenDraw){ .actor=129,.subject=1,.kind=IP_SKINNED,
+            .base=(uint8_t)base,.dots=(uint8_t)dots,.shadow=(uint8_t)shadow,.pair=0 };
+        float (*x)[4]=a->bank[0], (*y)[4]=b->bank[0], expected[NV2A_VSH_CONSTANTS][4];
+        for (unsigned i=0; i<NV2A_VSH_CONSTANTS; ++i) for (unsigned c=0; c<4; ++c) {
+            x[i][c]=0.125f*(float)(4*i+c+1);
+            y[i][c]=0.375f*(float)(3*i+c+1);
+        }
+        if (shadow) for (unsigned r=0; r<3; ++r) {
+            if (dots) x[base+3][r]=y[base+3][r]=0;
+            else x[base+r][3]=y[base+r][3]=0;
+        }
+        y[59][3]=-0.0f;
+        memcpy(expected,y,sizeof expected);
+        for (unsigned r=0; r<base; ++r) if (r != 58 && r != 59)
+            for (unsigned c=0; c<4; ++c) expected[r][c]=0.5f*(y[r][c]+x[r][c]);
+        if (!shadow) for (unsigned r=base; r<base+4; ++r)
+            for (unsigned c=0; c<4; ++c) expected[r][c]=(float)(0.5*((double)y[r][c]+x[r][c]));
+        memset(mid.out,0x5a,sizeof mid.out);
+        const float *rows = NULL;
+        CHECK(between_bank(1,shadow,&rows) == 1 && rows && !memcmp(rows,expected,sizeof expected),
+              "bone bank mismatch %u",mode);
+        if (!shadow) CHECK(between_bank(1,0,&rows) == 2, "bone cache miss %u",mode);
+        b->draw[0].base = 59;
+        CHECK(!between_bank(1,shadow,&rows), "bone palette overlaps viewport");
+    }
+}
+
 /* Bone addresses and reuse of constants across draws, without a renderer. */
 static void check_between_banks(void)
 {
     BEGIN();
     BetweenStep *a = mid.step[0], *b = mid.step[1];
     /* A doubles replay can change constants for every mesh. */
+    mid.recording = 1;
     current = (PcFrameTag){ .valid = PC_TAG_HAS_PHASE | PC_TAG_HAS_SEQUENCE | PC_TAG_HAS_UPDATE,
                             .phase = PC_TAG_PHASE_REPLAY, .sequence = 1, .update = 1 };
     const float position[4] = { 1, 1, 1, 1 };
@@ -2035,6 +2117,8 @@ int main(void)
     check_ball_trail();
     check_actor_light();
     check_between_banks();
+    check_pose_bank();
+    check_bone_banks();
     printf("%s, %u errors\n", errors ? "FAILED" : "ok", errors);
     return errors != 0;
 }
