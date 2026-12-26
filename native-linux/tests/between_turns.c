@@ -57,7 +57,8 @@ static int next_flip(PcFlipSlot *s)
 }
 static ReplayBallHistory balls;
 static int read_ball(const PcFrameTag *t, PcReplayBall *pose) { return replay_ball_read(&balls, t, pose); }
-static const PcFrameCallbacks host = { .version = PC_FRAME_TAG_VERSION, .next_flip = next_flip, .replay_ball = read_ball };
+static const PcFrameCallbacks host = { .version = PC_FRAME_TAG_VERSION, .pan_source = PC_FRAME_PAN_MATCH,
+                                       .next_flip = next_flip, .replay_ball = read_ball };
 const PcFrameCallbacks *pc_frame_callbacks(void) { return &host; }
 
 /* The display's refresh, this long after each beat of the clock. */
@@ -268,6 +269,7 @@ void nv2a_pb_between_poll(void);
 #include "kernel/nv2a_between.inc"
 
 /* ── The title ─────────────────────────────────────────────────────────── */
+enum { PAN = 1, PAN_OPEN, PAN_MIXED };
 typedef struct {
     uint32_t phase, sequence, interval; /* interval 0: 2 */
     int cut;
@@ -275,6 +277,7 @@ typedef struct {
     int unknown;                        /* names no phase */
     int unstepped;                      /* a repeated original without a new simulation step */
     int late_interval;                  /* interval only published by the flip request */
+    int training;                       /* complete, missing overlay or changed update */
     int views;                          /* 0: one, 1: two, 2: it does not say */
     uint32_t inset;                     /* flags of the second view's draws; 1u << 31: they name no view */
     float inset_cam;
@@ -329,10 +332,20 @@ static void picture(const Picture *asked)
         if (p->views != 2) t.valid |= PC_TAG_HAS_VIEW_COUNT, t.view_count = 1 + (p->views == 1);
     }
     if (p->cut) t.flags |= PC_TAG_DISCONTINUITY;
-    current = t;
-    current.flags = 0;
+    if (p->training) {
+        t.valid = (t.valid & ~PC_TAG_HAS_SHOT) | PC_TAG_HAS_WORKER;
+        t.generation = 1;
+        t.image = 5;
+        t.shot = 0;
+    }
     PcFrameTag packet = t;
     if (p->late_interval) packet.valid &= ~PC_TAG_HAS_INTERVAL;
+    if (p->training) {
+        packet.valid |= PC_TAG_HAS_PASS | PC_TAG_HAS_VIEW;
+        packet.pass = PC_TAG_PASS_SCENE;
+    }
+    current = p->training ? packet : t;
+    current.flags = 0;
     if (between_use) between_tag(&packet);
     /* The work, with a look at the clock now and then. */
     const uint64_t end = now + p->work;
@@ -341,7 +354,12 @@ static void picture(const Picture *asked)
         if (mid.later) between_later(0);
     }
     camera += 2;
-    draws(0, camera, 1, p->cut ? PC_TAG_DISCONTINUITY : 0, 1, 0, 0);
+    draws(0, camera, 1, p->training ? t.flags : p->cut ? PC_TAG_DISCONTINUITY : 0, 1, 0, 0);
+    if (p->training && p->training != PAN_OPEN) {
+        packet.pass = PC_TAG_PASS_OVERLAY;
+        if (p->training == PAN_MIXED) ++packet.update;
+        between_tag(&packet);
+    }
     if (p->views == 1) draws(1, p->inset_cam ? p->inset_cam : camera, 0.3, p->inset & 0xff, !(p->inset >> 31), 0, 0);
     /* The display. */
     const uint64_t due = tick + p->interval * R;
@@ -386,8 +404,7 @@ static void begin(unsigned line)
     memset(&v, 0, sizeof v);
     mid.step[0] = a;
     mid.step[1] = b;
-    if (a) a->n = a->banks = 0, b->n = b->banks = b->revision = b->cut_views = b->view_count = 0;
-    if (a) a->ball_views = b->ball_views = 0;
+    if (a) { between_reset_step(a); between_reset_step(b); }
     v.can_keep = slot_known = 1;
     v.title_ns = v.second_ns = 3 * MS;
     v.result = PC_VK_BETWEEN_DRAWN;
@@ -804,6 +821,42 @@ static void check_estimates(void)
         CHECK(!mid.delayed && !mid.overran, "cost an original");
         EXPECT(2, id, LATER);
     }
+}
+
+static void check_training(void)
+{
+    const int saved = between_replays;
+    between_training = 1;
+    between_replays = 0;
+    BEGIN();
+    Picture pan = { .phase = PC_TAG_PHASE_LOAD, .sequence = 17, .training = PAN,
+                    .late_interval = 1, .cut = 1, .work = 3 * MS };
+    run(pan, 4);
+    CHECK(between_shown() == 3, "loading gave %u", between_shown());
+    pan.phase = PC_TAG_PHASE_INPUT_WAIT;
+    ++pan.sequence;
+    run(pan, 3);
+    CHECK(between_shown() == 5 && !between_on && !mid.recording, "crossed phases or kept recording");
+    pan.cut = 0;
+    pan.training = PAN_OPEN;
+    run(pan, 1);
+    pan.training = PAN;
+    run(pan, 2);
+    CHECK(between_shown() == 6, "paired across a missing overlay");
+    pan.training = PAN_MIXED;
+    run(pan, 1);
+    CHECK(!mid.step[0]->n && !mid.step[0]->banks, "kept a partial pose");
+    pan.training = PAN;
+    pan.interval = 1;
+    run(pan, 1);
+    const unsigned reads = pose_reads;
+    run(OF(INTRO, 2), 3);
+    run(LIVE(1), 3);
+    CHECK(between_shown() == 6 && pose_reads == reads && !between_on && !mid.recording,
+          "unmarked Training or lesson captured");
+    EXPECT(2, id, NOW);
+    between_training = 0;
+    between_replays = saved;
 }
 
 static void check_endpoints(void)
@@ -1650,6 +1703,7 @@ int main(void)
     check_deadlines();
     check_estimates();
     check_endpoints();
+    check_training();
     check_refused_turn();
     check_change_display();
     check_clock();

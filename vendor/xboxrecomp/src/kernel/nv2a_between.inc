@@ -105,6 +105,7 @@ typedef struct {
     uint32_t n, banks, revision, phase, sequence, update, shot;
     int full;
     int metadata_only;                  /* no more attempts in this confirmed passage */
+    int pan_overlay;                    /* Training reached the boundary before the wipe and HUD */
     int cut;                            /* the title marks a cut, a seek or a resume here */
     int placed;                         /* the title named the camera shot */
     uint32_t view_count;                /* views that the title composes, 0 if it does not say */
@@ -179,6 +180,7 @@ static int between_closed;              /* it is not one of those concerned */
 static int between_two;                 /* the last one was shown for two refreshes */
 static int between_log;
 static int between_replays;             /* they are included */
+static int between_training;            /* explicit loading and input wait only */
 static struct {                         /* ns, see above */
     uint64_t room, room_more;           /* 0: none */
     int phased;
@@ -230,12 +232,15 @@ static int between_mode(void)
     static int mode = -1;
     if (mode < 0) {
         const PcBetweenOptions requested = pc_between_requested();
-        mode = pgraph_d3d11_between_available() ? requested.mode : 0;
+        const uint32_t route = pc_frame_callbacks()->pan_source;
+        between_training = route == PC_FRAME_PAN_TRAINING;
+        mode = (between_training || route == PC_FRAME_PAN_MATCH) && pgraph_d3d11_between_available() ?
+               requested.mode : 0;
         if (mode) {
             const char *log = getenv("TOPSPIN_INTERP_LOG");
             between_log = log && !strcmp(log, "1");
             pc_vk_between_log(between_log);
-            between_replays = requested.replays;
+            between_replays = !between_training && requested.replays;
             between_tests(getenv("TOPSPIN_INTERP_ROOM_US"), getenv("TOPSPIN_INTERP_PHASE_US"));
             for (unsigned i = 0; i < 2; ++i) {
                 mid.step[i] = calloc(1, sizeof *mid.step[i]);
@@ -245,7 +250,8 @@ static int between_mode(void)
                 mode = 0;
                 break;
             }
-            fprintf(stderr, "[BETWEEN] %s\n", !mode ? "no memory" : mode == 1 ? "camera pan before a match" :
+            fprintf(stderr, "[BETWEEN] %s\n", !mode ? "no memory" : between_training ? "marked Training pans" :
+                    mode == 1 ? "camera pan before a match" :
                     between_replays ? "camera pan before a match, walk-on, scenes between points and replays" :
                     "camera pan before a match, walk-on and scenes between points");
         }
@@ -258,6 +264,7 @@ static int between_mode(void)
  * the scenes and replays that the match tags. The first scene is the walk-on. */
 static int between_wanted(const PcFrameTag *t)
 {
+    if (between_training) return pc_frame_training_draw(t);
     return (t->phase == PC_TAG_PHASE_INTRO && !mid.past_pan) ||
            (between_mode() == 2 && t->phase == PC_TAG_PHASE_REACTION) ||
            ((between_log || between_replays) && t->phase == PC_TAG_PHASE_REPLAY);
@@ -285,6 +292,7 @@ static int between_identified(const PcFrameTag *tag)
 static int between_endpoint(const BetweenStep *s, const PcFrameTag *tag)
 {
     if (between_interval(tag) != 2) return 0;
+    if (between_training && (!s->pan_overlay || !pc_frame_training_picture(tag))) return 0;
     if (s->phase == PC_TAG_PHASE_INTRO && s->sequence == UINT32_MAX)
         return !(tag->flags & (PC_TAG_MIXED | PC_TAG_INTERMEDIATE)) && !(tag->valid & PC_TAG_HAS_SEQUENCE) &&
                (!(tag->valid & PC_TAG_HAS_PHASE) || tag->phase == PC_TAG_PHASE_UNKNOWN);
@@ -320,6 +328,25 @@ static void between_arm(void)
     between_record(between_two && previous->n && !previous->full && !between_suspended() && !pc_vk_between_off());
 }
 
+/* A rejected partial capture can leave without the usual history swap. */
+static void between_reset_step(BetweenStep *s)
+{
+    s->n = s->banks = s->revision = 0;
+    s->full = s->cut = s->placed = s->metadata_only = s->pan_overlay = 0;
+    s->view_count = s->cut_views = s->ball_views = 0;
+}
+
+static void between_close_picture(uint32_t phase)
+{
+    between_closed = 1;
+    pc_vk_between_parts(0);
+    if (!between_on) return;
+    between_on = 0;
+    if (between_log) fprintf(stderr, "[BETWEEN-STEP] ended by phase=%u after %u draws\n", phase, mid.step[1]->n);
+    between_reset_step(mid.step[1]);
+    between_record(0);
+}
+
 /* Another tag in the commands. The first draw of a passage turns the recording
  * on. Whatever else the title draws, as live play, turns it off at once and for
  * the rest of the picture. What names no passage decides nothing: the title
@@ -328,25 +355,35 @@ static void between_tag(const PcFrameTag *t)
 {
     if (mid.later) between_successor(t);
     if (between_closed || !(t->valid & PC_TAG_HAS_PHASE) || t->phase == PC_TAG_PHASE_UNKNOWN) return;
-    if (between_wanted(t)) {
-        if (!between_on) between_arm();
-        /* A new shot or a refusal can become known after the previous stall. */
-        if (mid.recording && (t->phase != mid.phase ||
-            ((t->valid & PC_TAG_HAS_SEQUENCE) && t->sequence != mid.sequence) ||
-            (t->flags & (PC_TAG_MIXED | PC_TAG_INTERMEDIATE | PC_TAG_DISCONTINUITY)) ||
-            between_interval(t) == 1 || between_suspended() ||
-            (t->phase == PC_TAG_PHASE_REPLAY && (!between_replays || mid.hold.state != HOLD_ON))))
-            between_record(0);
-        pc_vk_between_parts(mid.recording && t->sequence == mid.sequence && between_early(t->phase));
+    if (!between_wanted(t)) {
+        between_close_picture(t->phase);
         return;
     }
-    between_closed = 1;
-    pc_vk_between_parts(0);
-    if (!between_on) return;
-    between_on = 0;
-    if (between_log) fprintf(stderr, "[BETWEEN-STEP] ended by phase=%u after %u draws\n", t->phase, mid.step[1]->n);
-    mid.step[1]->n = mid.step[1]->metadata_only = mid.step[1]->ball_views = 0;
-    between_record(0);
+    if (between_training) {
+        BetweenStep *s = mid.step[1];
+        /* A missing overlay mark could leave the HUD in the scene.
+         * Wait for a completely marked picture before using it as history. */
+        if (t->pass == PC_TAG_PASS_OVERLAY && between_on && (s->n || s->metadata_only) &&
+            t->phase == s->phase && t->sequence == s->sequence && t->update == s->update) {
+            s->pan_overlay = 1;
+            return;
+        }
+        if (t->pass != PC_TAG_PASS_SCENE || s->pan_overlay ||
+            ((s->n || s->metadata_only) &&
+             (t->phase != s->phase || t->sequence != s->sequence || t->update != s->update))) {
+            between_close_picture(t->phase);
+            return;
+        }
+    }
+    if (!between_on) between_arm();
+    /* A new shot or a refusal can become known after the previous stall. */
+    if (mid.recording && (t->phase != mid.phase ||
+        ((t->valid & PC_TAG_HAS_SEQUENCE) && t->sequence != mid.sequence) ||
+        (t->flags & (PC_TAG_MIXED | PC_TAG_INTERMEDIATE | PC_TAG_DISCONTINUITY)) ||
+        between_interval(t) == 1 || between_suspended() ||
+        (t->phase == PC_TAG_PHASE_REPLAY && (!between_replays || mid.hold.state != HOLD_ON))))
+        between_record(0);
+    pc_vk_between_parts(mid.recording && t->sequence == mid.sequence && between_early(t->phase));
 }
 
 /* The six corners of two triangles, for a draw that can cover its surface. The
@@ -1289,6 +1326,8 @@ static int between_bank(uint32_t id, int light, const float **rows)
 
 static const char *between_passage(uint32_t phase, uint32_t sequence)
 {
+    if (phase == PC_TAG_PHASE_LOAD) return "training-load";
+    if (phase == PC_TAG_PHASE_INPUT_WAIT) return "training-wait";
     return phase == PC_TAG_PHASE_INTRO ? "pan" : phase == PC_TAG_PHASE_REPLAY ? "replay" :
            sequence == 1 ? "walk-on" : "scene";
 }
@@ -2062,7 +2101,9 @@ static void between_show(const PcFrameTag *tag)
     /* In pan-only mode the draw probe can be off for every named sequence.
      * Never infer a second opening pan from an untagged transition later. */
     if ((tag->valid & PC_TAG_HAS_SEQUENCE) && tag->sequence) mid.past_pan = 1;
-    const int follow = between_on || (!between_closed && between_wanted(probe_tag()));
+    /* The next unmarked command after a Training pan can already be a
+     * 60 Hz lesson. Its next scene marker will arm that picture if needed. */
+    const int follow = !between_training && (between_on || (!between_closed && between_wanted(probe_tag())));
     mid.idle = 0;
     mid.slot = mid.promised = mid.retry_until = 0;
     mid.paired = mid.surfaces = mid.list_checked = 0;
@@ -2167,9 +2208,7 @@ static void between_show(const PcFrameTag *tag)
     /* This step is the older one of the next pair. */
     mid.step[0] = now;
     mid.step[1] = old;
-    old->n = old->banks = old->revision = 0;
-    old->full = old->cut = old->placed = old->metadata_only = 0;
-    old->view_count = old->cut_views = old->ball_views = 0;
+    between_reset_step(old);
     for (uint32_t i = 0; i < now->n; ++i) now->draw[i].pair = BT_NONE;
     /* The next one belongs to the same passage until its first draw with a
      * name says otherwise. */

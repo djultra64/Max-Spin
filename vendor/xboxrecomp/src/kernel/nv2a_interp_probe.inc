@@ -739,7 +739,8 @@ static const PcFrameTag *probe_tag(void)
     static int over;
     const PcFrameTag *t = &batch_tag;
     if (t->valid & PC_TAG_HAS_SEQUENCE) over = 1;
-    if (over || (t->valid & PC_TAG_HAS_PHASE && t->phase != PC_TAG_PHASE_UNKNOWN)) return t;
+    if (over || (t->valid & PC_TAG_HAS_PHASE && t->phase != PC_TAG_PHASE_UNKNOWN) ||
+        pc_frame_callbacks()->pan_source != PC_FRAME_PAN_MATCH) return t;
     pan.valid = PC_TAG_HAS_PHASE | PC_TAG_HAS_SEQUENCE | PC_TAG_HAS_UPDATE;
     pan.phase = PC_TAG_PHASE_INTRO;
     pan.sequence = UINT32_MAX;
@@ -749,6 +750,8 @@ static const PcFrameTag *probe_tag(void)
 
 static int probe_wanted(const PcFrameTag *t)
 {
+    if (t->phase == PC_TAG_PHASE_LOAD || t->phase == PC_TAG_PHASE_INPUT_WAIT)
+        return pc_frame_callbacks()->pan_source == PC_FRAME_PAN_TRAINING && pc_frame_training_draw(t);
     return t->phase == PC_TAG_PHASE_REPLAY || t->phase == PC_TAG_PHASE_REACTION || t->phase == PC_TAG_PHASE_INTRO;
 }
 
@@ -786,7 +789,8 @@ static void probe_settle(void)
     uint64_t start = pc_commands_now();
     ProbeSums *sum = &probe.now.sum;
     static ProbeSums old;
-    const int pan = probe.now.phase == PC_TAG_PHASE_INTRO;
+    const int pan = probe.now.phase == PC_TAG_PHASE_INTRO || probe.now.phase == PC_TAG_PHASE_LOAD ||
+                    probe.now.phase == PC_TAG_PHASE_INPUT_WAIT;
     if (pan) old = *sum;
     uint32_t gap = now->update - before->update;
     /* An update can be consumed without an image of its own. */
@@ -1022,7 +1026,9 @@ static void probe_label(char *text, size_t size, const ProbeScope *s, int total)
     PcFrameTag worker;
     pc_frame_tag_init(&worker);
     snprintf(text, size, "generation=%u image=%u scope=%s phase=%s %s=%u", worker.generation, worker.image,
-             total ? "worker" : "sequence", s->phase == PC_TAG_PHASE_REPLAY ? "replay" : s->phase == PC_TAG_PHASE_INTRO ? "pan" : "scene",
+             total ? "worker" : "sequence", s->phase == PC_TAG_PHASE_REPLAY ? "replay" :
+             s->phase == PC_TAG_PHASE_LOAD ? "training-load" : s->phase == PC_TAG_PHASE_INPUT_WAIT ? "training-wait" :
+             s->phase == PC_TAG_PHASE_INTRO ? "pan" : "scene",
              total ? "sequences" : "seq", total ? s->count : s->sequence);
 }
 

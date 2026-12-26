@@ -16,7 +16,7 @@
 extern "C" {
 #endif
 
-#define PC_FRAME_TAG_VERSION 4u
+#define PC_FRAME_TAG_VERSION 5u
 #define PC_FRAME_NS_UNKNOWN UINT64_MAX  /* a time or duration that was not measured */
 
 /* Phase of the guest update that produced the work. Never inferred later. */
@@ -158,6 +158,30 @@ typedef struct PcReplayBall {
     float ground;                        /* height of a verified horizontal receiver */
 } PcReplayBall;
 
+/* Only a match can infer the opening pan from unmarked flips. Other
+ * callers need an explicit route and complete per-picture identity. */
+enum { PC_FRAME_PAN_NONE, PC_FRAME_PAN_MATCH, PC_FRAME_PAN_TRAINING };
+
+/* A completed image has no per-draw pass. The draw path checks it
+ * separately. Both ends must still identify the same original step. */
+static inline int pc_frame_training_picture(const PcFrameTag *t)
+{
+    const uint32_t need = PC_TAG_HAS_WORKER | PC_TAG_HAS_PHASE | PC_TAG_HAS_UPDATE |
+                          PC_TAG_HAS_SEQUENCE | PC_TAG_HAS_VIEW_COUNT;
+    return t->version == PC_FRAME_TAG_VERSION && (t->valid & need) == need &&
+           t->generation && t->image && t->sequence && t->sequence != UINT32_MAX &&
+           t->update && t->view_count == 1 &&
+           (t->phase == PC_TAG_PHASE_LOAD || t->phase == PC_TAG_PHASE_INPUT_WAIT) &&
+           (t->flags & (PC_TAG_WHOLE | PC_TAG_MIXED | PC_TAG_INTERMEDIATE)) == PC_TAG_WHOLE;
+}
+
+static inline int pc_frame_training_draw(const PcFrameTag *t)
+{
+    return pc_frame_training_picture(t) && (t->valid & PC_TAG_HAS_VIEW) && !t->view &&
+           (t->valid & PC_TAG_HAS_PASS) && !(t->valid & PC_TAG_HAS_ACTOR) &&
+           (t->pass == PC_TAG_PASS_SCENE || t->pass == PC_TAG_PASS_OVERLAY);
+}
+
 typedef struct PcFrameCallbacks {
     uint32_t version;                   /* PC_FRAME_TAG_VERSION */
     /* Executor thread. detail is the raw 0x0100 parameter for REQUESTED, else 0. */
@@ -175,6 +199,7 @@ typedef struct PcFrameCallbacks {
     /* Executor only. A copy in the title's column order, keyed by replay,
      * original update and view. Zero means the sample is unavailable. */
     int (*replay_ball)(const PcFrameTag *tag, PcReplayBall *pose);
+    uint32_t pan_source;                /* PC_FRAME_PAN_* */
 } PcFrameCallbacks;
 
 /* Once per process, before the guest or the executor starts. Copies both

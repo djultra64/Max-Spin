@@ -47,6 +47,9 @@
 #ifdef TOPSPIN_SCENE_RATE
 #include "scene_rate_hooks.h"
 #endif
+#ifdef TOPSPIN_TRAINING_PAN
+#include "training_pan.h"
+#endif
 #include "pc_music.h"
 #include "menu_pc_sha256.h"
 #include "window_geometry.h"
@@ -849,12 +852,16 @@ static void *run_guest(void *unused) {
     pthread_mutex_lock(&present_lock);
     if(atomic_load(&frame_closing)) { pthread_mutex_unlock(&present_lock); return NULL; }
 #if defined(TOPSPIN_NATIVE_INPUT) && defined(TOPSPIN_PC_COMMANDS) && defined(TOPSPIN_TAGGED_EXECUTOR)
-    /* The untagged opening pan is identifiable only in a verified match
-     * with a working tagged queue, display clock and command stream.
-     * Request the extra image before creating the window's first swapchain. */
-    const int pc_between = pc_image && pc_queue && pc_tick && pc_submit &&
-                           !strcmp(TOPSPIN_XBE_NAME,"TopSpin(Game).xbe");
-    pc_vk_between_pairs(pc_between && pc_between_requested().replays);
+    /* Training publishes individual loading pictures. It never borrows a
+     * replay slot or guesses a pan from unmarked work in a lesson. */
+    const int pc_route = pc_image && pc_queue && pc_tick && pc_submit && pc_commands_tagging();
+    const int match_between = pc_route && profile->image==PC_IMAGE_GAME;
+    int pc_between = match_between;
+#ifdef TOPSPIN_TRAINING_PAN
+    pc_between = topspin_training_init(pc_route && profile->image==PC_IMAGE_TRAINING &&
+                                       pc_between_requested().mode);
+#endif
+    pc_vk_between_pairs(match_between && pc_between_requested().replays);
 #endif
     PcVkResult startup=pc_vk_set_raster_fit(topspin_render_fit)
         ? topspin_open_window_canvas(foreign_window,video_driver) : PC_VK_FAILED;
@@ -1175,12 +1182,20 @@ int main(int argc,char **argv) {
         worker.leg=worker_number("TOPSPIN_REVIEW_LEG");
     pc_frame_worker_start(TOPSPIN_XBE_NAME,worker.generation,worker.leg,worker_start);
     const PcFrameCallbacks *frame_callbacks=pc_frame_host_callbacks();
-#if defined(TOPSPIN_SCENE_RATE) && defined(TOPSPIN_TAGGED_EXECUTOR)
-    PcFrameCallbacks game_callbacks;
-    if(frame_callbacks && worker.image==PC_IMAGE_GAME) {
-        game_callbacks=*frame_callbacks;
-        game_callbacks.replay_ball=topspin_motion_ball;
-        frame_callbacks=&game_callbacks;
+#ifdef TOPSPIN_TAGGED_EXECUTOR
+    PcFrameCallbacks configured;
+    if(frame_callbacks) {
+        configured=*frame_callbacks;
+#ifdef TOPSPIN_SCENE_RATE
+        if(worker.image==PC_IMAGE_GAME) {
+            configured.pan_source=PC_FRAME_PAN_MATCH;
+            configured.replay_ball=topspin_motion_ball;
+        }
+#endif
+#ifdef TOPSPIN_TRAINING_PAN
+        if(worker.image==PC_IMAGE_TRAINING) configured.pan_source=PC_FRAME_PAN_TRAINING;
+#endif
+        frame_callbacks=&configured;
     }
 #endif
     if(!pc_frame_tag_register(frame_callbacks,&worker))

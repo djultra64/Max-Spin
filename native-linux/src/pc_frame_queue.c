@@ -511,7 +511,8 @@ static int frame_next_flip(PcFlipSlot *slot) { (void)slot; return 0; }
 const PcFrameCallbacks *pc_frame_host_callbacks(void)
 {
     static const PcFrameCallbacks callbacks = {
-        PC_FRAME_TAG_VERSION, frame_stage, frame_present, frame_span, frame_next_flip, NULL
+        .version = PC_FRAME_TAG_VERSION, .stage = frame_stage, .present = frame_present,
+        .span = frame_span, .next_flip = frame_next_flip
     };
     return &callbacks;
 }
