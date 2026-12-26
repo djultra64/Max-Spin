@@ -2,6 +2,24 @@
 
 ## Versión 0.3.0
 
+### Cadencia, revisión 38
+
+`scene_result` reprodujo 15 errores en Windows al extender la comprobación
+de los finales al velocímetro y al paso de la celebración a la copa. Tras
+el cambio se obtuvieron estos resultados con memoria sintética.
+
+| Sistema | Casos | Actualizaciones | Llamadas al grupo | Dibujos simulados | Errores |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Windows, Clang | 77 | 77 | 80 | 77 | 0 |
+| Linux, GCC 16.2.1 | 77 | 77 | 80 | 77 | 0 |
+
+Tres casos repiten la llamada dentro de la misma actualización. Se
+comprobó el límite exacto de la toma saliente, el exceso de duración,
+la congelación, el bucle, una entrada por el segundo paso y el código
+`10019` con palabra baja válida e índice completo incorrecto. Se mantuvo
+el intervalo de dos refrescos. Coincidieron las 33 declaraciones. Falta
+la observación de estas tomas dentro del juego.
+
 ### Cadencia, revisión 37
 
 `test_pc_between_shutdown.py` ejercitó las funciones de retirada sin crear

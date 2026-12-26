@@ -61,12 +61,15 @@ dividió, usa el mayor de los tiempos del último envío y del historial
 reciente. `nv2a_between.inc` excluye la espera incompleta de las medias
 de CPU y segunda imagen.
 
-**G08 · Resultado de Game.** `scene_rate_hooks.c` coteja el evento con
+**G08 · Resultado y velocímetro de Game.** `scene_rate_hooks.c` coteja el evento con
 la tabla activa, el motor del partido y el propietario del plano. Observa
 `162830` desde `F58CC` o `F5A96` y vuelve a comprobar los datos al dibujar.
 El reloj del grupo sigue contando para las estadísticas. La marca
 `PC_TAG_WHOLE` de los finales exige además que el plano avance una vez.
-El comienzo de otro plano lleva `PC_TAG_DISCONTINUITY`.
+El comienzo de otro plano lleva `PC_TAG_DISCONTINUITY`. Los grupos
+`16`, `17` y `19` hexadecimales pueden congelarse. Una duración exacta
+solo es admisible antes de actualizar una toma sin bucle ni congelación.
+Después se exige otra toma en su primer paso y el mismo grupo.
 
 **G08 · Panorámicas de Training.** `TrainingPan.cmake` coteja los cuerpos
 de `40CF0`, `3E470` y `1B9A00` antes de instrumentar las copias de compilación.

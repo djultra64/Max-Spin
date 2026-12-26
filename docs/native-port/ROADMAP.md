@@ -20,6 +20,8 @@ sin pareja (`lone`) y de jugadores inmóviles (`players`).
 Cuando haya registros de una victoria, una derrota o la entrega de copa,
 comprobar la llegada al último plano y su congelación. El cambio de lado
 pertenece a otro grupo y no acredita la cobertura del podio.
+Comprobar también un saque que active la vista del velocímetro. La carga
+de un archivo de cámara no confirma que se haya mostrado la secuencia.
 En repeticiones con muchos espectadores, contrastar `search_us` y
 `record_us` con `short_us` y `fence_timeouts`. Los tiempos de preparación
 pueden solaparse con el original. Comparar tramos del mismo plano.

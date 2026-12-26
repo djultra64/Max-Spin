@@ -35,6 +35,13 @@ asignación que ya no se consultaba. La búsqueda solo necesita saber si una
 malla se ha utilizado en ese intento. Las coincidencias de color, sombra y
 proyección siguen dependiendo de la misma vista y del mismo jugador.
 
+**G08 · Cambio de plano y velocímetro.** `164AB0` puede dejar la toma de
+la celebración justo en su duración. `164900` la da por terminada y
+`165B80` cambia de hijo al entrar en el siguiente paso. Rechazarla antes de
+esa llamada también hacía perder la primera referencia de la copa. El evento
+`90002` con argumento 6 selecciona el grupo hexadecimal `19` del velocímetro,
+cuya cámara puede detenerse antes de que deje de avanzar el grupo.
+
 **G08 · Señales y último original.** Una consulta de señal pendiente y
 un error de dispositivo seguían la misma ruta. Al recuperar superficies
 se podía volver a esperar tras agotar el plazo. El traspaso entre modos

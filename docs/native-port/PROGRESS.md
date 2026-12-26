@@ -91,6 +91,11 @@ alguno perdió una pieza y se omite el repaso de sombras compartidas cuando
 todas las vistas dibujadas se mueven. Dos materiales pueden compartir
 la validación de cámara o luz si coinciden sus matrices en ambos pasos.
 
+La [cámara del velocímetro](VALIDATION.md#cadencia-revisión-38) usa la
+misma comprobación de avance que el final de partido. Tras una celebración,
+la primera toma válida de la copa puede servir de referencia sin mezclar
+las dos cámaras.
+
 Una [espera de Vulkan](VALIDATION.md#cadencia-revisión-37) que termina
 con un error de dispositivo interrumpe la recuperación de superficies.
 El relevo de ventana conserva la última imagen aceptada si el trabajo
