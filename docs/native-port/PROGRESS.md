@@ -78,6 +78,13 @@ cuánto tiempo queda para el siguiente original. Las
 [comprobaciones de CPU de la revisión 13](VALIDATION.md#cadencia-revisión-13)
 cubren estas decisiones en ambos sistemas.
 
+La [revisión 14](VALIDATION.md#cadencia-revisión-14) comprueba la identidad
+de cada paso completo antes de usarlo como referencia. Una imagen repetida
+mantiene su turno en la repetición y corta el historial. En dobles, la
+historia admite hasta 2560 cambios de constantes por imagen. Las vistas
+detenidas comprueban las sombras por jugador. La caché de matrices distingue
+la transformación adicional de la raqueta.
+
 **0.3.0 · Jugadores en los cambios de cámara.** En algunos cortes el título
 oculta o mueve a los jugadores una o dos imágenes antes de mover la cámara. El
 presentador repite la imagen anterior en las escenas entre puntos y al terminar

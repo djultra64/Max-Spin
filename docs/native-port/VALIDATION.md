@@ -2,6 +2,41 @@
 
 ## Versión 0.3.0
 
+### Cadencia, revisión 14
+
+En `08a0728`, el caso de CPU `between_turns.c` y la prueba de ventana
+`topspin_vulkan_replay_raster window-kept` cubren condiciones distintas.
+La primera usa el planificador de producción con un reloj y un presentador
+simulados. La segunda usa una ventana SDL oculta y la GPU física.
+
+| Sistema | Planificador | Ventana Vulkan de 320 × 180, MAILBOX, cuatro imágenes |
+| --- | --- | --- |
+| Windows | Clang UCRT64, 0 errores | GeForce RTX 2060, Vulkan 1.4.341, 5 adquisiciones y 5 entregas, 0 fallos |
+| Linux | GCC 16.2.1, 0 errores | Wayland, Radeon RX 9070 XT, RADV 1.4.363, GCC 15.3.0, 5 adquisiciones y 5 entregas, 0 fallos |
+
+En la base `06cbb2b`, los casos de rechazo del presentador y pérdida
+del original produjeron seis comprobaciones fallidas en Windows. La
+revisión nueva descarta la imagen adicional y reanuda los intentos con
+margen. El caso del reloj con 300 originales, desfase de 1,4 ms y margen
+requerido de 3,5 ms conserva las 299 oportunidades de interpolación.
+La comprobación también cubre los dos jugadores de una vista pequeña, la
+última matriz ósea válida, la raqueta y el límite de 2560 dibujos.
+
+De los ocho originales de color de la prueba Vulkan, uno quedó reservado
+durante un cambio de reloj y se entregó una vez. Se retiraron tres al
+ocultar, minimizar y cambiar el tamaño comunicado por la ventana. Tras
+cada retirada el siguiente original reutilizó la imagen y la señal.
+RADV avisó sobre conformidad de Vulkan en Linux. Ninguna de las dos pruebas
+mide FPS en pantalla, animación o respuesta de los controles en una partida.
+
+**Lectura de las capturas anteriores.** En el tramo de juego activo de W1,
+19 de los 21 huecos mayores de 20 ms incluían una entrega sin hora de
+pantalla (`no_time`). No se sabe si llegó a mostrarse. Al comparar solo
+marcas ciertas consecutivas del mismo proceso quedan dos huecos de 33,3 ms
+en 22 552 intervalos y 375,899 s. En W2 hay uno en 15 532 intervalos
+y 258,880 s. Son sesiones distintas. Sus tiempos de cola y de pantalla
+no justifican modificar el reloj de simulación.
+
 ### Cadencia, revisión 13
 
 Los casos de CPU de `85aa9f0` usan un reloj simulado y metadatos de imágenes.

@@ -79,6 +79,10 @@ Notable changes to Max Spin. Dates are GitHub publication dates (UTC).
 
 ### Fixed
 
+- Replays discard an extra image if the window refuses it or the previous
+  original is lost. Interpolation also skips repeated animation steps and
+  checks each player's shadow separately in split views.
+
 - Matches no longer stop for half a second when a sound that has just been cut off
   starts again. This could happen about once per match.
 - The Player Creator no longer closes or freezes after you look through many

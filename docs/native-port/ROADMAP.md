@@ -18,6 +18,12 @@ de los plazos vencidos y comprobar cuántos pasos quedan sin turno confirmado
 (`slot unknown`). Medir imágenes distintas en pantalla y su duración además
 de los pulsos del reloj.
 
+Al comparar los registros de repeticiones, separar los pasos sin confirmar
+de las imágenes rechazadas por falta de tiempo. Revisar los cambios de
+ventana en mitad de una repetición y las sombras de cada jugador en vistas
+pequeñas. El caso aislado de ventana cubre la reutilización de imágenes,
+pero queda pendiente la continuidad visual en una partida.
+
 El final de las escenas y repeticiones, el contorno de los recortes, el ritmo y el
 registro ya se comprobaron en juego, y el sonido con medidores y grabaciones. La
 parada rara de la imagen no ha vuelto a aparecer, sin que eso la descarte. Faltan

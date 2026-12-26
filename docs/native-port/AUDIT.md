@@ -25,6 +25,13 @@ de serie al atender varias interrupciones juntas, pero esa ruta no publicaba
 el turno. La revisión 13 recupera la información cuando la solicitud y el
 pulso coinciden. El registro anterior no identifica qué ruta tomó cada caso.
 
+**G08 · Rechazo de una imagen intermedia.** Si el presentador estaba ocupado,
+la copia del siguiente original podía recoger la imagen ya rechazada. También
+podía faltar el original anterior mientras se calculaba la interpolación.
+En ambos casos la revisión 14 cancela la entrega intermedia. Al minimizar
+o redimensionar la ventana se conserva la señal de la imagen retirada para
+la siguiente copia. Un cambio de reloj por sí solo conserva el original.
+
 **Base 0.2.0.** Se priorizaron la instalación de la ISO USA, la
 entrada desde el menú, el reinicio, la persistencia de Carrera y el
 acceso a Exhibición. [Pruebas en juego de la base R26](PC-2026-12.md).

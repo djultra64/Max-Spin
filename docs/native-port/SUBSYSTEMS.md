@@ -9,6 +9,15 @@ descartados. `nv2a_between_hold.h` limita la entrega al siguiente pulso real.
 predicciones si detecta frecuencia variable. El ritmo de simulación de E06
 se mantiene independiente de las imágenes añadidas por G08.
 
+**G08 · Interpolación de partidos.** En `main.c`, el registro del presentador
+depende de la imagen verificada, la cola, el reloj y el envío de comandos.
+En `nv2a_between.inc` se cotejan la fase, la secuencia y la actualización
+del dibujo con las del original completo. El paneo inicial se reconoce por
+los cambios de búfer solo hasta la primera secuencia del partido. En
+`d3d8_vk_between.inc` se comprueba la ventana en la entrega del original
+reservado. Si se retira la imagen, se reutiliza con su semáforo o se elimina
+junto con la cadena de presentación.
+
 **G02 / G08 · Cola de pantalla.** En `N/pc_frame_queue.c`, el hilo del
 temporizador observa los dos puntos de llamada a `topspin_complete_frames`.
 Asocia cada solicitud a su búfer, intervalo y posición en la cola. Cuando la

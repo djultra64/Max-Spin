@@ -103,6 +103,12 @@ The window must support replacing an image before it appears on screen
 (`present_mode=MAILBOX` or `IMMEDIATE` in `MaxSpin.log`). A display curve,
 video or overlay can also prevent interpolation.
 
+The renderer checks each pair of original images before adding one. A cut,
+pause or repeated animation step breaks the pair. Interpolation can resume
+with the next two matching steps. When a window is hidden or resized, a
+pending replay image for the old window is discarded. The original game
+clock keeps running at its usual rate.
+
 The extra pictures need graphics memory of their own: up to 190 MiB when the
 game is drawn at 3840x2160 (1080p with SSAA) and up to 665 MiB at 7680x4320 (4K
 with SSAA). They only use what the game leaves of the limit for drawing surfaces
