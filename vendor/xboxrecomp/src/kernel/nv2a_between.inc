@@ -61,6 +61,7 @@
 #include "pc_between_options.h"
 #include "nv2a_interp_geometry.h"
 #include "nv2a_ball_trail.h"
+#include "nv2a_ball_shadow.h"
 #include "nv2a_between_late.h"
 #include "nv2a_between_hold.h"
 #include <float.h>
@@ -557,8 +558,9 @@ static void between_draw(const float *vertices, uint32_t count, uint32_t used, u
     }
     const unsigned view = t->valid & PC_TAG_HAS_VIEW ? t->view & 31u : 31u;
     /* A sorted copy can change slot. Its mesh key must be independent of
-     * the slot, and its age is established only after matching the paths. */
+     * the slot. Light source and trail age are established separately. */
     const unsigned pass = ball && group >= PC_BALL_TRAIL ? PC_TAG_PASS_BALL_TRAIL :
+                          ball && group >= PC_BALL_CAST ? PC_TAG_PASS_BALL_SHADOW :
                           t->valid & PC_TAG_HAS_PASS ? t->pass & 7u : 7u;
     BetweenDraw *d = &s->draw[s->n++];
     d->key = probe_mix(probe_mix(probe_signature(view * 8u + pass, t->valid & PC_TAG_HAS_ACTOR ? t->actor & 255u : 0,
@@ -1133,24 +1135,7 @@ static int between_ball_camera(const BetweenStep *step, const BetweenBall *ball,
     return 1;
 }
 
-/* For a receiver at Y=h, the shadow camera is the ordinary camera
- * times a singular projection. It has no Y column. Compare directly
- * against both observed transforms, without ever trying to invert it. */
-static int between_ball_receiver(const BetweenStep *step, unsigned view)
-{
-    const PcReplayBall *body = &step->ball[view][PC_BALL_VISIBLE].pose;
-    const PcReplayBall *shade = &step->ball[view][PC_BALL_SHADOW].pose;
-    if (!isfinite(shade->ground)) return 0;
-    for (unsigned c = 0; c < 4; ++c) for (unsigned r = 0; r < 4; ++r) {
-        if (body->world[c][r] != shade->world[c][r]) return 0;
-        const double p = c == 1 ? 0 : body->camera[c][r];
-        const double q = c == 3 ? (double)shade->ground * body->camera[1][r] : 0;
-        if (!(fabs(shade->camera[c][r] - (p + q)) <= 32 * FLT_EPSILON * (1 + fabs(p) + fabs(q)))) return 0;
-    }
-    return 1;
-}
-
-/* One model and one projection per view, each in a contiguous group.
+/* One model and its projections per view, each in a contiguous group.
  * A different LOD, an omitted traversal or a change in the relation
  * between this camera and the court leaves all its parts at B. */
 static int between_ball_project(const BetweenStep *old, const BetweenStep *now, unsigned view,
@@ -1179,12 +1164,22 @@ static int between_ball_project(const BetweenStep *old, const BetweenStep *now, 
     if (!(travel <= BT_BALL_CM * BT_BALL_CM)) return 0;
     double ca[4][4], cb[4][4], whole[4][4], w[4][4];
     if (!between_ball_camera(old, a, ca) || !between_ball_camera(now, b, cb)) return 0;
-    if (group == PC_BALL_SHADOW) {
+    const int copy = group >= PC_BALL_CAST && group < PC_BALL_TRAIL;
+    const PcReplayBall *first = &old->ball[view][PC_BALL_VISIBLE].pose, *last = &now->ball[view][PC_BALL_VISIBLE].pose;
+    if (group == PC_BALL_SHADOW || copy) {
         if (a->pose.ground != b->pose.ground ||
-            !between_ball_receiver(old, view) || !between_ball_receiver(now, view)) return 0;
+            !between_ball_receiver(first, &a->pose, copy) || !between_ball_receiver(last, &b->pose, copy)) return 0;
+        if (copy) {
+            double distance = 0;
+            for (unsigned k=0; k<3; ++k) {
+                const double dx = (double)a->pose.light.player[k] - b->pose.light.player[k];
+                distance += dx*dx;
+            }
+            if (!(distance <= BT_FAR*BT_FAR)) return 0;
+        }
     } else if (group >= PC_BALL_TRAIL) {
-        if (memcmp(a->pose.camera, old->ball[view][PC_BALL_VISIBLE].pose.camera, sizeof a->pose.camera) ||
-            memcmp(b->pose.camera, now->ball[view][PC_BALL_VISIBLE].pose.camera, sizeof b->pose.camera)) return 0;
+        if (memcmp(a->pose.camera, first->camera, sizeof a->pose.camera) ||
+            memcmp(b->pose.camera, last->camera, sizeof b->pose.camera)) return 0;
     } else {
         for (unsigned r = 0; r < 4; ++r) for (unsigned c = 0; c < 4; ++c)
             whole[r][c] = 2 * mid.half[view][r][c] - (r == c);
@@ -1200,6 +1195,7 @@ static int between_ball_project(const BetweenStep *old, const BetweenStep *now, 
             mid.ball_centre[view][group][r] = w[r][c];
         }
     }
+    if (copy && b->pose.light.count) between_light_midpoint(first,last,&a->pose.light,&b->pose.light,ca);
     double (*clip)[4] = mid.ball_clip[view][group];
     between_multiply(ca, w, clip);
     if (!(clip[3][3] > 1e-6) || !between_finite(clip)) return 0;
@@ -1233,23 +1229,69 @@ static int between_trail_project(const BetweenStep *old, const BetweenStep *now,
     return 1;
 }
 
+/* 146C00 orders the lights separately for each player. Only actual
+ * draws count, since the projector may stop before the end of the list. */
+static int between_ball_lights(const BetweenStep *step, unsigned view, unsigned *mask)
+{
+    *mask = 0;
+    const PcBallLight *player = NULL;
+    for (unsigned i=0; i<PC_BALL_LIGHTS; ++i) {
+        const BetweenBall *b = &step->ball[view][PC_BALL_CAST+i];
+        if (b->bad) return 0;
+        if (!b->count) continue;
+        const PcBallLight *light = &b->pose.light;
+        if (i >= (light->count ? light->count : 1)) return 0;
+        if (player && (player->actor != light->actor || player->tracks != light->tracks ||
+                       player->count != light->count || !between_same_point(player->player, light->player))) return 0;
+        player = light;
+        *mask |= 1u << i;
+    }
+    return 1;
+}
+
+static int between_ball_casts(const BetweenStep *old, const BetweenStep *now, unsigned view,
+                              unsigned previous[PC_BALL_GROUPS])
+{
+    unsigned from, to, used = 0;
+    if (!between_ball_lights(old,view,&from) || !between_ball_lights(now,view,&to) ||
+        !from || !to || old->ball[view][PC_BALL_SHADOW].count || old->ball[view][PC_BALL_SHADOW].bad) return 0;
+    for (; to; to &= to-1u) {
+        const unsigned group = PC_BALL_CAST + (unsigned)__builtin_ctz(to);
+        const PcBallLight *b = &now->ball[view][group].pose.light;
+        unsigned match = 0;
+        for (unsigned bits=from; bits; bits &= bits-1u) {
+            const unsigned i = (unsigned)__builtin_ctz(bits);
+            const PcBallLight *a = &old->ball[view][PC_BALL_CAST+i].pose.light;
+            if (between_light_source(a,b)) match |= 1u << i;
+        }
+        if (!match || (match & (match-1u)) || (match & used)) return 0;
+        used |= match;
+        previous[group] = PC_BALL_CAST + (unsigned)__builtin_ctz(match);
+        if (!between_ball_project(old,now,view,previous[group],group,NULL)) return 0;
+    }
+    return used == from;
+}
+
 static int between_ball_pair(BetweenStep *old, BetweenStep *now, unsigned view)
 {
     const BetweenBall *shade = &now->ball[view][PC_BALL_SHADOW];
     const int projected = shade->bad || shade->count;
     unsigned previous[PC_BALL_GROUPS] = { PC_BALL_VISIBLE, PC_BALL_SHADOW };
-    int trail = 0;
+    int trail = 0, cast = 0;
+    for (unsigned i=PC_BALL_CAST; i<PC_BALL_TRAIL; ++i)
+        cast |= now->ball[view][i].bad || now->ball[view][i].count;
     for (unsigned i = PC_BALL_TRAIL; i < PC_BALL_GROUPS; ++i)
         trail |= now->ball[view][i].bad || now->ball[view][i].count;
     if (!between_ball_project(old, now, view, PC_BALL_VISIBLE, PC_BALL_VISIBLE, NULL) ||
+        (cast && (projected || !between_ball_casts(old,now,view,previous))) ||
         (projected && !between_ball_project(old, now, view, PC_BALL_SHADOW, PC_BALL_SHADOW, NULL)) ||
         (trail && !between_trail_project(old, now, view, previous))) {
-        mid.ball_shadow_kept += projected;
+        mid.ball_shadow_kept += projected || cast;
         mid.ball_trail_kept += trail;
         return 0;
     }
     /* Commit the visible movement, projected shadow and trail together. */
-    mid.ball_shadows += projected;
+    mid.ball_shadows += projected || cast;
     mid.ball_trails += trail;
     const unsigned groups = trail ? PC_BALL_GROUPS : PC_BALL_TRAIL;
     for (unsigned group = 0; group < groups; ++group) {

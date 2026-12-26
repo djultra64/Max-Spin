@@ -1618,6 +1618,87 @@ static void check_ball(void)
     probe.program[1] = saved;
 }
 
+/* Two lights exchange ranks while the player, ball and camera all move.
+ * Averaging the two already projected cameras would skew the result. */
+static void check_ball_cast(void)
+{
+    enum { LIT, SIMPLE, LOST, HELD, OTHER_PLAYER, OTHER_LIGHT, AMBIGUOUS, OFFSET, DIRECTION, RECEIVER,
+           OTHER_CAMERA, SWITCH, FAR_PLAYER, WRONG_PRODUCT, CASES };
+    const ProbeProgram saved = probe.program[1];
+    probe.program[1].dots = 0;
+    for (unsigned fault = 0; fault < CASES; ++fault) {
+        BEGIN();
+        BetweenStep *a = mid.step[0], *b = mid.step[1];
+        for (unsigned s = 0; s < 2; ++s) {
+            mid.step[1] = s ? b : a;
+            current = (PcFrameTag){ .version = PC_FRAME_TAG_VERSION, .phase = PC_TAG_PHASE_REPLAY, .sequence = 450+fault,
+                .valid = PC_TAG_HAS_PHASE | PC_TAG_HAS_UPDATE | PC_TAG_HAS_SEQUENCE | PC_TAG_HAS_PASS | PC_TAG_HAS_VIEW,
+                .flags = PC_TAG_WHOLE, .update = 1+s };
+            const float x = s ? 90 : 10, y = s ? 6 : 2, zoom = s ? 1.2f : 1;
+            for (unsigned i = 0; i < (fault == SIMPLE || (fault == LOST && s) ? 2u : 3u); ++i) {
+                const unsigned group = i ? PC_BALL_CAST+i-1 : PC_BALL_VISIBLE;
+                current.pass = i ? PC_TAG_PASS_BALL_CAST+i-1 : PC_TAG_PASS_BALL;
+                PcReplayBall pose = { .world = {{1},{0,1},{0,0,1},{x,y,0,1}},
+                    .camera = {{zoom},{0,1},{0,0,1,1},{0,0,990,1000}} };
+                if (i) {
+                    const int simple = fault == SIMPLE || (fault == SWITCH && s);
+                    const float light = fault == AMBIGUOUS || i == 1+s ? 4 : 8;
+                    const float px = s ? (fault == FAR_PLAYER ? 200 : 2) : 0;
+                    const float dx = light-px;
+                    pose.light = (PcBallLight){ .actor=4, .tracks=2, .count=simple ? 0 : 2,
+                        .source={light,10,light}, .player={px,0,px}, .direction={dx,10,dx} };
+                    if (simple) pose.camera[1][1] = 0;
+                    else {
+                        const float projected[4][4]={{zoom*10},{-dx*zoom,0,-dx,-dx},{0,0,10,10},{0,0,9900,10000}};
+                        memcpy(pose.camera,projected,sizeof projected);
+                    }
+                    if (s && i == 1) {
+                        if (fault == HELD) current.pass = PC_TAG_PASS_BALL_CAST_HELD;
+                        if (fault == OTHER_PLAYER) pose.light.actor = 3;
+                        if (fault == OTHER_LIGHT) pose.light.source[0] += 1;
+                        if (fault == OFFSET) pose.world[3][0] += 1;
+                        if (fault == DIRECTION) pose.light.direction[0] += 1;
+                        if (fault == RECEIVER) pose.camera[1][0] += 1;
+                        if (fault == OTHER_CAMERA) pose.camera[3][2] += 5;
+                    }
+                }
+                for (unsigned c=0; c<4; ++c) for (unsigned r=0; r<4; ++r) for (unsigned k=0; k<4; ++k)
+                    pose.clip[c][r] += pose.camera[k][r] * pose.world[c][k];
+                if (s && i == 1 && fault == WRONG_PRODUCT) pose.clip[3][0] += 5;
+                CHECK(replay_ball_publish(&balls,&current,group,&pose), "cast publication %u/%u", fault, i);
+                memcpy(bank[96],pose.clip,sizeof pose.clip);
+                memcpy(bank[100],pose.world,sizeof pose.world);
+                ++bank_revision;
+                mesh = i != 0;
+                s_gpu.format = 0x0113u;
+                s_gpu.color_offset = 1;
+                const uint16_t tri[3] = {0,1,2};
+                const float pts[12] = {0,1,0,1, 1,0,0,1, 0,0,1,1};
+                between_draw(pts,3,1,5,tri,3);
+            }
+        }
+        for (unsigned i=0; i<4; ++i) mid.half[0][i][i] = i ? 1 : 0.5 * (1 + 1 / 1.2);
+        CHECK(between_pair(a,b,NULL) && between_settle(a,b,NULL), "cast search %u", fault);
+        CHECK(fault <= SIMPLE ? mid.ball_pairs == 1 && mid.ball_shadows == 1 :
+              !mid.ball_pairs && mid.ball_shadow_kept == 1, "cast group %u", fault);
+        for (unsigned i=0; i<b->n; ++i) {
+            const float *rows = NULL;
+            if (fault > SIMPLE) {
+                CHECK(b->draw[i].pair == BT_NONE && !between_bank(i+1,0,&rows), "detached cast %u/%u", fault, i);
+                continue;
+            }
+            const int lit = i && fault == LIT;
+            const double d = i == 1 ? 7 : 3;
+            CHECK(b->draw[i].pair == (lit ? 3-i : i) && between_bank(i+1,0,&rows) && rows &&
+                  mid.out[103][0] == 50 && mid.out[103][1] == 4 &&
+                  fabs(mid.out[99][0] - (lit ? (500-4*d)*1.1 : 55)) < 1e-4 &&
+                  mid.out[99][1] == (i ? 0 : 4) && mid.out[99][3] == (lit ? 10000-4*d : 1000),
+                  "cast centre %u/%u", fault, i);
+        }
+    }
+    probe.program[1] = saved;
+}
+
 /* A bounce at (0,0), from (-80,60) to (100,50). At age 0.2 the
  * intermediate copy should be on the outgoing segment at (30,15).
  * 135030 reverses the draw order here. Other views repeat a sample. */
@@ -1950,6 +2031,7 @@ int main(void)
     check_grip();
     check_racket_turn();
     check_ball();
+    check_ball_cast();
     check_ball_trail();
     check_actor_light();
     check_between_banks();

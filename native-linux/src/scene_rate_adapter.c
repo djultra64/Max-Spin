@@ -163,6 +163,7 @@ static _Thread_local struct {
     uint32_t records, samples, out_of_range, early_end, late_start, jumps;
     uint32_t ball_samples, ball_model, ball_visible, ball_matrices, ball_sent[VIEWS];
     uint32_t ball_shadows, ball_shadow_sent;
+    uint32_t ball_casts, ball_cast_sent;
     uint32_t ball_trails, ball_trail_sent;
     float jump_max;                     /* squared */
     Camera camera[VIEWS];
@@ -1114,8 +1115,6 @@ static int ball_path(uint32_t trail, PcBallPath *path)
  * that checking the temporary receiver never affects the guest FPU. */
 static int ball_plane(uint32_t renderer, float *ground)
 {
-    const uint32_t options=word(0x30c150);
-    if (!ram(options,0x65) || *address(options+0x64) == 1) return 0;
     for (unsigned i=0; i<16; ++i) {
         const uint32_t x=word(renderer+0xd0+4*i);
         if (i == 13) {
@@ -1128,15 +1127,40 @@ static int ball_plane(uint32_t renderer, float *ground)
     return 1;
 }
 
+/* 146950 uses a directional light and a receiver at Y=0. Its projection
+ * is singular. Validate the actual rows as bits on the guest thread. */
+static int ball_cast_plane(uint32_t renderer, const PcBallLight *light)
+{
+    uint32_t d[3];
+    memcpy(d,light->direction,sizeof d);
+    if ((word(renderer+0xac) & 0x7fffffff) || !ball_position(d,renderer+0x110) ||
+        !d[1] || d[1] >= 0x7f800000) return 0;
+    for (unsigned i=0; i<16; ++i) {
+        const uint32_t x=word(renderer+0xd0+4*i);
+        const uint32_t want=i == 0 || i == 10 || i == 15 ? d[1] :
+                            i == 4 || i == 6 ? (d[i-4] ^ 0x80000000u) : 0;
+        if (x != want && ((x | want) & 0x7fffffff)) return 0;
+    }
+    return 1;
+}
+
 /* 746B0 already prepared these matrices. 708F0 can still be pending at
  * mesh entry, so its cached upload pointers can refer to the last pass. */
-static int ball_matrices(uint32_t model, uint32_t renderer, unsigned group, uint32_t trail)
+static int ball_matrices(uint32_t model, uint32_t renderer, unsigned group, uint32_t trail,
+                         const PcBallLight *light)
 {
-    const int shadow=group == PC_BALL_SHADOW;
+    const int shadow=group == PC_BALL_SHADOW || light;
     if (!ram(renderer,0x148) || word(renderer+0x6c) != (uint32_t)shadow || !ram(0x30c250,0x140)) return 0;
     const uint32_t clip=shadow ? 0x30c350 : 0x30c2d0, camera=shadow ? 0x30c310 : 0x30c250;
     PcReplayBall pose = {0};
-    if (shadow && !ball_plane(renderer,&pose.ground)) return 0;
+    if (shadow) {
+        const uint32_t options=word(0x30c150);
+        if (!ram(options,0x65) || *address(options+0x64) == 1) return 0;
+        if (light) pose.light = *light;
+        if (light && light->count) {
+            if (!ball_cast_plane(renderer,light)) return 0;
+        } else if (!ball_plane(renderer,&pose.ground)) return 0;
+    }
     if (group >= PC_BALL_TRAIL && !ball_path(trail,&pose.path)) return 0;
     if (memcmp(address(0x30c290),address(model+0x170),sizeof pose.world)) return 0;
     memcpy(pose.world,address(0x30c290),sizeof pose.world);
@@ -1177,14 +1201,60 @@ static unsigned ball_trail_pass(uint32_t owner, uint32_t body, uint32_t model, u
     uint32_t xyz[3];
     memcpy(xyz,address(at),sizeof xyz);
     if (word(esp+0x18) != at || !ball_position(xyz,model+0x130) || !ball_position(xyz,model+0x1a0) ||
-        !ball_matrices(model,word(0x30c148),PC_BALL_TRAIL+ordinal,trail)) return PC_TAG_PASS_BALL_TRAIL_HELD;
+        !ball_matrices(model,word(0x30c148),PC_BALL_TRAIL+ordinal,trail,NULL)) return PC_TAG_PASS_BALL_TRAIL_HELD;
     ++s.ball_trail_sent;
     return PC_TAG_PASS_BALL_TRAIL+ordinal;
 }
 
+static int ball_vector(float out[3], uint32_t at)
+{
+    for (unsigned c=0; c<3; ++c)
+        if ((word(at+4*c) & 0x7fffffff) >= 0x7f800000) return 0;
+    memcpy(out,address(at),12);
+    return 1;
+}
+
+/* In F2BD0 the nearest player is chosen before visibility and materials.
+ * Check the actual loop indices against the selected pair. The copy
+ * may still be at the last depth-sorted trail point. */
+static unsigned ball_cast_pass(uint32_t owner, uint32_t body, uint32_t model, uint32_t esp, int lit)
+{
+    const unsigned held=PC_TAG_PASS_BALL_CAST_HELD;
+    const uint32_t size=lit ? 0x1a8 : 0x19c;
+    if (body == model || !ram(owner,OWNER) || *address(owner+0x31) != 1 ||
+        !ram(body,0x1b0) || word(body) != 0x222b9c || word(body+0x11c) == 1 ||
+        !ram(model,0x1b0) || word(model) != 0x222b9c || word(model+0x11c) != 2 ||
+        !ram(0x222bb0,8) || word(0x222bb0) != 0x6bca0 || word(0x222bb4) != 0x6b9e0 ||
+        !ball_mesh_call(model,esp) || !ball_owner_call(0xf2bd0) || !ram(esp,size) ||
+        esp+size != ((m.view_stack-4) & ~15u) || !ball_sample(owner,body) || !ball_sample(owner,model))
+        return held;
+    const uint32_t frame=esp+size-0xe0, renderer=word(0x30c148);
+    const unsigned p=word(frame+0x54), t=word(frame+0x50), n=tracks();
+    if (word(frame-8) != 0xf2f5f || word(frame-4) != model || word(frame+0x2c) != owner ||
+        p >= PLAYERS || t >= n || word(frame+0x28) != p || word(frame+0x20) != t ||
+        word(esp+(lit ? 0x68 : 0x5c)) != owner+0x19c) return held;
+    const uint32_t entry=owner+MANAGERS+p*GROUP+t*TRACK, manager=word(entry);
+    const unsigned slot=p*n+t;
+    PcBallLight light={.actor=slot+1,.tracks=n,.count=word(owner+0x1a0)};
+    if (word(esp+0x44) != (lit ? renderer+0xd0 : entry) ||
+        !ram(manager,0x11c) || !ball_vector(light.player,manager+0x10) ||
+        ((m.now.roots & (1u << slot)) && memcmp(m.now.root[slot],light.player,12))) return held;
+    unsigned i=0;
+    if (lit) {
+        const uint32_t list=word(owner+0x1a4), record=word(esp+0x64);
+        i=word(esp+0x60);
+        if (light.count > PC_BALL_LIGHTS || i >= light.count || !span(list,light.count,28) ||
+            word(esp+0x5c) != 28*i || record != list+28*i ||
+            !ball_vector(light.source,record) || !ball_vector(light.direction,record+12)) return held;
+    } else if (light.count) return held;
+    if (!ball_matrices(model,renderer,PC_BALL_CAST+i,0,&light)) return held;
+    ++s.ball_cast_sent;
+    return PC_TAG_PASS_BALL_CAST+i;
+}
+
 /* EA900 draws the visible model after the players. F1E50 can traverse
- * its materials twice. The shadow (F31C3) uses this very same model,
- * and the trail uses a different one. Never infer either from geometry. */
+ * its materials twice. F31C3 uses the body. F2F5F and the trail share
+ * the other model. Never infer their roles from the geometry. */
 static void ball_mesh(uint32_t mesh, uint32_t esp)
 {
     if (!observing() || m.view < 0 || m.view >= VIEWS || m.current >= 0 ||
@@ -1192,13 +1262,20 @@ static void ball_mesh(uint32_t mesh, uint32_t esp)
     const uint32_t owner = word(m.app+0x6408);
     if (!ram(owner,0x34) || word(owner) != 0x236940) return;
     const uint32_t model = word(owner+0x24), copy = word(owner+0x28);
-    if (copy && mesh >= 4 && mesh-4 == copy &&
-        (copy != model || (ram(esp,0x4c) && word(esp+0x48) == 0x13529a))) {
-        ++s.ball_trails;
-        m.tag.pass = ball_trail_pass(owner,model,copy,esp);
-        m.ball_depth = 1;
-        mark();
-        return;
+    if (copy && mesh >= 4 && mesh-4 == copy) {
+        const uint32_t from=ram(esp,0x4c) ? word(esp+0x48) : 0;
+        if (from == 0x146b54 || from == 0x1469b1) {
+            ++s.ball_casts;
+            m.tag.pass = ball_cast_pass(owner,model,copy,esp,from == 0x146b54);
+        } else if (copy != model || from == 0x13529a) {
+            ++s.ball_trails;
+            m.tag.pass = ball_trail_pass(owner,model,copy,esp);
+        }
+        if (m.tag.pass != PC_TAG_PASS_SCENE) {
+            m.ball_depth = 1;
+            mark();
+            return;
+        }
     }
     if (mesh != model+4 || !ram(model,0x1b0) || word(model) != 0x222b9c) return;
     ++s.ball_model;
@@ -1216,7 +1293,7 @@ static void ball_mesh(uint32_t mesh, uint32_t esp)
      * world matrix for this view. An uncertain ball must not join the
      * camera search or be averaged as an ordinary slow rigid object. */
     const int known = word(model+0x11c) == 2 && ball_sample(owner,model) &&
-        ball_matrices(model,renderer,shadow ? PC_BALL_SHADOW : PC_BALL_VISIBLE,0);
+        ball_matrices(model,renderer,shadow ? PC_BALL_SHADOW : PC_BALL_VISIBLE,0,NULL);
     m.ball_depth = 1;
     if (shadow) {
         if (known) ++s.ball_shadow_sent;
@@ -1767,10 +1844,10 @@ static void report(void)
             s.blinks,s.flashes,lost,s.reasons,detailed);
     if (watch_ball && s.phase == PC_TAG_PHASE_REPLAY && topspin_motion_line())
         fprintf(stderr,"[REPLAY-BALL] sequence=%u applied=%u model=%u visible=%u matrices=%u sent=%u,%u,%u,%u,%u,%u"
-                       " projected=%u shadow_sent=%u trail=%u trail_sent=%u\n",
+                       " projected=%u shadow_sent=%u trail=%u trail_sent=%u cast=%u cast_sent=%u\n",
                 s.id,s.ball_samples,s.ball_model,s.ball_visible,s.ball_matrices,s.ball_sent[0],s.ball_sent[1],
                 s.ball_sent[2],s.ball_sent[3],s.ball_sent[4],s.ball_sent[5],s.ball_shadows,s.ball_shadow_sent,
-                s.ball_trails,s.ball_trail_sent);
+                s.ball_trails,s.ball_trail_sent,s.ball_casts,s.ball_cast_sent);
     if (!detailed) return;
     /* A scene is quiet unless something in it was wrong. */
     if (s.phase != PC_TAG_PHASE_REPLAY && !s.reasons) return;

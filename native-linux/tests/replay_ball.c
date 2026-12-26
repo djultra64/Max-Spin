@@ -8,7 +8,7 @@
 #include <stdlib.h>
 #include <string.h>
 
-static unsigned char memory[0x310000];
+static unsigned char memory[0x420000];
 ptrdiff_t g_xbox_mem_offset;
 size_t g_xbox_total_ram = sizeof memory;
 size_t xbox_GetMappedSize(void) { return sizeof memory; }
@@ -178,6 +178,78 @@ int main(void)
     put(0x30c290,0);
     topspin_draw_observer(TOPSPIN_DRAW_MESH,model+4,esp);
     REQUIRE(last.pass==PC_TAG_PASS_BALL_HELD && !topspin_motion_ball(&original,&copy));
+    topspin_draw_observer(TOPSPIN_DRAW_MESH_END,0,0);
+
+    /* The nearest player's projector uses the trail model too. Exercise
+     * the second sorted light of a doubles player on a fresh update. */
+    enum { aligned=(players-4)&~15u, frame=aligned-0xe0, lit=aligned-0x1a8,
+           manager=0x27000, lights=0x28000, entry=owner+0x50+0xb0+0x58 };
+    const float root[3]={10,2,3}, source[3]={14,12,5}, direction[3]={4,10,2};
+    const float plane[4][4]={{10},{-4,0,-2},{0,0,10},{0,0,0,10}};
+    const float projected[4][4]={{10},{-4,0,-2,-2},{0,0,10,10},{0,0,9900,10000}};
+    const float product[4][4]={{10},{-4,0,-2,-2},{0,0,10,10},{1500,0,9870,9970}};
+    put(0x41346c,2); put(entry,manager); memcpy(memory+manager+0x10,root,12);
+    put(0x222b9c+0x14,0x6bca0); put(0x222b9c+0x18,0x6b9e0);
+    put(model+0x11c,0); put(fx+0x11c,2); memory[owner+0x31]=1;
+    memcpy(memory+model+0x170,world,sizeof world); memcpy(memory+fx+0x170,world,sizeof world);
+    memcpy(memory+fx+0x130,world[3],12); memcpy(memory+0x30c290,world,sizeof world);
+    put(options+0x64,0); put(renderer+0x6c,1);
+    put(owner+0x1a0,2); put(owner+0x1a4,lights);
+    memcpy(memory+lights+28,source,12); memcpy(memory+lights+40,direction,12);
+    memcpy(memory+renderer+0x110,direction,12); memcpy(memory+renderer+0xd0,plane,sizeof plane);
+    memcpy(memory+0x30c310,projected,sizeof projected); memcpy(memory+0x30c350,product,sizeof product);
+    put(players,0xea941); put(0x236958,0xf2bd0);
+    topspin_motion_update(app);
+    topspin_motion_sample(replay,0,0);
+    topspin_motion_render_begin(app,PC_TAG_PHASE_REPLAY,PC_TAG_WHOLE);
+    topspin_motion_actors(owner,players,1); topspin_motion_actors(owner,players,0);
+    put(players,0xea9c2);
+    put(frame-8,0xf2f5f); put(frame-4,fx); put(frame+0x2c,owner);
+    put(frame+0x54,1); put(frame+0x28,1); put(frame+0x50,1); put(frame+0x20,1);
+    put(lit,0x6bc74); put(lit+0x30,0x6bcd2); put(lit+0x3c,0x6b9fc); put(lit+0x40,fx+0x170);
+    put(lit+0x44,renderer+0xd0); put(lit+0x48,0x146b54); put(lit+0x68,owner+0x19c);
+    put(lit+0x5c,28); put(lit+0x60,1); put(lit+0x64,lights+28);
+    topspin_draw_observer(TOPSPIN_DRAW_MESH,fx+4,lit);
+    const PcFrameTag cast=last;
+    REQUIRE(last.pass==PC_TAG_PASS_BALL_CAST+1 && topspin_motion_ball(&last,&copy));
+    REQUIRE(copy.light.actor==4 && copy.light.tracks==2 && copy.light.count==2 &&
+            !memcmp(copy.light.source,source,12) && !memcmp(copy.light.player,root,12) &&
+            !memcmp(copy.light.direction,direction,12) && !memcmp(copy.clip,product,sizeof product));
+    topspin_draw_observer(TOPSPIN_DRAW_MESH_END,0,0);
+    const struct { uint32_t at, value; } invalid[]={
+        {lit+0x5c,0}, {lit+0x60,2}, {lit+0x64,lights}, {lit+0x68,owner},
+        {frame-8,0xf31c3}, {frame-4,model}, {frame+0x2c,manager}, {frame+0x54,0}, {frame+0x50,0},
+        {0x41346c,1}, {entry,sizeof memory-4}, {owner+0x1a4,sizeof memory-12},
+        {0x222b9c+0x18,0}, {owner+0x1a0,0}, {owner+0x1a0,PC_BALL_LIGHTS+1},
+        {fx+0x130,0}, {fx+0x1a0,0}, {model+0x130,0}, {renderer+0x6c,0}, {options+0x64,1},
+        {renderer+0xe0,0}, {renderer+0xe8,0}, {renderer+0x110,0}, {lights+28,0x7f800000}
+    };
+    for (unsigned i=0; i<sizeof invalid/sizeof *invalid; ++i) {
+        uint32_t saved;
+        memcpy(&saved,memory+invalid[i].at,4);
+        put(invalid[i].at,invalid[i].value);
+        topspin_draw_observer(TOPSPIN_DRAW_MESH,fx+4,lit);
+        REQUIRE(last.pass==PC_TAG_PASS_BALL_CAST_HELD && !topspin_motion_ball(&last,&copy));
+        topspin_draw_observer(TOPSPIN_DRAW_MESH_END,0,0);
+        put(invalid[i].at,saved);
+    }
+    REQUIRE(topspin_motion_ball(&cast,&copy) && copy.light.actor==4);
+    /* 1469B1 has no light list. Its inherited projection needs an
+     * independent vertical-plane check. The previous oblique one fails. */
+    enum { simple=aligned-0x19c };
+    memmove(memory+simple,memory+lit,0x44);
+    put(simple+0x44,entry); put(simple+0x48,0x1469b1); put(simple+0x5c,owner+0x19c);
+    put(owner+0x1a0,0);
+    topspin_draw_observer(TOPSPIN_DRAW_MESH,fx+4,simple);
+    REQUIRE(last.pass==PC_TAG_PASS_BALL_CAST_HELD);
+    topspin_draw_observer(TOPSPIN_DRAW_MESH_END,0,0);
+    const float vertical[4][4]={{1},{0},{0,0,1},{0,0,0,1}};
+    memcpy(memory+renderer+0xd0,vertical,sizeof vertical);
+    memcpy(memory+0x30c310,camera,sizeof camera); memcpy(memory+0x30c350,clip,sizeof clip);
+    put(0x30c324,0); put(0x30c364,0);
+    topspin_draw_observer(TOPSPIN_DRAW_MESH,fx+4,simple);
+    REQUIRE(last.pass==PC_TAG_PASS_BALL_CAST && topspin_motion_ball(&last,&copy) &&
+            copy.light.actor==4 && !copy.light.count && !copy.ground);
     topspin_draw_observer(TOPSPIN_DRAW_MESH_END,0,0);
     puts("replay ball marks and samples ok");
     return 0;

@@ -16,7 +16,7 @@
 extern "C" {
 #endif
 
-#define PC_FRAME_TAG_VERSION 6u
+#define PC_FRAME_TAG_VERSION 7u
 #define PC_FRAME_NS_UNKNOWN UINT64_MAX  /* a time or duration that was not measured */
 
 /* Phase of the guest update that produced the work. Never inferred later. */
@@ -38,7 +38,9 @@ enum {
 
 enum {
     PC_BALL_TRAILS = 10, PC_TRAIL_RING = 40, PC_TRAIL_SAMPLES = 9,
-    PC_BALL_VISIBLE = 0, PC_BALL_SHADOW, PC_BALL_TRAIL,
+    PC_BALL_LIGHTS = 8,
+    PC_BALL_VISIBLE = 0, PC_BALL_SHADOW, PC_BALL_CAST,
+    PC_BALL_TRAIL = PC_BALL_CAST + PC_BALL_LIGHTS,
     PC_BALL_GROUPS = PC_BALL_TRAIL + PC_BALL_TRAILS
 };
 
@@ -54,7 +56,9 @@ enum {
     PC_TAG_PASS_BALL_TRAIL_HELD = PC_TAG_PASS_BALL_TRAIL + PC_BALL_TRAILS,
     PC_TAG_PASS_TRAINING_MODEL,          /* five visits including the separate racket traversal */
     PC_TAG_PASS_TRAINING_CAST = PC_TAG_PASS_TRAINING_MODEL + 5,
-    PC_TAG_PASS_TRAINING_END = PC_TAG_PASS_TRAINING_CAST + 2 * 9  /* simple or up to eight lights */
+    PC_TAG_PASS_TRAINING_END = PC_TAG_PASS_TRAINING_CAST + 2 * 9, /* simple or up to eight lights */
+    PC_TAG_PASS_BALL_CAST = PC_TAG_PASS_TRAINING_END,
+    PC_TAG_PASS_BALL_CAST_HELD = PC_TAG_PASS_BALL_CAST + PC_BALL_LIGHTS
 };
 
 enum { PC_TRAINING_PROJECTIONS = (PC_TAG_PASS_TRAINING_END - PC_TAG_PASS_TRAINING_CAST) / 2 };
@@ -63,6 +67,9 @@ static inline unsigned pc_ball_group(uint32_t pass)
 {
     if (pass == PC_TAG_PASS_BALL || pass == PC_TAG_PASS_BALL_HELD) return PC_BALL_VISIBLE;
     if (pass == PC_TAG_PASS_BALL_SHADOW || pass == PC_TAG_PASS_BALL_SHADOW_HELD) return PC_BALL_SHADOW;
+    if (pass == PC_TAG_PASS_BALL_CAST_HELD) return PC_BALL_CAST;
+    if (pass >= PC_TAG_PASS_BALL_CAST && pass < PC_TAG_PASS_BALL_CAST_HELD)
+        return PC_BALL_CAST + (pass - PC_TAG_PASS_BALL_CAST);
     if (pass == PC_TAG_PASS_BALL_TRAIL_HELD) return PC_BALL_TRAIL;
     if (pass >= PC_TAG_PASS_BALL_TRAIL && pass < PC_TAG_PASS_BALL_TRAIL_HELD)
         return PC_BALL_TRAIL + (pass - PC_TAG_PASS_BALL_TRAIL);
@@ -72,7 +79,7 @@ static inline unsigned pc_ball_group(uint32_t pass)
 static inline int pc_ball_held(uint32_t pass)
 {
     return pass == PC_TAG_PASS_BALL_HELD || pass == PC_TAG_PASS_BALL_SHADOW_HELD ||
-           pass == PC_TAG_PASS_BALL_TRAIL_HELD;
+           pass == PC_TAG_PASS_BALL_TRAIL_HELD || pass == PC_TAG_PASS_BALL_CAST_HELD;
 }
 
 /* PcFrameTag.valid. A field whose bit is clear is unknown and must read zero. */
@@ -186,12 +193,22 @@ typedef struct PcBallPath {
     float xyz[PC_TRAIL_SAMPLES][3];
 } PcBallPath;
 
+/* F2F5F projects the copy using the nearest player. The order of the
+ * light records changes with that player's position, their sources do not. */
+typedef struct PcBallLight {
+    uint32_t actor, tracks, count;       /* count 0 for the simple projection */
+    float source[3], player[3], direction[3];
+} PcBallLight;
+
 /* Matrices selected by the title before the visible replay ball's material
  * traversal. Keep model, view-projection and their product independent. */
 typedef struct PcReplayBall {
     float world[4][4], camera[4][4], clip[4][4];
     float ground;                        /* height of a verified horizontal receiver */
-    PcBallPath path;                     /* only for the depth-sorted copies */
+    union {
+        PcBallPath path;                 /* only for the depth-sorted copies */
+        PcBallLight light;               /* only for the player-dependent projection */
+    };
 } PcReplayBall;
 
 /* Only a match can infer the opening pan from unmarked flips. Other

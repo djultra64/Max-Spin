@@ -928,6 +928,8 @@ static void probe_begin(void)
     unsigned view = t->valid & PC_TAG_HAS_VIEW && t->view < IP_VIEWS - 1 ? t->view : IP_VIEWS - 1;
     unsigned pass = t->valid & PC_TAG_HAS_PASS ? t->pass < IP_PASSES ? t->pass : IP_PASSES - 1 : 0;
     if (t->pass >= PC_TAG_PASS_TRAINING_MODEL && t->pass < PC_TAG_PASS_TRAINING_END) pass = PC_TAG_PASS_SCENE;
+    if (t->pass >= PC_TAG_PASS_BALL_CAST && t->pass <= PC_TAG_PASS_BALL_CAST_HELD)
+        pass = t->pass == PC_TAG_PASS_BALL_CAST_HELD ? PC_TAG_PASS_BALL_SHADOW_HELD : PC_TAG_PASS_BALL_SHADOW;
     ProbeDraw *d = &s->draw[s->n];
     memset(d, 0, sizeof *d);
     d->next = d->match = d->program = IP_NONE;

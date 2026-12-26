@@ -8,11 +8,11 @@
 #include <string.h>
 
 enum { REPLAY_BALL_HISTORY = 16, REPLAY_BALL_VIEWS = 6 };
-_Static_assert(PC_BALL_GROUPS <= 16 && PC_TRAIL_SAMPLES >= REPLAY_BALL_VIEWS + 3, "replay trail bounds");
+_Static_assert(PC_BALL_GROUPS <= 32 && PC_TRAIL_SAMPLES >= REPLAY_BALL_VIEWS + 3, "replay trail bounds");
 typedef struct {
     atomic_bool busy;
     uint32_t sequence, update;
-    uint16_t seen[REPLAY_BALL_VIEWS], conflict[REPLAY_BALL_VIEWS];
+    uint32_t seen[REPLAY_BALL_VIEWS], conflict[REPLAY_BALL_VIEWS];
     PcReplayBall pose[PC_BALL_GROUPS][REPLAY_BALL_VIEWS];
 } ReplayBallFrame;
 typedef struct { ReplayBallFrame frame[REPLAY_BALL_HISTORY]; } ReplayBallHistory;
