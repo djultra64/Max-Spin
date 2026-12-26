@@ -2,6 +2,24 @@
 
 ## Versión 0.3.0
 
+### Cadencia, revisión 25
+
+En Windows, antes del cambio, el ensayo de un cuarto de vuelta falló en
+la raqueta, la profundidad y la sombra de Entrenamiento. El eje intermedio
+medía 0,707. En `b2f26af`, `between_turns` terminó con cero errores en
+Windows y Linux. El eje conserva longitud 1 y la misma orientación en los
+tres pases. Con cámara móvil y aumento de escala, el centro pasó por 50
+en el mundo y por 55 en la vista. Las dos sombras quedaron en 63 y 52.
+Se comprobó también el giro oblicuo de 120 grados a escala 2 y se excluyeron
+la media vuelta ambigua, las reflexiones y las escalas no uniformes.
+
+Antes del ajuste de plazo se perdía un dibujo que terminaba 100 µs antes
+del turno y podía entregarse en 200 µs. Con 2600 µs de adelanto quedaron
+2400 µs hasta el original. Los otros cuatro casos se descartaron por
+adelanto escaso o nulo, llegada tardía o entrega de 700 µs. En los cinco
+se conservó el turno del original. Son pruebas de CPU con reloj controlado.
+El comprobador de paridad aceptó las 33 capacidades declaradas.
+
 ### Envío de comandos, revisión 13
 
 En Windows, antes del cambio, `between_record` movía los 104 bytes de

@@ -42,6 +42,26 @@ terminan en una pose fija. `12C7E0` vuelve a escribir el penúltimo paso
 antes del incremento común. El siguiente dibujo de esa pose ya no puede
 ser el segundo extremo de un par.
 
+**G08 · Giros de la raqueta.** El promedio de dos orientaciones de un
+objeto rígido acorta los ejes perpendiculares al giro. Con un cuarto de
+vuelta la longitud intermedia baja a 0,707 de la original. También se
+acortan las sombras. La revisión 25 corrige las tres representaciones
+juntas si el mismo objeto explica las proyecciones de ambos pasos.
+
+**G08 · Otros módulos.** Arranque, menús, Carrera, Tienda y Creador
+inicializan el intervalo `80000001`. Los bucles examinados de Arranque,
+menús y Carrera alternan actualización y dibujo. En Tienda y Creador
+las rutas `5F470` y `89090` dibujan el modelo activo sin una condición
+que alterne imágenes. Los valores transitorios del selector del dispositivo
+no acreditan una animación a 30 Hz. La frecuencia efectiva en pantalla
+sigue sin medirse aquí. Los vídeos conservan el reloj de su pista.
+
+**G08 · Margen de repetición.** Con adelanto confirmado, el presentador
+espera el turno para entregar la imagen intermedia. Se descontaba el
+coste de entrega antes del turno incluso cuando cabía después con los
+2 ms de reserva intactos. El plazo de dibujo ahora puede llegar hasta el
+turno en ese caso. La comprobación final de Vulkan conserva sus 500 µs.
+
 **G08 · Pelota en las repeticiones.** En los registros históricos W1 y W2
 hubo 5022 imágenes de repetición y 4980 aplicaciones de un registro. Una
 posición presente en memoria no basta para identificar una muestra nueva.

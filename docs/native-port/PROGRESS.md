@@ -143,6 +143,12 @@ elimina la copia completa de cada orden de Vulkan al preparar la imagen
 intermedia. Se conserva la lista del original para poder mostrarlo también
 si cambia la pantalla o se agota el tiempo.
 
+La [revisión 25](VALIDATION.md#cadencia-revisión-25) mantiene la longitud
+de la raqueta al girar cuando sus proyecciones coinciden con un solo
+modelo rígido. En una repetición adelantada, permite aprovechar el tiempo
+anterior a la entrega que ya está cubierto por el margen posterior.
+La espera del original conserva su turno.
+
 **0.3.0 · Jugadores en los cambios de cámara.** En algunos cortes el título
 oculta o mueve a los jugadores una o dos imágenes antes de mover la cámara. El
 presentador repite la imagen anterior en las escenas entre puntos y al terminar

@@ -84,6 +84,18 @@ la de luz. Para proyectar la raqueta se verifica en los dos extremos el
 producto de la cámara y la matriz de mundo. La interfaz con pase identificado
 se vuelve a dibujar con sus constantes originales y queda fuera del cálculo.
 
+`between_rotation` coteja el mismo modelo rígido con cada pase del
+tenista en la vista. `between_rigid_midpoint` conserva el centro y la
+escala uniforme con una corrección de los ejes del giro. Si cambia la
+escala o la orientación es ambigua, se mantiene el promedio previo.
+`between_turned` aplica al mismo modelo la cámara intermedia, la luz
+actual del mapa de profundidad o la proyección intermedia de la pista.
+
+El presupuesto de repetición solo permite dibujar hasta el turno cuando
+hay adelanto de pantalla, al menos dos muestras de coste de entrega y
+espacio posterior para la entrega más la reserva del original. Si hay un
+original pendiente, sigue rigiendo el límite anterior.
+
 **G08 · Pelota.** `scene_rate_adapter.c` comprueba el registro aplicado y la
 ruta de dibujo del modelo visible. `replay_ball.h` guarda hasta 16 pasos
 de seis vistas por proceso. El ejecutor lee una copia por secuencia, paso y
