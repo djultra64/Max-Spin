@@ -2,6 +2,33 @@
 
 ## Versión 0.3.0
 
+### Cadencia, revisión 34
+
+`between_turns` comprobó que perder 700 µs al obtener la cola deja un
+déficit de 200 µs para un dibujo de 3 ms con 4 ms disponibles y 500 µs
+de reserva. La espera parcial de 500 µs no rebajó la previsión. Si faltan
+marcas de una imagen dividida, se conserva la referencia reciente de 6 ms
+ante un último envío de 1 ms, y el valor observado si este tarda 8 ms.
+
+| Sistema | Errores de CPU | Muestras completas | Faltas de margen | Esperas agotadas |
+| --- | ---: | ---: | ---: | ---: |
+| Windows, Clang | 0 | 4 | 3 | 1 |
+| Linux, GCC 16.2.1 | 0 | 4 | 3 | 1 |
+
+`second_picture_made_ahead` preparó 44 superficies y canceló una solicitud
+tras cambiar de pantalla en cada GPU. Una ejecución sin ventana por sistema.
+
+| Adaptador Vulkan | Identificación | Controlador | Tandas | Dibujos |
+| --- | --- | --- | ---: | ---: |
+| Windows, RTX 2060 | 10de:1e89 | 98960000 | 5 | 79 |
+| Linux, RX 9070 XT RADV | 1002:7550 | 06802007 | 1 | 83 |
+
+En Windows el cálculo para un último envío sin marcas se añadió después
+del ensayo de GPU y se comprobó en CPU. En Linux RADV avisó de falta de
+conformidad. Se midieron los 90 fotogramas, aunque la instrumentación
+por pase perdió 33 muestras. Son cargas sintéticas con plazos variables.
+No miden la velocidad de un partido. Coincidieron las 33 declaraciones.
+
 ### Cadencia, revisión 33
 
 `scene_result` usa RAM sintética y las funciones reales de evento,

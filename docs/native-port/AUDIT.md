@@ -35,6 +35,12 @@ asignación que ya no se consultaba. La búsqueda solo necesita saber si una
 malla se ha utilizado en ese intento. Las coincidencias de color, sombra y
 proyección siguen dependiendo de la misma vista y del mismo jugador.
 
+**G08 · Tiempo de la segunda imagen.** La espera del bloqueo de la cola
+puede consumir el margen calculado antes de enviar los comandos. Una
+espera de la señal que termina por plazo solo mide una parte del trabajo.
+Si el original se envía por partes y fallan las consultas, la hora del
+último envío por sí sola tampoco mide el original entero.
+
 **G08 · Fin de partido de Game USA.** El evento `B0007` identifica los
 grupos `16` y `17` hexadecimales. `162830` avanza el grupo, pero `1646F0`
 puede detener la cámara y devolver el contador del plano a duración menos

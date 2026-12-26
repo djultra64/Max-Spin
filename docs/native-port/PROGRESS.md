@@ -91,6 +91,11 @@ alguno perdió una pieza y se omite el repaso de sombras compartidas cuando
 todas las vistas dibujadas se mueven. Dos materiales pueden compartir
 la validación de cámara o luz si coinciden sus matrices en ambos pasos.
 
+Antes de enviar una [imagen adicional](VALIDATION.md#cadencia-revisión-34),
+Vulkan comprueba que aún quepa al obtener la cola. Una espera incompleta
+no reduce el coste previsto. La búsqueda de copias de superficies usa
+el identificador completo de la imagen en una tabla de la grabación actual.
+
 En los [finales de partido](VALIDATION.md#cadencia-revisión-33) de Game
 USA, el movimiento de cada toma puede interpolarse hasta que se congela.
 El primer paso de una toma nueva sirve de referencia para la siguiente

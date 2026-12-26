@@ -20,6 +20,9 @@ sin pareja (`lone`) y de jugadores inmóviles (`players`).
 Cuando haya registros de una victoria, una derrota o la entrega de copa,
 comprobar la llegada al último plano y su congelación. El cambio de lado
 pertenece a otro grupo y no acredita la cobertura del podio.
+En repeticiones con muchos espectadores, contrastar `search_us` y
+`record_us` con `short_us` y `fence_timeouts`. Los tiempos de preparación
+pueden solaparse con el original. Comparar tramos del mismo plano.
 
 Antes de publicar con Adaptive en perfiles nuevos, contrastar los registros
 de las partidas del usuario en ambos sistemas. Comprobar también la fila de

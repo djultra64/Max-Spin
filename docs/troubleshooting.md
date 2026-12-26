@@ -418,6 +418,13 @@ An actual wait that times out can still lead to `pause after failures`.
 `slot unknown` means the scheduler could not confirm a display slot. The
 original image keeps its turn in all three cases.
 
+`search_us` and `record_us` are the mean times in microseconds spent matching
+draws and recording commands. `searches` and `recordings` give their sample
+counts. Both can overlap the original frame. `shortfalls` counts submissions
+skipped for lack of estimated time, and `short_us` is the average extra time
+they would have needed. `fence_timeouts` counts waits that ended before the
+second image finished. `timed` counts complete second-image timings.
+
 For the ball, `[REPLAY-BALL]` counts samples with a position in `applied`,
 mesh traversals in `model` and confirmed visible traversals in `visible`.
 `matrices` counts traversals with a matching position, model and camera

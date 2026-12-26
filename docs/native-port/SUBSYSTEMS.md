@@ -31,6 +31,14 @@ Las parejas solo se escriben en la imagen actual. `nv2a_interp_probe.inc`
 incluye dimensiones y formato en todas las claves y calcula las direcciones
 de textura solo para la pelota y el diagnóstico.
 
+**G08 · Envío de Vulkan.** `pc_between_timing.h` comparte los cálculos
+de plazos y costes. `d3d8_vk_between.inc` indexa las imágenes tras asignar
+todas las superficies. Repite la comprobación del tiempo bajo `submit_lock`
+antes de restablecer la señal. Si no hay marcas válidas y el envío se
+dividió, usa el mayor de los tiempos del último envío y del historial
+reciente. `nv2a_between.inc` excluye la espera incompleta de las medias
+de CPU y segunda imagen.
+
 **G08 · Resultado de Game.** `scene_rate_hooks.c` coteja el evento con
 la tabla activa, el motor del partido y el propietario del plano. Observa
 `162830` desde `F58CC` o `F5A96` y vuelve a comprobar los datos al dibujar.
