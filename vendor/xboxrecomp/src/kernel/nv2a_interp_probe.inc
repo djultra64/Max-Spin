@@ -859,7 +859,8 @@ static void probe_finish(void)
 /* The signature of the batch about to be drawn. No addresses: dynamic streams
  * and targets rotate. The counts are left out, so the same object with another
  * count is known. sized: with the size of what it can cover, which grows while
- * a window of a replay comes in. */
+ * a window of a replay comes in. Only the diagnostic and the ball
+ * need a separate signature of the four texture addresses. */
 static uint64_t probe_signature(unsigned list, unsigned actor, unsigned inlined, int sized, uint32_t *textures)
 {
     uint32_t word[48], n = 0;
@@ -878,7 +879,14 @@ static uint64_t probe_signature(unsigned list, unsigned actor, unsigned inlined,
         const Texture *x = &s_gpu.texs[i];
         word[n++] = x->valid ? x->width | x->height << 16 : 0;
         word[n++] = x->valid ? x->color : 0;
-        *textures = (uint32_t)probe_mix(*textures, x->valid ? x->offset : 0);
+    }
+    if (textures) {
+        uint32_t addresses = 0;
+        for (unsigned i = 0; i < 4; ++i) {
+            const Texture *x = &s_gpu.texs[i];
+            addresses = (uint32_t)probe_mix(addresses, x->valid ? x->offset : 0);
+        }
+        *textures = addresses;
     }
     for (unsigned a = 0; a < NV_VERTEX_ATTRS; ++a)
         word[n++] = s_gpu.attr[a].size ? a << 28 | s_gpu.attr[a].type << 24 | s_gpu.attr[a].size << 16 |

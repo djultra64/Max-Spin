@@ -263,9 +263,13 @@ static uint32_t bank_revision;
 static const PcFrameTag *probe_tag(void) { return &current; }
 static unsigned probe_program(void) { return 1; }
 static uint64_t probe_mix(uint64_t h, uint64_t w) { h = (h ^ w) * UINT64_C(0x9E3779B97F4A7C15); return h ^ (h >> 32); }
-static uint32_t mesh;
+static uint32_t mesh, texture, address_requests;
 static uint64_t probe_signature(unsigned list, unsigned actor, unsigned inlined, int sized, uint32_t *textures)
-{ (void)inlined; (void)sized; (void)textures; return probe_mix(probe_mix(list, actor), mesh); }
+{
+    (void)inlined; (void)sized;
+    if (textures) { *textures = texture; ++address_requests; }
+    return probe_mix(probe_mix(list, actor), mesh);
+}
 static unsigned pose_reads;
 const float *nv2a_vsh_constants(uint32_t *revision) { ++pose_reads; *revision = bank_revision; return bank[0]; }
 int nv2a_vsh_run_ready(const float in[NV2A_VSH_INPUTS][4], Nv2aVshOutput *out) { (void)in; (void)out; return 0; }
@@ -1470,7 +1474,8 @@ static void check_matching(void)
     b->n = sizeof initial / sizeof *initial;
     for (unsigned i = 0; i < a->n; ++i)
         a->draw[i] = (BetweenDraw){ .key = was[i].key, .kind = IP_RIGID, .base = 96, .dots = 1,
-                                    .actor = was[i].actor, .point = { was[i].x, 0, 0, 1 } };
+                                    .actor = was[i].actor, .point = { was[i].x, 0, 0, 1 },
+                                    .pair = (uint16_t)(BT_DRAWS - 1 - i) };
     for (unsigned i = 0; i < b->n; ++i) {
         b->draw[i] = a->draw[initial[i]];
         b->draw[i].pair = initial[i];
@@ -1480,6 +1485,8 @@ static void check_matching(void)
     for (unsigned i = 0; i < b->n; ++i)
         CHECK(b->draw[i].pair == expected[i], "draw %u paired with %u", i, b->draw[i].pair);
     CHECK(mid.again == 3 && mid.lone == 3 && mid.stiff == 2, "unexpected matching totals");
+    for (unsigned i = 0; i < a->n; ++i)
+        CHECK(a->draw[i].pair == BT_DRAWS - 1 - i, "changed historical draw %u", i);
 
     /* The last allowed poll in a dense group expires. No partial result
      * may become a drawn frame. */
@@ -1493,6 +1500,10 @@ static void check_matching(void)
     CHECK(!between_settle(a, b, &search) && search.stop && !strcmp(search.stop, "display changed"),
           "completed after losing the display");
     release_at = 0;
+    CHECK(a->draw[0].pair == BT_DRAWS - 1 && a->draw[399].pair == BT_DRAWS - 1, "partial search wrote history");
+    b->draw[0].pair = 0;
+    a->draw[1].point[0] = 0;
+    CHECK(between_settle(a, b, NULL) && b->draw[0].pair == 1, "claims survived a cancelled search");
 }
 
 static void check_camera_search(void)
@@ -1569,6 +1580,7 @@ static void check_actor_geometry(void)
     between_draw(verts, 3, 3, 5, order, 3);
     CHECK(!mid.step[1]->n && v.replay_ids == ids, "assigned a camera to the overlay");
     current.pass = PC_TAG_PASS_SCENE;
+    const unsigned addresses = address_requests;
     s_gpu.format = 0x0113;
     s_gpu.color_offset = 1;
     between_draw(verts, 3, 3, 5, order, 3);
@@ -1576,6 +1588,7 @@ static void check_actor_geometry(void)
     between_draw(verts, 3, 3, 5, order, 3);
     CHECK(mid.step[1]->n == 2 && !mid.step[1]->draw[0].shadow && mid.step[1]->draw[1].shadow &&
           v.replay_ids == ids + 2, "color and depth are different targets");
+    CHECK(address_requests == addresses, "computed texture addresses for an ordinary mesh");
 }
 
 /* With a half-turn about Z the average of the two bases flattens the ball.
@@ -1585,7 +1598,7 @@ static void check_ball(void)
 {
     const ProbeProgram saved = probe.program[1];
     enum { COLUMNS, DOTS, MISSING, PARTIAL, WRONG_VIEW, WRONG_PROJECTION, SEEK, LEAP, CUT, HELD,
-           STALE, SHADOW, MATERIAL, SINGULAR, UNSUPPORTED, CAMERA_ONLY, PRODUCT,
+           STALE, SHADOW, MATERIAL, TEXTURE, SINGULAR, UNSUPPORTED, CAMERA_ONLY, PRODUCT,
            OTHER_PLANE, WRONG_RECEIVER, OTHER_MODEL, HELD_SHADOW, FAULTS };
     for (unsigned fault = 0; fault < FAULTS; ++fault) {
         BEGIN();
@@ -1632,10 +1645,12 @@ static void check_ball(void)
                 const float pts[12] = {0,1,0,1, 1,0,0,1, 0,0,1,1};
                 if (s && i && fault == PARTIAL) break;
                 mesh = i + (s && i && fault == MATERIAL ? 30 : 0);
+                texture = s && i && fault == TEXTURE ? 456 : 0;
                 s_gpu.format = 0x0113u;
                 s_gpu.color_offset = !(s && i && fault == SHADOW);
                 probe.program[1].kind = s && i && fault == UNSUPPORTED ? IP_ODD : IP_RIGID;
                 between_draw(pts, 3, 1, 5, tri, 3);
+                texture = 0;
             }
             if (fault == COLUMNS || fault >= OTHER_PLANE) {
                 const uint16_t tri[3] = {0,1,2};
@@ -1956,6 +1971,42 @@ static void check_racket_turn(void)
     CHECK(!between_rigid_midpoint(start, opposite, out), "ambiguous turn");
 }
 
+/* Two materials share each of three references. Only a validated
+ * reference can stand in for a later mesh, and only at both endpoints. */
+static void check_shared_materials(void)
+{
+    for (unsigned end = 0; end < 2; ++end) for (unsigned fault = 0; fault < 5; ++fault) {
+        BEGIN();
+        for (unsigned s = 0; s < 2; ++s) {
+            BetweenStep *step = mid.step[s];
+            step->n = step->banks = 6;
+            for (unsigned i = 0; i < 6; ++i) {
+                step->draw[i] = (BetweenDraw){ .kind = IP_SKINNED, .actor = 129, .base = 96, .dots = 1,
+                    .shadow = i / 2 == 1, .projected = i / 2 == 2, .bank = (uint16_t)i, .pair = (uint16_t)i };
+                float (*m)[4] = step->bank[i] + 96;
+                memset(m, 0, 4 * sizeof *m);
+                for (unsigned j = 0; j < 4; ++j) m[j][j] = 1;
+                m[0][3] = (float)(s + i / 2);
+                m[1][0] = i % 2 ? -0.0f : 0.0f;
+                if (i / 2 != 1) m[3][2] = 1;
+            }
+        }
+        BetweenStep *a = mid.step[0], *b = mid.step[1], *changed = mid.step[end];
+        if (fault == 1) changed->bank[1][96][3] += 1;
+        if (fault == 2) changed->bank[3][96][3] = NAN;
+        if (fault == 3) changed->bank[5][99][2] = 0;
+        if (fault == 4) changed->bank[1][99][2] = 0; /* flat color supplies no camera */
+        CHECK(between_subjects(a, b, NULL), "interrupted material test");
+        const BetweenSubject *s = &mid.subject[b->draw[0].subject];
+        const int frozen = fault == 2 || fault == 3;
+        CHECK(mid.stiff == (unsigned)frozen, "material veto %u/%u", end, fault);
+        for (unsigned i = 0; i < b->n; ++i)
+            CHECK(b->draw[i].pair == (frozen ? BT_NONE : i), "partial veto %u/%u/%u", end, fault, i);
+        if (!frozen) CHECK(s->body == (fault == 1 ? BT_NONE : 1) && s->light == 3 && s->projected[0] == 5,
+                           "wrong material reference %u/%u", end, fault);
+    }
+}
+
 /* The first flat skinned draw is color. Only the second is the player's
  * light. The rigid shadow must use that light or stay with the body. */
 static void check_actor_light(void)
@@ -2172,6 +2223,7 @@ int main(void)
     check_ball_cast();
     check_ball_trail();
     check_actor_light();
+    check_shared_materials();
     check_between_banks();
     check_pose_bank();
     check_bone_banks();

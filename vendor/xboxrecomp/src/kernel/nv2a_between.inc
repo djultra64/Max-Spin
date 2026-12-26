@@ -87,7 +87,7 @@ enum { BT_DRAWS = 2560, BT_VIEWS = 32, BT_WINDOW = 32, BT_NONE = 0xffff, BT_WORL
 typedef struct {
     uint64_t key;
     float point[4];                     /* the first vertex, for a skinned one where its bone puts it */
-    uint16_t bank, program, pair;
+    uint16_t bank, program, pair;       /* pair belongs to the current draw only */
     uint8_t kind, base, dots, actor;    /* actor: of a player, 0 for any other draw */
     uint8_t view;                       /* that the title named, or the last one */
     uint8_t shadow;                     /* the surface is depth alone */
@@ -580,7 +580,7 @@ static void between_draw(const float *vertices, uint32_t count, uint32_t used, u
     BetweenDraw *d = &s->draw[s->n++];
     d->key = probe_mix(probe_mix(probe_signature(view * 8u + pass, t->valid & PC_TAG_HAS_ACTOR ? t->actor & 255u : 0,
                                                  s_gpu.imm_count || s_gpu.inline_count,
-                                                 t->phase != PC_TAG_PHASE_REPLAY, &textures), count), indices);
+                                                 t->phase != PC_TAG_PHASE_REPLAY, ball ? &textures : NULL), count), indices);
     memcpy(d->point, vertices, sizeof d->point);
     /* Relative addressing may select a high row even in a pose-only step. */
     if (p->kind == IP_SKINNED) between_bone(p, bank, vertices, used, d->point);
@@ -704,7 +704,7 @@ static int between_search_room(BetweenSearch *search)
 }
 
 /* The same draws in the same order, with a bounded look ahead. */
-static int between_pair(BetweenStep *old, BetweenStep *now, BetweenSearch *search)
+static int between_pair(const BetweenStep *old, BetweenStep *now, BetweenSearch *search)
 {
     uint32_t i = 0, j = 0, visited = 0;
     while (i < old->n && j < now->n) {
@@ -853,13 +853,15 @@ static int between_camera(const BetweenStep *old, BetweenStep *now, BetweenSearc
     mid.views = mid.still = 0;
     memset(&mid.camera_of, 0, sizeof mid.camera_of);
     for (uint32_t i = 0; i < now->n; ++i) mid.views |= 1u << now->draw[i].view;
+    const uint32_t drawn_views = mid.views;   /* including meshes without a named view */
     mid.views &= ~unnamed;
     if (!now->view_count && now->phase == PC_TAG_PHASE_REPLAY) {
         mid.why = "views not known";
         return 0;
     }
     if (now->view_count <= 1 && !(mid.views & (mid.views - 1)) && (!now->ball_views || mid.views == 1)) {
-        for (uint32_t i = 0; i < now->n; ++i) now->draw[i].view = 0;
+        if (drawn_views != 1)
+            for (uint32_t i = 0; i < now->n; ++i) now->draw[i].view = 0;
         mid.views = 1;
         return between_camera_of(old, now, 0, search);
     }
@@ -889,7 +891,7 @@ static int between_camera(const BetweenStep *old, BetweenStep *now, BetweenSearc
         if (!mid.views) mid.why = "views not known";
         return 0;
     }
-    if (between_shared_shadow(now)) {
+    if ((drawn_views & mid.still) && between_shared_shadow(now)) {
         mid.why = "shadow of another view";
         return 0;
     }
@@ -1073,6 +1075,19 @@ static int between_subjects(const BetweenStep *old, BetweenStep *now, BetweenSea
             subject->rigid = (uint16_t)(i + 1);
         }
         if (!d->shadow && !d->projected && d->kind != IP_SKINNED) continue;
+        /* Materials of the same mesh often share the same camera or light.
+         * A reference has already passed all the checks below. Its two
+         * matrices must agree, including orientation, before reusing it. */
+        uint16_t *ref = NULL;
+        if (d->kind == IP_SKINNED) {
+            ref = d->shadow ? &subject->light : d->projected ?
+                  &subject->projected[d->projected - 1] : &subject->body;
+            if (*ref && *ref != BT_NONE) {
+                const BetweenDraw *first = &now->draw[*ref - 1];
+                if (between_equal_matrix(now, d, first) && between_equal_matrix(old, a, &old->draw[first->pair]))
+                    continue;
+            }
+        }
         double was[4][4], is[4][4];
         between_matrix(old, a, was);
         between_matrix(now, d, is);
@@ -1087,19 +1102,12 @@ static int between_subjects(const BetweenStep *old, BetweenStep *now, BetweenSea
             stiff[d->actor] = 1;
             continue;
         }
-        if (d->kind != IP_SKINNED) {
+        if (!ref) {
             if (d->shadow) subject->carried_shadow = 1;
             continue;
         }
         if (!d->shadow && (!between_deep(was) || !between_deep(is))) continue;
-        uint16_t *ref = d->shadow ? &subject->light : d->projected ?
-                        &subject->projected[d->projected - 1] : &subject->body;
-        if (!*ref) *ref = (uint16_t)(i + 1);
-        else if (*ref != BT_NONE) {
-            const BetweenDraw *first = &now->draw[*ref - 1];
-            if (!between_equal_matrix(now, d, first) || !between_equal_matrix(old, a, &old->draw[first->pair]))
-                *ref = BT_NONE;
-        }
+        *ref = *ref ? BT_NONE : (uint16_t)(i + 1);
     }
     for (unsigned i = 1; i <= count; ++i) {
         BetweenSubject *s = &mid.subject[i];
@@ -1107,9 +1115,13 @@ static int between_subjects(const BetweenStep *old, BetweenStep *now, BetweenSea
         if (!stiff[s->actor] && s->carried_shadow && !between_light(old, now, s)) stiff[s->actor] = 1;
         if (!stiff[s->actor] && s->rigid && !between_rotation(old, now, s, search)) return 0;
     }
-    for (uint32_t i = 0; i < now->n; ++i)
-        if (stiff[now->draw[i].actor]) now->draw[i].pair = BT_NONE;
-    for (unsigned a = 1; a < 256; ++a) mid.stiff += stiff[a];
+    unsigned frozen = 0;
+    for (unsigned a = 1; a < 256; ++a) frozen += stiff[a];
+    if (frozen) {
+        mid.stiff += frozen;
+        for (uint32_t i = 0; i < now->n; ++i)
+            if (stiff[now->draw[i].actor]) now->draw[i].pair = BT_NONE;
+    }
     return 1;
 }
 
@@ -1288,7 +1300,7 @@ static int between_ball_casts(const BetweenStep *old, const BetweenStep *now, un
     return used == from;
 }
 
-static int between_ball_pair(BetweenStep *old, BetweenStep *now, unsigned view)
+static int between_ball_pair(const BetweenStep *old, BetweenStep *now, unsigned view)
 {
     const BetweenBall *shade = &now->ball[view][PC_BALL_SHADOW];
     const int projected = shade->bad || shade->count;
@@ -1312,10 +1324,8 @@ static int between_ball_pair(BetweenStep *old, BetweenStep *now, unsigned view)
     const unsigned groups = trail ? PC_BALL_GROUPS : PC_BALL_TRAIL;
     for (unsigned group = 0; group < groups; ++group) {
         const BetweenBall *a = &old->ball[view][previous[group]], *b = &now->ball[view][group];
-        for (unsigned i = 0; i < b->count; ++i) {
+        for (unsigned i = 0; i < b->count; ++i)
             now->draw[b->first + i].pair = (uint16_t)(a->first + i);
-            old->draw[a->first + i].pair = (uint16_t)(b->first + i);
-        }
     }
     return 1;
 }
@@ -1330,14 +1340,15 @@ static int between_ball_pair(BetweenStep *old, BetweenStep *now, unsigned view)
  * A player is one body: its parts, what it carries and all of its shadow. If
  * any of these draws has no pair, none of them keeps one, and the player stands
  * where the new step has it. */
-static int between_settle(BetweenStep *old, BetweenStep *now, BetweenSearch *search)
+static int between_settle(const BetweenStep *old, BetweenStep *now, BetweenSearch *search)
 {
     enum { BUCKETS = 256 };
     static struct { uint16_t draw, first; int reachable; } wanted[BT_DRAWS];
     static uint16_t next[BT_DRAWS];
+    static uint8_t taken[BT_DRAWS];    /* ownership is local to this search, even if it stops early */
     uint16_t head[BUCKETS];
     unsigned n = 0, visits = 0, again = 0, lone = 0;
-    for (uint32_t j = 0; j < old->n; ++j) old->draw[j].pair = BT_NONE;      /* here: who has it */
+    memset(taken, 0, old->n);
     for (uint32_t i = 0; i < now->n; ++i) {
         BetweenDraw *d = &now->draw[i];
         double m[4][4];
@@ -1358,14 +1369,14 @@ static int between_settle(BetweenStep *old, BetweenStep *now, BetweenSearch *sea
                 continue;
             }
         }
-        old->draw[d->pair].pair = (uint16_t)i;
+        taken[d->pair] = 1;
     }
     /* Only free draws can be offered again. Insert from the end so that at
      * equal distance the first draw in the original order still wins. */
     if (n) {
         memset(head, 0xff, sizeof head);
         for (uint32_t j = old->n; j-- > 0; ) {
-            if (old->draw[j].pair != BT_NONE || old->draw[j].ball) continue;
+            if (taken[j] || old->draw[j].ball) continue;
             const unsigned bucket = old->draw[j].key % BUCKETS;
             next[j] = head[bucket];
             head[bucket] = (uint16_t)j;
@@ -1390,17 +1401,16 @@ static int between_settle(BetweenStep *old, BetweenStep *now, BetweenSearch *sea
         if (!winner) continue;
         d->pair = *winner;
         *winner = next[d->pair];
-        old->draw[d->pair].pair = i;
+        taken[d->pair] = 1;
         ++again;
     }
     for (unsigned w = 0; w < n; ++w) {
         const uint16_t i = wanted[w].draw;
         BetweenDraw *d = &now->draw[i];
         if (d->pair != BT_NONE) continue;
-        BetweenDraw *a = &old->draw[wanted[w].first];
-        if (wanted[w].reachable && a->pair == BT_NONE) {
+        if (wanted[w].reachable && !taken[wanted[w].first]) {
             d->pair = wanted[w].first;
-            a->pair = i;
+            taken[d->pair] = 1;
         } else ++lone;
     }
     if (!between_subjects(old, now, search)) return 0;
@@ -1535,7 +1545,7 @@ static int between_cast(const BetweenDraw *d, const BetweenDraw *a, const double
 
 static int between_bank(uint32_t id, int light, const float **rows)
 {
-    BetweenStep *old = mid.step[0], *now = mid.step[1];
+    const BetweenStep *old = mid.step[0], *now = mid.step[1];
     if (!id || id > now->n || now->pose_only) return 0;
     const BetweenDraw *d = &now->draw[id - 1];
     if (d->kind == IP_SKINNED && (d->base < 60 || d->base + 4 > NV2A_VSH_CONSTANTS)) return 0;
@@ -2168,7 +2178,7 @@ static int between_delivery_fits(uint64_t at, uint64_t slot, uint64_t cost)
 
 /* Two steps that fit together. The new one is complete and its display slot is
  * known. Everything here must end before that slot. */
-static void between_try(BetweenStep *old, BetweenStep *now)
+static void between_try(const BetweenStep *old, BetweenStep *now)
 {
     static const char *const answer[] = { NULL, "title's image was delayed before", "title's image perhaps late",
                                           "pause after failures", "title's images were late just before" };
@@ -2547,11 +2557,11 @@ static void between_show(const PcFrameTag *tag)
         if (mid.steps && ++mid.empty >= BT_SILENT) between_line();
         if (between_on || !follow) now->n = 0;
     }
-    /* This step is the older one of the next pair. */
+    /* The next search reads this step without touching its previous
+     * matches. New draws start unpaired in between_draw. */
     mid.step[0] = now;
     mid.step[1] = old;
     between_reset_step(old);
-    for (uint32_t i = 0; i < now->n; ++i) now->draw[i].pair = BT_NONE;
     /* The next one belongs to the same passage until its first draw with a
      * name says otherwise. */
     between_closed = between_on = 0;
