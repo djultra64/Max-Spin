@@ -11,6 +11,9 @@ La introducción con cambios de velocidad de simulación sigue en diagnóstico.
 En el paneo del estadio, distinguir el final de la carga, la preparación
 de superficies, el primer intento y el primer turno ocupado. Comparar
 cuántos pasos separan estos hitos en los registros de ambos sistemas.
+Si hay cambios de monitor en los registros del usuario, contrastar el
+valor `refresh` de `[DISPLAY]` con la entrega de originales y la vuelta
+de las imágenes intermedias en el siguiente plano de la repetición.
 
 Antes de publicar con Adaptive en perfiles nuevos, contrastar los registros
 de las partidas del usuario en ambos sistemas. Comprobar también la fila de

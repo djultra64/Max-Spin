@@ -23,6 +23,12 @@ imagen ya estaba en cola al llegar el primer aviso. La revisión 12 de
 el recuento de imágenes tardías. Las esperas y los excesos de tiempo del
 propio presentador se evalúan por separado. La cadencia visible sigue abierta.
 
+En un modo de 50 Hz caben cinco refrescos por cada seis entregas a 60.
+Con MAILBOX, una imagen adicional puede sustituir al propio original
+antes del refresco. La decisión usa la frecuencia activa del monitor,
+independiente de los 30 pasos de una repetición. Una frecuencia desconocida
+o el primer intervalo aislado del controlador no justifican el veto.
+
 **G08 · Cámara de Training.** El mismo movimiento de cámara (`745F0`)
 puede formar parte de la lección. Solo las dos llamadas de `40CF0`,
 con retornos `40EBA` y `40FDF`, identifican la carga y la espera. En

@@ -2,6 +2,26 @@
 
 ## Versión 0.3.0
 
+### Cadencia, revisión 31
+
+En `71da23d`, `between_turns` dio cero errores con Clang en Windows y
+GCC 16.2.1 en Linux. Una captura armada antes del cambio había registrado
+comandos durante el primer paso sin capacidad. Al detectar el cambio de
+generación, la primera marca la cancela antes de dividir el envío. Se
+conserva el original pendiente y se retoma la reserva en el siguiente corte.
+
+| `window-kept`, ventana oculta de 320 × 180, MAILBOX | Adquisiciones | En cola | Fallos |
+| --- | ---: | ---: | ---: |
+| Windows, GeForce RTX 2060 `10de:1e89` | 6 | 6 | 0 |
+| Linux Wayland, Radeon RX 9070 XT `1002:7550` | 6 | 6 | 0 |
+
+Una cadena de cuatro imágenes en cada caso. Los 14 pares de numerador y
+denominador se comunicaron al renderizador sin cambiar el monitor. El paso
+a 50 Hz mantuvo un solo recibo del original y el de 60000/1001 Hz permitió
+nuevas parejas. Se conservaron los descartes por ocultación, minimización y
+cambio de tamaño. RADV emitió su aviso de conformidad. El ensayo no mide
+la salida física a 50 Hz ni los FPS de una partida.
+
 ### Cadencia, revisión 30
 
 En `5e6dcff`, `between_turns` terminó con cero errores en Windows con

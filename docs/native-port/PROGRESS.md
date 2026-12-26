@@ -80,6 +80,11 @@ carga anterior a todo intento deja pasar dos originales puntuales antes
 de volver a evaluar el presupuesto. Tras el primer intento se conserva
 la pausa habitual de seis. El reloj de simulación permanece igual.
 
+Una pantalla activa de 30 o 50 Hz [recibe los originales](VALIDATION.md#cadencia-revisión-31).
+Al volver a 59,94 Hz o más, Adaptive puede volver a trabajar. Si una
+repetición ya perdió su reserva, espera al siguiente corte para recuperarla.
+La preferencia guardada se conserva al mover la ventana.
+
 En repeticiones, si el original termina con margen y se descarta la imagen
 adicional por su coste previsto, la pausa posterior dura como máximo dos
 pasos. Los plazos vencidos mantienen la pausa progresiva. Al cambiar de

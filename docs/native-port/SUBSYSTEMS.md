@@ -17,6 +17,14 @@ descartados. `nv2a_between_hold.h` limita la entrega al siguiente pulso real.
 predicciones si detecta frecuencia variable. El ritmo de simulación de E06
 se mantiene independiente de las imágenes añadidas por G08.
 
+`main.c` publica en `pc_vk_display_mode` la fracción activa de SDL3 o
+de la ruta Win32. `pc_scanout_lock.h` comparte la tolerancia de 0,25 %
+del período de 60 Hz. Si el período conocido supera ese margen, el
+renderizador descarta nuevas parejas, incluso al recrear la cadena.
+`between_window` sigue comprobando por separado si un original pendiente
+conserva una ventana válida. La selección de MAILBOX, IMMEDIATE o FIFO
+se mantiene independiente.
+
 **G08 · Panorámicas de Training.** `TrainingPan.cmake` coteja los cuerpos
 de `40CF0`, `3E470` y `1B9A00` antes de instrumentar las copias de compilación.
 `training_pan.c` marca la escena, el inicio de la interfaz y la vuelta al
