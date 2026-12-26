@@ -118,7 +118,7 @@ static void told(PcVkResult result)
     v.told = 1;
     v.out = (PcVkKept){ v.kept, v.kept_due, result == PC_VK_QUEUED ? now : PC_VK_NS_UNKNOWN, result };
 }
-int pc_vk_can_keep(void) { return v.can_keep; }
+int pc_vk_can_keep(void) { return v.can_keep && !v.disabled; }
 int pc_vk_between_took(void) { return v.took; }
 void pc_vk_between_forget(void) { v.ready = 0; }
 void pc_vk_between_keep(uint64_t due) { v.keep = due; }
@@ -1343,6 +1343,27 @@ static void check_live(void)
     v.disabled = 0;
     run(SCENE(3), 2);
     CHECK(v.keeping && v.parts_on && v.replay_ids == 40 && v.draws == 1, "did not resume after FIFO");
+
+    /* A mode change in a replay keeps the last original. It must not
+     * change the delay of a shot twice when the old display comes back. */
+    BEGIN();
+    run(REPLAY(1, .cut = 1), 5);                        /* 2..6 */
+    v.disabled = 1;
+    ++display_generation;
+    const unsigned recorded = v.replay_ids, attempts = v.draws;
+    const unsigned parts_before = v.parts_on, submits_before = v.submits;
+    run(REPLAY(1), 4);
+    CHECK(!v.keeping && v.parts_on == parts_before && v.replay_ids == recorded && v.draws == attempts &&
+          v.submits == submits_before, "%u extra IDs, %u parts, %u draws, %u submits on a slower display",
+          v.replay_ids - recorded, v.parts_on - parts_before, v.draws - attempts, v.submits - submits_before);
+    v.disabled = 0;
+    ++display_generation;
+    run(REPLAY(1), 3);                                  /* ..13 */
+    run(REPLAY(1, .cut = 1), 4);                        /* 14..17 */
+    settle(2 * R);
+    EXPECT(2, 6, LATER);
+    EXPECT(7, 13, NOW);
+    EXPECT(14, 17, LATER);
 }
 
 static void check_options(void)

@@ -147,8 +147,9 @@ static SDL_Window *change_window(int host_wait)
     return window;
 }
 
-/* Actual presentation mode and signals. A clock change alone preserves an
- * original. A hidden or resized target makes its image available for reuse. */
+/* Actual presentation mode and signals. Report display rates to the window
+ * owner without changing the user's desktop. Clock and rate changes preserve
+ * an original. A hidden or resized target makes its image available for reuse. */
 static int window_kept(void)
 {
     SDL_Window *window = change_window(0);
@@ -165,7 +166,18 @@ static int window_kept(void)
     }
     CHECK(resize_test.chains == 1 && resize_test.images >= 4, "initial request %u images in %u chains",
           resize_test.images, resize_test.chains);
-    enum { CLOCK_CHANGE, HIDDEN, MINIMIZED, RESIZED };
+    static const struct { uint32_t num, den; int limited; } rates[] = {
+        { 24000, 1001, 1 }, { 30000, 1001, 1 }, { 30, 1, 1 }, { 50, 1, 1 },
+        { 55, 1, 1 }, { 60000, 1001, 0 }, { 60, 1, 0 }, { 75, 1, 0 },
+        { 90, 1, 0 }, { 120, 1, 0 }, { 0, 1, 0 }, { 1, 0, 0 },
+        { UINT32_MAX, UINT32_MAX, 1 }, { UINT32_MAX, 70000000, 0 }
+    };
+    for (unsigned i = 0; i < sizeof rates / sizeof rates[0]; ++i) {
+        pc_vk_display_mode(rates[i].num, rates[i].den);
+        CHECK((!pc_vk_can_keep()) == rates[i].limited && (pc_vk_between_off() != NULL) == rates[i].limited,
+              "eligibility at %u/%u Hz", rates[i].num, rates[i].den);
+    }
+    enum { CLOCK_CHANGE, RATE_CHANGE, HIDDEN, MINIMIZED, RESIZED };
     for (unsigned action = CLOCK_CHANGE; action <= RESIZED; ++action) {
         const uint64_t due = SDL_GetTicksNS() + 16666667u;
         clear(RED, NULL);
@@ -174,10 +186,15 @@ static int window_kept(void)
         if (pc_vk_present(NULL) != PC_VK_KEPT || pc_vk_later_due() != due) return 1;
         const unsigned acquired = resize_test.acquired, queued = resize_test.queued;
         if (action == CLOCK_CHANGE) pc_vk_display_changed();
+        if (action == RATE_CHANGE) {
+            pc_vk_display_mode(50, 1);
+            pc_vk_display_changed();  /* the chain's clock invalidation must not forget the rate */
+            CHECK(!pc_vk_can_keep() && pc_vk_between_off(), "still offering a pair at 50 Hz");
+        }
         if (action == HIDDEN) pc_vk_display_visible(0);
         resize_test.minimized = action == MINIMIZED;
         resize_test.report_only = action == RESIZED;
-        const int show = action == CLOCK_CHANGE;
+        const int show = action == CLOCK_CHANGE || action == RATE_CHANGE;
         CHECK(pc_vk_show_later() == (show ? 1 : -1), "outcome after change %u", action);
         CHECK(!pc_vk_later_due() && !pc_vk_show_later(), "duplicate presentation");
         PcVkKept out;
@@ -185,6 +202,10 @@ static int window_kept(void)
               out.result == (show ? PC_VK_QUEUED : PC_VK_SKIPPED) && (out.queued_ns != PC_VK_NS_UNKNOWN) == show,
               "receipt after change %u", action);
         CHECK(!pc_vk_kept_outcome(&out) && resize_test.queued == queued + show, "duplicate or stale receipt");
+        if (action == RATE_CHANGE) {
+            pc_vk_display_mode(60000, 1001);
+            CHECK(pc_vk_can_keep() && !pc_vk_between_off(), "blocked after return to 59.94 Hz");
+        }
         if (show) continue;
         pc_vk_display_visible(1);
         resize_test.minimized = resize_test.report_only = 0;

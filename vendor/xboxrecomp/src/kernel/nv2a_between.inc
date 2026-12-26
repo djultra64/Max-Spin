@@ -393,11 +393,14 @@ static void between_tag(const PcFrameTag *t)
         }
     }
     if (!between_on) between_arm();
-    /* A new shot or a refusal can become known after the previous stall. */
+    /* A new shot or a refusal can become known after the previous stall.
+     * Recording can also have been armed on a different display. Cancel
+     * that list before the first mesh is sent in parts, keeping the pose. */
     if (mid.recording && (t->phase != mid.phase ||
         ((t->valid & PC_TAG_HAS_SEQUENCE) && t->sequence != mid.sequence) ||
         (t->flags & (PC_TAG_MIXED | PC_TAG_INTERMEDIATE | PC_TAG_DISCONTINUITY)) ||
         between_interval(t) == 1 || between_suspended() ||
+        (!mid.step[1]->n && mid.display != pc_vk_display_generation()) ||
         (t->phase == PC_TAG_PHASE_REPLAY && (!between_replays || mid.hold.state != HOLD_ON))))
         between_record(0);
     pc_vk_between_parts(mid.recording && t->sequence == mid.sequence && between_early(t->phase));

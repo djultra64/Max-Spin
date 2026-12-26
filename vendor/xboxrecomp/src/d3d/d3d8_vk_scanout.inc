@@ -64,6 +64,7 @@ static struct {
     unsigned rows;
 } scanout;
 static atomic_int scanout_hidden;
+static atomic_int scanout_slow;     /* belongs to the display, survives a chain replacement */
 static _Atomic uint64_t scanout_local_generation;
 static uint64_t (*scanout_generation_source)(int);
 /* What the display did with the title's last images, by their numbers. */
@@ -83,6 +84,11 @@ static uint64_t scanout_generation(int invalidate)
 }
 
 void pc_vk_display_changed(void) { (void)scanout_generation(1); }
+void pc_vk_display_mode(uint32_t num, uint32_t den)
+{
+    atomic_store(&scanout_slow, pc_scanout_slow_mode(num, den));
+    pc_vk_display_changed();
+}
 uint64_t pc_vk_display_generation(void) { return scanout_generation(0); }
 
 /* A nominally fixed mode can still have a variable measured rate. One flip

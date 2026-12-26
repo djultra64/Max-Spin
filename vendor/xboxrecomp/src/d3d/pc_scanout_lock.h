@@ -29,6 +29,8 @@
 #include <string.h>
 
 enum {
+    PC_SCANOUT_NOMINAL = 1000000000 / 60,
+    PC_SCANOUT_TOLERANCE = PC_SCANOUT_NOMINAL / 400,  /* 0.25%, including 60000/1001 Hz */
     PC_SCANOUT_RUN = 24,            /* images in a row before a judgement */
     PC_SCANOUT_LONG_RUN = 120,      /* the same if none of them waits for a second refresh */
     PC_SCANOUT_HALF_RUN = 8,        /* images at half the rate before giving back */
@@ -134,24 +136,32 @@ static inline void pc_scanout_begin(PcScanoutLock *lock, const char *reason)
     lock->reason = reason;
 }
 
+/* The active display, in Hz as reported by the window system. The same
+ * tolerance as below, but only slower displays have too few refreshes.
+ * Zero in either field means unknown. Neither product can exceed 2^62. */
+static inline int pc_scanout_slow_mode(uint32_t num, uint32_t den)
+{
+    return num && den && UINT64_C(1000000000) * den >
+           (uint64_t)(PC_SCANOUT_NOMINAL + PC_SCANOUT_TOLERANCE) * num;
+}
+
 /* What the driver says of the refresh: its length, and the same number again if
  * it is a fixed one (VkSwapchainTimingPropertiesEXT). The clock is only moved
  * for a fixed refresh within 0.25 % of 60 Hz. A faster display has a refresh to
  * spare for each image and empties the driver by itself. */
 static inline void pc_scanout_take_mode(PcScanoutLock *lock, uint64_t duration_ns, uint64_t interval_ns)
 {
-    const int64_t nominal = 1000000000 / 60;
     PcScanoutState mode = PC_SCANOUT_WAITING;
     int64_t refresh = 0;
     if (!duration_ns || !interval_ns || duration_ns > 100000000) mode = PC_SCANOUT_UNKNOWN;
     else if (interval_ns != duration_ns) mode = PC_SCANOUT_VARIABLE;
     else {
         refresh = (int64_t)duration_ns;
-        const int64_t off = refresh > nominal ? refresh - nominal : nominal - refresh;
-        if (off > nominal / 400) mode = PC_SCANOUT_RATE;
+        const int64_t off = refresh > PC_SCANOUT_NOMINAL ? refresh - PC_SCANOUT_NOMINAL : PC_SCANOUT_NOMINAL - refresh;
+        if (off > PC_SCANOUT_TOLERANCE) mode = PC_SCANOUT_RATE;
     }
     const int64_t change = refresh > lock->refresh ? refresh - lock->refresh : lock->refresh - refresh;
-    const int other = mode != lock->mode || change > nominal / 2000;
+    const int other = mode != lock->mode || change > PC_SCANOUT_NOMINAL / 2000;
     lock->refresh = refresh;        /* drivers keep improving their figure a little */
     const int conflict = lock->offered != 0;
     lock->offered = 0;

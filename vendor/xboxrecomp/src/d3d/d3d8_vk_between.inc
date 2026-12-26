@@ -337,6 +337,10 @@ static const char *between_config(void)
     if (video.visible) return "video in the picture";
     if (s_have_overlay || s_shot_pending) return "overlay or window capture";
     if (!vk.window_requested) return NULL;
+    /* MAILBOX can replace an original with its own intermediate when
+     * there are fewer refreshes than pictures. Keep an existing original
+     * eligible in between_window even if no new pair is possible. */
+    if (atomic_load(&scanout_slow)) return "display below the 60 Hz range";
     if (vk.present_mode != VK_PRESENT_MODE_MAILBOX_KHR && vk.present_mode != VK_PRESENT_MODE_IMMEDIATE_KHR)
         return "window shows every image in turn";
     if (vk.swap_n < 3) return "too few window images";
