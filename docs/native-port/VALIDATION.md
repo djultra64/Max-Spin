@@ -2,6 +2,32 @@
 
 ## Versión 0.3.0
 
+### Cadencia, revisión 18
+
+En `6145224`, `between_turns.c` terminó con `ok, 0 errors` en Windows
+(Clang UCRT64) y Linux (GCC 16.2.1). Diez pasos tras una suspensión
+definitiva evitan las 400 lecturas de poses, cuentan las diez imágenes y
+respetan las entregas pendientes. La siguiente repetición recupera las 200
+lecturas de cinco pasos e intenta cuatro imágenes intermedias. El diagnóstico
+detallado conserva las poses y una imagen repetida no cuenta como paso nuevo.
+
+`topspin_vulkan_rt_regression second_picture_made_ahead` usa un lienzo sin
+ventana, cambia la generación de pantalla antes de la primera reserva y
+comprueba los píxeles del original al final. El número de tandas depende
+del tiempo disponible. La prueba no mide los FPS del juego.
+
+| Sistema y GPU física | Superficies | Tandas con requisitos reutilizados | Imágenes adicionales dibujadas | Cambios descartados | Salida |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Windows, RTX 2060, Vulkan 1.4.341 | 44 | 4 | 80 | 1 | 0 |
+| Linux, RX 9070 XT, RADV 1.4.363 | 44 | 1 | 83 | 1 | 0 |
+
+En Windows, el primer intento con diagnóstico detallado sobrepasó el
+margen de la prueba en cuatro llamadas. Se retiró la escritura separada
+a `stderr` del tramo cronometrado. Ahora se incluye el detalle en la línea
+del paso. Se repitió solo este caso con el mismo límite de 3 ms y la misma
+tolerancia de 1 ms. En Linux hubo una sola ejecución. Persisten avisos
+del compilador en las bibliotecas de Vulkan y el aviso de conformidad de RADV.
+
 ### Preferencias gráficas, revisión 7
 
 Los cuatro casos de CPU de `8e2e46f` pasaron en Windows (Clang UCRT64)

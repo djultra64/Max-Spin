@@ -26,6 +26,13 @@ los cambios de búfer solo hasta la primera secuencia del partido. En
 reservado. Si se retira la imagen, se reutiliza con su semáforo o se elimina
 junto con la cadena de presentación.
 
+`between_twins` entrega a `pc_vk_between_prepare` los tamaños, formatos y
+aspectos pendientes. Solo valen para la misma grabación, envío, presentación
+y pantalla. Las imágenes de Vulkan se asignan de nuevo tras validar cada
+dibujo. Si una secuencia ya solo admite originales y el diagnóstico detallado
+está apagado, `between_draw` conserva la marca del paso sin leer las matrices.
+Se siguen atendiendo los originales reservados y las notificaciones de pantalla.
+
 Durante la búsqueda de cámara y de poses, `BetweenSearch` reserva tiempo
 para la GPU y la entrega. Si se agota el plazo o cambia la pantalla,
 se descarta el cálculo de todas las vistas. `between_settle` agrupa los

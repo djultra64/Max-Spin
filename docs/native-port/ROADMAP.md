@@ -25,6 +25,11 @@ ventana en mitad de una repetición y las sombras de cada jugador en vistas
 pequeñas. El caso aislado de ventana cubre la reutilización de imágenes,
 pero queda pendiente la continuidad visual en una partida.
 
+Para las repeticiones con muchas superficies pequeñas, contrastar las
+rachas de `no time for new surfaces` con `made` y la duración de cada espera.
+El ahorro de la segunda lectura de comandos no garantiza que el controlador
+pueda crear todas las imágenes en un turno.
+
 En un primer plano con giro o zoom, observar si la mano mantiene la
 empuñadura y si cuerpo, raqueta y sombra avanzan juntos. En dobles,
 comprobar también los recuadros y sus bordes. Las pruebas geométricas

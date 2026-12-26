@@ -388,6 +388,13 @@ counts late images that were already queued when the display reported a
 miss. These are included in `delayed`. A `cause=backlog` line does not add
 another pause. A `cause=clock` line records a change in the display clock.
 
+`metadata_only` counts complete steps that skipped pose capture after
+interpolation stopped for the rest of a scene. Temporary pauses keep the
+last pose. Detailed logging keeps all poses for inspection. When the GPU
+needs more surfaces, `detail` in `[BETWEEN-STEP]` reports how many were
+prepared in the available time. `matched requirements` means that Max Spin
+already knew their sizes and formats from this same frame.
+
 In a replay, `estimates` counts cases where the original finished with time
 to spare and the renderer skipped the extra submission based on its expected
 cost. The step log calls the brief pause that can follow `pause after estimate`.

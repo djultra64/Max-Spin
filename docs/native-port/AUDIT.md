@@ -23,6 +23,14 @@ imagen ya estaba en cola al llegar el primer aviso. La revisión 12 de
 el recuento de imágenes tardías. Las esperas y los excesos de tiempo del
 propio presentador se evalúan por separado. La cadencia visible sigue abierta.
 
+**G08 · Preparación de superficies.** Un registro anterior de Windows contiene
+88 descartes por superficies ausentes. En 47 de ellos ocurrió lo mismo en el
+paso anterior. Los 65 casos de repetición suman 91 220 dibujos. Si quedaba
+tiempo, el presentador recorría de nuevo la lista ya validada para deducir
+qué superficies faltaban. La revisión 18 conserva las dimensiones y formatos
+para esa espera. En una secuencia que ya solo puede mostrar originales se
+evitan además las copias de poses destinadas a la interpolación.
+
 **G02 y G08 · Turnos de pantalla.** En una repetición de dobles en Windows,
 17 cálculos de coste descartaron la imagen extra antes del envío a la GPU.
 Las pausas posteriores ocuparon 198 de 250 pasos. En Linux, 78 de 1832 pasos

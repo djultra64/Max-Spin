@@ -107,6 +107,11 @@ Si no lo están, mantiene el promedio de las proyecciones originales. Si la
 sombra de la raqueta requiere una referencia de luz que falta o es ambigua,
 el jugador y sus objetos conservan la pose del segundo paso.
 
+La [revisión 18](VALIDATION.md#cadencia-revisión-18) permite preparar las
+superficies que faltan sin volver a analizar todos los dibujos del mismo
+original. El primer paso de una secuencia nueva vuelve a capturar poses
+aunque en la anterior se haya suspendido la interpolación hasta el final.
+
 **0.3.0 · Jugadores en los cambios de cámara.** En algunos cortes el título
 oculta o mueve a los jugadores una o dos imágenes antes de mover la cámara. El
 presentador repite la imagen anterior en las escenas entre puntos y al terminar
