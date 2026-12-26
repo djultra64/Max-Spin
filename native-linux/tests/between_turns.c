@@ -1402,7 +1402,8 @@ static void check_ball(void)
 {
     const ProbeProgram saved = probe.program[1];
     enum { COLUMNS, DOTS, MISSING, PARTIAL, WRONG_VIEW, WRONG_PROJECTION, SEEK, LEAP, CUT, HELD,
-           STALE, SHADOW, MATERIAL, SINGULAR, UNSUPPORTED, CAMERA_ONLY, PRODUCT, FAULTS };
+           STALE, SHADOW, MATERIAL, SINGULAR, UNSUPPORTED, CAMERA_ONLY, PRODUCT,
+           OTHER_PLANE, WRONG_RECEIVER, OTHER_MODEL, HELD_SHADOW, FAULTS };
     for (unsigned fault = 0; fault < FAULTS; ++fault) {
         BEGIN();
         const int dots = fault == DOTS;
@@ -1413,7 +1414,8 @@ static void check_ball(void)
             mid.step[1] = s ? b : a;
             /* Fault cases stay inside the generic 30 cm radius where possible. */
             const float spin = s && fault <= DOTS ? -1 : 1, zoom = s ? 1.2f : 1;
-            const float x = !s ? 0 : fault == LEAP ? 350 : fault >= CAMERA_ONLY ? 1 : fault <= DOTS ? 150 : 5;
+            const float x = !s ? 0 : fault == LEAP ? 350 : (fault == CAMERA_ONLY || fault == PRODUCT) ? 1 :
+                            fault <= DOTS ? 150 : 5;
             float world[4][4] = { {spin}, {0,spin}, {0,0,1}, {x,0,0,1} };
             if (s && fault == SINGULAR) world[1][1] = 0;
             const float clip[4][4] = { {spin * zoom,0,0,x * zoom}, {0,spin}, {0,0,1,990}, {0,0,1,1000} };
@@ -1426,11 +1428,11 @@ static void check_ball(void)
                 .flags = PC_TAG_WHOLE, .pass = PC_TAG_PASS_BALL, .update = 1 + s + (s && fault == SEEK) };
             if (s && fault == CUT) current.flags |= PC_TAG_VIEW_CUT;
             if (s && fault == WRONG_VIEW) current.view = 1;
-            if (!(s && fault == MISSING)) CHECK(replay_ball_publish(&balls, &current, &pose), "publish");
+            if (!(s && fault == MISSING)) CHECK(replay_ball_publish(&balls, &current, PC_BALL_VISIBLE, &pose), "publish");
             if (s && fault == STALE) {
                 PcFrameTag later = current;
                 later.update += REPLAY_BALL_HISTORY;
-                CHECK(replay_ball_publish(&balls, &later, &pose) && !read_ball(&current, &pose), "stale world");
+                CHECK(replay_ball_publish(&balls, &later, PC_BALL_VISIBLE, &pose) && !read_ball(&current, &pose), "stale world");
             }
             current.view = 0;
             if (s && fault == HELD) current.pass = PC_TAG_PASS_BALL_HELD;
@@ -1439,7 +1441,7 @@ static void check_ball(void)
                 bank[96+r][c] = dots ? clip[r][c] : clip[c][r];
             memcpy(bank[100],world,sizeof world);
             if (s && fault == WRONG_PROJECTION) bank[99][0] += 30;
-            if (s && fault >= CAMERA_ONLY) bank[99][0] = 0;  /* VP instead of model times VP */
+            if (s && (fault == CAMERA_ONLY || fault == PRODUCT)) bank[99][0] = 0;  /* VP alone */
             ++bank_revision;
             for (unsigned i = 0; i < 2; ++i) {
                 const uint16_t tri[3] = {0,1,2};
@@ -1451,9 +1453,26 @@ static void check_ball(void)
                 probe.program[1].kind = s && i && fault == UNSUPPORTED ? IP_ODD : IP_RIGID;
                 between_draw(pts, 3, 1, 5, tri, 3);
             }
+            if (fault == COLUMNS || fault >= OTHER_PLANE) {
+                const uint16_t tri[3] = {0,1,2};
+                const float pts[12] = {0,1,0,1, 1,0,0,1, 0,0,1,1};
+                pose.ground = s && fault == OTHER_PLANE ? 3 : 2;
+                pose.camera[1][1] = pose.clip[1][1] = 0;
+                pose.camera[3][1] = pose.clip[3][1] = s && fault == WRONG_RECEIVER ? 4 : pose.ground;
+                if (s && fault == OTHER_MODEL) pose.world[3][1] = 2;
+                current.pass = s && fault == HELD_SHADOW ? PC_TAG_PASS_BALL_SHADOW_HELD : PC_TAG_PASS_BALL_SHADOW;
+                CHECK(replay_ball_publish(&balls, &current, PC_BALL_SHADOW, &pose), "publish shadow");
+                memcpy(bank[96], pose.clip, sizeof pose.clip);
+                memcpy(bank[100], pose.world, sizeof pose.world);
+                ++bank_revision;
+                mesh = 4;
+                between_draw(pts, 3, 1, 5, tri, 3);
+            }
         }
         for (unsigned i = 0; i < 4; ++i) mid.half[0][i][i] = i ? 1 : 0.5 * (1 + 1 / 1.2);
         CHECK(between_pair(a, b, NULL) && between_settle(a, b, NULL), "ball search %u", fault);
+        if (fault == COLUMNS) CHECK(mid.ball_shadows == 1 && b->n == 3, "missing projected group");
+        if (fault >= OTHER_PLANE) CHECK(mid.ball_shadow_kept == 1 && !mid.ball_pairs, "ignored receiver %u", fault);
         const float *rows = NULL;
         for (unsigned i = 0; i < b->n; ++i) {
             if (fault > DOTS) {
@@ -1462,7 +1481,8 @@ static void check_ball(void)
                 continue;
             }
             CHECK(b->draw[i].pair == i && between_bank(i+1, 0, &rows) && rows &&
-                  fabs(mid.out[96][0]+1.1) < 1e-5 && mid.out[97][1] == -1 &&
+                  fabs(mid.out[96][0]+1.1) < 1e-5 &&
+                  (i == 2 ? mid.out[97][1] == 0 && mid.out[99][1] == 2 : mid.out[97][1] == -1) &&
                   fabs((dots ? mid.out[96][3] : mid.out[99][0])-82.5) < 1e-4 &&
                   mid.out[103][0] == (dots ? 150 : 75), "ball centre, spin or lighting %u/%u", fault, i);
         }

@@ -16,7 +16,7 @@
 extern "C" {
 #endif
 
-#define PC_FRAME_TAG_VERSION 3u
+#define PC_FRAME_TAG_VERSION 4u
 #define PC_FRAME_NS_UNKNOWN UINT64_MAX  /* a time or duration that was not measured */
 
 /* Phase of the guest update that produced the work. Never inferred later. */
@@ -41,8 +41,11 @@ enum {
 enum {
     PC_TAG_PASS_NONE, PC_TAG_PASS_SCENE, PC_TAG_PASS_OVERLAY,
     PC_TAG_PASS_BALL,                    /* visible model, world available for this update and view */
-    PC_TAG_PASS_BALL_HELD                /* same traversal without a confirmed position */
+    PC_TAG_PASS_BALL_HELD,               /* same traversal without a confirmed position */
+    PC_TAG_PASS_BALL_SHADOW,             /* projection of that model onto the court */
+    PC_TAG_PASS_BALL_SHADOW_HELD
 };
+enum { PC_BALL_VISIBLE, PC_BALL_SHADOW, PC_BALL_GROUPS };
 
 /* PcFrameTag.valid. A field whose bit is clear is unknown and must read zero. */
 enum {
@@ -152,6 +155,7 @@ typedef struct PcFlipSlot {
  * traversal. Keep model, view-projection and their product independent. */
 typedef struct PcReplayBall {
     float world[4][4], camera[4][4], clip[4][4];
+    float ground;                        /* height of a verified horizontal receiver */
 } PcReplayBall;
 
 typedef struct PcFrameCallbacks {

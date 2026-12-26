@@ -136,6 +136,7 @@ static _Thread_local struct {
     uint32_t model[MODELS];             /* managers drawing, each inside the last */
     unsigned models, meshes, emitted;
     unsigned ball_depth;
+    uint32_t view_stack;                /* call slot of EA900's confirmed player traversal */
     uint32_t lines, suppressed, dumped;
     uint32_t notices, notify;
 } m;
@@ -161,6 +162,7 @@ static _Thread_local struct {
     uint32_t excess, skipped, traversals, moved, other, altered;
     uint32_t records, samples, out_of_range, early_end, late_start, jumps;
     uint32_t ball_samples, ball_model, ball_visible, ball_matrices, ball_sent[VIEWS];
+    uint32_t ball_shadows, ball_shadow_sent;
     float jump_max;                     /* squared */
     Camera camera[VIEWS];
     Presence presence[VIEWS][SLOTS];
@@ -316,7 +318,7 @@ void topspin_motion_update(uint32_t app)
     m.rendering = 0;
     m.app = app;
     m.owner = m.drawing = 0;
-    m.ball_depth = 0;
+    m.ball_depth = m.view_stack = 0;
     m.view = m.subject = m.current = -1;
     if (!++m.serial) m.serial = 1;
     memset(&m.now,0,sizeof m.now);
@@ -685,7 +687,7 @@ static void observe_insets(uint32_t app)
 /* view: 0 for the main one, else the place of the camera in the list plus 1. */
 static void enter(uint32_t view, uint32_t pass)
 {
-    m.ball_depth = 0;
+    m.ball_depth = m.view_stack = 0;
     const int known = pass && view != UNKNOWN_VIEW;
     m.view = view < VIEWS ? (int)view : -1;
     m.current = m.subject = -1;
@@ -865,6 +867,7 @@ static void confirm_view(uint32_t esp)
     if (pc == 0xeb664 && !m.entry) enter(0,PC_TAG_PASS_SCENE);
     else if (pc != 0xf071e || !m.entry || m.tag.pass != PC_TAG_PASS_SCENE || !m.tag.view)
         enter_unclear();
+    if (m.view >= 0 && m.tag.pass == PC_TAG_PASS_SCENE) m.view_stack = esp;
 }
 
 /* ---- Bodies -------------------------------------------------------------- */
@@ -1064,22 +1067,52 @@ static int ball_position(uint32_t at)
     return 1;
 }
 
-/* 708F0 selects the two addresses together. 746B0 copies the model
- * to 30C290 and produces its projection. Check the source before
- * recording anything, as programs can also upload the camera alone. */
-static int ball_matrices(uint32_t model)
+/* F2BD0 has its own aligned frame. Its return slot is the one occupied
+ * by EA941 at the start of this view. Check the call and the virtual
+ * target together, as well as the saved owner inside the frame. */
+static int ball_shadow_call(uint32_t esp, uint32_t owner, uint32_t renderer)
 {
-    if (!ram(0x25049c,8) || !ram(0x30c250,0x140)) return 0;
-    const uint32_t clip=word(0x25049c), camera=word(0x2504a0);
-    if (!((clip == 0x30c2d0 && camera == 0x30c250) ||
-          (clip == 0x30c350 && camera == 0x30c310))) return 0;
-    PcReplayBall pose;
+    const uint32_t p=m.view_stack;
+    if (!ram(p,16) || !ram(0x236954,8) || !ram(renderer,0x148) ||
+        esp+0x12c != ((p-4) & ~15u) || word(p+12) != (m.view ? 0xf071e : 0xeb664) ||
+        word(esp+0x78) != owner || word(esp+0x44) != renderer+0x110 || *address(owner+0x31)) return 0;
+    return (word(p) == 0xea9c2 && word(0x236958) == 0xf2bd0) ||
+           (word(p) == 0xea9d8 && word(0x236954) == 0xf2bd0);
+}
+
+/* A vertical projection onto Y=h preserves X, Z and W. Read bits so
+ * that checking the temporary receiver never affects the guest FPU. */
+static int ball_plane(uint32_t renderer, float *ground)
+{
+    const uint32_t options=word(0x30c150);
+    if (!ram(options,0x65) || *address(options+0x64) == 1) return 0;
+    for (unsigned i=0; i<16; ++i) {
+        const uint32_t x=word(renderer+0xd0+4*i);
+        if (i == 13) {
+            if ((x & 0x7fffffff) >= 0x7f800000) return 0;
+            memcpy(ground,&x,4);
+        } else if (i == 0 || i == 10 || i == 15) {
+            if (x != 0x3f800000) return 0;
+        } else if (x & 0x7fffffff) return 0;
+    }
+    return 1;
+}
+
+/* 746B0 already prepared these matrices. 708F0 can still be pending at
+ * mesh entry, so its cached upload pointers can refer to the last pass. */
+static int ball_matrices(uint32_t model, uint32_t renderer, unsigned group)
+{
+    const int shadow=group == PC_BALL_SHADOW;
+    if (!ram(renderer,0x148) || word(renderer+0x6c) != (uint32_t)shadow || !ram(0x30c250,0x140)) return 0;
+    const uint32_t clip=shadow ? 0x30c350 : 0x30c2d0, camera=shadow ? 0x30c310 : 0x30c250;
+    PcReplayBall pose = {0};
+    if (shadow && !ball_plane(renderer,&pose.ground)) return 0;
     if (memcmp(address(0x30c290),address(model+0x170),sizeof pose.world)) return 0;
     memcpy(pose.world,address(0x30c290),sizeof pose.world);
     memcpy(pose.camera,address(camera),sizeof pose.camera);
     memcpy(pose.clip,address(clip),sizeof pose.clip);
-    ++s.ball_matrices;
-    return replay_ball_publish(&replay_balls,&m.tag,&pose);
+    if (!shadow) ++s.ball_matrices;
+    return replay_ball_publish(&replay_balls,&m.tag,group,&pose);
 }
 
 /* EA900 draws the visible model after the players. F1E50 can traverse
@@ -1090,27 +1123,39 @@ static void ball_mesh(uint32_t mesh, uint32_t esp)
     if (!observing() || m.view < 0 || m.view >= VIEWS || m.current >= 0 ||
         m.tag.pass != PC_TAG_PASS_SCENE || !ram(m.app,0x647c)) return;
     const uint32_t owner = word(m.app+0x6408);
-    if (!ram(owner,0x2c) || word(owner) != 0x236940) return;
+    if (!ram(owner,0x34) || word(owner) != 0x236940) return;
     const uint32_t model = word(owner+0x24);
     if (mesh != model+4 || !ram(model,0x1b0) || word(model) != 0x222b9c) return;
     ++s.ball_model;
-    if (!ram(esp,0x94)) return;
+    if (!ram(esp,0x94) || !ram(0x30c148,12)) return;
     const uint32_t pc = word(esp);
     if ((pc != 0x6bc4c && pc != 0x6bc74 && pc != 0x6bc97) ||
         word(esp+0x30) != 0x6bcd2 || word(esp+0x3c) != 0x6b9fc ||
-        word(esp+0x40) != model+0x170 || word(esp+0x44) != owner ||
-        word(esp+0x48) != 0xf213d || word(esp+0x90) != 0xea98e) return;
-    ++s.ball_visible;
+        word(esp+0x40) != model+0x170) return;
+    const uint32_t renderer=word(0x30c148), caller=word(esp+0x48);
+    const int shadow=caller == 0xf31c3;
+    if (shadow) {
+        if (!ball_shadow_call(esp,owner,renderer)) return;
+        ++s.ball_shadows;
+    } else {
+        if (caller != 0xf213d || word(esp+0x44) != owner || word(esp+0x90) != 0xea98e) return;
+        ++s.ball_visible;
+    }
     /* F14A0 copied the applied position into the model. 662C0 built the
      * world matrix for this view. An uncertain ball must not join the
      * camera search or be averaged as an ordinary slow rigid object. */
     const int known = m.now.ball_present && plain_scene() && word(model+0x11c) == 2 &&
         word(owner+0x10) == m.app+0x144 && *address(m.app+0x144) == 1 &&
         ball_position(m.app+0x148) && ball_position(model+0x130) && ball_position(model+0x1a0) &&
-        ball_matrices(model);
-    if (known) ++s.ball_sent[m.view];
+        ball_matrices(model,renderer,shadow ? PC_BALL_SHADOW : PC_BALL_VISIBLE);
     m.ball_depth = 1;
-    m.tag.pass = known ? PC_TAG_PASS_BALL : PC_TAG_PASS_BALL_HELD;
+    if (shadow) {
+        if (known) ++s.ball_shadow_sent;
+        m.tag.pass = known ? PC_TAG_PASS_BALL_SHADOW : PC_TAG_PASS_BALL_SHADOW_HELD;
+    } else {
+        if (known) ++s.ball_sent[m.view];
+        m.tag.pass = known ? PC_TAG_PASS_BALL : PC_TAG_PASS_BALL_HELD;
+    }
     mark();
 }
 
@@ -1652,9 +1697,10 @@ static void report(void)
             (unsigned)atomic_load_explicit(&strangers,memory_order_relaxed),
             s.blinks,s.flashes,lost,s.reasons,detailed);
     if (watch_ball && s.phase == PC_TAG_PHASE_REPLAY && topspin_motion_line())
-        fprintf(stderr,"[REPLAY-BALL] sequence=%u applied=%u model=%u visible=%u matrices=%u sent=%u,%u,%u,%u,%u,%u\n",
+        fprintf(stderr,"[REPLAY-BALL] sequence=%u applied=%u model=%u visible=%u matrices=%u sent=%u,%u,%u,%u,%u,%u"
+                       " projected=%u shadow_sent=%u\n",
                 s.id,s.ball_samples,s.ball_model,s.ball_visible,s.ball_matrices,s.ball_sent[0],s.ball_sent[1],
-                s.ball_sent[2],s.ball_sent[3],s.ball_sent[4],s.ball_sent[5]);
+                s.ball_sent[2],s.ball_sent[3],s.ball_sent[4],s.ball_sent[5],s.ball_shadows,s.ball_shadow_sent);
     if (!detailed) return;
     /* A scene is quiet unless something in it was wrong. */
     if (s.phase != PC_TAG_PHASE_REPLAY && !s.reasons) return;
