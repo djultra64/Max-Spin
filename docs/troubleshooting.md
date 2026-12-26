@@ -408,7 +408,9 @@ If only the display reported late images, moving to another monitor can
 allow one retry in the same sequence. `resumed after 6 confirmed originals`
 means the new display confirmed six consecutive originals on time. A replay
 can still wait for a camera cut before adding a picture. Resizing the window
-on the same monitor does not allow a retry.
+on the same monitor does not allow a retry. If the window moves again,
+`left the confirmed output` means only originals will be shown until the
+next sequence.
 
 `metadata_only` counts complete steps that skipped pose capture while
 interpolation was stopped in a scene. Temporary pauses keep the

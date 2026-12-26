@@ -2,6 +2,18 @@
 
 ## Versión 0.3.0
 
+### Cadencia, revisión 45
+
+Al recibir la última confirmación tardía, `between_turns` pasa de la
+salida A a la B antes de que el planificador registre el bloqueo.
+Tras la recuperación en B, cambia el tamaño de la ventana, vuelve a A
+y acaba en una tercera salida. Antes del ajuste fallaban cuatro
+comprobaciones. Con el ajuste, Windows y Linux completaron el caso de CPU
+con cero errores. La secuencia 5 registró primero `resumed after 6
+confirmed originals` y después `left the confirmed output`. La secuencia
+6 volvió a añadir imágenes. Se comprobó el orden y el turno de cada
+original. Los cambios de salida se modelaron sin mover ventanas reales.
+
 ### Cadencia, revisión 44
 
 Se ejecutó `second_picture_copies` una vez por sistema, sin ventana.

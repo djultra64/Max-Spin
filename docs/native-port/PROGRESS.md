@@ -77,8 +77,9 @@ entrega y cede el refresco al primer fotograma jugable si lo comparten.
 
 Si solo hubo retrasos medidos en la pantalla, [cambiar de monitor](VALIDATION.md#cadencia-revisión-43)
 permite un reintento por secuencia tras seis originales confirmados a
-tiempo. El siguiente retraso vuelve a detenerla. Los cortes y las reglas
-de retención de repeticiones siguen vigentes.
+tiempo. El siguiente retraso vuelve a detenerla. [Salir del monitor que
+confirmó el reintento](VALIDATION.md#cadencia-revisión-45) también lo
+cancela. Los cortes y las reglas de retención de repeticiones siguen vigentes.
 
 En el [paneo inicial](VALIDATION.md#cadencia-revisión-30), un retraso de
 carga anterior a todo intento deja pasar dos originales puntuales antes

@@ -43,6 +43,9 @@ al redimensionar. `between_recover` exige otra salida conocida, refresco
 fijo próximo a 60 Hz y seis originales completos con números de imagen y
 paso consecutivos. Conserva el contador de retrasos y la decisión de
 retención de la toma. Los cambios de secuencia reinician la regla.
+`mid.output` identifica la salida del historial de tiempos. `mid.resumed_on`
+limita el permiso a la salida verificada durante esa secuencia, incluso
+cuando se vuelve a la anterior antes de dibujar la primera intermedia.
 
 `nv2a_between.inc` utiliza un byte por dibujo anterior en `taken`. Lo
 reinicia al empezar cada búsqueda, aunque la anterior se interrumpiera.

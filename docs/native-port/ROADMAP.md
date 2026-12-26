@@ -16,6 +16,9 @@ valor `refresh` de `[DISPLAY]` con la entrega de originales. Tras un bloqueo
 por retraso de pantalla, distinguir el aviso `resumed after 6 confirmed
 originals` de la primera intermedia que llegue a verse. Una repetición
 puede tener que esperar al próximo corte.
+Si la ventana vuelve al monitor anterior durante la misma secuencia,
+comprobar que solo se presentan originales desde el aviso `left the
+confirmed output`.
 En repeticiones con más de dos mil dibujos por paso, contrastar el tiempo
 de búsqueda y los descartes con el número de mallas reasignadas (`again`),
 sin pareja (`lone`) y de jugadores inmóviles (`players`).

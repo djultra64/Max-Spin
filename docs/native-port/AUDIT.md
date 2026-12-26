@@ -28,6 +28,9 @@ pantalla invalidan las mediciones por igual. El bloqueo por retrasos de
 pantalla sobrevivía incluso a un traslado real. La recuperación compara
 la salida comunicada por la ventana y exige seis originales puntuales.
 Una sustitución confirmada de un original sigue impidiendo el reintento.
+El host puede mover la ventana mientras llega un aviso. El planificador
+atribuye el retraso a la salida que originó la muestra. Una recuperación
+acreditada en otra pantalla caduca al abandonarla.
 
 En un modo de 50 Hz caben cinco refrescos por cada seis entregas a 60.
 Con MAILBOX, una imagen adicional puede sustituir al propio original
