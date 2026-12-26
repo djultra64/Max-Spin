@@ -2,6 +2,33 @@
 
 ## Versión 0.3.0
 
+### Cadencia, revisión 13
+
+Los casos de CPU de `85aa9f0` usan un reloj simulado y metadatos de imágenes.
+No abren el juego ni envían dibujos a la GPU.
+
+| Sistema | Planificador, `between_turns.c` | Cola, `display_tick.c` con `--slots` |
+| --- | --- | --- |
+| Windows, Clang UCRT64 | 7 comprobaciones fallidas en la base y 0 tras el cambio | 3 comprobaciones fallidas en la base y 0 tras el cambio |
+| Linux, GCC 16.2.1 | 0 errores en la revisión nueva | 0 errores en la revisión nueva |
+
+- Tras 24 pasos con estimaciones desfavorables, el planificador volvió a
+  mostrar una imagen extra dentro de los tres pasos siguientes con margen.
+  Cuando venció la espera del original se mantuvo la pausa larga.
+- En 100 pasos de juego activo, las consultas opcionales de turno pasaron de
+  200 a cero. También se comprobaron un cambio de pantalla antes y durante
+  el dibujo simulado y una transición de 32 ms al menú de pausa.
+- La cola confirmó una solicitud junto con su pulso incluso al volver el
+  contador a cero. Se rechazaron el búfer equivocado, un punto de llamada
+  desconocido y los saltos de reloj o de serie.
+- `tools/check_feature_parity.py` aceptó las revisiones 13 de
+  `native-frame-pacing`, 4 de `native-frame-queue` y 11 de
+  `session-diagnostics` en Windows y Linux.
+
+Las pruebas cubren las decisiones de presentación. Queda por medir la
+cadencia visible en ambos sistemas con esta revisión y el efecto en las
+repeticiones de dobles con mayor carga.
+
 ### Cadencia, revisión 12
 
 La referencia anterior con `interpolation=on` en Windows dio 59,94 imágenes
@@ -675,6 +702,9 @@ Usar una copia de desarrollo y los programas sintéticos de CMake.
   de pantalla o una espera causada por la interpolación detiene los intentos
   en una escena. En una repetición se detienen al tercer incidente. `clock`
   cuenta los desplazamientos del reloj que solo provocan una pausa.
+  En repeticiones, `estimates` cuenta los descartes por coste previsto
+  cuando el original terminó con margen. `pause after estimate` identifica
+  los pasos de la pausa breve que puede seguir a esos descartes.
   `made` cuenta las superficies creadas por adelantado, `kept` las imágenes del
   título de una repetición que salieron un refresco después y `left_out` las que
   cedieron su turno a la siguiente. Con `TOPSPIN_INTERP_LOG=1`, cada toma de una

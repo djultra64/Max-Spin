@@ -68,8 +68,15 @@ a la cola para vaciarse. Un segundo aviso de una imagen ya en cola conserva
 esa pausa. Una espera causada por la propia interpolación sigue deteniendo
 los intentos en la escena. Cada repetición vuelve a calcular el margen de
 entrega y cede el refresco al primer fotograma jugable si lo comparten.
-La [validación de la revisión 12](VALIDATION.md#cadencia-revisión-12)
-distingue las pruebas de CPU de las mediciones anteriores en juego.
+
+En repeticiones, si el original termina con margen y se descarta la imagen
+adicional por su coste previsto, la pausa posterior dura como máximo dos
+pasos. Los plazos vencidos mantienen la pausa progresiva. Al cambiar de
+pantalla se descartan los tiempos anteriores y cualquier imagen extra
+preparada para esa pantalla. Al volver al juego o abrir la pausa se comprueba
+cuánto tiempo queda para el siguiente original. Las
+[comprobaciones de CPU de la revisión 13](VALIDATION.md#cadencia-revisión-13)
+cubren estas decisiones en ambos sistemas.
 
 **0.3.0 · Jugadores en los cambios de cámara.** En algunos cortes el título
 oculta o mueve a los jugadores una o dos imágenes antes de mover la cámara. El

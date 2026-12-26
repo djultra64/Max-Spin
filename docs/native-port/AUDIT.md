@@ -17,6 +17,14 @@ imagen ya estaba en cola al llegar el primer aviso. La revisión 12 de
 el recuento de imágenes tardías. Las esperas y los excesos de tiempo del
 propio presentador se evalúan por separado. La cadencia visible sigue abierta.
 
+**G02 y G08 · Turnos de pantalla.** En una repetición de dobles en Windows,
+17 cálculos de coste descartaron la imagen extra antes del envío a la GPU.
+Las pausas posteriores ocuparon 198 de 250 pasos. En Linux, 78 de 1832 pasos
+de repetición carecían de turno confirmado. La cola ya actualizaba su número
+de serie al atender varias interrupciones juntas, pero esa ruta no publicaba
+el turno. La revisión 13 recupera la información cuando la solicitud y el
+pulso coinciden. El registro anterior no identifica qué ruta tomó cada caso.
+
 **Base 0.2.0.** Se priorizaron la instalación de la ISO USA, la
 entrada desde el menú, el reinicio, la persistencia de Carrera y el
 acceso a Exhibición. [Pruebas en juego de la base R26](PC-2026-12.md).

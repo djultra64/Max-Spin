@@ -385,6 +385,13 @@ counts late images that were already queued when the display reported a
 miss. These are included in `delayed`. A `cause=backlog` line does not add
 another pause. A `cause=clock` line records a change in the display clock.
 
+In a replay, `estimates` counts cases where the original finished with time
+to spare and the renderer skipped the extra submission based on its expected
+cost. The step log calls the brief pause that can follow `pause after estimate`.
+An actual wait that times out can still lead to `pause after failures`.
+`slot unknown` means the scheduler could not confirm a display slot. The
+original image keeps its turn in all three cases.
+
 The `[REPLAY-TRACE] end <replay|scene> seq=<n> ...` line counts what the
 game drew in that sequence.
 

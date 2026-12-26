@@ -9,6 +9,14 @@ descartados. `nv2a_between_hold.h` limita la entrega al siguiente pulso real.
 predicciones si detecta frecuencia variable. El ritmo de simulación de E06
 se mantiene independiente de las imágenes añadidas por G08.
 
+**G02 / G08 · Cola de pantalla.** En `N/pc_frame_queue.c`, el hilo del
+temporizador observa los dos puntos de llamada a `topspin_complete_frames`.
+Asocia cada solicitud a su búfer, intervalo y posición en la cola. Cuando la
+solicitud precede al pulso en la misma interrupción, espera a que avance el
+número de serie del juego antes de publicar el turno. El consumidor original
+sigue siendo el único que avanza la cola en esa ruta. En juego activo, una
+vez terminada la transición, G08 omite las consultas de turno opcionales.
+
 **Efectos de pista.** El generador Vulkan de `d3d8_combiners.c` calcula
 por separado las dos coordenadas de lectura de la escena. Para el modo
 con signo de D3D, el valor 128 de cada canal representa el cero. La

@@ -96,6 +96,9 @@ Notable changes to Max Spin. Dates are GitHub publication dates (UTC).
   too wide.
 - Inset views in replays no longer jump to half their size when they reach the
   edge of the screen.
+- With `interpolation=on`, a replay can try again sooner when the cost estimate
+  alone kept an extra image off the GPU. Max Spin also checks the remaining
+  time before showing the last replay image when play resumes or a menu opens.
 - At some camera changes the original game hides or moves the players one or
   two images before it moves the camera. In scenes between points, and when a
   scene or replay ends, Max Spin now repeats the previous image instead. After

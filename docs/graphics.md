@@ -87,6 +87,12 @@ when there is too little time to draw the extra images. This happened in a
 doubles replay on the Windows PC in earlier tests. Full interpolation is still
 experimental and `pan` remains the default.
 
+In a replay, Max Spin can finish the original image and estimate that the
+extra one would miss its turn. If there is still time to spare, it skips at
+most two further updates before checking the estimate again. A real timeout
+or an overrun still calls for a longer pause. Live play skips the extra clock
+lookups once the transition is complete.
+
 If the display reports a late image, Max Spin can pause interpolation for six
 game updates to let the queue drain. Another late image already in that queue
 counts in the log without restarting the pause. A separate miss can stop
@@ -110,10 +116,12 @@ whole shot, even when some extra images are skipped. The image before the
 replay stays one refresh longer. On a fixed display near 60 Hz,
 Max Spin uses the driver's timing reports to aim for a 4 ms margin before
 refresh. It can increase that target to 8 ms within the replay. Each replay
-starts with a fresh estimate. If the display changes or its timing becomes
-unreliable, Max Spin stops using the old prediction. If live play resumes on
-the last replay image's refresh, the first live image takes priority. If the
-window cannot keep an image for later, the rest of that shot plays at 30.
+starts with a fresh estimate. Max Spin discards unreliable timing predictions.
+Changing displays cancels an extra image prepared for the previous display.
+When play resumes or you open the pause menu, Max Spin checks the time left
+before showing the last replay image. The next original image takes priority.
+If the window cannot keep an image for later, the rest of that shot plays
+at 30 FPS.
 `TOPSPIN_INTERP_REPLAY=0` leaves replays at 30.
 
 The image right after a cut stays for two refreshes. Some of the crowd, light and
