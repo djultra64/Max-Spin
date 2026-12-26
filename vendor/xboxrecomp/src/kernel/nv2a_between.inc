@@ -183,6 +183,7 @@ static struct {
     unsigned watched;                   /* how many so far */
     unsigned draining;                  /* through the last image queued before a display miss was known */
     uint64_t display;                   /* timing generation of this history */
+    uintptr_t output, resumed_on;       /* history owner and the only output granted a retry */
     BetweenUsual usual;
     uint64_t submitted;                 /* the picture of a scene or replay went to the GPU, before the search */
     uint64_t slot;                      /* original slot of the title's picture, or 0 */
@@ -1823,7 +1824,7 @@ static void between_late(BetweenCause cause, uint64_t by, uint32_t phase, uint32
     between_plan_delayed(&mid.plan, cause, phase == PC_TAG_PHASE_REPLAY ? BT_FORGIVEN : 1, BT_CALM);
     if (cause != BETWEEN_MISSED) mid.recovery = (BetweenRecovery){ .blocked = 1 };
     else if (!ended && mid.plan.ended && !mid.recovery.blocked)
-        mid.recovery.refused = pc_vk_display_output();
+        mid.recovery.refused = mid.output; /* the flip's output, even if the host just moved */
     if (cause == BETWEEN_CLOCK) {
         ++mid.clock;
         mid.usual.n = mid.draining = 0; /* that was with the old clock */
@@ -1855,9 +1856,16 @@ static void between_display(void)
     }
     mid.usual.n = mid.watched = mid.draining = 0;
     mid.present.n = mid.estimate.n = 0;
-    const uintptr_t output = pc_vk_display_output();
+    mid.output = pc_vk_display_output();
+    if (mid.resumed_on && mid.output != mid.resumed_on) {
+        if (!mid.plan.ended)
+            fprintf(stderr, "[BETWEEN] %s sequence=%u left the confirmed output, only the title's pictures until its end\n",
+                    between_passage(mid.phase, mid.sequence), mid.sequence);
+        mid.plan.ended = 1;
+        mid.resumed_on = 0;
+    }
     mid.recovery.n = 0;
-    mid.recovery.active = mid.plan.ended && mid.recovery.refused && output && output != mid.recovery.refused;
+    mid.recovery.active = mid.plan.ended && mid.recovery.refused && mid.output && mid.output != mid.recovery.refused;
     /* mid.later still belongs to the original already retained. Its due time
      * cannot also be the basis for a new extra picture on this display. */
     between_hold_reset_timing(&mid.hold);
@@ -1888,6 +1896,7 @@ static void between_recover(uint64_t id, uint32_t update, uint64_t flip, int64_t
     /* Keep the previous strikes, backoff and replay hold. The next miss
      * ends the passage even if the window moves again. */
     mid.plan.ended = mid.plan.calm = 0;
+    mid.resumed_on = mid.output;
     *r = (BetweenRecovery){ .blocked = 1 };
     fprintf(stderr, "[BETWEEN] %s sequence=%u resumed after %u confirmed originals on another output\n",
             between_passage(mid.phase, mid.sequence), mid.sequence, (unsigned)BT_CALM);
@@ -2757,6 +2766,7 @@ static void between_show(const PcFrameTag *tag)
             mid.sequence = now->sequence;
             mid.plan = (BetweenPlan){0};
             mid.recovery = (BetweenRecovery){0};
+            mid.resumed_on = 0;
             mid.placed = mid.adrift = 0;
             mid.usual.n = mid.draining = 0;
         }

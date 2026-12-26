@@ -112,6 +112,7 @@ static struct {
     PcVkBetweenResult result;           /* of the next drawing */
     int display;                        /* the driver tells its times: 0 no, 1 yes, 2 never answers */
     uint64_t missed, missed_next;       /* pictures shown a refresh late */
+    uint64_t move_after_flip;           /* output changes just as a confirmed result arrives */
     int replaced;                       /* those pictures never got a refresh */
     uint64_t feedback_ns, between_ns;    /* late feedback or a blocked intermediate present */
     unsigned title_waits;
@@ -195,6 +196,10 @@ int pc_vk_title_shown(uint64_t id, uint64_t *flip)
             if (v.replaced && (v.missed == id || v.missed_next == id)) return PC_VK_TITLE_REPLACED;
             *flip = (phase ? refresh_of(v.shown[i].at) : v.shown[i].at + 10 * MS) +
                     (v.missed == id || v.missed_next == id ? R : 0);
+            if (v.move_after_flip == id) {
+                ++display_output;
+                ++display_generation;
+            }
             return 1;
         }
     return -1;
@@ -1194,6 +1199,35 @@ static void check_display_recovery(void)
     ++display_generation;
     run(SCENE(3), 12);
     CHECK(mid.plan.ended && between_shown() == 1, "forgot waiting for the intermediate");
+
+    /* The last flip belongs to A even if the host has just moved to B.
+     * Neither going back to A nor a third output can inherit B's retry. */
+    BEGIN();
+    const uintptr_t original = display_output;
+    tells = v.display = 1;
+    run(SCENE(5, .cut = 1), 12);
+    v.missed = id + 1;
+    run(SCENE(5), 10);
+    v.move_after_flip = v.missed = id + 1;
+    run(SCENE(5), 2);
+    CHECK(mid.plan.ended && mid.recovery.refused == original, "charged the new output for an old flip");
+    const unsigned before = between_shown();
+    run(SCENE(5), 10);
+    CHECK(!mid.plan.ended && between_shown() > before, "lost the new output's clean run");
+    ++display_generation;
+    run(SCENE(5), 3);
+    CHECK(!mid.plan.ended, "resize revoked a valid retry on the same output");
+    const unsigned accepted = between_shown();
+    display_output = original;
+    ++display_generation;
+    run(SCENE(5), 10);
+    display_output = original + 2;
+    ++display_generation;
+    run(SCENE(5), 10);
+    CHECK(mid.plan.ended && between_shown() == accepted, "retry followed the window to another output");
+    run(SCENE(6, .cut = 1), 4);
+    CHECK(!mid.plan.ended && between_shown() > accepted, "old output block crossed a sequence");
+    EXPECT(2, id, NOW);
 }
 
 /* A late tick, one that is left out and a clock that says nothing. None of it
