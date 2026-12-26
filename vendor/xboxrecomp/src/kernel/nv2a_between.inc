@@ -77,6 +77,7 @@ enum { BT_DRAWS = 2560, BT_VIEWS = 32, BT_WINDOW = 32, BT_NONE = 0xffff, BT_WORL
        BT_REFRESH = 16666667,           /* ns */
        BT_GRACE = 3000000,              /* ns after the refresh: later is not halfway any more */
        BT_TURN = 2000000,               /* ns after its turn in a replay until which one is still shown */
+       BT_PRESENT = 1000000,            /* initial allowance for a hand-over with no measurements */
        BT_RETRY = 200000,               /* ns between two looks when the clock is ahead of the queue at a tick, */
        BT_RETRIES = 5,                  /* and how many */
        BT_MARGIN = 2000000 };           /* ns kept free before the slot */
@@ -136,7 +137,7 @@ static struct {
     uint8_t last_how, last_base, last_dots, last_view, last_projection;
     uint8_t last_pair_base, last_pair_dots;
     BetweenCosts costs[2];              /* of a replay in the second */
-    BetweenTimes present;               /* of the second picture's */
+    BetweenTimes present, estimate;     /* actual hand-overs on this display, and the retry estimate */
     uint32_t empty;
     int idle;                           /* no optional work or replay transition on this present */
     int past_pan;                       /* a match sequence has been presented */
@@ -1578,12 +1579,15 @@ static uint64_t between_expect(const BetweenTimes *t, uint64_t unknown)
 
 /* An expectation that stops the next picture could never be measured again:
  * each time it does, its longest one is forgotten. */
-static void between_forget(BetweenTimes *t)
+static void between_forget(BetweenTimes *t, uint64_t floor_ns)
 {
     const unsigned n = t->n < BT_TIMES ? t->n : BT_TIMES;
     unsigned most = 0;
     for (unsigned i = 1; i < n; ++i) if (t->ns[i] > t->ns[most]) most = i;
-    if (n) t->ns[most] = t->ns[most] / 2;
+    if (n && t->ns[most] > floor_ns) {
+        const uint64_t half = t->ns[most] / 2;
+        t->ns[most] = half > floor_ns ? half : floor_ns;
+    }
 }
 
 static BetweenCosts *between_costs(void) { return &mid.costs[mid.phase == PC_TAG_PHASE_REPLAY]; }
@@ -1651,6 +1655,7 @@ static void between_display(void)
         mid.watch[i].id = 0;
     }
     mid.usual.n = mid.watched = mid.draining = 0;
+    mid.present.n = mid.estimate.n = 0;
     /* mid.later still belongs to the original already retained. Its due time
      * cannot also be the basis for a new extra picture on this display. */
     between_hold_reset_timing(&mid.hold);
@@ -2036,7 +2041,6 @@ static int between_give(uint64_t at, uint64_t display)
     }
     const int shown = pgraph_d3d11_between(1);
     const uint64_t took = pc_commands_now() - at;
-    between_time(&mid.present, took);
     if (took / 1000 > mid.present_us) mid.present_us = (uint32_t)(took / 1000);
     if (shown <= 0) {
         /* The host can decline before entering the renderer. Do not let
@@ -2045,9 +2049,18 @@ static int between_give(uint64_t at, uint64_t display)
         between_failed(shown < 0 ? "the host is busy" : pc_vk_between_refusal());
         return 0;
     }
+    if (took && display == pc_vk_display_generation()) {
+        between_time(&mid.present, took);
+        between_time(&mid.estimate, took);
+    }
     ++mid.shown;
     between_pause_shown(&mid.plan.pause);
     return 1;
+}
+
+static int between_delivery_fits(uint64_t at, uint64_t slot, uint64_t cost)
+{
+    return at < slot && slot - at > BT_MARGIN && cost < slot - at - BT_MARGIN;
 }
 
 /* Two steps that fit together. The new one is complete and its display slot is
@@ -2078,7 +2091,7 @@ static void between_try(BetweenStep *old, BetweenStep *now)
         return;
     }
     const uint64_t begun = pc_commands_now();
-    const uint64_t recent = pc_vk_recent_gpu_ns(), present = between_expect(&mid.present, 1000000);
+    const uint64_t recent = pc_vk_recent_gpu_ns(), present = between_expect(&mid.estimate, BT_PRESENT);
     if (!recent) {
         between_limit("gpu time unknown");
         return;
@@ -2105,8 +2118,9 @@ static void between_try(BetweenStep *old, BetweenStep *now)
      * cost and the original's full margin fit after that turn, don't also
      * deduct the hand-over before it. Keep the earlier deadline whenever
      * a previous original is pending or the display timing is unknown. */
-    const int after_turn = replay && !mid.later && mid.hold.lead && mid.present.n >= 2 &&
-                           turn < slot && slot - turn > BT_MARGIN && present < slot - turn - BT_MARGIN;
+    const uint64_t measured = replay && !mid.later && mid.hold.lead && mid.present.n >= 2
+                            ? between_expect(&mid.present, BT_PRESENT) : 0;
+    const int after_turn = measured && between_delivery_fits(turn, slot, measured);
     const uint64_t reserve = after_turn ? 0 : present + (replay ? 0 : BT_MARGIN);
     const uint64_t end = deadline > reserve ? deadline - reserve : 0;
     const uint64_t latest = replay || end < due + BT_GRACE ? end : due + BT_GRACE;
@@ -2118,11 +2132,13 @@ static void between_try(BetweenStep *old, BetweenStep *now)
     uint64_t tail;
     if (between_ready_ns(recent, &tail) + between_expect(&costs->cpu, 1000000) > latest) {
         between_limit("no room");
-        between_forget(&costs->cpu);
-        between_forget(&costs->title);
-        between_forget(&costs->second);
+        between_forget(&costs->cpu, 0);
+        between_forget(&costs->title, 0);
+        between_forget(&costs->second, 0);
         if (costs->second.n < 2 && costs->guess < 3) ++costs->guess;
-        between_forget(&mid.present);
+        /* A slow hand-over may stop blocking retries, but missed turns
+         * never prove a hand-over faster than our initial allowance. */
+        between_forget(&mid.estimate, BT_PRESENT);
         return;
     }
     mid.slot = slot;
@@ -2217,7 +2233,14 @@ static void between_try(BetweenStep *old, BetweenStep *now)
         } else {
             between_test_late();
             const uint64_t at = pc_commands_now();
-            if (at > turn + BT_TURN) {
+            /* Only a draw that used the extra time owes that margin
+             * before this beat. flip.after describes the next beat. */
+            const uint64_t beat = mid.flip.due < slot ? mid.flip.due : slot;
+            if (after_turn && (finished >= turn || turn - finished < present) &&
+                (mid.flip.released || !between_delivery_fits(at, beat, measured))) {
+                pc_vk_between_forget();
+                between_limit("hand-over margin lost");
+            } else if (at > turn + BT_TURN) {
                 pc_vk_between_forget();
                 between_failed("too late for its turn");
             } else mid.paired = between_give(at, display);
@@ -2295,7 +2318,7 @@ static void between_test_room(const BetweenStep *now)
 {
     PcFlipSlot flip = {0};
     if (!between_test.room || !nv2a_flip_stalled() || !between_deadline(&flip)) return;
-    const uint64_t end = flip.due - between_expect(&mid.present, 1000000) - BT_MARGIN;
+    const uint64_t end = flip.due - between_expect(&mid.estimate, BT_PRESENT) - BT_MARGIN;
     const uint64_t latest = end < flip.before + BT_GRACE ? end : flip.before + BT_GRACE;
     const int left = guest_turn_leave();
     (void)nv2a_flip_wait_until(latest - between_test.room - now->update % 4u * between_test.room_more / 3);

@@ -25,6 +25,7 @@ static unsigned errors, test_line;
 static uint64_t now, slot, tick, release_at;    /* release_at: the picture is let go, 0 if it was at once */
 static int slot_known, clock_silent;    /* the host knows the request; the clock says nothing at all */
 static uint64_t untold;                 /* the request is known this long after each tick */
+static uint64_t wake_late_at;
 static int jitter;                      /* the clock lets go this much later than it said */
 static uint64_t id;                     /* of the picture */
 static unsigned slot_queries;
@@ -36,6 +37,7 @@ static void nv2a_flip_rest(uint64_t ns) { now += ns; }
 static int nv2a_flip_wait_until(uint64_t t)
 {
     if (now < release_at && now < t) now = t < release_at ? t : release_at;
+    if (wake_late_at && now == wake_late_at) now += 500000;
     return now < release_at;
 }
 /* The ticks stay on their beat, also after a late one. */
@@ -929,9 +931,11 @@ static void check_refused_turn(void)
         BEGIN();
         run(REPLAY(1, .cut = 1), 4);
         const unsigned shown = between_shown(), draws_before = v.draws;
+        const unsigned samples = mid.present.n;
         v.reject_host = busy;
         run(REPLAY(1), 1);
         CHECK(v.draws == draws_before + 1 && !v.took && between_shown() == shown, "retried a refused image");
+        CHECK(mid.present.n == samples, "refusal counted as a hand-over");
         v.reject_host = 0;
         run(REPLAY(1), 1);
         settle(R);
@@ -981,6 +985,7 @@ static void check_change_display(void)
     tells = v.display = 0;
     run(REPLAY(1), 1);
     CHECK(between_shown() == shown && !mid.hold.lead, "inherited the previous display's beat");
+    CHECK(!mid.present.n, "inherited the previous display's hand-over times");
     run(REPLAY(1), 1);
     CHECK(between_shown() == shown + 1, "did not recover on the new display");
     v.change_display = 1;
@@ -1147,22 +1152,33 @@ static void check_room(void)
     /* Presentation starts at the turn. When the lead covers its measured
      * cost and the original's margin, finishing just before the turn fits.
      * The same estimate must fail if the lead is short, or work is late. */
-    for (unsigned mode = 0; mode < 5; ++mode) {
+    for (unsigned mode = 0; mode < 7; ++mode) {
         BEGIN();
-        phase = mode == 3 ? 5 * MS : mode == 1 ? 1900000 : 1400000;
+        phase = mode == 3 ? 5 * MS : mode == 1 ? 1900000 : mode == 6 ? 400000 : 1400000;
         tells = 1;
         if (mode == 4) v.between_ns = 500000;
+        if (mode == 6) v.between_ns = 1500000;
         run(REPLAY(1, .cut = 1), 6);
         const uint64_t lead = mid.hold.lead, turn = between_turn_of(&mid.hold);
         const uint64_t present = between_expect(&mid.present, MS);
-        CHECK(lead == (mode == 3 ? 0 : mode == 1 ? 2100000 : 2600000) && present == 200000 + v.between_ns,
+        CHECK(lead == (mode == 3 ? 0 : 4 * MS - phase) && present == 200000 + v.between_ns,
               "setup lead %llu present %llu", (unsigned long long)lead, (unsigned long long)present);
         const unsigned before = between_shown();
-        const uint64_t work = turn - now - v.title_ns - v.second_ns - 100000 + (mode == 2 ? 200000 : 0);
-        run(REPLAY(1, .work = work), 1);
+        if (mode == 5) wake_late_at = turn;
+        /* An estimate may fall after repeated misses. This does not
+         * make a 700/1700 us hand-over fit into 600/1600 us. */
+        for (unsigned i = 0; i < (mode == 4 || mode == 6 ? 20u : 1u); ++i) {
+            const uint64_t next = between_turn_of(&mid.hold);
+            const uint64_t work = next - now - v.title_ns - v.second_ns - 100000 + (mode == 2 ? 200000 : 0);
+            run(REPLAY(1, .work = work), 1);
+            CHECK(v.waiting && v.kept == id && v.kept_due == next + R, "moved the original %u", mode);
+        }
+        wake_late_at = 0;
         CHECK(between_shown() == before + !mode && !mid.delayed, "replay turn with margin %u", mode);
         if (!mode) CHECK(v.shown[v.n-1].at == turn + present, "moved the turn");
-        CHECK(v.waiting && v.kept == id && v.kept_due == turn + R, "moved the original %u", mode);
+        if (mode == 5) CHECK(!v.ready, "late wake kept an obsolete image");
+        if (mode == 6) CHECK(between_expect(&mid.estimate, MS) == MS && between_expect(&mid.present, MS) == present,
+                             "misses changed the measured hand-over");
         settle(R);
     }
 }
