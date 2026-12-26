@@ -68,16 +68,7 @@ static _Atomic uint64_t scanout_local_generation;
 static uint64_t (*scanout_generation_source)(int);
 /* What the display did with the title's last images, by their numbers. */
 enum { SCANOUT_TITLES = 32 };
-static struct { uint64_t id, flip; int certain; } scanout_title[SCANOUT_TITLES];
-
-int pc_vk_title_shown(uint64_t present_id, uint64_t *flip_ns)
-{
-    const unsigned at = present_id % SCANOUT_TITLES;
-    if (!scanout.chain) return -1;
-    if (scanout_title[at].id != present_id) return 0;
-    *flip_ns = scanout_title[at].flip;
-    return scanout_title[at].certain ? 1 : -1;
-}
+static struct { uint64_t id, flip, generation; int certain; } scanout_title[SCANOUT_TITLES];
 
 void pc_vk_clock_connect(uint64_t (*generation)(int))
 {
@@ -92,13 +83,31 @@ static uint64_t scanout_generation(int invalidate)
 }
 
 void pc_vk_display_changed(void) { (void)scanout_generation(1); }
+uint64_t pc_vk_display_generation(void) { return scanout_generation(0); }
+
+/* A nominally fixed mode can still have a variable measured rate. One flip
+ * that happens to land on the grid does not make that grid reliable. */
+static int scanout_fixed(void)
+{
+    return scanout.chain && !atomic_load(&scanout_hidden) && !scanout.lock.offered &&
+           scanout.lock.mode == PC_SCANOUT_WAITING && scanout.lock.state != PC_SCANOUT_VARIABLE;
+}
+
+int pc_vk_title_shown(uint64_t present_id, uint64_t *flip_ns)
+{
+    const unsigned at = present_id % SCANOUT_TITLES;
+    if (!scanout_fixed()) return -1;
+    if (scanout_title[at].id != present_id) return 0;
+    if (!scanout_title[at].certain || scanout_title[at].generation != scanout_generation(0)) return -1;
+    *flip_ns = scanout_title[at].flip;
+    return 1;
+}
 
 int pc_vk_next_refresh(uint64_t after_ns, uint64_t *at_ns, uint64_t *refresh_ns)
 {
     const PcScanoutLock *lock = &scanout.lock;
     const uint64_t refresh = lock->refresh > 0 ? (uint64_t)lock->refresh : 0, flip = scanout.sure.flip, now = clock_ns();
-    if (!scanout.chain || atomic_load(&scanout_hidden) || !scanout.sure.serial || !refresh || lock->offered ||
-        lock->mode != PC_SCANOUT_WAITING || scanout.sure.generation != scanout_generation(0) ||
+    if (!scanout_fixed() || !scanout.sure.serial || !refresh || scanout.sure.generation != scanout_generation(0) ||
         now > flip + PC_SCANOUT_FRESH) return 0;
     *refresh_ns = refresh;
     *at_ns = after_ns < flip ? flip - (flip - after_ns) / refresh * refresh : flip + ((after_ns - flip) / refresh + 1u) * refresh;
@@ -447,6 +456,7 @@ static void scanout_emit(uint32_t kind, const ScanoutRecord *r, int certain, uin
         const unsigned at = r->present_id % SCANOUT_TITLES;
         scanout_title[at].id = r->present_id;
         scanout_title[at].flip = r->flip;
+        scanout_title[at].generation = r->generation;
         scanout_title[at].certain = kind == PC_VK_EVENT_DISPLAYED && certain;
     }
     if (scanout.trace && scanout.rows < SCANOUT_ROWS) {

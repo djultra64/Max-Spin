@@ -62,6 +62,8 @@ static uint64_t refresh_of(uint64_t at)
     return (at + latch - beat_from - phase + R - 1) / R * R + beat_from + phase;
 }
 static int tells;                       /* the driver tells the refresh */
+static uint64_t display_generation;
+uint64_t pc_vk_display_generation(void) { return display_generation; }
 int pc_vk_next_refresh(uint64_t after, uint64_t *at, uint64_t *refresh)
 {
     if (!tells) return 0;
@@ -86,7 +88,10 @@ static struct {
     int busy;                           /* the title's copy finds the slot of the one in between in use */
     PcVkBetweenResult result;           /* of the next drawing */
     int display;                        /* the driver tells its times: 0 no, 1 yes, 2 never answers */
-    uint64_t missed;                    /* this picture is shown a refresh late */
+    uint64_t missed, missed_next;       /* pictures shown a refresh late */
+    uint64_t feedback_ns, between_ns;    /* late feedback or a blocked intermediate present */
+    unsigned title_waits;
+    int lose_slot;                      /* next_flip stops recognizing this request during drawing */
     PcVkBetweenBank bank;
 } v;
 static void show(uint64_t id) { v.shown[v.n++] = (Shown){ now, id }; }
@@ -148,8 +153,9 @@ int pc_vk_title_shown(uint64_t id, uint64_t *flip)
     if (v.display == 2) return 0;
     for (unsigned i = v.n; i-- > 0; )
         if (v.shown[i].id == id) {
-            if (now < v.shown[i].at + 20 * MS) return 0;
-            *flip = phase ? refresh_of(v.shown[i].at) : v.shown[i].at + 10 * MS + (v.missed == id ? R : 0);
+            if (now < v.shown[i].at + (v.feedback_ns ? v.feedback_ns : 20 * MS)) return 0;
+            *flip = (phase ? refresh_of(v.shown[i].at) : v.shown[i].at + 10 * MS) +
+                    (v.missed == id || v.missed_next == id ? R : 0);
             return 1;
         }
     return -1;
@@ -169,6 +175,7 @@ uint64_t pc_vk_recent_gpu_ns(void) { return v.title_ns; }
 void pc_vk_between_submit(void) { ++v.submits; if (!v.submit_at) v.submit_at = now; }
 uint64_t pc_vk_between_title(uint64_t latest)
 {
+    ++v.title_waits;
     const uint64_t end = v.submit_at + title_time();
     if (now < end && end < latest) now = end;
     return title_time();
@@ -196,6 +203,7 @@ PcVkBetweenResult pc_vk_draw_between(PcVkBetweenBank bank, uint64_t latest, PcVk
     for (const uint64_t end = now + v.second_ns; now < end; now += MS / 4)
         if (v.waiting && now >= v.kept_due) pc_vk_show_later();         /* as the renderer does in its work */
     *cost = (PcVkBetweenCost){ v.title_ns, v.second_ns, title_time(), 0 };
+    if (v.lose_slot) slot_known = 0;
     v.ready = now <= latest;
     return v.ready ? PC_VK_BETWEEN_DRAWN : PC_VK_BETWEEN_LATE;
 }
@@ -205,7 +213,7 @@ int pgraph_d3d11_between(int present)
     if (!present) return 1;
     if (!v.ready) return 0;
     v.ready = 0;
-    now += 200000;
+    now += 200000 + v.between_ns;
     show(0);
     return 1;
 }
@@ -219,7 +227,7 @@ typedef struct { uint8_t kind, base, dots, n_index, input[4], part[4]; } ProbePr
 static struct { ProbeProgram program[4]; } probe = { .program = { [1] = { IP_RIGID, 96, 1, 0, {0}, {0} } } };
 static struct { uint32_t imm_count, inline_count; } s_gpu;
 typedef Nv2aVshOutput NvVshOutput;
-static PcFrameTag current;              /* of the draw */
+static PcFrameTag current, staged;      /* of the draw and the flip request */
 static float bank[NV2A_VSH_CONSTANTS][4];
 static uint32_t bank_revision;
 static const PcFrameTag *probe_tag(void) { return &current; }
@@ -308,6 +316,7 @@ static void picture(const Picture *asked)
     slot_of[id] = due;
     release_at = due > now ? due + (uint64_t)jitter : 0;
     tick = due > now ? due : due + (now - due) / R * R;
+    staged = t;
     if (between_mode()) between_show(&t);
     between_later_wait(&t);
     const int waited = nv2a_flip_stalled();
@@ -317,6 +326,7 @@ static void picture(const Picture *asked)
     if (between_use) between_released(&t, waited);
     renderer_present(id);
     if (between_use) between_presented(&t);
+    staged = (PcFrameTag){0};
 }
 static void run(Picture p, unsigned n)
 {
@@ -635,6 +645,82 @@ static void check_delays(void)
     const unsigned before = v.draws;
     run(REPLAY(1, .cut = 1), 2);
     CHECK(v.draws == before + 1 && !mid.plan.calm, "the replay is tried at once");
+}
+
+/* One missed refresh can leave two originals in the queue by the time
+ * feedback arrives. Log both, let the queue drain and try again. A later
+ * independent miss must still stop the scene. */
+static void check_backlog(void)
+{
+    BEGIN();
+    v.display = 1;
+    v.feedback_ns = 40 * MS;
+    run(SCENE(3, .cut = 1), 10);
+    v.missed = id + 1;
+    v.missed_next = id + 2;
+    const unsigned before = between_shown();
+    run(SCENE(3), 12);
+    CHECK(mid.delayed == 2 && !mid.plan.ended && between_shown() == before + 6,
+          "%u late, %u in between after the miss", mid.delayed, between_shown() - before);
+    EXPECT(2, id, NOW);
+    v.missed = id + 1;
+    run(SCENE(3), 4);
+    CHECK(mid.delayed == 3 && mid.plan.ended, "a separate miss must end the scene");
+    const unsigned submits = v.submits, parts = v.parts_on, waits = v.title_waits;
+    run(SCENE(3), 4);
+    CHECK(v.submits == submits && v.parts_on == parts && v.title_waits == waits, "optional work after stop");
+}
+
+static void check_deadlines(void)
+{
+    /* On recovery the clock can take back more than the smoother's step. */
+    BetweenHold h = {0};
+    BetweenRelease r = { .replay = 1, .wanted = 1, .possible = 1, .sequence = 1, .next = 1002 * MS };
+    CHECK(between_hold(&h, &r) == r.next);
+    r.next = 1000 * MS + 2 * R;
+    CHECK(between_hold(&h, &r) <= r.next, "a replay cannot borrow time past the next tick");
+
+    /* On another replay a slow display in the last one must not take away
+     * the time this one has for drawing. */
+    BEGIN();
+    phase = 1400000;
+    tells = v.display = 1;
+    run(REPLAY(1, .cut = 1), 12);
+    v.missed = id + 1;
+    run(REPLAY(1), 6);
+    CHECK(mid.hold.lead >= 4 * MS, "the first replay moved");
+    run(LIVE(1), 2);
+    run(REPLAY(2, .cut = 1), 2);
+    CHECK(mid.hold.lead == 2600000 && !mid.hold.moved, "the next replay inherited the move");
+    tells = 0;
+    run(REPLAY(2), 1);
+    CHECK(!mid.hold.lead, "used a stale refresh prediction");
+
+    /* An interval-one successor that arrives late already owns this refresh.
+     * Do not queue the kept picture first, even in a poll during drawing. */
+    BEGIN();
+    run(REPLAY(1, .cut = 1), 4);
+    const uint64_t last = id;
+    run((Picture){ .phase = PC_TAG_PHASE_LIVE, .interval = 1, .work = R + MS }, 1);
+    EXPECT(last, last, NEVER);
+    CHECK(behind(id) >= 0 && behind(id) < 2 * (int64_t)MS && !mid.later, "live picture behind the replay");
+
+    /* A ready intermediate image cannot be used for an unidentified slot. */
+    BEGIN();
+    run(REPLAY(1, .cut = 1), 4);
+    const unsigned before = between_shown();
+    v.lose_slot = 1;
+    run(REPLAY(1), 1);
+    CHECK(between_shown() == before, "showed an image after losing the queue serial");
+
+    /* A blocked intermediate presentation cannot use the newest tick to
+     * erase an overrun of the original promise. */
+    BEGIN();
+    run(REPLAY(1, .cut = 1), 4);
+    v.between_ns = 2 * R + MS;
+    run(REPLAY(1), 1);
+    settle(2 * R);
+    CHECK(mid.overran == 1, "missed the original deadline");
 }
 
 /* A late tick, one that is left out and a clock that says nothing. None of it
@@ -969,6 +1055,8 @@ int main(void)
     check_ends();
     check_never_back();
     check_delays();
+    check_backlog();
+    check_deadlines();
     check_clock();
     check_display();
     check_room();

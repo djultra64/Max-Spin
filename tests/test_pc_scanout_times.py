@@ -183,6 +183,15 @@ int main(void)
     CHECK(strstr(text, " screen=60.0/s results=298 certain=298 doubtful=0 replaced=0 no_time=0 lost=0 unasked=0 pending=2 "));
     CHECK(strstr(log_text, "fixed"));
     CHECK(!pc_vk_pace(0, 0, &target));
+    uint64_t at = 0, refresh = 0;
+    CHECK(pc_vk_next_refresh(now_ns, &at, &refresh) && at > now_ns && refresh == 16666667);
+    CHECK(pc_vk_title_shown(297, &at) == 1 && at == table[296].flip);
+    /* A mode can still advertise 60 Hz when its measured timings are variable. */
+    scanout.lock.state = PC_SCANOUT_VARIABLE;
+    CHECK(!pc_vk_next_refresh(now_ns, &at, &refresh));
+    scanout.lock.state = PC_SCANOUT_WAITING;
+    pc_vk_display_changed();
+    CHECK(pc_vk_title_shown(297, &at) < 0 && !pc_vk_next_refresh(now_ns, &at, &refresh));
 
     begin("the first line is not zero");
     for (unsigned i = 0; i < 4; ++i) { present(1); answer_all(asked); next(); }

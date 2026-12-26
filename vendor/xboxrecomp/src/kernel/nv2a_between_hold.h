@@ -39,7 +39,7 @@ typedef struct {
     BetweenHoldState state;
     int known;                          /* there was a replay: `sequence` */
     uint32_t sequence;
-    uint64_t beat, due;                 /* of the last one, 0 if there is none: `due` is the lead before `beat` */
+    uint64_t beat, due;                 /* smoothed beat and actual hand-over time */
     int even;                           /* it came two refreshes after the one before */
     uint64_t lead;                      /* before the beat */
     uint64_t before;                    /* what is to be left until the refresh, 0 for HOLD_BEFORE */
@@ -68,12 +68,18 @@ static inline uint64_t between_lead(uint64_t lead, uint64_t phase, uint64_t refr
     return before - phase;
 }
 
+static inline void between_hold_reset_lead(BetweenHold *h)
+{
+    h->lead = h->before = h->left = h->moved = 0;
+}
+
 /* When the window is to get this picture, or 0 for at once. */
 static inline uint64_t between_hold(BetweenHold *h, const BetweenRelease *r)
 {
     const int possible = r->possible && r->next;
-    const uint64_t even = h->state == HOLD_ON && h->due ? h->beat + 2u * HOLD_REFRESH : 0;
-    const int going = h->state == HOLD_ON;
+    const int going = h->state == HOLD_ON && r->replay && h->sequence == r->sequence;
+    const uint64_t even = going && h->due ? h->beat + 2u * HOLD_REFRESH : 0;
+    if (!going) between_hold_reset_lead(h);
     h->due = h->left = 0;
     h->even = 0;
     if (!r->replay) {
@@ -89,12 +95,15 @@ static inline uint64_t between_hold(BetweenHold *h, const BetweenRelease *r)
     const uint64_t off = r->next > even ? r->next - even : even - r->next;
     h->even = even && off <= HOLD_APART;
     h->beat = !h->even || off <= HOLD_STEP ? r->next : r->next > even ? even + HOLD_STEP : even - HOLD_STEP;
+    /* Recovery can bring the next tick forward faster than the smoother.
+     * Never spend time already promised to the next original. */
+    if (h->beat > r->next) h->beat = r->next;
     if (r->refresh) {
         const uint64_t away = h->beat > r->flip ? (h->beat - r->flip) % r->refresh : r->refresh - (r->flip - h->beat) % r->refresh;
         const uint64_t phase = r->refresh - away;       /* from the beat to the next one */
         h->lead = between_lead(going ? h->lead : 0, phase, r->refresh, h->before ? h->before : HOLD_BEFORE);
         h->left = (phase + h->lead) % r->refresh;
-    } else if (!going) h->lead = 0;     /* not known. Inside a replay it stays */
+    } else h->lead = 0;
     return h->due = h->beat - h->lead;
 }
 
@@ -102,10 +111,10 @@ static inline uint64_t between_hold(BetweenHold *h, const BetweenRelease *r)
  * was handed over close to a refresh the next ones are moved, and nothing else
  * follows from it. 0 if that was not the reason, or they are as early as they
  * can be. */
-static inline int between_hold_move(BetweenHold *h)
+static inline int between_hold_move(BetweenHold *h, uint64_t left)
 {
     const uint64_t before = h->before ? h->before : HOLD_BEFORE;
-    if (h->state != HOLD_ON || !h->left || h->left >= HOLD_BEFORE_MOST || before >= HOLD_BEFORE_MOST) return 0;
+    if (h->state != HOLD_ON || !left || left >= HOLD_BEFORE_MOST || before >= HOLD_BEFORE_MOST) return 0;
     h->before = before + HOLD_BEFORE_STEP;
     ++h->moved;
     return 1;
@@ -122,6 +131,6 @@ static inline uint64_t between_turn_of(const BetweenHold *h)
  * after its predecessor has the same turn. */
 static inline int between_hold_yields(uint64_t due, uint64_t slot, unsigned interval)
 {
-    return slot ? slot < due + HOLD_REFRESH / 2 : interval == 1;
+    return interval == 1 || (slot ? slot < due + HOLD_REFRESH / 2 : !interval);
 }
 #endif

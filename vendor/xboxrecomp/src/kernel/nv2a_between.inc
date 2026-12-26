@@ -20,8 +20,9 @@
  * renderer once the new picture is finished and before the GPU gets any of the
  * second. Its present waits for nothing. A failure costs its own step. If
  * nothing comes of the next ones either the pauses after them grow, and each
- * picture shown makes them shorter again. But if the title's picture ever had
- * to wait for one of these, there is none in the rest of that passage.
+ * picture shown makes them shorter again. Delays at the host stop a scene.
+ * For a display-only miss, originals already queued when the miss is reported
+ * get a single pause to drain. A second independent miss stops the scene.
  *
  * A replay takes too long to draw for that: several views, and the picture is
  * often finished after the refresh in between. Nobody plays then, so there the
@@ -110,20 +111,24 @@ static struct {
     BetweenPlan plan;
     /* For the line of the current passage. */
     uint32_t phase, sequence, steps, attempted, shown, limited, other, overran, redone, again, lone, cast;
-    uint32_t own, camera, failed, timed, most_us, present_us, delayed, stiff, after_us, clock;
+    uint32_t own, camera, failed, timed, most_us, present_us, delayed, stiff, after_us, clock, backlog;
     int placed, adrift;                 /* the last step named the shot; the camera is not known since then */
     BetweenHold hold;                   /* of a replay's pictures */
     uint64_t later;                     /* when the title's picture of a replay is due, or 0 */
-    uint64_t later_beat;                /* the tick that this belongs to */
+    int leaving;                        /* successor known, its interval not known yet */
     int paired;                         /* this step's picture in between had the turn of the title's */
     uint32_t made, held_back, left_out; /* surfaces made ahead; title's pictures kept, and never shown */
     /* Those whose time at the display is still to come. `doubted`: the window
      * got it late. `drawn`: something of this file was at work before it. */
-    struct { uint64_t id, slot, by; uint32_t phase, sequence; unsigned age; int doubted, drawn; } watch[8];
+    struct { uint64_t id, slot, by, left; uint32_t phase, sequence; unsigned age; int doubted, drawn; } watch[8];
     unsigned watched;                   /* how many so far */
+    unsigned draining;                  /* through the last image queued before a display miss was known */
+    uint64_t display;                   /* timing generation of this history */
     BetweenUsual usual;
     uint64_t submitted;                 /* the picture of a scene or replay went to the GPU, before the search */
-    uint64_t slot;                      /* of the title's picture that an attempt was made before, or 0 */
+    uint64_t slot;                      /* original slot of the title's picture, or 0 */
+    uint64_t promised;                  /* its original latest turn, even after a blocked present */
+    uint64_t retry_until;               /* one budget for all lookups of this picture */
     PcFlipSlot flip;                    /* the same as the clock told it last, and which request it is */
     uint64_t over;                      /* the attempt was over */
     int held_up;                        /* the title's picture had to wait for that */
@@ -131,7 +136,7 @@ static struct {
     int drawn;                          /* and the second one went to the GPU, after the title's had finished */
     int surfaces;                       /* it only lacked some */
     /* The title's picture that was let go last. */
-    struct { BetweenTurn at; uint64_t id, tick, expected; uint32_t phase, sequence; int tried, even; } turn;
+    struct { BetweenTurn at; uint64_t id, tick, expected, left, display; uint32_t phase, sequence; int tried, even; } turn;
     uint64_t queued;                    /* when the window got the last one */
     /* Of the shot of a replay: how long after its tick each one was shown, and
      * how long after its due time those that were kept. */
@@ -239,7 +244,8 @@ static void between_arm(void)
     pc_vk_keep_draws(between_two);
 }
 
-static void between_later_last(void);
+static void between_successor(const PcFrameTag *tag);
+static unsigned between_interval(const PcFrameTag *t) { return t->valid & PC_TAG_HAS_INTERVAL ? t->interval : 0; }
 
 /* Another tag in the commands. The first draw of a passage turns the recording
  * on. Whatever else the title draws, as live play, turns it off at once and for
@@ -247,15 +253,19 @@ static void between_later_last(void);
  * draws a little before it knows. */
 static void between_tag(const PcFrameTag *t)
 {
+    if (mid.later) between_successor(t);
     if (between_closed || !(t->valid & PC_TAG_HAS_PHASE) || t->phase == PC_TAG_PHASE_UNKNOWN) return;
     if (between_wanted(t)) {
         if (!between_on) between_arm();
         /* The next pictures in between need the GPU early. */
-        pc_vk_between_parts(t->phase == PC_TAG_PHASE_REPLAY ? mid.hold.state == HOLD_ON : between_early(t->phase) && between_two);
+        const int eligible = between_two && t->phase == mid.phase && t->sequence == mid.sequence &&
+                             !(t->flags & (PC_TAG_MIXED | PC_TAG_DISCONTINUITY)) &&
+                             !mid.plan.ended && !mid.plan.calm && !mid.plan.pause.left;
+        pc_vk_between_parts(eligible && between_early(t->phase) &&
+                            (t->phase != PC_TAG_PHASE_REPLAY || mid.hold.state == HOLD_ON));
         return;
     }
     between_closed = 1;
-    between_later_last();
     pc_vk_between_parts(0);
     if (!between_on) return;
     between_on = 0;
@@ -811,18 +821,18 @@ static void between_line(void)
     if (mid.steps) {
         fprintf(stderr, "[BETWEEN] %s sequence=%u steps=%u attempted=%u shown=%u limit=%u (%s) other=%u (%s) "
                 "overran=%u delayed=%u clock=%u own=%u camera=%u (again=%u lone=%u players=%u) redone=%u shadow=%u "
-                "mean_us cpu=%u gpu=%u+%u max_us total=%u present=%u after_slot=%u made=%u kept=%u left_out=%u\n",
+                "mean_us cpu=%u gpu=%u+%u max_us total=%u present=%u after_slot=%u made=%u kept=%u left_out=%u backlog=%u\n",
                 between_passage(mid.phase, mid.sequence), mid.sequence, mid.steps, mid.attempted,
                 mid.shown, mid.limited, mid.limit_why ? mid.limit_why : "none", mid.other,
                 mid.why ? mid.why : "none", mid.overran, mid.delayed, mid.clock, mid.own, mid.camera, mid.again, mid.lone,
                 mid.stiff, mid.redone, mid.cast,
                 between_us(mid.cpu_sum, mid.timed), between_us(mid.title_sum, mid.timed),
                 between_us(mid.second_sum, mid.timed), mid.most_us, mid.present_us, mid.after_us,
-                mid.made, mid.held_back, mid.left_out);
+                mid.made, mid.held_back, mid.left_out, mid.backlog);
     }
     mid.steps = mid.attempted = mid.shown = mid.limited = mid.other = mid.overran = mid.redone = mid.again = mid.lone = 0;
     mid.own = mid.camera = mid.timed = mid.most_us = mid.present_us = mid.failed = mid.empty = 0;
-    mid.cast = mid.delayed = mid.stiff = mid.after_us = mid.clock = 0;
+    mid.cast = mid.delayed = mid.stiff = mid.after_us = mid.clock = mid.backlog = 0;
     mid.made = mid.held_back = mid.left_out = 0;
     mid.cpu_sum = mid.title_sum = mid.second_sum = 0;
     mid.why = mid.limit_why = NULL;
@@ -869,9 +879,8 @@ static void between_failed(const char *why)
     between_pause_failed(&mid.plan.pause, BT_PAUSE);
 }
 
-/* The title's own picture was late. If that was the attempt's doing, the rest
- * of the passage has none. If the display clock moved, only the next steps are
- * left out, until the new slots are known. The line says which it was. */
+/* A host delay, an independent display miss or a change of the clock.
+ * between_plan_delayed decides how long to leave the originals alone. */
 static void between_late(BetweenCause cause, uint64_t by, uint32_t phase, uint32_t sequence)
 {
     static const char *const why[] = { "", "the attempt ended after the slot", "its work was waited for",
@@ -888,7 +897,7 @@ static void between_late(BetweenCause cause, uint64_t by, uint32_t phase, uint32
     between_plan_delayed(&mid.plan, cause, phase == PC_TAG_PHASE_REPLAY ? BT_FORGIVEN : 1, BT_CALM);
     if (cause == BETWEEN_CLOCK) {
         ++mid.clock;
-        mid.usual.n = 0;                /* that was with the old clock */
+        mid.usual.n = mid.draining = 0; /* that was with the old clock */
         fprintf(stderr, "[BETWEEN] %s sequence=%u late_us=%llu cause=clock (the display clock moved, nothing of the "
                 "picture in between was at work): %u steps left out\n", passage, sequence, us, (unsigned)BT_CALM);
         return;
@@ -902,11 +911,28 @@ static void between_late(BetweenCause cause, uint64_t by, uint32_t phase, uint32
                              "pictures until its end\n", passage, sequence, us, why[cause]);
 }
 
+/* Times, pending observations and learned lead belong to one display only.
+ * A known host delay still counts when its display evidence goes away. */
+static void between_display(void)
+{
+    const uint64_t display = pc_vk_display_generation();
+    if (mid.display == display) return;
+    mid.display = display;
+    for (unsigned i = 0; i < 8; ++i) {
+        if (mid.watch[i].id && mid.watch[i].doubted)
+            between_late(BETWEEN_PRESENT, mid.watch[i].by, mid.watch[i].phase, mid.watch[i].sequence);
+        mid.watch[i].id = 0;
+    }
+    mid.usual.n = mid.watched = mid.draining = 0;
+    between_hold_reset_lead(&mid.hold);
+}
+
 /* What the display did with the pictures before. One that the window got late
  * and that was shown at its refresh all the same was not delayed, and one that
  * it got in time can have been. `next`: another picture has come since. */
 static void between_watch(int next)
 {
+    between_display();
     for (unsigned i = mid.watched > 8 ? mid.watched - 8 : 0; i < mid.watched; ++i) {
         uint64_t flip = 0;
         const unsigned at = i % 8;
@@ -924,16 +950,28 @@ static void between_watch(int next)
         const BetweenSeen seen = between_seen(&mid.usual, doubted, mid.watch[at].age, known, after, BT_REFRESH);
         if (seen == WATCH_WAIT) continue;
         mid.watch[at].id = 0;
+        if (seen == WATCH_FINE && known > 0) mid.draining = 0;
         if (seen == WATCH_LATE) between_late(BETWEEN_PRESENT, by, mid.phase, mid.sequence);
-        else if (seen == WATCH_MISSED && mid.watch[at].drawn && mid.phase == PC_TAG_PHASE_REPLAY &&
-                 between_hold_move(&mid.hold)) {
-            fprintf(stderr, "[BETWEEN] replay sequence=%u uneven: handed over %llu us before the refresh, from now on at least %llu\n",
-                    mid.sequence, (unsigned long long)mid.hold.left / 1000, (unsigned long long)mid.hold.before / 1000);
-            for (unsigned j = 0; j < 8; ++j) mid.watch[j].drawn = 0;    /* those were handed over before that */
-            mid.usual.n = 0;
-        } else if (seen == WATCH_MISSED && mid.watch[at].drawn)
-            between_late(BETWEEN_MISSED, (uint64_t)(after - between_usual(&mid.usual)), mid.phase, mid.sequence);
-        else if (doubted)
+        else if (seen == WATCH_MISSED && mid.watch[at].drawn) {
+            const uint64_t late = (uint64_t)(after - between_usual(&mid.usual));
+            const uint64_t left = mid.watch[at].left;
+            /* The display can report a miss after another original has been
+             * queued. Count both images, but give the queue its one pause to
+             * drain before judging a new attempt. A host delay never joins it. */
+            if (i < mid.draining) {
+                ++mid.delayed;
+                ++mid.backlog;
+                fprintf(stderr, "[BETWEEN] %s sequence=%u late_us=%llu cause=backlog (already queued)\n",
+                        between_passage(mid.phase, mid.sequence), mid.sequence, (unsigned long long)late / 1000);
+            } else if (mid.phase == PC_TAG_PHASE_REPLAY && between_hold_move(&mid.hold, left)) {
+                fprintf(stderr, "[BETWEEN] replay sequence=%u uneven: handed over %llu us before the refresh, from now on at least %llu\n",
+                        mid.sequence, (unsigned long long)left / 1000, (unsigned long long)mid.hold.before / 1000);
+                mid.usual.n = mid.draining = 0;
+            } else {
+                mid.draining = mid.watched;
+                between_late(BETWEEN_MISSED, late, mid.phase, mid.sequence);
+            }
+        } else if (doubted)
             fprintf(stderr, "[BETWEEN] %s sequence=%u late_us=%llu, but on the display at its refresh: not delayed\n",
                     between_passage(mid.phase, mid.sequence), mid.sequence, (unsigned long long)by / 1000);
     }
@@ -961,12 +999,18 @@ static void between_judge(uint64_t queued)
     if (t->due && mid.turn.even && cause == BETWEEN_CLOCK) cause = BETWEEN_IN_TIME;     /* it was not handed over at the tick */
     if (mid.turn.tried && after / 1000 > mid.after_us) mid.after_us = (uint32_t)(after / 1000);
     if (cause == BETWEEN_IN_TIME || cause == BETWEEN_PRESENT) {
+        between_display();
+        if (mid.turn.display != mid.display) {
+            if (cause == BETWEEN_PRESENT) between_late(cause, after, mid.turn.phase, mid.turn.sequence);
+            return;
+        }
         const unsigned i = mid.watched++ % 8;
         if (mid.watch[i].id && mid.watch[i].doubted)
             between_late(BETWEEN_PRESENT, mid.watch[i].by, mid.watch[i].phase, mid.watch[i].sequence);
         mid.watch[i].id = mid.turn.id;
         mid.watch[i].slot = at;
         mid.watch[i].by = after;
+        mid.watch[i].left = mid.turn.left;
         mid.watch[i].phase = mid.turn.phase;
         mid.watch[i].sequence = mid.turn.sequence;
         mid.watch[i].age = 0;
@@ -982,6 +1026,7 @@ static void between_outcome(const PcFrameTag *next)
 {
     PcVkKept kept;
     mid.later = 0;
+    mid.leaving = 0;
     if (!pc_vk_kept_outcome(&kept)) return;
     if (kept.result == PC_VK_QUEUED) {
         between_judge(kept.queued_ns);
@@ -989,12 +1034,25 @@ static void between_outcome(const PcFrameTag *next)
     }
     ++mid.left_out;
     ++mid.shot.left_out;
-    const int over = next && !(next->valid & PC_TAG_HAS_PHASE && next->phase == PC_TAG_PHASE_REPLAY &&
-                               next->sequence == mid.turn.sequence);
+    const int over = next && (between_interval(next) == 1 || !(next->valid & PC_TAG_HAS_PHASE &&
+                              next->phase == PC_TAG_PHASE_REPLAY && next->sequence == mid.turn.sequence));
     fprintf(stderr, "[BETWEEN] replay sequence=%u picture %llu left out: %s\n", mid.turn.sequence,
             (unsigned long long)kept.present_id, over ? "what follows the replay had its turn" :
             next ? "the next one had its turn" : "the window refused it");
     if (!over) between_late(BETWEEN_LOST, BT_REFRESH, mid.turn.phase, mid.turn.sequence);
+}
+
+/* Use the original deadline in both the executor and the renderer. When a
+ * different phase is known before the flip request, wait for its interval
+ * before a draw poll can queue the old image in front of the new one. */
+static void between_successor(const PcFrameTag *tag)
+{
+    if (between_interval(tag) == 1) {
+        pc_vk_drop_later();
+        between_outcome(tag);
+    } else if (between_interval(tag)) mid.leaving = 0;
+    else if ((tag->valid & PC_TAG_HAS_PHASE) && tag->phase != PC_TAG_PHASE_UNKNOWN &&
+             tag->phase != PC_TAG_PHASE_REPLAY) mid.leaving = 1;
 }
 
 /* TOPSPIN_INTERP_PHASE_US: this hand-over is late. */
@@ -1008,6 +1066,9 @@ static void between_test_late(void)
 static void between_later(int now)
 {
     if (!mid.later) return;
+    if (!now && staged.present_id && staged.present_id != mid.turn.id && between_interval(&staged))
+        between_successor(&staged);
+    if (!mid.later || (!now && mid.leaving)) return;
     if (pc_vk_later_due()) {
         if (!now && pc_commands_now() < mid.later) return;
         between_test_late();
@@ -1016,13 +1077,6 @@ static void between_later(int now)
     between_outcome(NULL);
 }
 void nv2a_pb_between_poll(void) { between_later(0); }
-
-/* What follows is not the replay's. The last one of that can still make way for
- * it until the tick, so it is not shown before. */
-static void between_later_last(void)
-{
-    if (mid.later && mid.later < mid.later_beat) mid.later = mid.turn.at.due = mid.later_beat;
-}
 
 /* Until a time, whether the title is let go or not. The one that is kept can be
  * due before. */
@@ -1041,8 +1095,6 @@ static void between_until(uint64_t at)
 static PcFlipSlot between_turn;         /* the slot of the picture that waits, all 0 if that is not known */
 static int between_deadline(PcFlipSlot *slot);
 
-static unsigned between_interval(const PcFrameTag *t) { return t->valid & PC_TAG_HAS_INTERVAL ? t->interval : 0; }
-
 /* This picture is finished and waits for its slot, but the one before it is
  * still to be shown. This one has its own time: if that is not later the one
  * before is left out. */
@@ -1053,13 +1105,16 @@ static void between_later_wait(const PcFrameTag *tag)
     if (nv2a_flip_stalled()) (void)between_deadline(&between_turn);
     if (!mid.later) return;
     if (pc_vk_later_due()) {
-        int stays = pc_commands_now() >= mid.later;
-        if (!stays && nv2a_flip_stalled() &&
-            !between_hold_yields(mid.later, between_turn.due, between_interval(tag))) {
+        int stays = nv2a_flip_stalled() &&
+                    !between_hold_yields(mid.later, between_turn.due, between_interval(tag));
+        if (stays && pc_commands_now() < mid.later) {
             const int left = guest_turn_leave();
             stays = nv2a_flip_wait_until(mid.later);
             guest_turn_return(left);
-            if (nv2a_flip_stalled()) (void)between_deadline(&between_turn);
+            if (stays && nv2a_flip_stalled()) {
+                (void)between_deadline(&between_turn);
+                stays = !between_hold_yields(mid.later, between_turn.due, between_interval(tag));
+            } else stays = 0;
         }
         if (!stays) {
             pc_vk_drop_later();
@@ -1091,18 +1146,29 @@ static void between_released(const PcFrameTag *tag, int waited)
 {
     const uint64_t now = pc_commands_now();
     const int replay = tag->valid & PC_TAG_HAS_PHASE && tag->phase == PC_TAG_PHASE_REPLAY;
-    PcFlipSlot gone = { .released = 1 };
-    const int told = between_deadline(&gone);
+    if (replay) between_display();
+    PcFlipSlot gone = mid.flip;
     const uint64_t epoch = mid.slot ? mid.flip.epoch : between_turn.epoch;
+    int told = mid.slot && epoch && between_deadline(&gone) && gone.released;
+    if (!told) {
+        /* A full title handler may have serviced the request. Its clock is
+         * useful for pacing originals, never for authorizing an extra image. */
+        gone = (PcFlipSlot){ .released = 1 };
+        told = between_deadline(&gone) && (!epoch || epoch == gone.epoch);
+    }
+    /* A blocked present may have spanned a whole tick. The latest clock
+     * reading then describes another image. Do not extend this one's budget. */
+    const int over = mid.promised && mid.over > mid.promised;
+    const uint64_t next = !told ? 0 : over && gone.after > mid.promised ? mid.promised : gone.after;
     uint64_t flip = 0, refresh = 0;
-    if (replay && told && between_test.phased) {
-        flip = gone.after + between_test.phase;
+    if (replay && next && between_test.phased) {
+        flip = next + between_test.phase;
         refresh = HOLD_REFRESH;
-    } else if (replay && told && !pc_vk_next_refresh(gone.after, &flip, &refresh)) refresh = 0;
+    } else if (replay && next && !pc_vk_next_refresh(next, &flip, &refresh)) refresh = 0;
     const BetweenRelease r = { .replay = replay, .cut = (tag->flags & PC_TAG_DISCONTINUITY) != 0,
                                .wanted = between_replays && !mid.plan.ended,
                                .possible = replay && between_interval(tag) == 2 && pc_vk_can_keep(),
-                               .sequence = tag->sequence, .next = told ? gone.after : 0,
+                               .sequence = tag->sequence, .next = next,
                                .flip = flip, .refresh = refresh };
     if (!replay || r.cut || tag->sequence != mid.hold.sequence) between_shot_line();
     const uint64_t due = between_hold(&mid.hold, &r);
@@ -1111,14 +1177,21 @@ static void between_released(const PcFrameTag *tag, int waited)
     mid.turn.tick = told ? gone.due : now;
     mid.turn.expected = mid.slot ? mid.slot : between_turn.due;
     mid.turn.even = mid.hold.even;
-    /* With another clock than the one it was expected by nothing is said. */
-    if (told && (!epoch || epoch == gone.epoch) && (mid.slot || waited || due)) mid.turn.at.slot = gone.due;
+    mid.turn.left = mid.hold.left;
+    mid.turn.display = mid.display;
+    if (told && (mid.slot || waited || due || mid.retry_until)) mid.turn.at.slot = gone.due;
     if (mid.slot) {
         mid.turn.tried = 1;
         mid.turn.at.ended = mid.over;
         mid.turn.at.again = mid.held_up;
         mid.turn.at.drawn = mid.drawn;
         if (!mid.turn.at.slot) between_limit("release slot unknown");
+        if (over) mid.turn.at.slot = mid.slot;
+    } else if (mid.retry_until && told && mid.over > gone.due) {
+        /* Release interrupted a publication retry, even though it never
+         * produced a slot with which to start drawing. */
+        mid.turn.tried = 1;
+        mid.turn.at.ended = mid.over;
     }
     mid.turn.at.released = now;
     /* Of the passages, and nothing else. */
@@ -1140,7 +1213,6 @@ static void between_presented(const PcFrameTag *tag)
     if (due) {
         ++mid.held_back;
         mid.later = mid.turn.at.due = due;
-        mid.later_beat = mid.hold.beat;
         mid.turn.at.drawn = 1;          /* that it comes later is this file's doing */
         between_later(0);
         return;
@@ -1152,7 +1224,7 @@ static void between_presented(const PcFrameTag *tag)
 }
 
 /* Follow revisions by identity, including a release during optional work.
- * A missing snapshot never licenses another draw or an overrun verdict. */
+ * A missing snapshot never licenses another draw. */
 static int between_deadline(PcFlipSlot *slot)
 {
     const PcFrameCallbacks *host = pc_frame_callbacks();
@@ -1166,11 +1238,20 @@ static int between_deadline(PcFlipSlot *slot)
  * that. A missing slot says nothing about the cost of drawing the next pair. */
 static int between_deadline_soon(PcFlipSlot *slot)
 {
-    for (unsigned i = 0; i < BT_RETRIES; ++i) {
-        if (between_deadline(slot)) return 1;
-        if (!nv2a_flip_wait_until(pc_commands_now() + BT_RETRY)) break;
+    for (unsigned i = 0; ; ++i) {
+        PcFlipSlot next = *slot;
+        if (between_deadline(&next)) {
+            if (slot->epoch && (next.epoch != slot->epoch || next.context != slot->context ||
+                                next.serial != slot->serial)) return 0;
+            *slot = next;
+            return 1;
+        }
+        const uint64_t now = pc_commands_now();
+        if (!mid.retry_until) mid.retry_until = now + BT_RETRIES * BT_RETRY;
+        if (i == BT_RETRIES || now >= mid.retry_until || !nv2a_flip_stalled()) return 0;
+        const uint64_t wake = now + BT_RETRY < mid.retry_until ? now + BT_RETRY : mid.retry_until;
+        (void)nv2a_flip_wait_until(wake);
     }
-    return between_deadline(slot);
 }
 
 /* The slot of this attempt as it is by now. */
@@ -1187,9 +1268,13 @@ static int between_wait_slot(uint64_t due)
 static uint64_t between_ready_ns(uint64_t recent)
 {
     const BetweenCosts *c = between_costs();
-    const uint64_t now = pc_commands_now(), title = between_expect(&c->title, recent);
-    if (!mid.submitted) return now + title + between_expect(&c->second, between_unknown(title));
-    const uint64_t ended = mid.submitted + title;
+    const uint64_t now = pc_commands_now();
+    /* With parts, the tail of a cold recording is unknown. Learn it from
+     * actual attempts, never by waiting for a rejected picture's fence. */
+    const int early = between_early(mid.phase);
+    const uint64_t title = between_expect(&c->title, early ? between_unknown(recent) : recent);
+    if (!early) return now + title + between_expect(&c->second, between_unknown(title));
+    const uint64_t ended = (mid.submitted ? mid.submitted : now) + title;
     return (ended > now ? ended : now) + between_expect(&c->second, between_unknown(recent));
 }
 
@@ -1213,20 +1298,6 @@ static int between_give(uint64_t at)
  * known. Everything here must end before that slot. */
 static void between_try(BetweenStep *old, BetweenStep *now)
 {
-    PcFlipSlot flip = {0};
-    int known = between_deadline(&flip);
-    if (!known) {
-        const int left = guest_turn_leave();
-        known = between_deadline_soon(&flip) && !flip.released;
-        guest_turn_return(left);
-    }
-    uint64_t slot = known ? flip.due : 0, due = flip.before;
-    const uint64_t begun = pc_commands_now();
-    const uint64_t recent = pc_vk_recent_gpu_ns(), present = between_expect(&mid.present, 1000000);
-    if (!slot || slot > begun + 3 * BT_REFRESH || !recent) {
-        between_limit(slot ? "gpu time unknown" : "slot unknown");
-        return;
-    }
     int doubt = 0;
     for (unsigned i = 0; i < 8; ++i) doubt |= mid.watch[i].id && mid.watch[i].doubted;
     static const char *const answer[] = { NULL, "title's image was delayed before", "title's image perhaps late",
@@ -1246,12 +1317,32 @@ static void between_try(BetweenStep *old, BetweenStep *now)
         between_limit("shown at its own time");
         return;
     }
+    const uint64_t begun = pc_commands_now();
+    const uint64_t recent = pc_vk_recent_gpu_ns(), present = between_expect(&mid.present, 1000000);
+    if (!recent) {
+        between_limit("gpu time unknown");
+        return;
+    }
+    PcFlipSlot flip = {0};
+    int known = between_deadline(&flip);
+    if (!known) {
+        const int left = guest_turn_leave();
+        known = between_deadline_soon(&flip);
+        guest_turn_return(left);
+    }
+    uint64_t slot = known ? flip.due : 0, due = flip.before;
+    if (!slot || slot > begun + 3 * BT_REFRESH || flip.released || !nv2a_flip_stalled()) {
+        between_limit("slot unknown");
+        return;
+    }
     const uint64_t turn = replay ? between_turn_of(&mid.hold) : 0;
-    if (replay && (!turn || turn + BT_REFRESH * 3ull / 4 < slot || turn > slot + BT_REFRESH / 2)) {
+    if (replay && (!turn || !flip.after || turn + BT_REFRESH * 3ull / 4 < slot || turn > slot + BT_REFRESH / 2)) {
         between_limit("the clock left out a beat");
         return;
     }
-    const uint64_t end = replay ? turn - present : slot - present - BT_MARGIN;
+    const uint64_t deadline = replay ? turn : slot;
+    const uint64_t reserve = present + (replay ? 0 : BT_MARGIN);
+    const uint64_t end = deadline > reserve ? deadline - reserve : 0;
     const uint64_t latest = replay || end < due + BT_GRACE ? end : due + BT_GRACE;
     BetweenCosts *const costs = between_costs();
     if (between_ready_ns(recent) + between_expect(&costs->cpu, 1000000) > latest) {
@@ -1259,15 +1350,25 @@ static void between_try(BetweenStep *old, BetweenStep *now)
         between_forget(&costs->cpu);
         between_forget(&costs->title);
         between_forget(&costs->second);
-        if (!costs->second.n && costs->guess < 3) ++costs->guess;
+        if (costs->second.n < 2 && costs->guess < 3) ++costs->guess;
         between_forget(&mid.present);
         return;
     }
     mid.slot = slot;
+    mid.promised = replay ? flip.after : slot;
     mid.flip = flip;
     mid.waits = pc_vk_between_delayed();
     mid.drawn = mid.held_up = 0;
     const int left = guest_turn_leave();
+    if (between_early(now->phase)) {
+        mid.submitted = pc_commands_now();
+        pc_vk_between_submit();
+        if (!nv2a_flip_stalled() || pc_commands_now() >= latest) {
+            between_limit("no time after submission");
+            guest_turn_return(left);
+            return;
+        }
+    }
     mid.last_how = 0;
     between_pair(old, now);
     if (!between_camera(old, now)) {
@@ -1310,34 +1411,45 @@ static void between_try(BetweenStep *old, BetweenStep *now)
     }
     mid.drawn = result == PC_VK_BETWEEN_DRAWN || result == PC_VK_BETWEEN_LATE;
     /* Whatever comes of it, the title's own picture is not to wait. */
-    known = between_known();
-    if (known) {
-        slot = mid.slot = mid.flip.due;
-        due = mid.flip.before;
-    }
+    known = result == PC_VK_BETWEEN_DRAWN && between_known();
+    if (known) due = mid.flip.before;
     int held_up = result != PC_VK_BETWEEN_REFUSED && !nv2a_flip_stalled();
     if (result == PC_VK_BETWEEN_REFUSED) {
         ++mid.other;
         mid.why = pc_vk_between_refusal();
         mid.surfaces = cost.surfaces;
     } else if (result != PC_VK_BETWEEN_DRAWN) between_failed(pc_vk_between_refusal());
-    else if (replay) {
+    else if (!known) {
+        pc_vk_between_forget();
+        between_limit("slot unavailable");
+    } else if (replay) {
         /* It takes the turn of the title's, which is kept, see between_released.
          * That can be let go meanwhile: its own turn is a refresh later. */
-        between_until(turn);
-        between_test_late();
-        const uint64_t at = pc_commands_now();
-        if (at > turn + BT_TURN) {
+        if (!mid.flip.released) between_until(turn);
+        const int confirmed = between_known();
+        const uint64_t needed = pc_commands_now() + present + BT_MARGIN;
+        if (!confirmed || mid.flip.after <= needed || mid.promised <= needed ||
+            (!mid.flip.released && !nv2a_flip_stalled())) {
             pc_vk_between_forget();
-            between_failed("too late for its turn");
-        } else mid.paired = between_give(at);
-    } else if (!known || mid.flip.released || held_up || !between_wait_slot(due))
+            between_limit("slot unavailable");
+        } else {
+            between_test_late();
+            const uint64_t at = pc_commands_now();
+            if (at > turn + BT_TURN) {
+                pc_vk_between_forget();
+                between_failed("too late for its turn");
+            } else mid.paired = between_give(at);
+        }
+    } else if (mid.flip.released || held_up || !between_wait_slot(due)) {
+        pc_vk_between_forget();
         between_limit("slot unavailable");
-    else {
-        slot = mid.slot = mid.flip.due;
+    } else {
+        slot = mid.flip.due;
         const uint64_t at = pc_commands_now();
-        if (at + present + BT_MARGIN > slot) between_failed("woke late");
-        else {
+        if (at + present + BT_MARGIN > slot) {
+            pc_vk_between_forget();
+            between_failed("woke late");
+        } else {
             (void)between_give(at);
             held_up = !nv2a_flip_stalled();
         }
@@ -1387,16 +1499,14 @@ static void between_step_line(BetweenStep *old, BetweenStep *now, const PcFrameT
  * call to the driver can take longer than it ever did. */
 static void between_prepare(void)
 {
-    PcFlipSlot flip = {0};
-    if (!nv2a_flip_stalled()) return;
+    PcFlipSlot flip = mid.flip;
+    if (!mid.slot || !nv2a_flip_stalled()) return;
     const uint64_t slot = between_deadline(&flip) ? flip.due : 0, now = pc_commands_now();
-    if (!slot || slot > now + 3 * BT_REFRESH || slot < now + BT_LATE) return;
+    if (!slot || flip.released || slot > now + 3 * BT_REFRESH || slot < now + BT_LATE) return;
     uint64_t before = slot - BT_LATE < now + PC_VK_PREPARE_NS ? slot - BT_LATE : now + PC_VK_PREPARE_NS;
     if (mid.later && mid.later < before) before = mid.later;
-    mid.slot = slot;
-    mid.flip = flip;
     const int left = guest_turn_leave();
-    pc_vk_between_submit();
+    if (!mid.submitted) pc_vk_between_submit();
     const int made = pc_vk_between_prepare(before);
     guest_turn_return(left);
     mid.drawn = made != 0;
@@ -1416,31 +1526,22 @@ static void between_test_room(const BetweenStep *now)
     guest_turn_return(left);
 }
 
-/* A picture of a scene or replay that has none before it. Waiting for its end
- * here, and not after its present, leaves the next one that much more time. */
-static void between_title_end(void)
-{
-    PcFlipSlot flip = {0};
-    const uint64_t slot = nv2a_flip_stalled() && between_deadline(&flip) ? flip.due : 0;
-    if (!slot || slot > pc_commands_now() + 3 * BT_REFRESH) return;
-    const uint64_t before = mid.later && mid.later < slot ? mid.later : slot - BT_MARGIN;
-    const int left = guest_turn_leave();
-    const uint64_t took = pc_vk_between_title(before);
-    guest_turn_return(left);
-    if (took) between_time(&between_costs()->title, took);
-}
-
 /* The new picture is complete and waits for its display slot. */
 static void between_show(const PcFrameTag *tag)
 {
     BetweenStep *old = mid.step[0], *now = mid.step[1];
     const int two = tag->valid & PC_TAG_HAS_INTERVAL && tag->interval == 2;
     const int follow = between_on || (!between_closed && between_wanted(probe_tag()));
-    mid.slot = 0;
+    mid.slot = mid.promised = mid.retry_until = 0;
     mid.paired = mid.surfaces = 0;
     mid.submitted = 0;
-    if (!(tag->valid & PC_TAG_HAS_PHASE) || tag->phase != PC_TAG_PHASE_REPLAY) between_later_last();
-    between_later(0);
+    if (mid.later) {
+        /* Decide ownership before polling, even if the kept image is overdue. */
+        if (!nv2a_flip_stalled() || between_interval(tag) != 2 ||
+            !(tag->valid & PC_TAG_HAS_PHASE) || tag->phase != PC_TAG_PHASE_REPLAY)
+            between_later_wait(tag);
+        else between_later(0);
+    }
     if (!between_on && !mid.step[0]->n && !follow) {
         /* Live play, menus: nothing to keep. */
         if (mid.steps && ++mid.empty >= BT_SILENT) between_line();
@@ -1452,11 +1553,6 @@ static void between_show(const PcFrameTag *tag)
     }
     const int replay = between_replays && between_on && now->n && now->phase == PC_TAG_PHASE_REPLAY;
     if (between_on && now->n && two && !replay) between_test_room(now);
-    const int early = between_on && now->n && between_early(now->phase) && (replay || two);
-    if (early && nv2a_flip_stalled()) {
-        mid.submitted = pc_commands_now();
-        pc_vk_between_submit();
-    }
     pc_vk_between_rest();
     if (between_on && now->n) {
         /* Of the whole picture, also of draws that are not in the step. */
@@ -1471,7 +1567,7 @@ static void between_show(const PcFrameTag *tag)
             mid.sequence = now->sequence;
             mid.plan = (BetweenPlan){0};
             mid.placed = mid.adrift = 0;
-            mid.usual.n = 0;
+            mid.usual.n = mid.draining = 0;
         }
         between_watch(1);
         if (now->cut || now->placed) mid.adrift = 0;
@@ -1514,7 +1610,6 @@ static void between_show(const PcFrameTag *tag)
             searched = mid.slot != 0;
         }
         if (mid.surfaces) between_prepare();
-        if (replay ? !mid.paired : early && !mid.slot) between_title_end();
         if (between_log) {
             const int held = !now->n;
             now->n = drawn;
@@ -1544,8 +1639,5 @@ static void between_show(const PcFrameTag *tag)
     else pc_vk_keep_draws(0);
     pc_vk_between_parts(0);             /* until the next one is known to be a replay's too */
     /* All that was done for a picture in between ends here, its log too. */
-    if (mid.slot) {
-        if (!mid.flip.released) (void)between_deadline(&mid.flip);
-        mid.over = pc_commands_now();
-    }
+    if (mid.slot || mid.retry_until) mid.over = pc_commands_now();
 }

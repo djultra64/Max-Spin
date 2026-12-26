@@ -176,6 +176,8 @@ int pc_vk_between_prepare(uint64_t before_ns);
 /* When the title's last picture was given to the window, PC_VK_NS_UNKNOWN if it
  * was not, or not yet. */
 uint64_t pc_vk_title_queued_ns(void);
+/* Changes on a new swapchain, display, timing domain or visibility change. */
+uint64_t pc_vk_display_generation(void);
 /* When it reached the display: 1 known, 0 not known yet, -1 never known. */
 int pc_vk_title_shown(uint64_t present_id, uint64_t *flip_ns);
 /* The first refresh of the display after this time, and how long one is. Worked
