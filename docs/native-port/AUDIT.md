@@ -30,6 +30,11 @@ Además, el umbral general de 30 cm por paso deja fuera una pelota rápida.
 La revisión 19 admite hasta 300 cm únicamente para su modelo visible, con
 los dos registros, el grupo de materiales y el cambio de cámara confirmados.
 La sombra proyectada y la estela siguen rutas distintas.
+Dos programas pueden escribir la cámara sola o el producto completo en
+los mismos registros. Con una pelota a 1 cm del origen y 1000 unidades
+de profundidad, la comprobación de consenso de la cámara aceptaba ambas
+rutas. La revisión 20 contrasta el producto seleccionado por el título
+con cada componente de la proyección recibida.
 
 **G08 · Preparación de superficies.** Un registro anterior de Windows contiene
 88 descartes por superficies ausentes. En 47 de ellos ocurrió lo mismo en el

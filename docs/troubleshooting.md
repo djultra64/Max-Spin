@@ -404,6 +404,8 @@ original image keeps its turn in all three cases.
 
 For the ball, `[REPLAY-BALL]` counts samples with a position in `applied`,
 mesh traversals in `model` and confirmed visible traversals in `visible`.
+`matrices` counts traversals with a matching position, model and camera
+selection before the renderer checks what the material actually used.
 The six `sent` counts give the main view first, then the insets. A single
 ball can use several materials. In `[BETWEEN]`, `ball_pairs` counts views
 with a confirmed midpoint and `ball_kept` counts views where the ball kept

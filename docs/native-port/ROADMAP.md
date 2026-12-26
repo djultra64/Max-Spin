@@ -30,7 +30,8 @@ rachas de `no time for new surfaces` con `made` y la duración de cada espera.
 El ahorro de la segunda lectura de comandos no garantiza que el controlador
 pueda crear todas las imágenes en un turno.
 
-En las repeticiones de saques, golpes y botes, contrastar `[REPLAY-BALL]`
+En las repeticiones de saques, golpes y botes, contrastar `visible`,
+`matrices` y `sent` de `[REPLAY-BALL]`
 con `ball_pairs`, `ball_kept` y `ball_draws`. Observar la continuidad entre
 pelota, raqueta, sombra y estela por separado en la vista principal y en
 los recuadros. La prueba de CPU confirma la proyección entre dos puntos.

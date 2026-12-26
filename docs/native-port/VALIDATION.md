@@ -2,6 +2,17 @@
 
 ## Versión 0.3.0
 
+### Cadencia, revisión 20
+
+En Windows se reprodujo la aceptación indebida de los dos materiales
+cuando el programa usaba la cámara sola y faltaba 1 cm de traslación.
+En `94426b2`, `between_turns` y `replay_ball` terminaron con salida 0 en
+Windows y Linux. El primer caso rechaza tanto la discrepancia del programa
+como la de un producto ya incorrecto en memoria. El segundo distingue
+ambos pares de matrices de la aplicación y comprueba que la posición admite
+los dos signos de cero. Los casos son sintéticos y se ejecutan en CPU.
+No miden el uso de cada programa por el título.
+
 ### Cadencia, revisión 19
 
 En `8865ebd`, `topspin_between_turns_test` y `topspin_replay_ball_test`
