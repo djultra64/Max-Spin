@@ -2,6 +2,14 @@
 
 Notable changes to Max Spin. Dates are GitHub publication dates (UTC).
 
+## [0.3.1] - 2026-12-26
+
+### Fixed
+
+- The Windows and Linux downloads now declare **Straight to Game** in the
+  [RecompLauncher profile](recomplauncher.json). Play already started the game
+  directly after Easy Setup, but the profile was missing that information.
+
 ## [0.3.0] - 2026-12-26
 
 ### Added
@@ -234,6 +242,7 @@ Notable changes to Max Spin. Dates are GitHub publication dates (UTC).
 
 - First native preview for Windows and Linux (prerelease).
 
+[0.3.1]: https://github.com/djultra64/Max-Spin/compare/v0.3.0...v0.3.1
 [0.3.0]: https://github.com/djultra64/Max-Spin/compare/v0.2.2...v0.3.0
 [0.2.2]: https://github.com/djultra64/Max-Spin/compare/v0.2.1...v0.2.2
 [0.2.1]: https://github.com/djultra64/Max-Spin/compare/v0.2.0...v0.2.1

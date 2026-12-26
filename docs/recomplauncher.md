@@ -13,9 +13,11 @@ With RecompLauncher installed, `recomplauncher://game/max-spin` opens Max Spin i
 2. Run **Easy Setup**. The first progress messages count the files checked in the
    installed package. Max Spin checks the disc, copies its files and prepares the menus,
    controller prompts and graphics resources. Keep the disc available until this finishes.
-3. Use **Play**. Max Spin reuses the verified copy. **Open Logs Folder** shows the current
-   session and the two previous logs. **Open Mods Folder** opens the 32 numbered
-   [athlete package slots](../characters/AUTHORING.md).
+3. Press **Play**. On Windows and Linux, **Straight to Game** starts Max Spin
+   from the verified copy without opening the setup wizard or asking you to press Play again.
+
+**Open Logs Folder** shows the current session and the two previous logs.
+**Open Mods Folder** opens the 32 numbered [athlete package slots](../characters/AUTHORING.md).
 
 The European disc lists the same languages and can be exactly the same size.
 Renaming it will not change its region. The disc check uses the Xbox certificate
@@ -177,8 +179,12 @@ The profile follows the [support guide](https://github.com/elripalda/RecompLaunc
 [developer reference](https://github.com/elripalda/RecompLauncher/blob/main/docs/DEVELOPERS.md)
 and [input specification](https://github.com/elripalda/RecompLauncher/blob/main/docs/SETUP-INPUTS.md).
 Validate it against the [official schema](https://recomplauncher.com/schema/recomplauncher.json).
+The packager checks that `start.args` passes `--play` and `start.opens` is `"game"`.
+RecompLauncher reads [Straight to Game](https://github.com/elripalda/RecompLauncher/blob/main/docs/DEVELOPERS.md#opens-what-play-opens)
+from the profile in the published download.
 Run `tests/test_recomplauncher.py`, `tests/test_recomplauncher_native.py`,
-`tests/test_pc_video_settings.py` and `tests/test_archive_release.py`.
+`tests/test_launcher_errors.py`, `tests/test_pc_video_settings.py`,
+`tests/test_pack_release.py` and `tests/test_archive_release.py`.
 The frontend build checks the console dependencies and loads the installer’s
 native Qt plugin without creating a window. For a Linux build without
 an isolated hardware desktop, use `--protocol-only` in the supervisor

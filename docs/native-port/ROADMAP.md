@@ -278,7 +278,7 @@ Cada fila se lee junto a la ficha **del mismo ID** en [SUBSYSTEMS](SUBSYSTEMS.md
 | ID | Prioridad | Necesita antes | Entregable y prueba de salida |
 | --- | --- | --- | --- |
 | T01 | P0 | Base pública y originales locales | Congelar cadena XBE→C→compilador y manifiestos. Reproducir los nueve módulos y el propietario. Separar variación del compilador de instrucción faltante. V01/V03/V13. |
-| T02 | P0 | T01, dos manifiestos de paquete | Mantener las prestaciones sincronizadas en `FEATURES.json`, añadir o revisar capacidades cuando cambien y cerrar sus pruebas funcionales antes de publicar. V01/V13. |
+| T02 | P0 | T01, dos manifiestos de paquete | Mantener las prestaciones sincronizadas en `FEATURES.json` y cerrar sus pruebas funcionales antes de publicar. Comprobar en la ficha de RecompLauncher que el nuevo paquete figura con Straight to Game. V01/V13. |
 | C01 | P0 | T01 | Auditar destinos e instrucciones alcanzables en cada modo. Corregir generación por casos, regenerar y verificar la misma referencia en dos compiladores. V03/V07. |
 | I01 | P0 | Base T01 y referencia de dispositivo | Entregar una muestra SDL por jugador, actividad, foco y posición física, anterior al informe Xbox. V04. |
 | I03 | P0 | I01, transición de contexto comprobada | Dar al menú y a la pausa el contexto correcto y conservar diferencias entre acciones, teclas y etiquetas al guardar/reabrir. V04/V09. |

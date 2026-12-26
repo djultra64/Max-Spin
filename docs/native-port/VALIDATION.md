@@ -1,5 +1,25 @@
 # Validación del port en Windows y Linux
 
+## Inicio directo desde RecompLauncher
+
+En la revisión 6 de `recomplauncher`, el perfil pasa el esquema oficial y
+el comprobador de paridad. En ambos sistemas, la prueba prepara una copia
+sintética y usa los argumentos del perfil con el asistente deshabilitado.
+El proceso de prueba recibe las rutas de datos y devuelve el código 37.
+El empaquetador rechaza tanto la ausencia de `start.opens` como el valor
+`"launcher"`.
+
+- En Windows, el ejecutable de prueba compilado con Clang reenvió `--play`
+  al auxiliar sin consola y devolvió su código 38.
+- En Linux, `MaxSpin.sh` pasó `--play` y un argumento con espacios al
+  auxiliar y devolvió su código 7.
+
+También se comprobó en ambos sistemas el inicio en escritorio y Big Picture,
+con los argumentos predeterminados y con las cuatro opciones de mando.
+La partida de prueba se conservó. Al faltar el marcador de preparación se
+recibió el código 2 sin abrir el asistente. Estas pruebas no abren el juego
+ni comprueban la ficha pública.
+
 ## Versión 0.3.0
 
 ### Cadencia, revisión 47

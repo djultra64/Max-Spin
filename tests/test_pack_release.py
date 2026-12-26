@@ -109,6 +109,12 @@ class Contracts(unittest.TestCase):
                     program.write_bytes((' '.join(('--play', '--prepare', '--game='))).encode('utf-16-le')
                                         if platform == 'windows' else b'exec "$root/portable-runtime/MaxSpin-Setup" "$@"\n')
                     self.assertEqual(pack.check_launcher(root, platform), profile)
+                    start = dict(profile['start'])
+                    start.pop('opens', None)
+                    for invalid in (start, {**start, 'opens': 'launcher'}):
+                        file.write_text(json.dumps({**profile, 'start': invalid}))
+                        with self.subTest(start=invalid), self.assertRaisesRegex(ValueError, r'start\.opens'):
+                            pack.check_launcher(root, platform)
                     for part, replacement in [('start', ['--install']), ('prepare', ['--prepare'])]:
                         bad = {**profile, part: {**profile[part], 'args': replacement}}
                         file.write_text(json.dumps(bad))

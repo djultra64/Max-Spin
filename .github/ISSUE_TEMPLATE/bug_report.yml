@@ -10,7 +10,7 @@ body:
     attributes:
       label: Max Spin version
       description: Shown in the setup window and at the top of MaxSpin.log.
-      placeholder: "0.3.0"
+      placeholder: "0.3.1"
     validations:
       required: true
   - type: dropdown

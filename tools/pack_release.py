@@ -619,6 +619,8 @@ def check_launcher(root, platform):
             section = profile[part]
             if section['program'] != ['MaxSpin.exe', 'MaxSpin.sh'] or section['args'] != args:
                 raise ValueError(f'{part} must match both platform entry points')
+        if profile['start'].get('opens') != 'game':
+            raise ValueError('start.opens must be "game" for Straight to Game')
         name = 'MaxSpin.exe' if platform == 'windows' else 'MaxSpin.sh'
         if not (root/name).is_file() or (platform == 'linux' and not os.access(root/name, os.X_OK)):
             raise ValueError(f'missing or non-executable {name}')

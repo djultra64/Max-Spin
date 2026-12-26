@@ -22,7 +22,8 @@
   ],
   "start": {
     "program": ["MaxSpin.exe", "MaxSpin.sh"],
-    "args": ["--play"]
+    "args": ["--play"],
+    "opens": "game"
   },
   "prepare": {
     "program": ["MaxSpin.exe", "MaxSpin.sh"],

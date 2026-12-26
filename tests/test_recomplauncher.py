@@ -412,7 +412,9 @@ class Launcher(unittest.TestCase):
         self.assertTrue((elsewhere/'game/source.json').is_file())
         self.assertTrue((self.data/'game/source.json').is_file())
 
-    def test_game_process_uses_data_and_surfaces_the_real_exit_status(self):
+    def test_profile_plays_directly_with_managed_data_and_forwards_exit_status(self):
+        start = json.loads((ROOT/'recomplauncher.json').read_bytes())['start']
+        self.assertEqual(start.get('opens'), 'game')
         # Changing a launcher setting can create the INI before the first import.
         settings = self.data/'Settings/graphics.ini'
         settings.parent.mkdir()
@@ -441,7 +443,7 @@ class Launcher(unittest.TestCase):
                 '[os.getcwd(),sys.argv[2:],dict(os.environ)])); sys.exit(37)',
                 str(observed), *cmd], **kw)
         with patch.object(subprocess, 'run', run):
-            self.assertEqual(self.entry('--play', '--controller-family=nintendo'), 37, self.err.getvalue())
+            self.assertEqual(self.entry(*start['args'], '--controller-family=nintendo'), 37, self.err.getvalue())
         wd, command, env = json.loads(observed.read_text())
         self.assertEqual(Path(wd), self.data/'Logs')
         self.assertEqual(Path(command[command.index('--saves')+1]), self.data/'Saves')

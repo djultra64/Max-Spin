@@ -17,7 +17,13 @@ package, see [Getting started](#getting-started).
 
 *Captured from our Linux build at 3840 × 2160. Click the image for full resolution.*
 
-## What's new in v0.3.0
+## What's new in v0.3.1
+
+The Windows and Linux packages now tell RecompLauncher that Max Spin supports
+**Straight to Game**. After Easy Setup, press **Play** once to start the game
+without opening a second launcher. Existing saves and settings stay in place.
+
+## Highlights from v0.3.0
 
 - **Adaptive interpolation** is on for new profiles. It can add frames to
   camera pans, player entrances, scenes between points, replays and Training

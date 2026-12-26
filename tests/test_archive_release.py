@@ -144,7 +144,8 @@ class Linux(Fixture):
             members = {member.name: member for member in tar.getmembers()}
             expected = {path.relative_to(package).as_posix() for path in package.rglob('*')}
             self.assertEqual(set(members), expected)
-            self.assertIn('recomplauncher.json', members)
+            self.assertEqual(tar.extractfile('recomplauncher.json').read(),
+                             (ROOT/'recomplauncher.json').read_bytes())
             self.assertTrue(members['relink/outputs'].isdir())
             self.assertEqual(members['MaxSpin.sh'].mode, 0o755)
             self.assertEqual(members['portable-runtime/MaxSpin-Setup'].mode, 0o755)
@@ -286,7 +287,7 @@ class Windows(Fixture):
             expected = {path.relative_to(package).as_posix() + ('/' if path.is_dir() else '')
                         for path in package.rglob('*')}
             self.assertEqual(set(bundle.namelist()), expected)
-            self.assertIn('recomplauncher.json', expected)
+            self.assertEqual(bundle.read('recomplauncher.json'), (ROOT/'recomplauncher.json').read_bytes())
             self.assertEqual(bundle.read('MaxSpin.exe'), WINDOWS_FILES['MaxSpin.exe'][0])
         self.assertEqual(self.calls, [])
 
