@@ -51,7 +51,10 @@ enum {
     PC_TAG_PASS_BALL_SHADOW,             /* projection of that model onto the court */
     PC_TAG_PASS_BALL_SHADOW_HELD,
     PC_TAG_PASS_BALL_TRAIL,              /* ten depth-sorted slots, never a temporal identity */
-    PC_TAG_PASS_BALL_TRAIL_HELD = PC_TAG_PASS_BALL_TRAIL + PC_BALL_TRAILS
+    PC_TAG_PASS_BALL_TRAIL_HELD = PC_TAG_PASS_BALL_TRAIL + PC_BALL_TRAILS,
+    PC_TAG_PASS_TRAINING_MODEL,          /* five visits including the separate racket traversal */
+    PC_TAG_PASS_TRAINING_CAST = PC_TAG_PASS_TRAINING_MODEL + 5,
+    PC_TAG_PASS_TRAINING_END = PC_TAG_PASS_TRAINING_CAST + 2 * 9  /* simple or up to eight lights */
 };
 
 static inline unsigned pc_ball_group(uint32_t pass)
@@ -202,15 +205,23 @@ static inline int pc_frame_training_picture(const PcFrameTag *t)
     return t->version == PC_FRAME_TAG_VERSION && (t->valid & need) == need &&
            t->generation && t->image && t->sequence && t->sequence != UINT32_MAX &&
            t->update && t->view_count == 1 &&
-           (t->phase == PC_TAG_PHASE_LOAD || t->phase == PC_TAG_PHASE_INPUT_WAIT) &&
+           (t->phase == PC_TAG_PHASE_LOAD || t->phase == PC_TAG_PHASE_INPUT_WAIT ||
+            (t->phase == PC_TAG_PHASE_REACTION && (t->valid & PC_TAG_HAS_SHOT) && t->shot == 1)) &&
            (t->flags & (PC_TAG_WHOLE | PC_TAG_MIXED | PC_TAG_INTERMEDIATE)) == PC_TAG_WHOLE;
+}
+
+static inline int pc_frame_training_scene(const PcFrameTag *t)
+{
+    if (!(t->valid & PC_TAG_HAS_ACTOR)) return t->pass == PC_TAG_PASS_SCENE;
+    return t->phase == PC_TAG_PHASE_REACTION && t->actor >= 1 && t->actor <= 4 &&
+           t->pass >= PC_TAG_PASS_TRAINING_MODEL && t->pass < PC_TAG_PASS_TRAINING_END;
 }
 
 static inline int pc_frame_training_draw(const PcFrameTag *t)
 {
     return pc_frame_training_picture(t) && (t->valid & PC_TAG_HAS_VIEW) && !t->view &&
-           (t->valid & PC_TAG_HAS_PASS) && !(t->valid & PC_TAG_HAS_ACTOR) &&
-           (t->pass == PC_TAG_PASS_SCENE || t->pass == PC_TAG_PASS_OVERLAY);
+           (t->valid & PC_TAG_HAS_PASS) && (pc_frame_training_scene(t) ||
+           (t->pass == PC_TAG_PASS_OVERLAY && !(t->valid & PC_TAG_HAS_ACTOR)));
 }
 
 typedef struct PcFrameCallbacks {

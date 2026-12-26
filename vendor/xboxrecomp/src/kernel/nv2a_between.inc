@@ -89,6 +89,7 @@ typedef struct {
     uint8_t shadow;                     /* the surface is depth alone */
     uint16_t subject;                   /* same player and view in this pair of steps, or 0 */
     uint8_t ball;                       /* group plus one, 0 for an unrelated draw */
+    uint8_t projected;                  /* Training projects a player onto a color surface */
 } BetweenDraw;
 typedef struct {
     PcReplayBall pose;                 /* copied from this update and view, by columns */
@@ -106,7 +107,8 @@ typedef struct {
     uint32_t n, banks, revision, phase, sequence, update, shot;
     int full;
     int metadata_only;                  /* no more attempts in this confirmed passage */
-    int pan_overlay;                    /* Training reached the boundary before the wipe and HUD */
+    int training_overlay;               /* Training reached the boundary before the wipe and HUD */
+    unsigned training_players;          /* identified visible players in a lesson result */
     int cut;                            /* the title marks a cut, a seek or a resume here */
     int placed;                         /* the title named the camera shot */
     uint32_t view_count;                /* views that the title composes, 0 if it does not say */
@@ -183,7 +185,7 @@ static int between_closed;              /* it is not one of those concerned */
 static int between_two;                 /* the last one was shown for two refreshes */
 static int between_log;
 static int between_replays;             /* they are included */
-static int between_training;            /* explicit loading and input wait only */
+static int between_training;            /* explicit loading, wait and result pictures only */
 static struct {                         /* ns, see above */
     uint64_t room, room_more;           /* 0: none */
     int phased;
@@ -253,7 +255,7 @@ static int between_mode(void)
                 mode = 0;
                 break;
             }
-            fprintf(stderr, "[BETWEEN] %s\n", !mode ? "no memory" : between_training ? "marked Training pans" :
+            fprintf(stderr, "[BETWEEN] %s\n", !mode ? "no memory" : between_training ? "marked Training pictures" :
                     mode == 1 ? "camera pan before a match" :
                     between_replays ? "camera pan before a match, walk-on, scenes between points and replays" :
                     "camera pan before a match, walk-on and scenes between points");
@@ -267,7 +269,8 @@ static int between_mode(void)
  * the scenes and replays that the match tags. The first scene is the walk-on. */
 static int between_wanted(const PcFrameTag *t)
 {
-    if (between_training) return pc_frame_training_draw(t);
+    if (between_training) return pc_frame_training_draw(t) &&
+        (t->phase != PC_TAG_PHASE_REACTION || between_mode() == 2);
     return (t->phase == PC_TAG_PHASE_INTRO && !mid.past_pan) ||
            (between_mode() == 2 && t->phase == PC_TAG_PHASE_REACTION) ||
            ((between_log || between_replays) && t->phase == PC_TAG_PHASE_REPLAY);
@@ -295,7 +298,8 @@ static int between_identified(const PcFrameTag *tag)
 static int between_endpoint(const BetweenStep *s, const PcFrameTag *tag)
 {
     if (between_interval(tag) != 2) return 0;
-    if (between_training && (!s->pan_overlay || !pc_frame_training_picture(tag))) return 0;
+    if (between_training && (!s->training_overlay || !pc_frame_training_picture(tag) ||
+        (s->phase == PC_TAG_PHASE_REACTION && !s->metadata_only && !s->training_players))) return 0;
     if (s->phase == PC_TAG_PHASE_INTRO && s->sequence == UINT32_MAX)
         return !(tag->flags & (PC_TAG_MIXED | PC_TAG_INTERMEDIATE)) && !(tag->valid & PC_TAG_HAS_SEQUENCE) &&
                (!(tag->valid & PC_TAG_HAS_PHASE) || tag->phase == PC_TAG_PHASE_UNKNOWN);
@@ -335,7 +339,8 @@ static void between_arm(void)
 static void between_reset_step(BetweenStep *s)
 {
     s->n = s->banks = s->revision = 0;
-    s->full = s->cut = s->placed = s->metadata_only = s->pan_overlay = 0;
+    s->full = s->cut = s->placed = s->metadata_only = s->training_overlay = 0;
+    s->training_players = 0;
     s->view_count = s->cut_views = s->ball_views = 0;
 }
 
@@ -368,10 +373,10 @@ static void between_tag(const PcFrameTag *t)
          * Wait for a completely marked picture before using it as history. */
         if (t->pass == PC_TAG_PASS_OVERLAY && between_on && (s->n || s->metadata_only) &&
             t->phase == s->phase && t->sequence == s->sequence && t->update == s->update) {
-            s->pan_overlay = 1;
+            s->training_overlay = 1;
             return;
         }
-        if (t->pass != PC_TAG_PASS_SCENE || s->pan_overlay ||
+        if (!pc_frame_training_scene(t) || s->training_overlay ||
             ((s->n || s->metadata_only) &&
              (t->phase != s->phase || t->sequence != s->sequence || t->update != s->update))) {
             between_close_picture(t->phase);
@@ -568,6 +573,14 @@ static void between_draw(const float *vertices, uint32_t count, uint32_t used, u
     if (d->actor || ball) d->key = between_actor_key(d->key, p, vertices, count, used, index, indices);
     d->view = (uint8_t)view;
     d->shadow = (uint8_t)interp_depth_only(s_gpu.format, s_gpu.color_offset);
+    d->projected = 0;
+    if (between_training && d->actor) {
+        /* A racket, its extra material traversal and its shadow can use
+         * the same mesh. Preserve the full visit and light identity. */
+        d->key = probe_mix(d->key, t->pass);
+        if (t->pass >= PC_TAG_PASS_TRAINING_CAST) d->projected = !d->shadow;
+        else if (!d->shadow) s->training_players |= 1u << t->actor;
+    }
     d->subject = 0;
     if (mid.recording) pgraph_d3d11_replay_id(s->n);
 }
@@ -920,7 +933,7 @@ static int between_subjects(const BetweenStep *old, BetweenStep *now, BetweenSea
         d->subject = 0;
         if (!d->actor || (mid.still & (1u << d->view)) || stiff[d->actor]) continue;
         const BetweenDraw *a = d->pair == BT_NONE ? NULL : &old->draw[d->pair];
-        if (!a || a->actor != d->actor || a->kind != d->kind || a->shadow != d->shadow ||
+        if (!a || a->actor != d->actor || a->kind != d->kind || a->shadow != d->shadow || a->projected != d->projected ||
             a->base != d->base || a->dots != d->dots) {
             stiff[d->actor] = 1;
             continue;
@@ -932,13 +945,19 @@ static int between_subjects(const BetweenStep *old, BetweenStep *now, BetweenSea
         }
         d->subject = *slot;
         BetweenSubject *subject = &mid.subject[*slot];
-        if (!d->shadow && d->kind != IP_SKINNED) continue;
+        if (!d->shadow && !d->projected && d->kind != IP_SKINNED) continue;
         double was[4][4], is[4][4];
         between_matrix(old, a, was);
         between_matrix(now, d, is);
         if (!between_finite(was) || !between_finite(is) ||
             (d->shadow && (between_deep(was) || between_deep(is)))) {
             stiff[d->actor] = 1;
+            continue;
+        }
+        /* A projected color draw has its own perspective matrix. It can
+         * follow the verified pose but never defines the body's camera. */
+        if (d->projected) {
+            if (!between_deep(was) || !between_deep(is)) stiff[d->actor] = 1;
             continue;
         }
         if (d->kind != IP_SKINNED) {
@@ -1333,7 +1352,7 @@ static int between_bank(uint32_t id, int light, const float **rows)
     /* Even with identical banks a carried object can also move its world matrix. */
     enum { BT_CAMERA = 1, BT_RIGID, BT_CARRIED, BT_SKINNED };
     const uint8_t how = !a ? BT_CAMERA : d->kind == IP_SKINNED ? BT_SKINNED :
-                        d->actor && !d->dots ? BT_CARRIED : BT_RIGID;
+                        d->actor && !d->dots && !d->projected ? BT_CARRIED : BT_RIGID;
     ++*(a ? &mid.own : &mid.camera);
     *rows = mid.out[0];
     if (mid.last_how == how && mid.last_bank == d->bank && mid.last_base == d->base && mid.last_dots == d->dots &&
@@ -1371,6 +1390,7 @@ static const char *between_passage(uint32_t phase, uint32_t sequence)
 {
     if (phase == PC_TAG_PHASE_LOAD) return "training-load";
     if (phase == PC_TAG_PHASE_INPUT_WAIT) return "training-wait";
+    if (between_training && phase == PC_TAG_PHASE_REACTION) return "training-result";
     return phase == PC_TAG_PHASE_INTRO ? "pan" : phase == PC_TAG_PHASE_REPLAY ? "replay" :
            sequence == 1 ? "walk-on" : "scene";
 }
@@ -2226,7 +2246,7 @@ static void between_show(const PcFrameTag *tag)
         } else if (now->phase == PC_TAG_PHASE_REPLAY && !between_replays) why = "replay";
         else if (!old->n) why = "first";
         else if (old->full || now->full) why = "too many draws";
-        else if (now->cut) why = "cut";
+        else if (now->cut || old->training_players != now->training_players) why = "cut";
         else if (mid.adrift) why = "camera not known";
         else if (old->phase != now->phase || old->sequence != now->sequence ||
                  (old->placed && now->placed && old->shot != now->shot)) why = "another shot";

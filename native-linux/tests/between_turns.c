@@ -269,7 +269,7 @@ void nv2a_pb_between_poll(void);
 #include "kernel/nv2a_between.inc"
 
 /* ── The title ─────────────────────────────────────────────────────────── */
-enum { PAN = 1, PAN_OPEN, PAN_MIXED };
+enum { PAN = 1, PAN_OPEN, PAN_MIXED, RESULT };
 typedef struct {
     uint32_t phase, sequence, interval; /* interval 0: 2 */
     int cut;
@@ -301,14 +301,19 @@ static void draws(uint32_t view, float cam, double size, uint32_t flags, int nam
         if (i >= 40 && shadow) memcpy(bank[99], (const float[4]){ 0, 0, 0, 1 }, sizeof bank[99]);
         ++bank_revision;
         mesh = i;
-        const uint32_t valid = current.valid;
+        const uint32_t valid = current.valid, pass = current.pass;
         current.flags = flags;
         if (named) current.valid |= PC_TAG_HAS_VIEW, current.view = view;
         if (i >= 40) current.valid |= PC_TAG_HAS_ACTOR, current.actor = i - 39;
+        if (i >= 40 && between_training) {
+            current.pass = PC_TAG_PASS_TRAINING_MODEL;
+            between_tag(&current);
+        }
         s_gpu.format = i >= 40 && shadow ? 0x0113u : 0x0128u;
         s_gpu.color_offset = i >= 40 && shadow == 1 ? 0 : 1;
         if (between_on) between_draw(point, 100, 1, 5, index, 12);
         current.valid = valid;
+        current.pass = pass;
         current.flags = 0;
     }
 }
@@ -333,10 +338,10 @@ static void picture(const Picture *asked)
     }
     if (p->cut) t.flags |= PC_TAG_DISCONTINUITY;
     if (p->training) {
-        t.valid = (t.valid & ~PC_TAG_HAS_SHOT) | PC_TAG_HAS_WORKER;
+        t.valid |= PC_TAG_HAS_WORKER;
         t.generation = 1;
         t.image = 5;
-        t.shot = 0;
+        if (t.phase != PC_TAG_PHASE_REACTION) t.valid &= ~PC_TAG_HAS_SHOT, t.shot = 0;
     }
     PcFrameTag packet = t;
     if (p->late_interval) packet.valid &= ~PC_TAG_HAS_INTERVAL;
@@ -354,7 +359,8 @@ static void picture(const Picture *asked)
         if (mid.later) between_later(0);
     }
     camera += 2;
-    draws(0, camera, 1, p->training ? t.flags : p->cut ? PC_TAG_DISCONTINUITY : 0, 1, 0, 0);
+    draws(0, camera, 1, p->training ? t.flags : p->cut ? PC_TAG_DISCONTINUITY : 0,
+          1, p->training == RESULT, 0);
     if (p->training && p->training != PAN_OPEN) {
         packet.pass = PC_TAG_PASS_OVERLAY;
         if (p->training == PAN_MIXED) ++packet.update;
@@ -854,6 +860,19 @@ static void check_training(void)
     run(LIVE(1), 3);
     CHECK(between_shown() == 6 && pose_reads == reads && !between_on && !mid.recording,
           "unmarked Training or lesson captured");
+    pan.phase = PC_TAG_PHASE_REACTION;
+    pan.interval = 2;
+    ++pan.sequence;
+    pan.cut = 1;
+    run(pan, 2);
+    CHECK(between_shown() == 6 && !mid.step[0]->n, "accepted a result with no visible player");
+    pan.training = RESULT;
+    run(pan, 3);
+    CHECK(between_shown() == 8 && !between_on && !mid.recording, "result gave %u", between_shown() - 6);
+    pan.training = PAN_OPEN;
+    pan.cut = 0;
+    run(pan, 1);
+    CHECK(between_shown() == 8 && !mid.step[0]->n, "result crossed incomplete picture");
     EXPECT(2, id, NOW);
     between_training = 0;
     between_replays = saved;

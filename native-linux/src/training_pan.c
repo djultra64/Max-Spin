@@ -1,4 +1,4 @@
-/* Original steps of the USA Training fly-over. Read-only guest access. djultra64. */
+/* Original steps of the USA Training fly-over and lesson result. Read-only guest access. djultra64. */
 #include "training_pan.h"
 #include "pc_frame_queue.h"
 #include "kernel/pc_frame_tag.h"
@@ -12,7 +12,7 @@ extern ptrdiff_t g_xbox_mem_offset;
 extern size_t g_xbox_total_ram;
 extern size_t xbox_GetMappedSize(void);
 
-enum { IDLE, CAMERA, SCENE, OVERLAY };
+enum { IDLE, CAMERA, SCENE, OVERLAY, TICK, ADVANCING, ADVANCED, UPDATED, DRAWING };
 /* Only the first verified 40CF0 entry can claim this worker. The
  * thread that started the title need not run the match loop. */
 static _Atomic int ready;
@@ -20,7 +20,7 @@ static atomic_flag claimed = ATOMIC_FLAG_INIT;
 static _Thread_local struct {
     PcFrameTag worker, tag;
     uint32_t app, serial, sequences, phase;
-    int stage, tracked, named;
+    int stage, tracked, named, adaptive;
     unsigned load, wait, complete, lost;
 } pan;
 
@@ -100,20 +100,23 @@ static void cut(void)
     close_sequence();
 }
 
-int topspin_training_init(int enabled)
+static void finish_result(void);
+
+int topspin_training_init(int mode)
 {
     PcFrameTag worker;
-    if (!enabled) return 0;
+    if (mode != 1 && mode != 2) return 0;
     pc_frame_tag_init(&worker);
     if (worker.version != PC_FRAME_TAG_VERSION || !(worker.valid & PC_TAG_HAS_WORKER) ||
         !worker.generation || worker.image != PC_IMAGE_TRAINING) return 0;
-    atomic_store_explicit(&ready, 1, memory_order_release);
+    atomic_store_explicit(&ready, mode, memory_order_release);
     return 1;
 }
 
 void topspin_training_enter(uint32_t app, uint32_t esp, uint32_t site)
 {
-    if (!atomic_load_explicit(&ready, memory_order_acquire)) return;
+    const int mode = atomic_load_explicit(&ready, memory_order_acquire);
+    if (!mode) return;
     if (pan.app) {
         topspin_training_leave();
         return;
@@ -123,9 +126,21 @@ void topspin_training_enter(uint32_t app, uint32_t esp, uint32_t site)
         if (atomic_flag_test_and_set_explicit(&claimed, memory_order_acquire)) return;
         pc_frame_tag_init(&pan.worker);
     }
+    finish_result();
+    pan.adaptive = mode == 2;
     pan.app = app;
     pan.phase = 0;
     pan.load = pan.wait = pan.complete = pan.lost = 0;
+}
+
+static void begin_step(int stage)
+{
+    if (!++pan.serial) {
+        close_sequence();
+        pan.serial = 1;
+    }
+    if (neutral()) pan.stage = stage;
+    else close_sequence();
 }
 
 void topspin_training_step(uint32_t app, uint32_t camera_return)
@@ -141,29 +156,11 @@ void topspin_training_step(uint32_t app, uint32_t camera_return)
     pan.phase = phase;
     if (phase == PC_TAG_PHASE_LOAD) ++pan.load;
     else ++pan.wait;
-    if (!++pan.serial) {
-        close_sequence();
-        pan.serial = 1;
-    }
-    if (!neutral()) {
-        close_sequence();
-        return;
-    }
-    pan.stage = CAMERA;
+    begin_step(CAMERA);
 }
 
-void topspin_training_scene(uint32_t app, uint32_t renderer, uint32_t esp)
+static void begin_scene(void)
 {
-    if (!pan.app) return;
-    /* Before pushing 3E481, the stack holds zero, saved ESI and the caller
-     * of 3E470. This pairs one camera call with exactly one original draw. */
-    const uint32_t caller = pan.phase == PC_TAG_PHASE_LOAD ? 0x40f22 : 0x41018;
-    if (pan.stage != CAMERA || app != pan.app || !ram(esp, 12) || word(esp) ||
-        word(esp + 4) != app || word(esp + 8) != caller || !stadium(app) ||
-        !ram(renderer, 4) || word(app + 4) != renderer) {
-        cut();
-        return;
-    }
     PcFrameTag tag = pan.worker;
     tag.valid |= PC_TAG_HAS_PHASE | PC_TAG_HAS_SEQUENCE | PC_TAG_HAS_UPDATE |
                  PC_TAG_HAS_VIEW | PC_TAG_HAS_VIEW_COUNT | PC_TAG_HAS_PASS;
@@ -173,6 +170,10 @@ void topspin_training_scene(uint32_t app, uint32_t renderer, uint32_t esp)
     tag.view_count = 1;
     tag.pass = PC_TAG_PASS_SCENE;
     tag.sequence = pan.tag.sequence;
+    if (pan.phase == PC_TAG_PHASE_REACTION) {
+        tag.valid |= PC_TAG_HAS_SHOT;
+        tag.shot = 1;                   /* each result sequence covers just one cut */
+    }
     const uint32_t at = cursor();
     if (at && !tag.sequence) {
         if (!++pan.sequences || pan.sequences == UINT32_MAX) pan.sequences = 1;
@@ -189,16 +190,40 @@ void topspin_training_scene(uint32_t app, uint32_t renderer, uint32_t esp)
     pan.stage = SCENE;
 }
 
-void topspin_training_overlay(uint32_t app)
+void topspin_training_scene(uint32_t app, uint32_t renderer, uint32_t esp)
 {
     if (!pan.app) return;
-    if (pan.stage != SCENE || app != pan.app || !stadium(app)) {
+    /* Before pushing 3E481, the stack holds zero, saved ESI and the caller
+     * of 3E470. This pairs one camera call with exactly one original draw. */
+    const uint32_t caller = pan.phase == PC_TAG_PHASE_LOAD ? 0x40f22 : 0x41018;
+    if (pan.stage != CAMERA || app != pan.app || !ram(esp, 12) || word(esp) ||
+        word(esp + 4) != app || word(esp + 8) != caller || !stadium(app) ||
+        !ram(renderer, 4) || word(app + 4) != renderer) {
         cut();
         return;
     }
+    begin_scene();
+}
+
+static void begin_overlay(void)
+{
     pan.tag.pass = PC_TAG_PASS_OVERLAY;
     if (mark(cursor(), &pan.tag)) pan.stage = OVERLAY;
     else cut();
+}
+
+void topspin_training_overlay(uint32_t app)
+{
+    if (!pan.app) return;
+    if (pan.stage == SCENE && app == pan.app && stadium(app)) begin_overlay();
+    else cut();
+}
+
+static void end_step(void)
+{
+    ++pan.complete;
+    pan.stage = IDLE;
+    if (!neutral()) close_sequence();
 }
 
 void topspin_training_end(uint32_t app)
@@ -210,9 +235,7 @@ void topspin_training_end(uint32_t app)
         cut();
         return;
     }
-    ++pan.complete;
-    pan.stage = IDLE;
-    if (!neutral()) close_sequence();
+    end_step();
 }
 
 void topspin_training_leave(void)
@@ -220,6 +243,7 @@ void topspin_training_leave(void)
     if (!pan.app) return;
     cut();
     pan.app = 0;
+    pan.phase = 0;
     fprintf(stderr, "[TRAINING-PAN] load=%u wait=%u tagged=%u lost-marks=%u\n",
             pan.load, pan.wait, pan.complete, pan.lost);
 }
@@ -229,3 +253,5 @@ void topspin_training_wrap(uint32_t at, uint32_t reset)
     /* The next PUT can commit the last neutral mark after the pan exits. */
     if (pan.worker.generation) pc_frame_tag_wrap(at, reset);
 }
+
+#include "training_result.inc"

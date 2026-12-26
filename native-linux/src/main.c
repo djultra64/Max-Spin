@@ -852,14 +852,14 @@ static void *run_guest(void *unused) {
     pthread_mutex_lock(&present_lock);
     if(atomic_load(&frame_closing)) { pthread_mutex_unlock(&present_lock); return NULL; }
 #if defined(TOPSPIN_NATIVE_INPUT) && defined(TOPSPIN_PC_COMMANDS) && defined(TOPSPIN_TAGGED_EXECUTOR)
-    /* Training publishes individual loading pictures. It never borrows a
+    /* Training publishes individually marked pictures. It never borrows a
      * replay slot or guesses a pan from unmarked work in a lesson. */
     const int pc_route = pc_image && pc_queue && pc_tick && pc_submit && pc_commands_tagging();
     const int match_between = pc_route && profile->image==PC_IMAGE_GAME;
     int pc_between = match_between;
 #ifdef TOPSPIN_TRAINING_PAN
-    pc_between = topspin_training_init(pc_route && profile->image==PC_IMAGE_TRAINING &&
-                                       pc_between_requested().mode);
+    pc_between = topspin_training_init(pc_route && profile->image==PC_IMAGE_TRAINING ?
+                                       pc_between_requested().mode : 0);
 #endif
     pc_vk_between_pairs(match_between && pc_between_requested().replays);
 #endif

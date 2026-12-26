@@ -751,8 +751,7 @@ static const PcFrameTag *probe_tag(void)
 
 static int probe_wanted(const PcFrameTag *t)
 {
-    if (t->phase == PC_TAG_PHASE_LOAD || t->phase == PC_TAG_PHASE_INPUT_WAIT)
-        return pc_frame_callbacks()->pan_source == PC_FRAME_PAN_TRAINING && pc_frame_training_draw(t);
+    if (pc_frame_callbacks()->pan_source == PC_FRAME_PAN_TRAINING) return pc_frame_training_draw(t);
     return t->phase == PC_TAG_PHASE_REPLAY || t->phase == PC_TAG_PHASE_REACTION || t->phase == PC_TAG_PHASE_INTRO;
 }
 
@@ -928,6 +927,7 @@ static void probe_begin(void)
     }
     unsigned view = t->valid & PC_TAG_HAS_VIEW && t->view < IP_VIEWS - 1 ? t->view : IP_VIEWS - 1;
     unsigned pass = t->valid & PC_TAG_HAS_PASS ? t->pass < IP_PASSES ? t->pass : IP_PASSES - 1 : 0;
+    if (t->pass >= PC_TAG_PASS_TRAINING_MODEL && t->pass < PC_TAG_PASS_TRAINING_END) pass = PC_TAG_PASS_SCENE;
     ProbeDraw *d = &s->draw[s->n];
     memset(d, 0, sizeof *d);
     d->next = d->match = d->program = IP_NONE;
@@ -1029,7 +1029,8 @@ static void probe_label(char *text, size_t size, const ProbeScope *s, int total)
     snprintf(text, size, "generation=%u image=%u scope=%s phase=%s %s=%u", worker.generation, worker.image,
              total ? "worker" : "sequence", s->phase == PC_TAG_PHASE_REPLAY ? "replay" :
              s->phase == PC_TAG_PHASE_LOAD ? "training-load" : s->phase == PC_TAG_PHASE_INPUT_WAIT ? "training-wait" :
-             s->phase == PC_TAG_PHASE_INTRO ? "pan" : "scene",
+             s->phase == PC_TAG_PHASE_INTRO ? "pan" :
+             pc_frame_callbacks()->pan_source == PC_FRAME_PAN_TRAINING ? "training-result" : "scene",
              total ? "sequences" : "seq", total ? s->count : s->sequence);
 }
 
