@@ -32,6 +32,16 @@ en cada paso. Una etiqueta imprecisa podría aplicar la cámara a la interfaz.
 Se exige una marca posterior en la misma actualización y se abandona la
 pareja si falta. Queda por observar la cobertura en una sesión del usuario.
 
+**G08 · Resultado de Training.** En `1E140` la lección activa entrega
+1/60 s al reloj y `12770` alterna actualización y dibujo. La petición
+de dos refrescos de `405F0` también sirve para una repetición. Para
+distinguir el resultado se exige la entrada de clase 1 de `49370`,
+grupo 16 o 17 en hexadecimal, y el avance simultáneo de grupo y plano
+en `490DC`. Los nueve planos locales de los dos conjuntos de animaciones
+terminan en una pose fija. `12C7E0` vuelve a escribir el penúltimo paso
+antes del incremento común. El siguiente dibujo de esa pose ya no puede
+ser el segundo extremo de un par.
+
 **G08 · Pelota en las repeticiones.** En los registros históricos W1 y W2
 hubo 5022 imágenes de repetición y 4980 aplicaciones de un registro. Una
 posición presente en memoria no basta para identificar una muestra nueva.

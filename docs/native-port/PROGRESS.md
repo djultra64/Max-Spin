@@ -132,6 +132,12 @@ diez copias de la estela normal de una repetición, la pelota y su sombra.
 Comprueba el orden temporal de las posiciones y evalúa cada copia sobre
 la trayectoria registrada. El orden de dibujo permanece intacto.
 
+La [revisión 24](VALIDATION.md#cadencia-revisión-24) permite a Adaptive
+añadir imágenes durante la victoria o derrota en Training. Cada plano
+necesita dos pasos consecutivos, con los mismos tenistas y luces. Una
+pausa, otra vista o la pose fija cierran la secuencia. La lección activa
+conserva su ritmo y los avisos se dibujan con sus datos originales.
+
 **0.3.0 · Jugadores en los cambios de cámara.** En algunos cortes el título
 oculta o mueve a los jugadores una o dos imágenes antes de mover la cámara. El
 presentador repite la imagen anterior en las escenas entre puntos y al terminar

@@ -25,6 +25,18 @@ fase y se corta ante una marca fallida. `pan_source` distingue Training de
 Game. El ejecutor exige una vista, actualización completa, intervalo dos y
 fin de escena confirmado. No reserva el turno siguiente para un original.
 
+**G08 · Resultado de Training.** Un segundo conjunto de nueve funciones
+de `TrainingPan.cmake` se verifica por separado. Si falla, se conservan
+las marcas de la panorámica. `training_result.inc` sigue el bucle desde
+`413F0` hasta `3F31C` y reserva una secuencia por plano. Identifica
+la ranura del jugador y siete llamadas de dibujo. El pase distingue las
+dos proyecciones de sombra y hasta ocho luces por proyección, con cotejo
+de sus posiciones tras la ordenación por distancia. Una luz adicional
+o una identidad dudosa impiden validar el plano. `nv2a_between.inc`
+separa las proyecciones sobre color de la cámara del jugador y exige
+que al menos un jugador visible llegue al ejecutor. El texto posterior
+a `3E5E8` queda fuera de la estimación de movimiento.
+
 **G08 · Interpolación de partidos.** En `main.c`, el registro del presentador
 depende de la imagen verificada, la cola, el reloj y el envío de comandos.
 En `nv2a_between.inc` se cotejan la fase, la secuencia y la actualización

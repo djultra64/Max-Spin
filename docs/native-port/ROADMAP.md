@@ -34,7 +34,10 @@ En Training, cotejar `[TRAINING-PAN]` con `training-load` y `training-wait`
 de `[BETWEEN]` en ambos sistemas cuando haya una sesión del usuario.
 Distinguir carga instantánea, transición activa, falta de marcas y rechazo
 por tiempo. Observar si el texto permanece fijo y la primera entrada en
-la lección responde sin demora.
+la lección responde sin demora. Para la victoria y la derrota con Adaptive,
+contrastar `[TRAINING-RESULT]` con `shown` de `training-result`. Revisar la
+raqueta, la sombra al cambiar de luz, la pose fija y el regreso al menú.
+Separar la ausencia de pasos válidos de los rechazos del presentador.
 
 En las repeticiones de saques, golpes y botes, contrastar `visible`,
 `matrices` y `sent` de `[REPLAY-BALL]`

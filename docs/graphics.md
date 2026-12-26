@@ -89,7 +89,7 @@ session's settings.
 
 | Mode | Where Max Spin tries to draw an extra frame |
 | --- | --- |
-| Adaptive | Opening camera pans in matches and Training, player entrances, scenes between points and match replays |
+| Adaptive | Opening camera pans, player entrances, scenes between points, match replays and Training result animations |
 | Pan only | Opening camera pans in matches and Training |
 | Off | Nowhere |
 
@@ -104,6 +104,11 @@ waits for input. Each part starts with an original frame. The renderer
 needs two complete views of the court in the same part to add a frame.
 It leaves the prompts and the timing of the lesson alone. A short load can
 finish before there is a pair to use.
+
+Adaptive also covers the moving part of a Training victory or defeat.
+The final still image keeps its original duration. A pause, a camera cut
+or a change in the lights casting the player's shadow can break a pair.
+The next complete shot can start a new one.
 
 In a replay, Max Spin can finish the original image and estimate that the
 extra one would miss its turn. If there is still time to spare, it skips at

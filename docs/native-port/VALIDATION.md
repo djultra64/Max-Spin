@@ -2,6 +2,27 @@
 
 ## Versión 0.3.0
 
+### Cadencia, revisión 24
+
+En `9e1d29e`, Windows y Linux completaron `training_pan` y `between_turns`
+con salida 0. En ambos sistemas el grupo 16 en hexadecimal llegó a su
+tercer paso móvil y se cerró antes de la pose fija. El 17 completó uno
+antes del cambio de luz. El ensayo de entrega añadió dos imágenes en tres
+pasos válidos y conservó el turno de cada original. Se rechazaron los casos
+sin jugador visible, con fase incompleta, reloj detenido, pausa o vista
+adicional. Las pruebas de CPU usaron memoria y comandos sintéticos.
+
+En Windows se comprobaron las 32 inserciones en copias de cinco unidades
+traducidas, incluida la publicación de comandos. Al alterar `76E50` en
+otra copia quedaron desactivadas las 23 nuevas y se mantuvieron las nueve
+anteriores. Se comprobó la sintaxis del host y de las cuatro unidades
+modificadas con los puntos de control de Windows. En Linux se usó GCC
+16.2.1 en Bazzite. Las 33 capacidades declaradas coinciden.
+
+Queda pendiente comprobar los dos resultados con imágenes del juego en
+ambos sistemas, incluida la proporción de pasos reconocidos, el movimiento
+de las sombras y el paso de la animación al texto final.
+
 ### Cadencia, revisión 23
 
 En Windows, con la estela enviada al emparejamiento general, el caso

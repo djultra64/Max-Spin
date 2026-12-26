@@ -365,7 +365,7 @@ steering state in `clock` and the measured output rate in `screen`.
 `RECOMP_SCANOUT=0` disables display timing and steering. With timing available,
 `RECOMP_SCANOUT_TRACE=<file>` records individual image results.
 
-### Training camera
+### Training camera and results
 
 When the opening camera finishes, `[TRAINING-PAN]` reports how many updates
 ran during loading (`load`) and while waiting for input (`wait`). The
@@ -373,6 +373,13 @@ ran during loading (`load`) and while waiting for input (`wait`). The
 `lost-marks` means the game could not place some markers in the command
 buffer. Check `shown` in `[BETWEEN] training-load` and `[BETWEEN] training-wait`
 for the extra frames actually drawn. A lesson can start without either pan.
+
+With Adaptive, `[TRAINING-RESULT]` reports the number of marked steps in a
+victory or defeat shot. The `group` value is hexadecimal (16 or 17). Look for
+`shown` in `[BETWEEN] training-result` to see how many extra frames reached
+presentation. A step needs a moving camera track, a confirmed player draw
+and an overlay boundary. The still pose at the end can remain on screen
+without increasing either count.
 
 ### Replays and scenes
 
