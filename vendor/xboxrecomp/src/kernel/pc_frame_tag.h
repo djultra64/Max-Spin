@@ -36,6 +36,10 @@ enum {
     PC_TAG_PHASES
 };
 
+/* Pass numbers published by the scene adapter. A known overlay keeps
+ * the new original's geometry, including the border of an inset. */
+enum { PC_TAG_PASS_NONE, PC_TAG_PASS_SCENE, PC_TAG_PASS_OVERLAY };
+
 /* PcFrameTag.valid. A field whose bit is clear is unknown and must read zero. */
 enum {
     PC_TAG_HAS_WORKER      = 1u << 0,   /* generation, image and leg */

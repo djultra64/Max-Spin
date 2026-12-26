@@ -59,6 +59,7 @@
  * pictures over up to M us late as well. */
 #include "../d3d/pc_vulkan.h"
 #include "pc_between_options.h"
+#include "nv2a_interp_geometry.h"
 #include "nv2a_between_late.h"
 #include "nv2a_between_hold.h"
 
@@ -82,7 +83,14 @@ typedef struct {
     uint16_t bank, program, pair;
     uint8_t kind, base, dots, actor;    /* actor: of a player, 0 for any other draw */
     uint8_t view;                       /* that the title named, or the last one */
+    uint8_t shadow;                     /* the surface is depth alone */
+    uint16_t subject;                   /* same player and view in this pair of steps, or 0 */
 } BetweenDraw;
+typedef struct {
+    uint16_t body, light;               /* skinned draw indices plus one, 0 if absent */
+    uint8_t actor, carried_shadow;
+    double relight[4][4];               /* old light space to the new one */
+} BetweenSubject;
 typedef struct {
     BetweenDraw draw[BT_DRAWS];
     float bank[BT_DRAWS][NV2A_VSH_CONSTANTS][4];   /* at most one revision per draw */
@@ -100,10 +108,11 @@ typedef struct { uint64_t ns[BT_TIMES]; uint32_t n; } BetweenTimes;
 typedef struct { BetweenTimes cpu, title, second; unsigned guess; } BetweenCosts;
 static struct {
     BetweenStep *step[2];               /* previous, current */
+    BetweenSubject subject[BT_DRAWS + 1]; /* only the entries used in a step are initialized */
     double half[BT_VIEWS][4][4];        /* for each view, clip position of the new step to the picture's */
     uint32_t views, still;              /* views of the new step; those of them without a movement */
     float out[NV2A_VSH_CONSTANTS][4];
-    uint16_t last_bank, last_pair_bank;
+    uint16_t last_bank, last_pair_bank, last_subject;
     uint8_t last_how, last_base, last_dots, last_view;
     uint8_t last_pair_base, last_pair_dots;
     BetweenCosts costs[2];              /* of a replay in the second */
@@ -329,14 +338,17 @@ static void between_tag(const PcFrameTag *t)
 
 /* The six corners of two triangles, for a draw that can cover its surface. The
  * renderer has to know that to tell whether anything was there before. */
-static void between_screen(const float *vertices, uint32_t used, uint32_t primitive, const uint16_t *index, uint32_t n)
+static void between_screen(const float *vertices, uint32_t count, uint32_t used, uint32_t primitive,
+                           const uint16_t *index, uint32_t n)
 {
     static const uint8_t strip[6] = { 0, 1, 2, 2, 1, 3 }, fan[6] = { 0, 1, 2, 0, 2, 3 };
     const uint32_t stride = 4u * (uint32_t)(used ? __builtin_popcount(used) : 1);
     float corner[6][4];
     if (!(primitive == 5 ? n == 6 : (primitive == 6 || primitive == 7 || primitive == 10) && n == 4)) return;
     for (unsigned i = 0; i < 6; ++i) {
-        const float *v = vertices + (size_t)index[primitive == 5 ? i : primitive == 6 ? strip[i] : fan[i]] * stride;
+        const uint16_t at = index[primitive == 5 ? i : primitive == 6 ? strip[i] : fan[i]];
+        if (at >= count) return;
+        const float *v = vertices + (size_t)at * stride;
         float in[16][4];
         NvVshOutput out;
         for (unsigned a = 0; a < 16; ++a)
@@ -361,14 +373,41 @@ static void between_bone(const ProbeProgram *p, const float bank[NV2A_VSH_CONSTA
     out[3] = 0;
     if (!(used & (1u << input))) return;
     const float a = v[4u * (unsigned)__builtin_popcount(used & ((1u << input) - 1u)) + p->part[p->n_index - 1]];
-    /* The first bone is at -96, the start of the constants. */
-    if (!(a >= -96.0f && a < 94.0f)) return;
-    const unsigned row = (unsigned)(a + 96.001f);
-    /* The bias can carry a fractional address into the next row. */
-    if (row > NV2A_VSH_CONSTANTS - 3u) return;
+    const int row = interp_bone_row(a);
+    if (row < 0) return;
     for (unsigned r = 0; r < 3; ++r)
         out[r] = bank[row + r][0] * v[0] + bank[row + r][1] * v[1] + bank[row + r][2] * v[2] + bank[row + r][3] * v[3];
     out[3] = 1;
+}
+
+/* Player meshes can share a shader, texture and draw size. A different
+ * local position, index order or bone address rules out reusing that
+ * pose. Leave rewritten vertices in the crowd and effects out of this. */
+static uint64_t between_actor_key(uint64_t key, const ProbeProgram *program, const float *vertices,
+                                  uint32_t count, uint32_t used, const uint16_t *index, uint32_t indices)
+{
+    const unsigned stride = used ? 4u * (unsigned)__builtin_popcount(used) : 4u;
+    key = probe_mix(key, used);
+    for (unsigned sample = 0; sample < 3 && sample < count; ++sample) {
+        const uint32_t at = !sample ? 0 : sample == 1 ? count / 2 : count - 1;
+        const float *v = vertices + (size_t)at * stride;
+        uint64_t xy, zw;
+        memcpy(&xy, v, sizeof xy);
+        memcpy(&zw, v + 2, sizeof zw);
+        key = probe_mix(probe_mix(key, xy), zw);
+        if (program->kind == IP_SKINNED) {
+            for (unsigned j = 0; j < program->n_index; ++j) {
+                const unsigned bit = 1u << program->input[j];
+                if (!(used & bit)) continue;
+                const unsigned col = 4u * (unsigned)__builtin_popcount(used & (bit - 1u)) + program->part[j];
+                key = probe_mix(key, (uint32_t)interp_bone_row(v[col]));
+            }
+        }
+    }
+    if (index && indices)
+        key = probe_mix(key, (uint64_t)index[0] | (uint64_t)index[indices / 2] << 16 |
+                             (uint64_t)index[indices - 1] << 32);
+    return key;
 }
 
 /* A mesh as the renderer is about to receive it. */
@@ -377,7 +416,8 @@ static void between_draw(const float *vertices, uint32_t count, uint32_t used, u
 {
     BetweenStep *s = mid.step[1];
     const PcFrameTag *t = probe_tag();
-    if (mid.recording && indices <= 6) between_screen(vertices, used, primitive, index, indices);
+    if (!vertices || !count) return;
+    if (mid.recording && index && indices <= 6) between_screen(vertices, count, used, primitive, index, indices);
     if (!between_wanted(t) || (t->flags & PC_TAG_MIXED)) {
         ++between_loose;
         return;
@@ -396,6 +436,9 @@ static void between_draw(const float *vertices, uint32_t count, uint32_t used, u
     s->placed |= (t->valid & PC_TAG_HAS_SHOT) != 0;
     if (t->valid & PC_TAG_HAS_VIEW_COUNT && t->view_count > s->view_count) s->view_count = t->view_count;
     if (t->valid & PC_TAG_HAS_VIEW && t->flags & PC_TAG_VIEW_CUT) s->cut_views |= 1u << (t->view & 31u);
+    /* The renderer still repeats these commands with the original's
+     * constants. Never use the HUD to estimate a camera or animate it. */
+    if ((t->valid & PC_TAG_HAS_PASS) && t->pass == PC_TAG_PASS_OVERLAY) return;
     if (s->n == BT_DRAWS) {
         s->full = 1;
         return;
@@ -428,7 +471,10 @@ static void between_draw(const float *vertices, uint32_t count, uint32_t used, u
     d->base = p->base;
     d->dots = p->dots;
     d->actor = t->valid & PC_TAG_HAS_ACTOR ? (uint8_t)(128u | t->actor) : 0;
+    if (d->actor) d->key = between_actor_key(d->key, p, vertices, count, used, index, indices);
     d->view = (uint8_t)view;
+    d->shadow = (uint8_t)interp_depth_only(s_gpu.format, s_gpu.color_offset);
+    d->subject = 0;
     if (mid.recording) pgraph_d3d11_replay_id(s->n);
 }
 
@@ -444,6 +490,14 @@ static void between_matrix(const BetweenStep *s, const BetweenDraw *d, double m[
 static int between_deep(const double m[4][4])
 {
     return fabs(m[3][0]) + fabs(m[3][1]) + fabs(m[3][2]) > 1e-9;
+}
+
+static int between_finite(const double m[4][4])
+{
+    for (unsigned r = 0; r < 4; ++r)
+        for (unsigned c = 0; c < 4; ++c)
+            if (!isfinite(m[r][c])) return 0;
+    return 1;
 }
 
 static int between_invert(const double in[4][4], double out[4][4])
@@ -468,7 +522,7 @@ static int between_invert(const double in[4][4], double out[4][4])
         }
     }
     for (unsigned r = 0; r < 4; ++r) for (unsigned c = 0; c < 4; ++c) out[r][c] = a[r][c + 4];
-    return 1;
+    return between_finite(out);
 }
 
 static void between_multiply(const double a[4][4], const double b[4][4], double out[4][4])
@@ -489,6 +543,7 @@ static int between_same(const double whole[4][4], const double now[4][4], const 
     for (unsigned c = 0; c < 4; ++c) {
         double most = 0, off = 0;
         for (unsigned r = 0; r < 4; ++r) {
+            if (!isfinite(old[r][c]) || !isfinite(at[r][c])) return 0;
             most = fmax(most, fabs(old[r][c]));
             off = fmax(off, fabs(old[r][c] - at[r][c]));
         }
@@ -642,7 +697,8 @@ static int between_shared_shadow(const BetweenStep *now)
         double m[4][4];
         if (!d->actor) continue;
         between_matrix(now, d, m);
-        uint32_t *views = between_deep(m) ? players : shadows;
+        if (!d->shadow && !between_deep(m)) continue;
+        uint32_t *views = d->shadow ? shadows : players;
         views[d->actor] |= 1u << d->view;
         views[0] |= 1u << d->view;      /* also keep the whole-view veto */
     }
@@ -733,6 +789,88 @@ static double between_moved(const BetweenStep *old, const BetweenDraw *a, const 
     return sqrt(sum);
 }
 
+/* A skinned mesh supplies a transform from the world to the camera or
+ * light. All the parts used as a reference must agree at both ends. */
+static int between_equal_matrix(const BetweenStep *step, const BetweenDraw *a, const BetweenDraw *b)
+{
+    if (a->dots != b->dots) return 0;
+    for (unsigned r = 0; r < 4; ++r)
+        for (unsigned c = 0; c < 4; ++c)
+            if (step->bank[a->bank][a->base + r][c] != step->bank[b->bank][b->base + r][c]) return 0;
+    return 1;
+}
+
+/* Establish the light transform once per player in each view, before
+ * moving any part. A flat draw into a color surface is never a light. */
+static int between_light(const BetweenStep *old, const BetweenStep *now, BetweenSubject *subject)
+{
+    if (!subject->light || subject->light == BT_NONE) return 0;
+    const BetweenDraw *d = &now->draw[subject->light - 1];
+    double a[4][4], b[4][4], inverse[4][4];
+    between_matrix(old, &old->draw[d->pair], a);
+    between_matrix(now, d, b);
+    if (!between_invert(b, inverse) || !between_invert(a, inverse)) return 0;
+    between_multiply(b, inverse, subject->relight);
+    return between_finite(subject->relight) && between_same(subject->relight, a, b);
+}
+
+static int between_subjects(const BetweenStep *old, BetweenStep *now, BetweenSearch *search)
+{
+    static uint16_t by_view[BT_VIEWS][256];
+    uint8_t stiff[256] = {0};
+    unsigned count = 0;
+    memset(by_view, 0, sizeof by_view);
+    for (uint32_t i = 0; i < now->n; ++i) {
+        BetweenDraw *d = &now->draw[i];
+        if (!(i & 255u) && !between_search_room(search)) return 0;
+        d->subject = 0;
+        if (!d->actor || (mid.still & (1u << d->view)) || stiff[d->actor]) continue;
+        const BetweenDraw *a = d->pair == BT_NONE ? NULL : &old->draw[d->pair];
+        if (!a || a->actor != d->actor || a->kind != d->kind || a->shadow != d->shadow ||
+            a->base != d->base || a->dots != d->dots) {
+            stiff[d->actor] = 1;
+            continue;
+        }
+        uint16_t *slot = &by_view[d->view][d->actor];
+        if (!*slot) {
+            *slot = (uint16_t)++count;    /* at most one new subject per draw */
+            mid.subject[*slot] = (BetweenSubject){ .actor = d->actor };
+        }
+        d->subject = *slot;
+        BetweenSubject *subject = &mid.subject[*slot];
+        if (!d->shadow && d->kind != IP_SKINNED) continue;
+        double was[4][4], is[4][4];
+        between_matrix(old, a, was);
+        between_matrix(now, d, is);
+        if (!between_finite(was) || !between_finite(is) ||
+            (d->shadow && (between_deep(was) || between_deep(is)))) {
+            stiff[d->actor] = 1;
+            continue;
+        }
+        if (d->kind != IP_SKINNED) {
+            subject->carried_shadow = 1;
+            continue;
+        }
+        if (!d->shadow && (!between_deep(was) || !between_deep(is))) continue;
+        uint16_t *ref = d->shadow ? &subject->light : &subject->body;
+        if (!*ref) *ref = (uint16_t)(i + 1);
+        else if (*ref != BT_NONE) {
+            const BetweenDraw *first = &now->draw[*ref - 1];
+            if (!between_equal_matrix(now, d, first) || !between_equal_matrix(old, a, &old->draw[first->pair]))
+                *ref = BT_NONE;
+        }
+    }
+    for (unsigned i = 1; i <= count; ++i) {
+        BetweenSubject *s = &mid.subject[i];
+        if (!(i & 63u) && !between_search_room(search)) return 0;
+        if (!stiff[s->actor] && s->carried_shadow && !between_light(old, now, s)) stiff[s->actor] = 1;
+    }
+    for (uint32_t i = 0; i < now->n; ++i)
+        if (stiff[now->draw[i].actor]) now->draw[i].pair = BT_NONE;
+    for (unsigned a = 1; a < 256; ++a) mid.stiff += stiff[a];
+    return 1;
+}
+
 /* Many draws look the same: spectators share a few bodies. When one leaves the
  * view the others are paired with their neighbors, and would be drawn between
  * two seats. So a pair must also be near each other, and no older draw serves
@@ -750,7 +888,6 @@ static int between_settle(BetweenStep *old, BetweenStep *now, BetweenSearch *sea
     static uint16_t next[BT_DRAWS];
     uint16_t head[BUCKETS];
     unsigned n = 0, visits = 0, again = 0, lone = 0;
-    uint8_t stiff[256] = {0};
     for (uint32_t j = 0; j < old->n; ++j) old->draw[j].pair = BT_NONE;      /* here: who has it */
     for (uint32_t i = 0; i < now->n; ++i) {
         BetweenDraw *d = &now->draw[i];
@@ -817,12 +954,7 @@ static int between_settle(BetweenStep *old, BetweenStep *now, BetweenSearch *sea
             a->pair = i;
         } else ++lone;
     }
-    for (uint32_t i = 0; i < now->n; ++i)
-        if (now->draw[i].actor && now->draw[i].pair == BT_NONE && !(mid.still & (1u << now->draw[i].view)))
-            stiff[now->draw[i].actor] = 1;
-    for (uint32_t i = 0; i < now->n; ++i)
-        if (stiff[now->draw[i].actor]) now->draw[i].pair = BT_NONE;
-    for (unsigned a = 1; a < 256; ++a) mid.stiff += stiff[a];
+    if (!between_subjects(old, now, search)) return 0;
     mid.again += again;
     mid.lone += lone;
     return 1;
@@ -845,23 +977,35 @@ static int between_world(const float bank[NV2A_VSH_CONSTANTS][4], unsigned first
         const float size = bank[r][0] * bank[r][0] + bank[r][1] * bank[r][1] + bank[r][2] * bank[r][2];
         if (bank[r][3] != 0 || !(size > 0.04f && size < 25.0f)) return 0;
     }
-    return bank[first + 3][3] == 1.0f;
+    return bank[first + 3][3] == 1.0f && isfinite(bank[first + 3][0]) &&
+           isfinite(bank[first + 3][1]) && isfinite(bank[first + 3][2]);
 }
 
-/* The two light matrices of the player whose shadow this draw is part of, in
- * the same view: another one can have another light. Its skinned draws have nothing else in theirs: their bones lead to the world. */
-static int between_light(const BetweenStep *old, const BetweenStep *now, const BetweenDraw *d,
-                         double was[4][4], double is[4][4])
+/* A hand moves in the world and is then projected by the halfway camera.
+ * Do the same for the racket if the body's camera and the object's world
+ * transform reproduce both original projections. Otherwise keep the
+ * midpoint of the two composed matrices already in m. */
+static void between_carried(const BetweenDraw *d, const BetweenDraw *a, const double b[4][4], double m[4][4])
 {
-    for (uint32_t i = 0; i < now->n; ++i) {
-        const BetweenDraw *l = &now->draw[i];
-        if (l->kind != IP_SKINNED || l->actor != d->actor || l->view != d->view || l->pair == BT_NONE) continue;
-        between_matrix(now, l, is);
-        if (between_deep(is)) continue;
-        between_matrix(old, &old->draw[l->pair], was);
-        return 1;
+    const BetweenStep *old = mid.step[0], *now = mid.step[1];
+    const uint16_t ref = mid.subject[d->subject].body;
+    if (!ref || ref == BT_NONE) return;
+    const BetweenDraw *body = &now->draw[ref - 1];
+    double p[4][4], q[4][4], x[4][4], y[4][4], original[4][4], camera[4][4];
+    between_matrix(old, &old->draw[body->pair], p);
+    between_matrix(now, body, q);
+    between_matrix(old, a, original);
+    for (unsigned r = 0; r < 4; ++r) for (unsigned c = 0; c < 4; ++c) {
+        x[r][c] = old->bank[a->bank][a->base + 4u + c][r];
+        y[r][c] = now->bank[d->bank][d->base + 4u + c][r];
+        camera[r][c] = 2 * mid.half[d->view][r][c] - (r == c);
     }
-    return 0;
+    if (!between_same(camera, q, p) || !between_same(p, x, original) || !between_same(q, y, b)) return;
+    for (unsigned r = 0; r < 4; ++r) for (unsigned c = 0; c < 4; ++c) {
+        p[r][c] = 0.5 * (p[r][c] + q[r][c]);
+        x[r][c] = 0.5 * (x[r][c] + y[r][c]);
+    }
+    between_multiply(p, x, m);
 }
 
 /* A draw into a shadow map: the player halfway, under the light of the new
@@ -869,16 +1013,14 @@ static int between_light(const BetweenStep *old, const BetweenStep *now, const B
 static int between_cast(const BetweenDraw *d, const BetweenDraw *a, const double b[4][4], const float **rows)
 {
     const BetweenStep *old = mid.step[0], *now = mid.step[1];
-    if (!a || !d->actor || between_deep(b)) return 0;
+    if (!a || !d->actor || !d->subject || !d->shadow || !a->shadow || between_deep(b)) return 0;
     memcpy(mid.out, now->bank[d->bank], sizeof mid.out);
     mid.last_how = 0;
     if (d->kind == IP_SKINNED) between_bones(d, old->bank[a->bank]);
     else {
-        double x[4][4], was[4][4], is[4][4], back[4][4], turn[4][4], half[4][4];
-        if (!between_light(old, now, d, was, is) || !between_invert(was, back)) return 0;
+        double x[4][4], half[4][4];
         between_matrix(old, a, x);
-        between_multiply(is, back, turn);
-        between_multiply(turn, x, half);
+        between_multiply(mid.subject[d->subject].relight, x, half);
         for (unsigned r = 0; r < 4; ++r)
             for (unsigned c = 0; c < 4; ++c)
                 *(d->dots ? &mid.out[d->base + r][c] : &mid.out[d->base + c][r]) = (float)(0.5 * (half[r][c] + b[r][c]));
@@ -898,7 +1040,7 @@ static int between_bank(uint32_t id, int light, const float **rows)
     between_matrix(now, d, b);
     if (light) return between_cast(d, a, b, rows);
     /* Flat text: equal letters pair with their neighbour when a line changes. */
-    if (!between_deep(b) || mid.still & (1u << d->view)) return 0;
+    if (d->shadow || !between_deep(b) || mid.still & (1u << d->view)) return 0;
     /* Even with identical banks a carried object can also move its world matrix. */
     enum { BT_CAMERA = 1, BT_RIGID, BT_CARRIED, BT_SKINNED };
     const uint8_t how = !a ? BT_CAMERA : d->kind == IP_SKINNED ? BT_SKINNED :
@@ -906,9 +1048,11 @@ static int between_bank(uint32_t id, int light, const float **rows)
     ++*(a ? &mid.own : &mid.camera);
     *rows = mid.out[0];
     if (mid.last_how == how && mid.last_bank == d->bank && mid.last_base == d->base && mid.last_dots == d->dots &&
+        (how != BT_CARRIED || mid.last_subject == d->subject) &&
         mid.last_view == d->view && (!a || (mid.last_pair_bank == a->bank && mid.last_pair_base == a->base &&
                                            mid.last_pair_dots == a->dots))) return 2;
     mid.last_how = how;
+    mid.last_subject = d->subject;
     mid.last_bank = d->bank;
     mid.last_base = d->base;
     mid.last_dots = d->dots;
@@ -922,9 +1066,12 @@ static int between_bank(uint32_t id, int light, const float **rows)
     } else between_multiply(mid.half[d->view], b, m);
     memcpy(mid.out, now->bank[d->bank], sizeof mid.out);
     if (how == BT_SKINNED) between_bones(d, old->bank[a->bank]);
-    else if (how == BT_CARRIED && between_world(mid.out, d->base + 4u) && between_world(old->bank[a->bank], d->base + 4u))
-        for (unsigned r = d->base + 4u; r < d->base + 8u; ++r)
-            for (unsigned c = 0; c < 4; ++c) mid.out[r][c] = 0.5f * (mid.out[r][c] + old->bank[a->bank][r][c]);
+    else if (how == BT_CARRIED && between_world(mid.out, d->base + 4u) && between_world(old->bank[a->bank], a->base + 4u)) {
+        between_carried(d, a, b, m);
+        for (unsigned r = 4; r < 8; ++r)
+            for (unsigned c = 0; c < 4; ++c)
+                mid.out[d->base + r][c] = (float)(0.5 * ((double)mid.out[d->base + r][c] + old->bank[a->bank][a->base + r][c]));
+    }
     for (unsigned r = 0; r < 4; ++r)
         for (unsigned c = 0; c < 4; ++c)
             *(d->dots ? &mid.out[d->base + r][c] : &mid.out[d->base + c][r]) = (float)m[r][c];

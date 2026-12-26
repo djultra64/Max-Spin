@@ -14,6 +14,7 @@
  *
  * The executor thread owns everything here. The host may print the summaries
  * at shutdown once cost_owner is sealed, so they only change while it is held. */
+#include "nv2a_interp_geometry.h"
 
 enum {
     IP_STEPS = 3, IP_DRAWS = 2560, IP_ROWS = 65536,
@@ -352,8 +353,8 @@ static void probe_mesh(const float *vertices, uint32_t count, uint32_t used,
         }
         for (uint32_t v = 0; v < count; ++v)
             for (unsigned i = 0; i < p->n_index; ++i) {
-                float a = vertices[(size_t)v * pitch + column[i]] + 96.001f;
-                if (a >= 0.0f && a < 192.0f) slot[(unsigned)a >> 6] |= UINT64_C(1) << ((unsigned)a & 63);
+                const int a = interp_palette_row(vertices[(size_t)v * pitch + column[i]]);
+                if (a >= 0) slot[a >> 6] |= UINT64_C(1) << (a & 63);
             }
         for (unsigned a = 0; a < 192; ++a) {
             if (!((slot[a >> 6] >> (a & 63)) & 1u)) continue;
@@ -368,7 +369,7 @@ static void probe_mesh(const float *vertices, uint32_t count, uint32_t used,
          * places its bones give it, so its error cannot be larger. */
         for (unsigned i = 0; i < IP_POINTS; ++i) {
             float a = vertices[(size_t)probe_pick(i, IP_POINTS, count) * pitch + column[p->n_index - 1]];
-            d->bone[i] = a > -96.0f && a < 94.0f ? (int16_t)(a + 96.001f) : (int16_t)-1;
+            d->bone[i] = (int16_t)interp_bone_row(a);
         }
     }
     d->first_row = s->n_rows;
@@ -863,6 +864,7 @@ static uint64_t probe_signature(unsigned list, unsigned actor, unsigned inlined,
     word[n++] = nv2a_vsh_active() ? nv2a_vsh_program_hash() : 0;
     word[n++] = sized ? s_gpu.clip_w | s_gpu.clip_h << 16 : 0;
     word[n++] = s_gpu.format;
+    word[n++] = (uint32_t)interp_depth_only(s_gpu.format, s_gpu.color_offset);
     word[n++] = s_gpu.blend_enable | s_gpu.depth_test << 1 | s_gpu.depth_mask << 2 | s_gpu.alpha_test << 3;
     word[n++] = s_gpu.blend_sfactor | s_gpu.blend_dfactor << 16;
     word[n++] = s_gpu.blend_equation;

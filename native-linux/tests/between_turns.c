@@ -247,7 +247,7 @@ enum { IP_EMPTY, IP_FLAT, IP_RIGID, IP_SKINNED, IP_ODD, IP_SCREEN, IP_KINDS };
 enum { IP_NONE = 0xffff };
 typedef struct { uint8_t kind, base, dots, n_index, input[4], part[4]; } ProbeProgram;
 static struct { ProbeProgram program[4]; } probe = { .program = { [1] = { IP_RIGID, 96, 1, 0, {0}, {0} } } };
-static struct { uint32_t imm_count, inline_count; } s_gpu;
+static struct { uint32_t imm_count, inline_count, format, color_offset; } s_gpu;
 typedef Nv2aVshOutput NvVshOutput;
 static PcFrameTag current, staged;      /* of the draw and the flip request */
 static float bank[NV2A_VSH_CONSTANTS][4];
@@ -282,7 +282,7 @@ static uint64_t slot_of[4096];
 /* 40 things that stand still, seen by a camera that moves with each step. */
 static void draws(uint32_t view, float cam, double size, uint32_t flags, int named, unsigned actors, int shadow)
 {
-    static const float point[4] = { 1, 1, 1, 1 };
+    static const float point[100 * 4] = { 1, 1, 1, 1 };
     static const uint16_t index[12];
     for (unsigned i = 0; i < 40u + actors; ++i) {
         const float x = (float)(i % 8) * 90 - 300, y = (float)(i / 8) * 60 - 100, z = 900 + (float)(i % 5) * 40;
@@ -298,6 +298,8 @@ static void draws(uint32_t view, float cam, double size, uint32_t flags, int nam
         current.flags = flags;
         if (named) current.valid |= PC_TAG_HAS_VIEW, current.view = view;
         if (i >= 40) current.valid |= PC_TAG_HAS_ACTOR, current.actor = i - 39;
+        s_gpu.format = i >= 40 && shadow ? 0x0113u : 0x0128u;
+        s_gpu.color_offset = i >= 40 && shadow == 1 ? 0 : 1;
         if (between_on) between_draw(point, 100, 1, 5, index, 12);
         current.valid = valid;
         current.flags = 0;
@@ -1221,7 +1223,7 @@ static void check_views(void)
     /* The view that fills the picture cuts by itself. */
     BEGIN();
     BetweenStep *old = mid.step[0], *new = mid.step[1];
-    for (unsigned shadow = 0; shadow < 4; ++shadow) {
+    for (unsigned shadow = 0; shadow < 5; ++shadow) {
         for (unsigned s = 0; s < 2; ++s) {
             current = (PcFrameTag){ .valid = PC_TAG_HAS_PHASE | PC_TAG_HAS_VIEW_COUNT, .phase = PC_TAG_PHASE_REPLAY,
                                     .sequence = 1, .view_count = 2 };
@@ -1232,13 +1234,14 @@ static void check_views(void)
             camera += 2;
             draws(0, camera, 1, 0, 1, 2, 1);            /* two shadows of players in the first */
             draws(1, camera, 0.3, s ? PC_TAG_VIEW_CUT : 0, 1, shadow ? 2 : 0, 0);
-            if (shadow >= 2) draws(1, camera, 0.3, 0, 1, shadow == 2 ? 2 : 1, 1);
+            if (shadow >= 2) draws(1, camera, 0.3, 0, 1, shadow == 3 ? 1 : 2, shadow == 4 ? 2 : 1);
         }
         mid.step[0] = old;
         for (uint32_t i = 0; i < new->n; ++i) new->draw[i].pair = BT_NONE;
         between_pair(old, new, NULL);
         const int ok = between_camera(old, new, NULL);
-        /* No players, no local shadows, both local shadows, or only one. */
+        /* No players, no local shadows, both local shadows, only one,
+         * or two flat draws into a color surface of the same format. */
         CHECK(ok == (shadow == 0 || shadow == 2), "shadow %u: %d, %s", shadow, ok, mid.why ? mid.why : "");
         new->cut_views = 1;
         CHECK(!between_camera(old, new, NULL) && !strcmp(mid.why, "cut"), "a cut of the first view");
@@ -1336,6 +1339,127 @@ static void check_camera_search(void)
     CHECK(between_camera_of(a, b, 0, NULL), "motion below the cut");
 }
 
+static void check_actor_geometry(void)
+{
+    BEGIN();
+    CHECK(interp_bone_row(-96.0f) == 0 && interp_bone_row(-95.0005f) == 1 &&
+          interp_bone_row(93.998f) == 189 && interp_bone_row(93.9995f) < 0 &&
+          interp_bone_row(-97.0f) < 0 && interp_bone_row(NAN) < 0 && interp_bone_row(INFINITY) < 0,
+          "bone rows must follow ARL with three readable rows");
+    const ProbeProgram pose = { .kind = IP_SKINNED, .n_index = 1, .input = {1} };
+    float verts[24] = {0};
+    uint16_t order[] = {0,1,2};
+    const uint64_t key = between_actor_key(9, &pose, verts, 3, 3, order, 3);
+    verts[12] = 3;
+    CHECK(key != between_actor_key(9, &pose, verts, 3, 3, order, 3), "bone assignment ignored");
+    verts[12] = 0;
+    verts[17] = 2;
+    CHECK(key != between_actor_key(9, &pose, verts, 3, 3, order, 3), "mesh position ignored");
+    verts[17] = 0;
+    order[1] = 2;
+    CHECK(key != between_actor_key(9, &pose, verts, 3, 3, order, 3), "mesh topology ignored");
+    order[1] = 1;
+    CHECK(key == between_actor_key(9, &pose, verts, 3, 3, order, 3), "stable player mesh");
+
+    current = (PcFrameTag){ .valid = PC_TAG_HAS_PHASE | PC_TAG_HAS_UPDATE | PC_TAG_HAS_SEQUENCE | PC_TAG_HAS_PASS,
+        .phase = PC_TAG_PHASE_REACTION, .sequence = 2, .update = 2, .pass = PC_TAG_PASS_OVERLAY };
+    mid.recording = 1;
+    const unsigned ids = v.replay_ids;
+    between_draw(verts, 3, 3, 5, order, 3);
+    CHECK(!mid.step[1]->n && v.replay_ids == ids, "assigned a camera to the overlay");
+    current.pass = PC_TAG_PASS_SCENE;
+    s_gpu.format = 0x0113;
+    s_gpu.color_offset = 1;
+    between_draw(verts, 3, 3, 5, order, 3);
+    s_gpu.color_offset = 0;
+    between_draw(verts, 3, 3, 5, order, 3);
+    CHECK(mid.step[1]->n == 2 && !mid.step[1]->draw[0].shadow && mid.step[1]->draw[1].shadow &&
+          v.replay_ids == ids + 2, "color and depth are different targets");
+}
+
+/* X zoom 1 -> 1.2, grip 0 -> 100 cm. Projecting the halfway grip places
+ * it at 55, while averaging the composed endpoints puts it at 60. */
+static void check_grip(void)
+{
+    BEGIN();
+    BetweenStep *a = mid.step[0], *b = mid.step[1];
+    for (unsigned s = 0; s < 2; ++s) {
+        BetweenStep *step = s ? b : a;
+        step->n = 3;
+        step->banks = 2;
+        memset(step->bank, 0, 2 * sizeof step->bank[0]);
+        const float x = s ? 100 : 0, zoom = s ? 1.2f : 1;
+        const float p[4][4] = { {zoom}, {0,1}, {0,0,1,990}, {0,0,1,1000} };
+        memcpy(step->bank[0][97], p, sizeof p);
+        step->bank[0][0][3] = x;
+        for (unsigned i = 0; i < 4; ++i) {
+            step->bank[1][101+i][i] = 1;
+            for (unsigned j = 0; j < 4; ++j) step->bank[1][97+i][j] = p[j][i];
+        }
+        step->bank[1][100][0] = zoom * x;
+        step->bank[1][104][0] = x;
+        step->draw[0] = (BetweenDraw){ .key = 1, .kind = IP_SKINNED, .actor = 129, .base = 97, .dots = 1,
+                                       .point = {x,0,0,1}, .pair = 0 };
+        step->draw[1] = (BetweenDraw){ .key = 2, .kind = IP_RIGID, .actor = 129, .base = 97, .bank = 1,
+                                       .point = {0,0,0,1}, .pair = 1 };
+        step->draw[2] = step->draw[1];
+        step->draw[2].key = 3;
+        step->draw[2].actor = 130;
+        step->draw[2].pair = 2;
+    }
+    for (unsigned i = 0; i < 4; ++i) mid.half[0][i][i] = i ? 1 : 0.5 * (1 + 1 / 1.2);
+    CHECK(between_settle(a, b, NULL) && !mid.stiff, "lost the moving player");
+    const float *rows = NULL;
+    CHECK(between_bank(1, 0, &rows) == 1, "missing hand");
+    const float grip = mid.out[97][0] * mid.out[0][3];
+    CHECK(fabs(grip - 55) < 1e-4 && between_bank(2, 0, &rows) == 1 &&
+          fabs(mid.out[100][0] - grip) < 1e-4 && mid.out[104][0] == 50, "racket missed the grip");
+    CHECK(between_bank(2, 0, &rows) == 2, "carried bank not reused");
+    CHECK(between_bank(3, 0, &rows) == 1 && fabs(mid.out[100][0] - 60) < 1e-4,
+          "reused another player's projection");
+    b->bank[1][104][0] = 110;
+    CHECK(between_bank(2, 0, &rows) == 1 && fabs(mid.out[100][0] - 60) < 1e-4,
+          "used an unconfirmed world transform");
+}
+
+/* The first flat skinned draw is color. Only the second is the player's
+ * light. The rigid shadow must use that light or stay with the body. */
+static void check_actor_light(void)
+{
+    BEGIN();
+    BetweenStep *a = mid.step[0], *b = mid.step[1];
+    for (unsigned s = 0; s < 2; ++s) {
+        BetweenStep *step = s ? b : a;
+        step->n = step->banks = 4;
+        memset(step->bank, 0, 4 * sizeof step->bank[0]);
+        for (unsigned i = 0; i < 4; ++i) {
+            step->draw[i] = (BetweenDraw){ .actor = 129, .base = 96, .dots = 1, .bank = (uint16_t)i,
+                .kind = i == 2 ? IP_RIGID : IP_SKINNED, .shadow = i == 1 || i == 2, .pair = (uint16_t)i };
+            for (unsigned j = 0; j < 4; ++j) step->bank[i][96+j][j] = 1;
+        }
+        step->bank[0][96][3] = s ? 400 : 0;
+        step->bank[1][96][3] = s ? 10 : 0;
+        step->bank[2][96][3] = s ? 22 : 2;
+        step->bank[3][99][2] = 1;
+        step->bank[3][0][3] = s ? 12 : 2;
+    }
+    const float *rows = NULL;
+    CHECK(between_subjects(a, b, NULL) && !mid.stiff, "valid shadow");
+    CHECK(!between_bank(1, 1, &rows), "used a flat color draw as a shadow");
+    CHECK(between_bank(3, 1, &rows) == 1 && mid.out[96][3] == 17, "wrong halfway shadow");
+    CHECK(between_bank(4, 0, &rows) == 1 && mid.out[0][3] == 7, "wrong halfway body");
+    for (unsigned fault = 0; fault < 4; ++fault) {
+        for (unsigned i = 0; i < 4; ++i) b->draw[i].pair = (uint16_t)i;
+        a->draw[0].shadow = b->draw[0].shadow = fault == 2;      /* conflicting lights */
+        a->draw[1].shadow = b->draw[1].shadow = fault != 0;      /* no light */
+        a->bank[1][96][0] = fault == 1 ? 0 : 1;                  /* singular */
+        b->bank[1][96][0] = fault == 3 ? NAN : 1;                /* unusable */
+        CHECK(between_subjects(a, b, NULL) && mid.stiff == fault + 1, "light fault %u", fault);
+        for (unsigned i = 0; i < 4; ++i) CHECK(b->draw[i].pair == BT_NONE, "moved only part %u", i);
+        CHECK(!between_bank(3, 1, &rows), "moved an unconfirmed shadow");
+    }
+}
+
 /* Bone addresses and reuse of constants across draws, without a renderer. */
 static void check_between_banks(void)
 {
@@ -1426,6 +1550,9 @@ int main(void)
     check_views();
     check_matching();
     check_camera_search();
+    check_actor_geometry();
+    check_grip();
+    check_actor_light();
     check_between_banks();
     printf("%s, %u errors\n", errors ? "FAILED" : "ok", errors);
     return errors != 0;

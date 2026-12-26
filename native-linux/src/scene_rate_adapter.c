@@ -657,7 +657,6 @@ static void observe_insets(uint32_t app)
     m.tag.valid |= PC_TAG_HAS_VIEW_COUNT;
 }
 
-enum { PASS_NONE, PASS_SCENE, PASS_OVERLAY };
 #define UNKNOWN_VIEW UINT32_MAX
 
 /* view: 0 for the main one, else the place of the camera in the list plus 1. */
@@ -682,7 +681,7 @@ static void enter(uint32_t view, uint32_t pass)
 static int plain_scene(void)
 {
     const uint32_t wipe = ram(m.app,0x647c) ? word(m.app+0x6400) : 0;
-    return (m.tag.valid & PC_TAG_HAS_VIEW) && m.tag.pass == PASS_SCENE &&
+    return (m.tag.valid & PC_TAG_HAS_VIEW) && m.tag.pass == PC_TAG_PASS_SCENE &&
            m.phase != PC_TAG_PHASE_WIPE && ram(wipe,0x244) && word(wipe) == 0x244f18 &&
            !*address(wipe+0x240);
 }
@@ -733,7 +732,7 @@ static void identify(uint32_t app, uint32_t phase, uint32_t flags)
     m.entry = 0;
     if (s.id && !s.rendered) pc_frame_sequence_begin(&m.tag);
     /* The view and the pass are unknown until the title is seen in one. */
-    enter(UNKNOWN_VIEW,PASS_NONE);
+    enter(UNKNOWN_VIEW,PC_TAG_PASS_NONE);
 }
 
 void topspin_motion_render_begin(uint32_t app, uint32_t phase, uint32_t flags)
@@ -752,7 +751,7 @@ void topspin_motion_render_end(void)
 {
     if (!m.rendering) return;
     /* What follows belongs to no view until the next image. */
-    enter(UNKNOWN_VIEW,PASS_NONE);
+    enter(UNKNOWN_VIEW,PC_TAG_PASS_NONE);
     m.drawn = m.serial;
     if (observing()) {
         fenv_t environment;
@@ -768,7 +767,7 @@ void topspin_motion_render_end(void)
  * view can be called lost. */
 static void enter_unclear(void)
 {
-    enter(UNKNOWN_VIEW,PASS_NONE);
+    enter(UNKNOWN_VIEW,PC_TAG_PASS_NONE);
     m.now.unclear = 1;
 }
 
@@ -779,7 +778,7 @@ static uint32_t current_view(void)
 
 void topspin_motion_overlay(void)
 {
-    if (m.rendering && m.tag.pass == PASS_SCENE) enter(current_view(),PASS_OVERLAY);
+    if (m.rendering && m.tag.pass == PC_TAG_PASS_SCENE) enter(current_view(),PC_TAG_PASS_OVERLAY);
 }
 
 /* EA900 draws everything a camera sees. EB620 calls it for the main one and
@@ -790,7 +789,7 @@ void topspin_motion_leave(uint32_t pc)
     if (m.view >= 0 && (m.view == 0) == (pc == 0xeb664)) m.now.returned |= (uint8_t)(1u << m.view);
     if (pc == 0xeb664) judge_main();
     /* Borders come next, and after the main view only the end of the image. */
-    enter(current_view(),pc == 0xeb664 ? PASS_NONE : PASS_OVERLAY);
+    enter(current_view(),pc == 0xeb664 ? PC_TAG_PASS_NONE : PC_TAG_PASS_OVERLAY);
 }
 
 /* The view of a camera, if it still is one that F0330 draws. */
@@ -816,16 +815,16 @@ void topspin_motion_view(uint32_t esp, uint32_t entry)
     memcpy(rect,address(esp+4),sizeof rect);
     if (pc == 0xf07a2) {
         m.entry = 0;
-        enter(0,PASS_OVERLAY);
+        enter(0,PC_TAG_PASS_OVERLAY);
         return;
     }
     const uint32_t view = inset(entry);
     if (pc == 0xf0527) {
         m.entry = entry;
         /* The border and the camera come before anything of its scene. */
-        enter(view,PASS_NONE);
+        enter(view,PC_TAG_PASS_NONE);
     } else {
-        if (m.entry && entry == m.entry && view != UNKNOWN_VIEW) enter(view,PASS_SCENE);
+        if (m.entry && entry == m.entry && view != UNKNOWN_VIEW) enter(view,PC_TAG_PASS_SCENE);
         else enter_unclear();
     }
     if (m.view < 0) return;
@@ -839,8 +838,8 @@ void topspin_motion_view(uint32_t esp, uint32_t entry)
 static void confirm_view(uint32_t esp)
 {
     const uint32_t pc = ram(esp,16) && word(esp) == 0xea941 ? word(esp+12) : 0;
-    if (pc == 0xeb664 && !m.entry) enter(0,PASS_SCENE);
-    else if (pc != 0xf071e || !m.entry || m.tag.pass != PASS_SCENE || !m.tag.view)
+    if (pc == 0xeb664 && !m.entry) enter(0,PC_TAG_PASS_SCENE);
+    else if (pc != 0xf071e || !m.entry || m.tag.pass != PC_TAG_PASS_SCENE || !m.tag.view)
         enter_unclear();
 }
 
