@@ -31,6 +31,13 @@ Las parejas solo se escriben en la imagen actual. `nv2a_interp_probe.inc`
 incluye dimensiones y formato en todas las claves y calcula las direcciones
 de textura solo para la pelota y el diagnóstico.
 
+**G08 · Resultado de Game.** `scene_rate_hooks.c` coteja el evento con
+la tabla activa, el motor del partido y el propietario del plano. Observa
+`162830` desde `F58CC` o `F5A96` y vuelve a comprobar los datos al dibujar.
+El reloj del grupo sigue contando para las estadísticas. La marca
+`PC_TAG_WHOLE` de los finales exige además que el plano avance una vez.
+El comienzo de otro plano lleva `PC_TAG_DISCONTINUITY`.
+
 **G08 · Panorámicas de Training.** `TrainingPan.cmake` coteja los cuerpos
 de `40CF0`, `3E470` y `1B9A00` antes de instrumentar las copias de compilación.
 `training_pan.c` marca la escena, el inicio de la interfaz y la vuelta al

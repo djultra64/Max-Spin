@@ -2,6 +2,26 @@
 
 ## Versión 0.3.0
 
+### Cadencia, revisión 33
+
+`scene_result` usa RAM sintética y las funciones reales de evento,
+actualización y etiquetado de Game USA. Antes de `9604071`, Windows
+registró 32 fallos en los 42 casos iniciales. Se añadieron otros siete
+para la segunda ruta, el propietario, la pila, los límites de memoria
+y el cambio de evento dentro de la secuencia.
+
+| Sistema | Casos | Actualizaciones | Llamadas al grupo | Dibujos simulados | Errores |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Windows, Clang | 49 | 49 | 51 | 49 | 0 |
+| Linux, GCC 16.2.1 | 49 | 49 | 51 | 49 | 0 |
+
+Dos casos llaman dos veces al grupo en la misma actualización. Se conservaron
+todas las llamadas y el intervalo dos. Se incluyeron el paso inicial sin
+plano previo, el avance de ambos contadores, los saltos, la congelación, la
+pausa, la cortinilla, una mutación antes del dibujo y el cambio de lado.
+La comprobación no dibuja píxeles. Sigue pendiente observar un final de
+partido en los dos sistemas.
+
 ### Cadencia, revisión 32
 
 El registro previo de Windows contiene 7.021.780 dibujos en pasos no

@@ -35,6 +35,13 @@ asignación que ya no se consultaba. La búsqueda solo necesita saber si una
 malla se ha utilizado en ese intento. Las coincidencias de color, sombra y
 proyección siguen dependiendo de la misma vista y del mismo jugador.
 
+**G08 · Fin de partido de Game USA.** El evento `B0007` identifica los
+grupos `16` y `17` hexadecimales. `162830` avanza el grupo, pero `1646F0`
+puede detener la cámara y devolver el contador del plano a duración menos
+dos. `164AB0` lo incrementa y se repite el mismo paso. Marcar el grupo
+entero como detenido también quitaría el movimiento de la celebración.
+Se comprueban el grupo y el plano activo por separado.
+
 **G08 · Cámara de Training.** El mismo movimiento de cámara (`745F0`)
 puede formar parte de la lección. Solo las dos llamadas de `40CF0`,
 con retornos `40EBA` y `40FDF`, identifican la carga y la espera. En

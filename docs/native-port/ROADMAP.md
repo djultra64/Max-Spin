@@ -17,6 +17,9 @@ de las imágenes intermedias en el siguiente plano de la repetición.
 En repeticiones con más de dos mil dibujos por paso, contrastar el tiempo
 de búsqueda y los descartes con el número de mallas reasignadas (`again`),
 sin pareja (`lone`) y de jugadores inmóviles (`players`).
+Cuando haya registros de una victoria, una derrota o la entrega de copa,
+comprobar la llegada al último plano y su congelación. El cambio de lado
+pertenece a otro grupo y no acredita la cobertura del podio.
 
 Antes de publicar con Adaptive en perfiles nuevos, contrastar los registros
 de las partidas del usuario en ambos sistemas. Comprobar también la fila de

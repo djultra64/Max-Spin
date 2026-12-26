@@ -91,6 +91,11 @@ alguno perdió una pieza y se omite el repaso de sombras compartidas cuando
 todas las vistas dibujadas se mueven. Dos materiales pueden compartir
 la validación de cámara o luz si coinciden sus matrices en ambos pasos.
 
+En los [finales de partido](VALIDATION.md#cadencia-revisión-33) de Game
+USA, el movimiento de cada toma puede interpolarse hasta que se congela.
+El primer paso de una toma nueva sirve de referencia para la siguiente
+imagen. Una pausa, una cortinilla o un contador repetido descartan la pareja.
+
 En repeticiones, si el original termina con margen y se descarta la imagen
 adicional por su coste previsto, la pausa posterior dura como máximo dos
 pasos. Los plazos vencidos mantienen la pausa progresiva. Al cambiar de
