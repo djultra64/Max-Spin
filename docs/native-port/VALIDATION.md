@@ -2,6 +2,24 @@
 
 ## Versión 0.3.0
 
+### Cadencia, revisión 47
+
+Se repitió únicamente `second_picture_small_ones` tras observar 241 envíos
+síncronos para leer los píxeles de la misma intermedia. Se añadieron dos
+comprobaciones de caducidad de `PcVkFrame`, al cambiar del original a la
+intermedia y al presentar el original siguiente.
+
+- Windows con RTX 2060, controlador 98960000. Salida 0. Una lectura y
+  un envío síncrono en el intervalo registrado, dos envíos de media.
+- Linux con RX 9070 XT, RADV 06802007. Salida 0. Una lectura y un envío
+  síncrono en el mismo intervalo, dos envíos de media. Aviso de conformidad.
+
+Se conservan las posiciones, los colores y la separación por profundidad.
+El resumen cubre cuatro originales cerrados y excluye la consulta posterior
+al último. La ruta de ventana del juego entrega la intermedia sin solicitar
+esta lectura. El resultado demuestra el ahorro al consultar la imagen sin
+ventana. No es una medida de FPS de juego.
+
 ### Cadencia, revisión 46
 
 En Windows se compararon las funciones de solicitud y asignación en CPU

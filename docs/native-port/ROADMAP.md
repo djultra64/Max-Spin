@@ -27,6 +27,9 @@ pases, copias de color y conversiones de profundidad por original.
 En los planos del público, distinguir las superficies nuevas de las que
 ya estaban disponibles. Registrar por separado la espera de la primera
 reserva, el coste de volver a dibujar y los tiempos reales de presentación.
+Si se usa captura, separar los envíos de lectura (`flushes read`)
+de las presentaciones. Una captura síncrona puede alterar el tiempo
+de los originales incluso cuando se reutiliza para consultar varios píxeles.
 Cuando haya registros de una victoria, una derrota o la entrega de copa,
 comprobar la llegada al último plano y su congelación. El cambio de lado
 pertenece a otro grupo y no acredita la cobertura del podio.

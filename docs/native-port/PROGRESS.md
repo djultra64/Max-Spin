@@ -133,6 +133,11 @@ La [asignación de superficies del público](VALIDATION.md#cadencia-revisión-46
 reutiliza la primera libre con las mismas dimensiones, formato y componentes.
 La imagen de profundidad compartida se solicita una vez.
 
+Las [lecturas de diagnóstico](VALIDATION.md#cadencia-revisión-47)
+de la misma imagen final comparten la transferencia hasta que cambia
+la presentación o se usa de nuevo el búfer. Un identificador anterior
+caduca también al presentar una intermedia.
+
 En los [finales de partido](VALIDATION.md#cadencia-revisión-33) de Game
 USA, el movimiento de cada toma puede interpolarse hasta que se congela.
 El primer paso de una toma nueva sirve de referencia para la siguiente

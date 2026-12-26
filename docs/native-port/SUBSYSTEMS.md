@@ -159,6 +159,13 @@ libre. Tras las reservas, `between_twins` reconstruye el índice de imágenes
 para grabar. `twin_frame` compara el pase, las dos vistas y las dimensiones
 antes de reutilizar un framebuffer. Su índice se vacía al destruirlos.
 
+`PcVkFrame.serial` identifica la imagen entregada para `pc_vk_read_rgba`.
+`read_receipt` avanza también con la intermedia. `rt_presents` conserva
+el ritmo del original para la antigüedad de los recursos. El lienzo y la
+composición final comparten el búfer de lectura. `display_readback` exige
+el mismo recibo y envío terminado para reutilizarlo. Ambas rutas descartan
+la lectura si `frame_flush` no confirma el fin de la copia.
+
 `between_draw` toma el primer vértice del banco completo. Para guardar
 solo la pose conserva las filas 0 a 104, incluidas la ventana, la matriz
 de proyección y la matriz de mundo. Si el mismo banco se usa con otra base

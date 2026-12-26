@@ -168,6 +168,12 @@ la misma profundidad. Volver a buscar desde el principio para cada
 superficie de igual formato examinaba también las ya asignadas. La lista
 de disponibles conserva el mismo orden y retira cada una al asignarla.
 
+**G08 · Lectura de la imagen presentada.** El lienzo reutilizaba su
+lectura, pero cada consulta de un píxel de la intermedia volvía a copiar
+la imagen entera. Además, la intermedia sin ventana podía devolver el
+mismo número que el original anterior. Las capturas comprueban ahora
+la identidad de la presentación y la finalización de la transferencia.
+
 **G08 · Originales sin tiempo de pantalla.** Los registros W1 y W2 suman
 96 y 21 resultados `no_time` respectivamente y cero sustituciones
 confirmadas en ambos. Si entre dos refrescos consecutivos falta un único
