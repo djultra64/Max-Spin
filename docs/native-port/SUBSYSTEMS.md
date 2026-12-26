@@ -1,5 +1,14 @@
 # Inventario de subsistemas
 
+**G08 / E06 · Cadencia.** En ambos sistemas, `nv2a_between.inc` decide si
+cabe otra imagen antes de la original. Conserva la identidad de la solicitud
+y su plazo inicial. El planificador omite la entrega intermedia si pierde
+esa identidad y deja de esperar la finalización de la GPU para medir pasos
+descartados. `nv2a_between_hold.h` limita la entrega al siguiente pulso real.
+`d3d8_vk_scanout.inc` valida los tiempos de cada pantalla y descarta las
+predicciones si detecta frecuencia variable. El ritmo de simulación de E06
+se mantiene independiente de las imágenes añadidas por G08.
+
 **Efectos de pista.** El generador Vulkan de `d3d8_combiners.c` calcula
 por separado las dos coordenadas de lectura de la escena. Para el modo
 con signo de D3D, el valor 128 de cada canal representa el cero. La

@@ -2,6 +2,30 @@
 
 ## Versión 0.3.0
 
+### Cadencia, revisión 12
+
+La referencia anterior con `interpolation=on` en Windows dio 59,94 imágenes
+por segundo en juego, 56,6 en escenas y 56,0 en repeticiones. En Linux, una
+sesión anterior con tiempos de pantalla simulados registró 78 pasos sin turno
+confirmado de 1832 en repeticiones. Estas cifras preceden al cambio de
+`8d0e6f8`.
+
+| Alcance | Resultado de esta revisión |
+| --- | --- |
+| Windows, CPU | `native-linux/tests/between_turns.c` pasó de nueve comprobaciones fallidas a cero. `tests/test_pc_scanout_times.py` pasó de dos comprobaciones fallidas a cero. Ninguna prueba dibuja ni abre el juego. |
+| Linux | Mismo código fuente. Pendiente de ejecución en Linux. |
+| Contrato | `tools/check_feature_parity.py` aceptó `native-frame-pacing` 12 y `session-diagnostics` 10 en ambos sistemas. |
+| Presentación y partida | Sin mediciones nuevas en GPU ni en pantalla en ninguno de los sistemas. |
+
+Con avisos simulados que llegan 40 ms después de la entrega, el planificador
+contó dos imágenes tardías, omitió seis pasos y reanudó la interpolación.
+Otro retraso independiente la detuvo. También se reprodujeron la pérdida de
+turno tras preparar una imagen, la entrega bloqueada durante más de un pulso,
+el regreso al juego y el cambio de pantalla. El reloj simulado permite
+comprobar esas decisiones sin extraer una tasa de imágenes por segundo.
+
+### Sesiones anteriores
+
 Los resultados de versiones anteriores que aparecen más abajo no acreditan
 0.3.0. Estos proceden de cinco sesiones de juego automáticas por sistema, en un
 equipo por sistema. Las tres primeras usaron versiones de desarrollo. La cuarta usó
@@ -644,11 +668,13 @@ Usar una copia de desarrollo y los programas sintéticos de CMake.
   partida, `TOPSPIN_INTERP=1` escribe una línea `[BETWEEN]` por pasaje: pasos
   del título (`steps`), imágenes empezadas (`attempted`), mostradas (`shown`),
   omitidas por el límite de tiempo (`limit`) y por otras causas (`other`).
-  `overran` y `delayed` cuentan las que retrasaron una imagen del título y
-  deben ser cero. `clock` cuenta las veces que el propio reloj de pantalla se
-  desplazó; también ocurre en juego en directo. La línea con `late_us` dice
-  cuál fue: `cause=between` termina el pasaje, `cause=clock` solo omite unos
-  pasos. En una repetición los dos primeros retrasos solo omiten unos pasos.
+  `delayed` cuenta imágenes tardías y `overran` identifica los excesos de
+  plazo. El objetivo sigue siendo cero en ambos. `backlog` es la parte de
+  `delayed` que ya estaba en cola al detectar un retraso en pantalla. Cada
+  `cause=backlog` conserva la pausa en curso. Un segundo retraso independiente
+  de pantalla o una espera causada por la interpolación detiene los intentos
+  en una escena. En una repetición se detienen al tercer incidente. `clock`
+  cuenta los desplazamientos del reloj que solo provocan una pausa.
   `made` cuenta las superficies creadas por adelantado, `kept` las imágenes del
   título de una repetición que salieron un refresco después y `left_out` las que
   cedieron su turno a la siguiente. Con `TOPSPIN_INTERP_LOG=1`, cada toma de una

@@ -9,6 +9,14 @@ imagen anterior en algunos cambios de cámara. SSAA 2×2 llega a un lienzo de
 7680 × 4320. [Alcance y decisiones](PROGRESS.md) ·
 [Estado de la validación](VALIDATION.md).
 
+**G08 · Presentación a 60 Hz.** La simulación conserva sus pasos originales.
+En las trazas anteriores de Windows, cinco de 27 escenas abandonaron la
+interpolación tras dos avisos de la pantalla. En los cinco casos, la segunda
+imagen ya estaba en cola al llegar el primer aviso. La revisión 12 de
+`native-frame-pacing` agrupa esos avisos para decidir la pausa y conserva
+el recuento de imágenes tardías. Las esperas y los excesos de tiempo del
+propio presentador se evalúan por separado. La cadencia visible sigue abierta.
+
 **Base 0.2.0.** Se priorizaron la instalación de la ISO USA, la
 entrada desde el menú, el reinicio, la persistencia de Carrera y el
 acceso a Exhibición. [Pruebas en juego de la base R26](PC-2026-12.md).

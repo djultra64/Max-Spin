@@ -81,19 +81,21 @@ Saving Graphics Options preserves the three choices. Older versions reject an
 INI with any of these keys and use default graphics settings. Back up the file
 and remove the lines before using it with an older version.
 
-With `interpolation`, Max Spin draws a picture between two of the game's own and
-shows it only if that cannot delay the game's next one. It has only been tried
-on one Linux PC and one Windows PC. With `on`, a scene that is too much for
-the graphics card stays at 30 because there is no time left for the extra picture.
-The GPU gets the pictures of these scenes in parts while they are still being
-drawn, which leaves more. On the Windows PC, busy close-ups in doubles ran at 60
-this way, but the busiest replay stayed at 30. If the game's pictures reach the
-display a refresh late while these are shown, there are none in the rest of that
-scene or replay. That happened in about one scene in five, so `on` is not the
-default. There are none at all
-unless the window can replace an image that it has not shown yet
-(`present_mode=MAILBOX` or `IMMEDIATE` in `MaxSpin.log`), or while a display
-curve or a video is in use or something is drawn over the window.
+Max Spin can draw an extra image halfway between two of the game's own.
+The game keeps its original timing. A busy scene or replay can stay at 30 FPS
+when there is too little time to draw the extra images. This happened in a
+doubles replay on the Windows PC in earlier tests. Full interpolation is still
+experimental and `pan` remains the default.
+
+If the display reports a late image, Max Spin can pause interpolation for six
+game updates to let the queue drain. Another late image already in that queue
+counts in the log without restarting the pause. A separate miss can stop
+interpolation for the rest of the scene. A delay caused by drawing the extra
+image stops interpolation in the scene immediately.
+
+The window must support replacing an image before it appears on screen
+(`present_mode=MAILBOX` or `IMMEDIATE` in `MaxSpin.log`). A display curve,
+video or overlay can also prevent interpolation.
 
 The extra pictures need graphics memory of their own: up to 190 MiB when the
 game is drawn at 3840x2160 (1080p with SSAA) and up to 665 MiB at 7680x4320 (4K
@@ -101,20 +103,17 @@ with SSAA). They only use what the game leaves of the limit for drawing surfaces
 and give it back when the game needs it. Without room, `MaxSpin.log` says so
 once and the scene plays at 30.
 
-A replay takes too long to draw for a picture in between to be ready before the
-game's next one. There it is shown in place of that one, which follows one
-refresh later. All of the game's own images in a replay are shown one refresh
-later than usual, also those without a picture in between, so in a replay the
-picture is 16.7 ms later than the sound, always by the same amount. The image
-before the replay stays one refresh longer. They are handed to the display at
-even distances and not at the ticks of the game's clock, which come up to 2 ms
-late. Where the graphics driver tells when images reach the display, Max Spin
-also keeps 4 ms or more between that moment and the display's refresh, by giving
-them out up to 5 ms earlier. If a picture still stays too long it moves them
-further, up to 8 ms before the refresh. What follows a replay keeps its
-time. If its first image comes at the refresh of the replay's last one, as when
-live play begins at 60, that last one is left out. If the window cannot keep an
-image for later, the rest of that shot is shown as usual at 30.
+In an interpolated replay, Max Spin reserves the game's usual display slot for
+the extra image and schedules the original one refresh later. This adds about
+16.7 ms of video delay relative to the sound at 60 Hz. The delay applies to the
+whole shot, even when some extra images are skipped. The image before the
+replay stays one refresh longer. On a fixed display near 60 Hz,
+Max Spin uses the driver's timing reports to aim for a 4 ms margin before
+refresh. It can increase that target to 8 ms within the replay. Each replay
+starts with a fresh estimate. If the display changes or its timing becomes
+unreliable, Max Spin stops using the old prediction. If live play resumes on
+the last replay image's refresh, the first live image takes priority. If the
+window cannot keep an image for later, the rest of that shot plays at 30.
 `TOPSPIN_INTERP_REPLAY=0` leaves replays at 30.
 
 The image right after a cut stays for two refreshes. Some of the crowd, light and
@@ -129,8 +128,9 @@ images per second. Max Spin keeps that rate and holds each image for two
 refreshes at 60 Hz, except in the camera pan before a match, which plays at 60.
 Live play runs at 60. For the other passages see `interpolation` above.
 
-`cinematic_fps` has no visible effect in a match. `60` and `original` both play
-these sequences at 30, and only the reason written to `MaxSpin.log` changes.
+`cinematic_fps` has no visible effect in a match. The two values change only
+the reason written to `MaxSpin.log`. The separate `interpolation` setting
+controls the extra images.
 
 At some camera changes the original game hides or moves the players one or two
 images before it moves the camera. Max Spin repeats the previous image there, in

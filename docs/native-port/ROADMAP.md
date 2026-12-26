@@ -9,6 +9,14 @@ al título. `interpolation=on` la extiende a la entrada, las escenas y las
 repeticiones. Esa parte es una prueba y está desactivada por defecto. La
 introducción a 60 sigue en diagnóstico.
 
+Antes de cambiar el valor predeterminado, contrastar los registros de las
+partidas del usuario en ambos sistemas. En escenas, comprobar que la
+interpolación se recupera tras un retraso aislado y que no se retrasa el
+primer fotograma al volver al juego. En repeticiones, separar la falta de
+turno confirmado, la falta de tiempo de GPU y los cambios de reloj. Queda
+abierta la repetición de dobles más costosa. Medir imágenes distintas en
+pantalla y su duración además de los pulsos del reloj.
+
 El final de las escenas y repeticiones, el contorno de los recortes, el ritmo y el
 registro ya se comprobaron en juego, y el sonido con medidores y grabaciones. La
 parada rara de la imagen no ha vuelto a aparecer, sin que eso la descarte. Faltan

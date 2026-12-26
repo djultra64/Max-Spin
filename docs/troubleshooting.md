@@ -195,7 +195,9 @@ report and say which scene was slow.
 This is normal. The original game plays replays, match intros and scenes
 between points at 30 images per second. Max Spin keeps that rate, except in the
 camera pan before a match. That and live play run at 60. The `cinematic_fps`
-setting has no visible effect in a match.
+setting has no visible effect in a match. The experimental
+[`interpolation=on` setting](graphics.md#settings-file) can add extra images
+in scenes and replays when the GPU and display allow it.
 
 If a replay looks slower or faster than it should, include its `[MOTION]` line
 and the [frame summaries](#frame-summary) with your report.
@@ -370,17 +372,21 @@ one at its end:
 [MOTION] end <replay|scene> seq=<n> ... speed=<x> late=<count> lost_ms=<ms> ...
 ```
 
-The rate is always 30. `reason=original` means the setting or an override asked
-for the original rate. `reason=hold` means it asked for 60, and each image still
-stays on screen for two refreshes at 60 Hz, as in the original game. In the
-second line, `speed` compares the pace of the sequence with the original, where
-1.000 is the same, and can be `unknown`. `late` counts updates that started
-late. It measures the game's updates, not the images on your display. For
-those, find the `phase=replay requested_ms=33.33` summary and check `n`, `p50`,
-`p95` and `late`.
+The game updates these sequences 30 times per second, even with interpolation.
+`reason=original` means the setting or an override asked for the original
+rate. `reason=hold` means it asked for 60 and the game kept its original timing.
+In the second line, `speed` compares the pace of the sequence with the original.
+A value of 1.000 means the same speed. It can also be `unknown`. The `late` field
+counts game updates that started late. For delivery times, see the
+`phase=replay requested_ms=33.33` summary and check `n`, `p50`, `p95` and `late`.
 
-A third line, `[REPLAY-TRACE] end <replay|scene> seq=<n> ...`, counts what the
-game drew in that sequence. The most useful fields are:
+The `[BETWEEN]` summary counts extra images in `shown`. The `backlog` field
+counts late images that were already queued when the display reported a
+miss. These are included in `delayed`. A `cause=backlog` line does not add
+another pause. A `cause=clock` line records a change in the display clock.
+
+The `[REPLAY-TRACE] end <replay|scene> seq=<n> ...` line counts what the
+game drew in that sequence.
 
 | Field | Meaning |
 | --- | --- |

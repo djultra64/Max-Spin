@@ -54,14 +54,22 @@ de dibujo a una caché hasta llenar su presupuesto, 1486 MiB en la RTX 2060. Ent
 se recuperan las que el título ya liberó. No se vio ningún defecto en la imagen al
 alcanzar ese límite y la memoria del juego no crece.
 
-**0.3.0 · Repeticiones y escenas entre puntos.** Se presentan a las 30
-imágenes por segundo del original y el juego en vivo a 60. La ruta de 60 que
-se probó durante el desarrollo se retiró: todos los pasos originales quedan en
-manos del título. `cinematic_fps` se conserva en los ajustes, pero en un
-partido solo cambia el motivo que escribe `[SCENE-RATE]` (`hold` u
-`original`). La introducción a 60 sigue siendo un diagnóstico que requiere
-`TOPSPIN_SCENE_RATE_INTRO=1` y el ajuste de 60. Está planificada una
-interpolación en el lado del PC para subir el ritmo de las repeticiones.
+**0.3.0 · Repeticiones y escenas entre puntos.** El juego en vivo pide
+60 imágenes por segundo y las repeticiones y escenas conservan 30 pasos
+por segundo. Con `interpolation=pan`, el PC añade imágenes intermedias al
+recorrido de cámara anterior al partido. La opción experimental `on` extiende
+ese trabajo a la entrada de los jugadores, las escenas y las repeticiones.
+El ajuste `cinematic_fps` solo cambia el motivo de `[SCENE-RATE]` en un partido.
+La introducción a 60 sigue siendo un diagnóstico que requiere
+`TOPSPIN_SCENE_RATE_INTRO=1` y el ajuste de 60.
+
+Cuando la pantalla avisa de un retraso aislado, el planificador da seis pasos
+a la cola para vaciarse. Un segundo aviso de una imagen ya en cola conserva
+esa pausa. Una espera causada por la propia interpolación sigue deteniendo
+los intentos en la escena. Cada repetición vuelve a calcular el margen de
+entrega y cede el refresco al primer fotograma jugable si lo comparten.
+La [validación de la revisión 12](VALIDATION.md#cadencia-revisión-12)
+distingue las pruebas de CPU de las mediciones anteriores en juego.
 
 **0.3.0 · Jugadores en los cambios de cámara.** En algunos cortes el título
 oculta o mueve a los jugadores una o dos imágenes antes de mover la cámara. El
