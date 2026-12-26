@@ -1494,9 +1494,10 @@ static void second_picture_made_ahead(void)
     const uint32_t color = 0x80100000u;
     PcVkFrame frame;
     PcVkBetweenCost cost;
-    unsigned made = 0, parts = 0, drawn = 0;
+    unsigned made = 0, parts = 0, drawn = 0, changed = 0, reused = 0;
     int complete = 0;
     if (!device(1, 1)) { CHECK(0, "no Vulkan device"); return; }
+    pc_vk_between_log(1);
     pc_vk_keep_draws(1);
     for (unsigned step = 0; step < 90; ++step) {
         const int ahead = step > 5;
@@ -1508,10 +1509,22 @@ static void second_picture_made_ahead(void)
         else if (complete) CHECK(!without, "step %u: again without", step);     /* a slow machine has no time to draw */
         CHECK(ahead || result != PC_VK_BETWEEN_DRAWN, "step %u: drawn without surfaces", step);
         CHECK(pc_vk_between_prepare(now_ns()) == 0, "made with no time");
+        if (!ahead && without && !changed) {
+            CHECK(cost.checked && cost.surfaces, "missing request without a complete check");
+            pc_vk_display_changed();
+            CHECK(pc_vk_between_prepare(now_ns() + 100000000u) == 0, "made surfaces for a previous display");
+            ++changed;
+        }
         if (ahead && result != PC_VK_BETWEEN_DRAWN) {
             const uint64_t before = now_ns() + PC_VK_PREPARE_NS;        /* as the executor asks for it */
             const int n = pc_vk_between_prepare(before);
-            CHECK(n >= 0 && now_ns() < before + 1000000u, "step %u: %d made, too late", step, n);
+            const uint64_t end = now_ns();
+            CHECK(n >= 0 && end < before + 1000000u, "step %u: %d made in %llu us (%s)", step, n,
+                  (unsigned long long)(end - (before - PC_VK_PREPARE_NS)) / 1000, pc_vk_between_detail());
+            if (n > 0 && cost.surfaces) {
+                CHECK(strstr(pc_vk_between_detail(), "matched requirements"), "rescanned the submitted list");
+                ++reused;
+            }
             if (n > 0) made += (unsigned)n, ++parts;
             else complete = made != 0;
         }
@@ -1522,8 +1535,11 @@ static void second_picture_made_ahead(void)
             CHECK(canvas_pixel(&frame, 4, 470) == 0xFFFFFFu, "and its small ones");
         }
     }
-    printf("  %u surfaces in %u parts, %u drawn\n", made, parts, drawn);
+    printf("  %u surfaces in %u parts, %u drawn, %u matched requests, %u display change\n",
+           made, parts, drawn, reused, changed);
+    CHECK(changed && reused, "no display or reuse coverage");
     CHECK(made >= SMALL + 2 && (drawn > 40 || complete), "%u made in %u parts, %u drawn", made, parts, drawn);
+    pc_vk_between_log(0);
     pc_vk_keep_draws(0);
 }
 

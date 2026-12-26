@@ -54,6 +54,10 @@ typedef struct {
 } Twin;
 /* A surface of the title that a kept draw names, by one of its images. */
 typedef struct { RtAgain *again; RtColor *color; RtDepth *depth; const char *what; } BetweenOwner;
+/* Only allocation requirements survive the failed attempt. No title images,
+ * descriptors or command pointers are carried over to the wait. */
+typedef struct { uint32_t w, h; VkFormat format; VkImageAspectFlags aspect; } TwinShape;
+typedef struct { VkImage title; TwinShape shape; } TwinNeed;
 static struct {
     Twin twin[TWINS];
     struct { VkRenderPass pass; VkImageView color, depth; uint32_t w, h; VkFramebuffer fb; } frame[TWIN_FRAMES];
@@ -78,6 +82,12 @@ static struct {
     uint64_t keep;                      /* the title's next picture is for then, or 0 for at once */
     uint64_t before;                    /* number of the title's last picture */
     uint64_t early;                     /* the recording that pc_vk_between_submit gave to the GPU */
+    struct {
+        uint64_t frame, serial, presents, display;
+        size_t commands;
+        unsigned count;
+        TwinShape shape[TWINS];         /* missing in this submission only */
+    } pending;
     const char *off;                    /* what about the window or device rules it out, as last logged */
     int log;
     char detail[200];                   /* for the log: the draw that spoke against it */
@@ -133,6 +143,7 @@ static void twin_drop(Twin *t)
 /* Nothing of the second picture may be in flight. */
 static void between_drop(void)
 {
+    between.pending.count = 0;
     between.shown = NULL;
     between_frames_drop();
     while (between.twins) twin_drop(&between.twin[between.twins - 1]);
@@ -200,6 +211,7 @@ void pc_vk_between_rest(void)
 void pc_vk_keep_draws(int keep)
 {
     kept.wanted = keep != 0;
+    if (!keep) between.pending.count = 0;
     if (keep) {
         between.idle = 0;
         /* Also if the recording has begun but nothing was drawn in it yet. */
@@ -218,7 +230,7 @@ static VkDeviceSize between_limit(const RtColor *shown)
     return (VkDeviceSize)shown->raster_width * shown->raster_height * 20u + (VkDeviceSize)(32u << 20);
 }
 
-/* 1 made, 0 no room, -1 the driver refused. */
+/* 1 made, 0 no room or the driver refused. */
 static int twin_make(Twin *t, uint32_t w, uint32_t h, VkFormat format, VkImageAspectFlags aspect, VkDeviceSize limit)
 {
     const VkDeviceSize left = limit > between.bytes ? limit - between.bytes : 0, free_bytes = rt_available();
@@ -806,14 +818,12 @@ static VkFramebuffer twin_frame(VkRenderPass pass, uint32_t w, uint32_t h, VkIma
     return between.frame[between.frames++].fb = fb;
 }
 
-typedef struct { VkImage title; uint32_t w, h; VkFormat format; VkImageAspectFlags aspect; } TwinNeed;
-
 static unsigned need_add(TwinNeed *need, unsigned n, VkImage title, uint32_t w, uint32_t h, VkFormat format,
                          VkImageAspectFlags aspect)
 {
     if (n > TWINS) return n;            /* too many already: the list ends at TWINS */
     for (unsigned i = 0; i < n; ++i) if (need[i].title == title) return n;
-    if (n < TWINS) need[n] = (TwinNeed){ title, w, h, format, aspect };
+    if (n < TWINS) need[n] = (TwinNeed){ title, { w, h, format, aspect } };
     return n + 1;
 }
 
@@ -847,27 +857,28 @@ static unsigned twin_needs(const RtColor *shown, TwinNeed need[TWINS])
     return n;
 }
 
-/* Gives each its twin and forgets it in the list. How many have none. */
-static unsigned twin_match(TwinNeed *need, unsigned n)
+/* Gives each its twin and reports just the shapes still missing. */
+static unsigned twin_match(TwinNeed *need, unsigned n, TwinShape missing[TWINS])
 {
     for (unsigned i = 0; i < between.twins; ++i) between.twin[i].title = VK_NULL_HANDLE;
-    unsigned missing = 0;
+    unsigned count = 0;
     for (unsigned j = 0; j < n; ++j) {
         Twin *t = NULL;
+        const TwinShape *shape = &need[j].shape;
         for (unsigned i = 0; i < between.twins && !t; ++i) {
             Twin *x = &between.twin[i];
-            if (!x->title && x->w == need[j].w && x->h == need[j].h && x->format == need[j].format &&
-                x->aspect == need[j].aspect) t = x;
+            if (!x->title && x->w == shape->w && x->h == shape->h && x->format == shape->format &&
+                x->aspect == shape->aspect) t = x;
         }
         if (t) {
             t->title = need[j].title;
             need[j].title = VK_NULL_HANDLE;
-        } else ++missing;
+        } else missing[count++] = *shape;
     }
-    return missing;
+    return count;
 }
 
-static void twin_refused(const TwinNeed *need, const RtColor *shown)
+static void twin_refused(const TwinShape *need, const RtColor *shown)
 {
     const uint64_t left = rt_available();
     between.rest = rt_presents + TWIN_REST;
@@ -885,7 +896,7 @@ static void twins_drop_old(void)
         if (!between.twin[i].title && between.twin[i].used + TWIN_REST < rt_presents) twin_drop(&between.twin[i]);
 }
 
-static int twin_add(const TwinNeed *need, const RtColor *shown)
+static int twin_add(const TwinShape *need, const RtColor *shown)
 {
     if (between.twins == TWINS) return 0;
     const uint64_t begun = clock_ns();
@@ -907,18 +918,24 @@ static void twins_drop_fresh(void)
 /* NULL if all twins are there. Nothing waits here for the GPU, and with a time
  * limit not for the driver either: then pc_vk_between_prepare makes what is
  * missing. Without a limit it is made here, all or nothing. */
-static const char *between_twins(const RtColor *shown, uint64_t latest_ns, int *surfaces)
+static const char *between_twins(const RtColor *shown, const BetweenBudget *budget, int *surfaces)
 {
     static TwinNeed need[TWINS];
     if (rt_presents < between.rest) return "graphics memory needed elsewhere";
     const unsigned n = twin_needs(shown, need);
     if (n > TWINS) return "too many surfaces";
-    const unsigned missing = twin_match(need, n);
+    const unsigned missing = twin_match(need, n, between.pending.shape);
     /* A picture needs a framebuffer for each surface at most, and one for each
      * of its uses with another depth. They pile up while the title's change
      * places. */
     if (missing || between.frames + 2 * n > TWIN_FRAMES) {
-        if (missing && latest_ns) {
+        if (missing && budget->latest) {
+            between.pending.frame = vk.frame;
+            between.pending.serial = vk.work->serial;
+            between.pending.presents = rt_presents;
+            between.pending.display = budget->display;
+            between.pending.commands = kept.count;
+            between.pending.count = missing;
             *surfaces = 1;
             return "no time for new surfaces";
         }
@@ -929,10 +946,10 @@ static const char *between_twins(const RtColor *shown, uint64_t latest_ns, int *
     const unsigned had = between.twins;
     for (unsigned j = 0; j < n; ++j) {
         if (!need[j].title) continue;
-        if (!twin_add(&need[j], shown)) {
+        if (!twin_add(&need[j].shape, shown)) {
             while (between.twins > had) twin_drop(&between.twin[between.twins - 1]);
             twins_drop_fresh();
-            twin_refused(&need[j], shown);
+            twin_refused(&need[j].shape, shown);
             return "no room for its surfaces";
         }
         between.twin[between.twins - 1].title = need[j].title;
@@ -963,13 +980,29 @@ int pc_vk_between_prepare(uint64_t before_ns)
 {
     static TwinNeed need[TWINS];
     RtColor *c = rt_presented;
-    unsigned sets, made = 0;
+    unsigned missing = 0, made = 0;
     if (!between_time_for(before_ns) || vk.frame_open || between.early != vk.frame) return 0;
     BetweenBudget budget = { .latest = before_ns, .display = pc_vk_display_generation() };
-    if (pc_vk_between_off() || rt_presents < between.rest || between.shown || between_against(c, &sets, &budget)) return 0;
-    const unsigned n = twin_needs(c, need);
+    if (pc_vk_between_off() || rt_presents < between.rest || between.shown || !between_continue(&budget)) return 0;
     const uint64_t begun = clock_ns();
-    if (n > TWINS || !twin_match(need, n) || !between_time_for(before_ns) || !between_commands()) return 0;
+    /* Only this wait can consume the allocation list from between_twins.
+     * A draw, even on this same frame, always proves the full list again. */
+    const int matched = between.pending.count && between.pending.frame == vk.frame;
+    if (matched) {
+        missing = between.pending.count;
+        between.pending.count = 0;
+        if (!c || !rt_display_resolved || !kept.on || kept.broken || held.active ||
+            between.pending.serial != vk.work->serial || between.pending.presents != rt_presents ||
+            between.pending.commands != kept.count || between.pending.display != budget.display) return 0;
+    } else {
+        /* Independent preparation without a preceding timed draw. */
+        unsigned sets;
+        between.pending.count = 0;
+        if (between_against(c, &sets, &budget)) return 0;
+        const unsigned n = twin_needs(c, need);
+        if (n > TWINS || !(missing = twin_match(need, n, between.pending.shape))) return 0;
+    }
+    if (!between_continue(&budget) || !between_time_for(before_ns) || !between_commands()) return 0;
     int stale = 0;
     for (unsigned i = 0; i < between.twins; ++i)
         stale |= !between.twin[i].title && between.twin[i].used + TWIN_REST < rt_presents;
@@ -977,23 +1010,25 @@ int pc_vk_between_prepare(uint64_t before_ns)
         between_frames_drop();
         twins_drop_old();
     }
-    for (unsigned j = 0; j < n && !vk.device_failed; ++j) {
-        if (!need[j].title) continue;
+    for (unsigned j = 0; j < missing && !vk.device_failed; ++j) {
         if (!between_continue(&budget) || !between_time_for(before_ns)) break;
-        if (!twin_add(&need[j], c)) {
+        if (!twin_add(&between.pending.shape[j], c)) {
             twins_drop_fresh();
-            twin_refused(&need[j], c);
+            twin_refused(&between.pending.shape[j], c);
             return -1;
         }
         Twin *t = &between.twin[between.twins - 1];
-        t->title = need[j].title;       /* taken, for this look */
+        /* The next draw assigns the image by shape after its own proof. */
         t->fresh = 1;
         t->used = rt_presents;
         ++made;
     }
-    if (between.log && made) LOG("[BETWEEN] %u surfaces made ahead in %llu us, longest %llu us", made,
-                                 (unsigned long long)(clock_ns() - begun) / 1000,
-                                 (unsigned long long)between.make_ns / 1000);
+    /* The executor includes this in its step report. A separate stderr
+     * write here can block the original well past the preparation budget. */
+    if (between.log && made)
+        snprintf(between.detail, sizeof between.detail, "%s requirements, prepared %u/%u in %llu us, longest %llu us",
+                 matched ? "matched" : "independent", made, missing, (unsigned long long)(clock_ns() - begun) / 1000,
+                 (unsigned long long)between.make_ns / 1000);
     return (int)made;
 }
 
@@ -1306,6 +1341,7 @@ PcVkBetweenResult pc_vk_draw_between(PcVkBetweenBank bank, uint64_t latest_ns, P
     BetweenBudget budget = { .latest = latest_ns, .display = pc_vk_display_generation() };
     *cost = (PcVkBetweenCost){ PC_VK_NS_UNKNOWN, PC_VK_NS_UNKNOWN, PC_VK_NS_UNKNOWN, 0, 0 };
     between.shown = NULL;
+    between.pending.count = 0;
     between.redone = 0;
     between.detail[0] = between.also[0] = 0;
     const char *against = pc_vk_between_off();
@@ -1328,7 +1364,7 @@ PcVkBetweenResult pc_vk_draw_between(PcVkBetweenBank bank, uint64_t latest_ns, P
     if (!between_continue(&budget)) return between_interrupted(&budget);
     if (!between_commands()) return between_refuse("no memory");
     if (!between_continue(&budget)) return between_interrupted(&budget);
-    if ((against = between_twins(c, latest_ns, &cost->surfaces))) return between_refuse(against);
+    if ((against = between_twins(c, &budget, &cost->surfaces))) return between_refuse(against);
     if (!between_continue(&budget)) return between_interrupted(&budget);
     kept.on = 0;
     between.early = 0;                  /* its list is used up */

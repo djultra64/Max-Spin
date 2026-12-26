@@ -96,6 +96,7 @@ typedef struct {
     float bank[BT_DRAWS][NV2A_VSH_CONSTANTS][4];   /* at most one revision per draw */
     uint32_t n, banks, revision, phase, sequence, update, shot;
     int full;
+    int metadata_only;                  /* no more attempts in this confirmed passage */
     int cut;                            /* the title marks a cut, a seek or a resume here */
     int placed;                         /* the title named the camera shot */
     uint32_t view_count;                /* views that the title composes, 0 if it does not say */
@@ -125,6 +126,7 @@ static struct {
     /* For the line of the current passage. */
     uint32_t phase, sequence, steps, attempted, shown, limited, other, overran, redone, again, lone, cast;
     uint32_t own, camera, failed, timed, most_us, present_us, delayed, stiff, after_us, clock, backlog, estimates;
+    uint32_t metadata_steps;
     int placed, adrift;                 /* the last step named the shot; the camera is not known since then */
     BetweenHold hold;                   /* of a replay's pictures */
     uint64_t later;                     /* when the title's picture of a replay is due, or 0 */
@@ -332,7 +334,7 @@ static void between_tag(const PcFrameTag *t)
     if (!between_on) return;
     between_on = 0;
     if (between_log) fprintf(stderr, "[BETWEEN-STEP] ended by phase=%u after %u draws\n", t->phase, mid.step[1]->n);
-    mid.step[1]->n = 0;
+    mid.step[1]->n = mid.step[1]->metadata_only = 0;
     between_record(0);
 }
 
@@ -415,6 +417,7 @@ static void between_draw(const float *vertices, uint32_t count, uint32_t used, u
                          const uint16_t *index, uint32_t indices)
 {
     BetweenStep *s = mid.step[1];
+    if (s->metadata_only) return;
     const PcFrameTag *t = probe_tag();
     if (!vertices || !count) return;
     if (mid.recording && index && indices <= 6) between_screen(vertices, count, used, primitive, index, indices);
@@ -439,6 +442,14 @@ static void between_draw(const float *vertices, uint32_t count, uint32_t used, u
     /* The renderer still repeats these commands with the original's
      * constants. Never use the HUD to estimate a camera or animate it. */
     if ((t->valid & PC_TAG_HAS_PASS) && t->pass == PC_TAG_PASS_OVERLAY) return;
+    /* A temporary pause or an unavailable window can still use this pose
+     * next time. Only a final refusal for this same passage makes it dead.
+     * Confirm the endpoint at show as usual, including its update number. */
+    if (!s->n && !between_log && mid.plan.ended && between_identified(t) &&
+        s->phase == mid.phase && s->sequence == mid.sequence) {
+        s->metadata_only = 1;
+        return;
+    }
     if (s->n == BT_DRAWS) {
         s->full = 1;
         return;
@@ -1092,19 +1103,20 @@ static void between_line(void)
     if (mid.steps) {
         fprintf(stderr, "[BETWEEN] %s sequence=%u steps=%u attempted=%u shown=%u limit=%u (%s) other=%u (%s) "
                 "overran=%u delayed=%u clock=%u own=%u camera=%u (again=%u lone=%u players=%u) redone=%u shadow=%u "
-                "mean_us cpu=%u gpu=%u+%u max_us total=%u present=%u after_slot=%u made=%u kept=%u left_out=%u backlog=%u estimates=%u\n",
+                "mean_us cpu=%u gpu=%u+%u max_us total=%u present=%u after_slot=%u made=%u kept=%u left_out=%u backlog=%u "
+                "estimates=%u metadata_only=%u\n",
                 between_passage(mid.phase, mid.sequence), mid.sequence, mid.steps, mid.attempted,
                 mid.shown, mid.limited, mid.limit_why ? mid.limit_why : "none", mid.other,
                 mid.why ? mid.why : "none", mid.overran, mid.delayed, mid.clock, mid.own, mid.camera, mid.again, mid.lone,
                 mid.stiff, mid.redone, mid.cast,
                 between_us(mid.cpu_sum, mid.timed), between_us(mid.title_sum, mid.timed),
                 between_us(mid.second_sum, mid.timed), mid.most_us, mid.present_us, mid.after_us,
-                mid.made, mid.held_back, mid.left_out, mid.backlog, mid.estimates);
+                mid.made, mid.held_back, mid.left_out, mid.backlog, mid.estimates, mid.metadata_steps);
     }
     mid.steps = mid.attempted = mid.shown = mid.limited = mid.other = mid.overran = mid.redone = mid.again = mid.lone = 0;
     mid.own = mid.camera = mid.timed = mid.most_us = mid.present_us = mid.failed = mid.empty = 0;
     mid.cast = mid.delayed = mid.stiff = mid.after_us = mid.clock = mid.backlog = mid.estimates = 0;
-    mid.made = mid.held_back = mid.left_out = 0;
+    mid.made = mid.held_back = mid.left_out = mid.metadata_steps = 0;
     mid.cpu_sum = mid.title_sum = mid.second_sum = 0;
     mid.why = mid.limit_why = NULL;
 }
@@ -1870,14 +1882,23 @@ static void between_show(const PcFrameTag *tag)
         pc_vk_between_parts(0);
         return;
     }
-    if (between_on && now->n && !between_endpoint(now, tag)) {
+    if (between_on && (now->n || now->metadata_only) && !between_endpoint(now, tag)) {
         if (between_log) fprintf(stderr, "[BETWEEN-STEP] unconfirmed phase=%u sequence=%u update=%u interval=%u flags=%x\n",
                                  now->phase, now->sequence, now->update, between_interval(tag), tag->flags);
-        now->n = 0;
+        now->n = now->metadata_only = 0;
     }
     if (between_on && now->n && now->phase != PC_TAG_PHASE_REPLAY) between_test_room(now);
     pc_vk_between_rest();
-    if (between_on && now->n) {
+    if (between_on && now->metadata_only) {
+        /* Still judge delayed originals and respect an existing replay hold.
+         * No pose can cross the gap, even if the next step starts a new shot. */
+        between_watch(1);
+        mid.empty = 0;
+        ++mid.steps;
+        ++mid.metadata_steps;
+        if (pgraph_d3d11_between(0)) between_limit("title's image was delayed before");
+        else { ++mid.other; mid.why = "held"; }
+    } else if (between_on && now->n) {
         /* Of the whole picture, also of draws that are not in the step. */
         now->cut |= (tag->flags & PC_TAG_DISCONTINUITY) != 0;
         now->placed |= (tag->valid & PC_TAG_HAS_SHOT) != 0;
@@ -1945,7 +1966,7 @@ static void between_show(const PcFrameTag *tag)
     mid.step[0] = now;
     mid.step[1] = old;
     old->n = old->banks = old->revision = 0;
-    old->full = old->cut = old->placed = 0;
+    old->full = old->cut = old->placed = old->metadata_only = 0;
     old->view_count = old->cut_views = 0;
     for (uint32_t i = 0; i < now->n; ++i) now->draw[i].pair = BT_NONE;
     /* The next one belongs to the same passage until its first draw with a

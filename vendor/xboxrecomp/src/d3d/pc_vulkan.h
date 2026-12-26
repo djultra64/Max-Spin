@@ -171,7 +171,9 @@ int pc_vk_kept_outcome(PcVkKept *out);          /* once for each that was kept: 
  * exist yet, for as long as before_ns allows: asked before each of them. For
  * the wait after a picture that got none, and only once pc_vk_between_submit
  * has given all of it to the GPU. How many were made, -1 if the memory does not
- * suffice. pc_vk_draw_between makes none if it has a time limit. */
+ * suffice. A timed pc_vk_draw_between leaves only the missing allocation
+ * requirements for the same submitted frame and display. A subsequent
+ * draw always revalidates the commands and assigns the images again. */
 enum { PC_VK_PREPARE_NS = 3000000 };            /* what one wait gives for it */
 int pc_vk_between_prepare(uint64_t before_ns);
 /* When the title's last picture was given to the window, PC_VK_NS_UNKNOWN if it
@@ -196,7 +198,7 @@ void pc_vk_between_rest(void);
  * `surfaces`. Changes nothing. */
 void pc_vk_between_log(int on);
 const char *pc_vk_between_check(char *surfaces, uint32_t size);
-const char *pc_vk_between_detail(void);          /* the draw that stopped it, "" if none did */
+const char *pc_vk_between_detail(void);          /* refusal or preparation details for this step */
 unsigned pc_vk_between_redone(void);             /* surfaces it drew beside the displayed one */
 /* GPU time of recent presents, 0 if unknown. */
 uint64_t pc_vk_recent_gpu_ns(void);

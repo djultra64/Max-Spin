@@ -258,7 +258,8 @@ static uint64_t probe_mix(uint64_t h, uint64_t w) { h = (h ^ w) * UINT64_C(0x9E3
 static uint32_t mesh;
 static uint64_t probe_signature(unsigned list, unsigned actor, unsigned inlined, int sized, uint32_t *textures)
 { (void)inlined; (void)sized; (void)textures; return probe_mix(probe_mix(list, actor), mesh); }
-const float *nv2a_vsh_constants(uint32_t *revision) { *revision = bank_revision; return bank[0]; }
+static unsigned pose_reads;
+const float *nv2a_vsh_constants(uint32_t *revision) { ++pose_reads; *revision = bank_revision; return bank[0]; }
 int nv2a_vsh_run_ready(const float in[NV2A_VSH_INPUTS][4], Nv2aVshOutput *out) { (void)in; (void)out; return 0; }
 void nv2a_pb_between_poll(void);
 #include "kernel/nv2a_between.inc"
@@ -592,6 +593,7 @@ static void check_delays(void)
     }
     CHECK(mid.delayed == 3 && mid.plan.ended && mid.hold.state == HOLD_ON, "%u delays", mid.delayed);
     const unsigned draws_then = v.draws;
+    const unsigned reads_then = pose_reads, steps_then = mid.steps, limited_then = mid.limited;
     uint64_t from = id + 1;
     run(REPLAY(1), 5);
     settle(R);
@@ -600,11 +602,16 @@ static void check_delays(void)
     run(REPLAY(1, .cut = 1), 5);
     EXPECT(from, id, NOW);
     CHECK(v.draws == draws_then, "tried again");
+    CHECK(pose_reads == reads_then && !mid.step[0]->n && !mid.step[0]->banks,
+          "%u unused pose reads after the final pause", pose_reads - reads_then);
+    CHECK(mid.steps == steps_then + 10 && mid.limited == limited_then + 10, "lost the passage counters");
     /* The next replay begins anew. */
     from = id + 1;
     run(REPLAY(2, .cut = 1), 5);
     settle(R);
     EXPECT(from, id, LATER);
+    CHECK(pose_reads == reads_then + 200 && v.draws == draws_then + 4,
+          "missed the first pose of another sequence (%u reads, %u attempts)", pose_reads - reads_then, v.draws - draws_then);
 
     /* The window refuses the one that was kept. */
     BEGIN();
@@ -625,6 +632,13 @@ static void check_delays(void)
     run(SCENE(3), 1);
     v.late_ns = 0;
     CHECK(mid.delayed == 1 && mid.plan.ended, "without display times the window's decide: %u", mid.delayed);
+    const unsigned before_log = pose_reads;
+    between_log = 1;
+    run(SCENE(3), 1);
+    between_log = 0;
+    CHECK(pose_reads == before_log + 40 && mid.step[0]->n == 40, "lost detailed diagnostics");
+    run(SCENE(3, .unstepped = 1), 1);
+    CHECK(!mid.step[0]->n && mid.steps == 14, "counted a repeated pose as a complete step");
 
     /* The title's copy has to wait for that of the one in between. A replay's
      * picture is only due a refresh later, a scene's is not. */
