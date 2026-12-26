@@ -12,6 +12,7 @@
 #include "kernel/pc_commands.h"
 #ifdef PC_FRAME_TAG_VERSION
 #define TOPSPIN_TAGGED_EXECUTOR 1
+#include "kernel/pc_between_options.h"
 #else
 #include "kernel/pc_frame_tag.h"
 #endif
@@ -847,6 +848,14 @@ static void *run_guest(void *unused) {
      * dimensions are resolved independently by the PC renderer. */
     pthread_mutex_lock(&present_lock);
     if(atomic_load(&frame_closing)) { pthread_mutex_unlock(&present_lock); return NULL; }
+#if defined(TOPSPIN_NATIVE_INPUT) && defined(TOPSPIN_PC_COMMANDS) && defined(TOPSPIN_TAGGED_EXECUTOR)
+    /* The untagged opening pan is identifiable only in a verified match
+     * with a working tagged queue, display clock and command stream.
+     * Request the extra image before creating the window's first swapchain. */
+    const int pc_between = pc_image && pc_queue && pc_tick && pc_submit &&
+                           !strcmp(TOPSPIN_XBE_NAME,"TopSpin(Game).xbe");
+    pc_vk_between_pairs(pc_between && pc_between_requested().replays);
+#endif
     PcVkResult startup=pc_vk_set_raster_fit(topspin_render_fit)
         ? topspin_open_window_canvas(foreign_window,video_driver) : PC_VK_FAILED;
     if(startup==PC_VK_QUEUED) {
@@ -864,10 +873,7 @@ static void *run_guest(void *unused) {
         atomic_store(&host_window_presented,1);
     pgraph_d3d11_init(); pgraph_d3d11_set_frame_end_callback(present);
 #if defined(TOPSPIN_NATIVE_INPUT) && defined(TOPSPIN_PC_COMMANDS) && defined(TOPSPIN_TAGGED_EXECUTOR)
-    /* The untagged opening pan is identifiable only in a verified match
-     * with a working tagged queue, display clock and command stream. */
-    if(pc_image && pc_queue && pc_tick && pc_submit && !strcmp(TOPSPIN_XBE_NAME,"TopSpin(Game).xbe"))
-        pgraph_d3d11_set_between_callback(present_between);
+    if(pc_between) pgraph_d3d11_set_between_callback(present_between);
 #endif
 #if TOPSPIN_FRAMEWORK_VIDEO_PROFILE == 2
     if (!topspin_overlay_start(present_idle_movie))

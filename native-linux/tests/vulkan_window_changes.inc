@@ -1,6 +1,7 @@
 /* Link-time WSI responses and real presentation on a hidden test window.
  * The real driver receives its supported modes and extents. Own work: djultra64. */
 #include <vulkan/vulkan.h>
+#include "kernel/pc_between_options.h"
 static struct {
     int active, minimized, report_only, acquisition, presentation, scripted_modes;
     unsigned chains, acquired, queued, clears, max_images, min_images;
@@ -50,7 +51,7 @@ WSI_WRAP(VkResult, vkCreateSwapchainKHR,
      * guaranteed FIFO for the actual driver. All resizes use its own list. */
     if (resize_test.scripted_modes) ci.presentMode = VK_PRESENT_MODE_FIFO_KHR;
     VkResult r = __real_vkCreateSwapchainKHR(dev, &ci, alloc, swap);
-    if (resize_test.active && r == VK_SUCCESS) {
+    if (r == VK_SUCCESS) {
         ++resize_test.chains;
         memset(delivery.images,0,sizeof delivery.images);
         resize_test.actual = info->imageExtent;
@@ -152,7 +153,7 @@ static int window_kept(void)
 {
     SDL_Window *window = change_window(0);
     if (!window) return 2;
-    pc_vk_between_pairs(1);
+    pc_vk_between_pairs(pc_between_options("1", NULL).replays);
     if (!start_device(&modes[0])) return 2;
     uint64_t id = 1;
     clear(GREEN, NULL);
@@ -162,6 +163,8 @@ static int window_kept(void)
         fprintf(stderr, "Window cannot hold an original (%s)\n", pc_vk_between_off() ? pc_vk_between_off() : "images");
         return 77;
     }
+    CHECK(resize_test.chains == 1 && resize_test.images >= 4, "initial request %u images in %u chains",
+          resize_test.images, resize_test.chains);
     enum { CLOCK_CHANGE, HIDDEN, MINIMIZED, RESIZED };
     for (unsigned action = CLOCK_CHANGE; action <= RESIZED; ++action) {
         const uint64_t due = SDL_GetTicksNS() + 16666667u;
@@ -193,8 +196,8 @@ static int window_kept(void)
     pc_vk_shutdown();
     SDL_DestroyWindow(window);
     SDL_Quit();
-    printf("kept originals: %u acquires, %u queued, %u checks failed\n",
-           resize_test.acquired, resize_test.queued, failures);
+    printf("kept originals: %u chains, %u acquires, %u queued, %u checks failed\n",
+           resize_test.chains, resize_test.acquired, resize_test.queued, failures);
     return failures != 0;
 }
 

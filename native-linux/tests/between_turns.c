@@ -88,7 +88,7 @@ static struct {
     int waiting, told, ready, took, can_keep, refuse_keep, window_refuses;
     PcVkKept out;
     unsigned draws, submits, prepares, parts_on, waits, made, missing, inspections, replay_ids;
-    int parts, keeping;
+    int parts, keeping, disabled;
     uint64_t title_ns, second_ns, prepare_ns;
     uint64_t rest_ns;                   /* of the title's picture that went in parts, once it is complete */
     int went;                           /* this one did */
@@ -114,7 +114,6 @@ static void told(PcVkResult result)
 int pc_vk_can_keep(void) { return v.can_keep; }
 int pc_vk_between_took(void) { return v.took; }
 void pc_vk_between_forget(void) { v.ready = 0; }
-void pc_vk_between_pairs(int on) { (void)on; }
 void pc_vk_between_keep(uint64_t due) { v.keep = due; }
 uint64_t pc_vk_later_due(void) { return v.waiting ? v.kept_due : 0; }
 int pc_vk_show_later(void)
@@ -173,7 +172,7 @@ int pc_vk_title_shown(uint64_t id, uint64_t *flip)
 unsigned pc_vk_between_delayed(void) { return v.waits; }
 unsigned pc_vk_between_redone(void) { return 0; }
 const char *pc_vk_between_refusal(void) { return "a reason"; }
-const char *pc_vk_between_off(void) { return NULL; }
+const char *pc_vk_between_off(void) { return v.disabled ? "window shows every image in turn" : NULL; }
 void pc_vk_between_log(int on) { (void)on; }
 const char *pc_vk_between_check(char *s, uint32_t n) { ++v.inspections; if (n) *s = 0; return "ok"; }
 const char *pc_vk_between_detail(void) { return ""; }
@@ -208,7 +207,7 @@ int pc_vk_between_prepare(uint64_t before)
 }
 PcVkBetweenResult pc_vk_draw_between(PcVkBetweenBank bank, uint64_t latest, PcVkBetweenCost *cost)
 {
-    *cost = (PcVkBetweenCost){ PC_VK_NS_UNKNOWN, PC_VK_NS_UNKNOWN, PC_VK_NS_UNKNOWN, v.missing != 0 };
+    *cost = (PcVkBetweenCost){ PC_VK_NS_UNKNOWN, PC_VK_NS_UNKNOWN, PC_VK_NS_UNKNOWN, v.missing != 0, 1 };
     v.bank = bank;
     ++v.draws;
     if (v.missing) return PC_VK_BETWEEN_REFUSED;
@@ -223,7 +222,7 @@ PcVkBetweenResult pc_vk_draw_between(PcVkBetweenBank bank, uint64_t latest, PcVk
     if (now < v.submit_at + title_time()) now = v.submit_at + title_time();
     for (const uint64_t end = now + v.second_ns; now < end; now += MS / 4)
         if (v.waiting && now >= v.kept_due) pc_vk_show_later();         /* as the renderer does in its work */
-    *cost = (PcVkBetweenCost){ v.title_ns, v.second_ns, title_time(), 0 };
+    *cost = (PcVkBetweenCost){ v.title_ns, v.second_ns, title_time(), 0, 1 };
     if (v.lose_slot) slot_known = 0;
     if (v.change_display) ++display_generation;
     v.ready = now <= latest;
@@ -1152,6 +1151,29 @@ static void check_live(void)
     v.can_keep = 0;
     run(REPLAY(1, .cut = 1), 10);
     CHECK(!v.parts_on && !v.draws && !v.replay_ids, "%u in parts, %u IDs", v.parts_on, v.replay_ids);
+
+    /* No command list or early submission on a FIFO-only display. A
+     * capable window can still use the last pose when it comes back. */
+    BEGIN();
+    v.disabled = 1;
+    run(SCENE(3, .cut = 1), 5);
+    CHECK(!v.keeping && !v.parts_on && !v.replay_ids && !v.draws && !v.submits, "recorded while disabled");
+    v.disabled = 0;
+    run(SCENE(3), 2);
+    CHECK(v.keeping && v.parts_on && v.replay_ids == 40 && v.draws == 1, "did not resume after FIFO");
+}
+
+static void check_options(void)
+{
+    const struct { const char *value, *replays; int mode, pairs; } choices[] = {
+        {NULL, NULL, 0, 0}, {"0", "1", 0, 0}, {"other", "1", 0, 0},
+        {"pan", NULL, 1, 0}, {"pan", "1", 1, 0}, {"1", "0", 2, 0},
+        {"1", NULL, 2, 1}, {"1", "1", 2, 1}
+    };
+    for (unsigned i = 0; i < sizeof choices / sizeof *choices; ++i) {
+        PcBetweenOptions o = pc_between_options(choices[i].value, choices[i].replays);
+        CHECK(o.mode == choices[i].mode && o.replays == choices[i].pairs, "window policy %u", i);
+    }
 }
 
 /* Which views move. The camera of the second one is another. */
@@ -1381,6 +1403,7 @@ int main(void)
     setenv("TOPSPIN_INTERP", "1", 1);
 #endif
     now = 1000 * MS;
+    check_options();
     between_mode();
     check_constant();
     check_ends();

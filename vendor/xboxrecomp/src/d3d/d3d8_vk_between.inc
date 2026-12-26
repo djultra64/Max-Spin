@@ -264,6 +264,42 @@ static PcVkBetweenResult between_refuse(const char *why)
     return PC_VK_BETWEEN_REFUSED;
 }
 
+/* A list can contain several views and thousands of draws. Protect the
+ * original even while proving the list or building a secondary command
+ * buffer. A change of display invalidates the work without penalizing a
+ * subsequent picture for a GPU timeout. */
+typedef struct {
+    uint64_t latest, display;
+    const char *stop;
+    int expired;
+} BetweenBudget;
+
+static int between_current(BetweenBudget *budget)
+{
+    if (budget->stop) return 0;
+    if (vk.device_failed || pc_vk_stopping()) budget->stop = "device stopping";
+    else if (pc_vk_display_generation() != budget->display ||
+             (vk.window_requested && (vk.must_replace_swap || vk.surface_lost || atomic_load(&scanout_hidden))))
+        budget->stop = "display changed";
+    else if (budget->latest && clock_ns() >= budget->latest) {
+        budget->stop = "no time for commands";
+        budget->expired = 1;
+    }
+    return !budget->stop;
+}
+
+static int between_continue(BetweenBudget *budget)
+{
+    later_poll();
+    return !budget || between_current(budget);
+}
+
+static PcVkBetweenResult between_interrupted(const BetweenBudget *budget)
+{
+    between_refuse(budget->stop);
+    return budget->expired ? PC_VK_BETWEEN_NO_TIME : PC_VK_BETWEEN_REFUSED;
+}
+
 /* ── What the title's picture allows ───────────────────────────────────── */
 
 /* Also checked when a retained original is due. A new clock estimate alone
@@ -399,7 +435,7 @@ static void between_note(const char **first, const char *why, const RtColor *c, 
 
 /* Marks every other surface that has to be drawn again (RtAgain.recording).
  * Each mark can ask for more, so this looks until nothing is added. */
-static const char *between_mark(RtColor *shown)
+static const char *between_mark(RtColor *shown, BetweenBudget *budget)
 {
     int added;
 #define AGAIN(surface) do { (surface)->again.recording = vk.frame; ++between.redone; added = 1;                  \
@@ -415,11 +451,11 @@ static const char *between_mark(RtColor *shown)
     do {
         const uint32_t look = ++between.look;
         RtColor *c = NULL;
-        later_poll();
         uint32_t state = 0;
         unsigned draws = 0;
         added = 0;
         for (size_t i = 0; i < kept.end; ++i) {
+            if (!(i & 255u) && !between_continue(budget)) return budget->stop;
             const HeldCommand *k = &kept.list[i];
             RtColor *color;
             RtDepth *depth;
@@ -504,7 +540,7 @@ static const char *between_mark(RtColor *shown)
  * itself: a clear of the depth says nothing about the color or the stencil.
  * Returns the first reason against it. With the log on it goes on from there
  * as if that was right, and each other reason is written to it. */
-static const char *between_prove(RtColor *shown, unsigned *sets)
+static const char *between_prove(RtColor *shown, unsigned *sets, BetweenBudget *budget)
 {
     RtColor *c = NULL;
     uint32_t state = 0;
@@ -524,7 +560,7 @@ static const char *between_prove(RtColor *shown, unsigned *sets)
         if (rt_depths[i]->packed) rt_depths[i]->packed->again.ready = 0;
     }
     for (size_t i = 0; i < kept.end; ++i) {
-        if (!(i & 255u)) later_poll();
+        if (!(i & 255u) && !between_continue(budget)) return budget->stop;
         const HeldCommand *k = &kept.list[i];
         RtColor *color;
         RtDepth *depth;
@@ -586,20 +622,22 @@ static const char *between_prove(RtColor *shown, unsigned *sets)
 
 /* Everything the title did after it had finished the picture. What it only
  * read does not matter. */
-static const char *between_later(void)
+static const char *between_later(BetweenBudget *budget)
 {
     if (!kept.staged) return "not staged";
-    for (size_t i = kept.staged; i < kept.count; ++i)
+    for (size_t i = kept.staged; i < kept.count; ++i) {
+        if (!(i & 255u) && !between_continue(budget)) return budget->stop;
         switch (kept.list[i].kind) {
         case HELD_DRAW: case HELD_DRAW_INDEXED: case HELD_CLEAR: case HELD_CLEAR_COLOR: case HELD_CLEAR_DEPTH:
         case HELD_COPY: case HELD_BLIT: return "changed after it was finished";
         default: break;
         }
+    }
     return NULL;
 }
 
 /* The tables for each of kept.uses. */
-static int between_uses(void)
+static int between_uses(BetweenBudget *budget)
 {
     if (between.set_cap < kept.uses_n) {
         VkDescriptorSet *set = realloc(between.set, kept.uses_cap * sizeof *set);
@@ -609,13 +647,15 @@ static int between_uses(void)
         if (!set || !owner) return 0;
         between.set_cap = kept.uses_cap;
     }
-    for (uint32_t i = 0; i < kept.uses_n; ++i)
+    for (uint32_t i = 0; i < kept.uses_n; ++i) {
+        if (!(i & 63u) && !between_continue(budget)) return 0;
         for (unsigned st = 0; st < STAGES; ++st) between.owner[i][st] = between_owner(kept.uses[i].img[st]);
+    }
     return 1;
 }
 
 /* What of the title's picture stops a second one, or NULL. Changes nothing. */
-static const char *between_against(RtColor *c, unsigned *sets)
+static const char *between_against(RtColor *c, unsigned *sets, BetweenBudget *budget)
 {
     between.detail[0] = between.also[0] = 0;
     if (!vk.ready || vk.device_failed || (!vk.frame_open && between.early != vk.frame) ||
@@ -623,14 +663,14 @@ static const char *between_against(RtColor *c, unsigned *sets)
     if (sn_enabled || vsj_backend_enabled()) return "observers";
     if (kept.broken) return kept.broken;
     if (!kept.on || held.active) return "incomplete list";
-    const char *why = between_later();
+    const char *why = between_later(budget);
     if (why) return why;
     if (rt_color_reused(c)) return "surface replaced";
-    if (!between_uses()) return "no memory";
+    if (!between_uses(budget)) return budget && budget->stop ? budget->stop : "no memory";
     for (uint32_t i = 0; i < kept.uses_n; ++i)
         for (unsigned st = 0; st < STAGES; ++st)
             if (kept.uses[i].img[st] && !between.owner[i][st].again) return "surface replaced";
-    if ((why = between_mark(c)) || (why = between_prove(c, sets))) return why;
+    if ((why = between_mark(c, budget)) || (why = between_prove(c, sets, budget))) return why;
     if (vk.work->ubo.at + (VkDeviceSize)*sets * (192 * 16 + vk.ubo_align) > vk.work->ubo.size)
         return "no constant space";
     return NULL;
@@ -698,8 +738,8 @@ const char *pc_vk_between_check(char *surfaces, uint32_t size)
     unsigned sets;
     if (!size) return "no space";
     *surfaces = 0;
-    const char *why = between_against(rt_presented, &sets);
-    if (kept.on && between_uses()) between_runs(surfaces, size);
+    const char *why = between_against(rt_presented, &sets, NULL);
+    if (kept.on && between_uses(NULL)) between_runs(surfaces, size);
     return why ? why : "ok";
 }
 const char *pc_vk_between_detail(void) { return between.also[0] ? between.also : between.detail; }
@@ -925,7 +965,8 @@ int pc_vk_between_prepare(uint64_t before_ns)
     RtColor *c = rt_presented;
     unsigned sets, made = 0;
     if (!between_time_for(before_ns) || vk.frame_open || between.early != vk.frame) return 0;
-    if (pc_vk_between_off() || rt_presents < between.rest || between.shown || between_against(c, &sets)) return 0;
+    BetweenBudget budget = { .latest = before_ns, .display = pc_vk_display_generation() };
+    if (pc_vk_between_off() || rt_presents < between.rest || between.shown || between_against(c, &sets, &budget)) return 0;
     const unsigned n = twin_needs(c, need);
     const uint64_t begun = clock_ns();
     if (n > TWINS || !twin_match(need, n) || !between_time_for(before_ns) || !between_commands()) return 0;
@@ -938,7 +979,7 @@ int pc_vk_between_prepare(uint64_t before_ns)
     }
     for (unsigned j = 0; j < n && !vk.device_failed; ++j) {
         if (!need[j].title) continue;
-        if (!between_time_for(before_ns)) break;
+        if (!between_continue(&budget) || !between_time_for(before_ns)) break;
         if (!twin_add(&need[j], c)) {
             twins_drop_fresh();
             twin_refused(&need[j], c);
@@ -1052,11 +1093,12 @@ static VkDescriptorSet between_set(uint32_t use, VkDescriptorSet own)
 
 /* Before the pass that begins at `i`: what it samples can be sampled, and
  * what it draws into is ready for it. 0 if there is no framebuffer. */
-static VkFramebuffer between_pass(size_t i, const RtColor *c)
+static VkFramebuffer between_pass(size_t i, const RtColor *c, BetweenBudget *budget)
 {
     Twin *color = c->depth_only ? NULL : twin_of(c->tex.img), *depth = c->depth ? twin_of(c->depth->img) : NULL;
     if ((!color && !c->depth_only) || (!depth && c->depth)) return VK_NULL_HANDLE;
     for (; ++i < kept.end && kept.list[i].kind != HELD_PASS_END; ) {
+        if (!(i & 255u) && !between_continue(budget)) return VK_NULL_HANDLE;
         if (kept.list[i].kind != HELD_SET || !kept.list[i].u.set.use) continue;
         const KeptUse *u = &kept.uses[kept.list[i].u.set.use - 1];
         for (unsigned st = 0; st < STAGES; ++st) {
@@ -1071,7 +1113,7 @@ static VkFramebuffer between_pass(size_t i, const RtColor *c)
 }
 
 /* The draws once more, into vk.cmd. How many got another bank, or -1. */
-static int between_record(const RtColor *c, PcVkBetweenBank bank, const Twin **shown)
+static int between_record(const RtColor *c, PcVkBetweenBank bank, const Twin **shown, BetweenBudget *budget)
 {
     Twin *color = twin_of(c->tex.img), *canvas = twin_of(vk.color);
     int moved = 0;
@@ -1090,7 +1132,10 @@ static int between_record(const RtColor *c, PcVkBetweenBank bank, const Twin **s
     uint32_t place = 0;
     for (size_t i = 0; i < kept.end; ++i) {
         HeldCommand k = kept.list[i];
-        if (!(i & 63u)) later_poll();
+        if (!(i & 63u) && !between_continue(budget)) {
+            if (target) vkCmdEndRenderPass(vk.cmd);
+            return -1;
+        }
         RtColor *color_of;
         RtDepth *depth_of;
         if (between_copied(&k, &color_of, &depth_of)) {
@@ -1114,7 +1159,7 @@ static int between_record(const RtColor *c, PcVkBetweenBank bank, const Twin **s
                 vkCmdPipelineBarrier(vk.cmd, VK_PIPELINE_STAGE_ALL_GRAPHICS_BIT, VK_PIPELINE_STAGE_ALL_GRAPHICS_BIT,
                                      0, 1, &b, 0, NULL, 0, NULL);
             }
-            k.u.pass.fb = between_pass(i, target);
+            k.u.pass.fb = between_pass(i, target, budget);
             if (!k.u.pass.fb) return -1;
             break;
         case HELD_SET: {
@@ -1183,12 +1228,12 @@ static uint64_t between_title_ns(const FrameSlot *slot)
 }
 
 /* 1 submitted, 0 not. Shutdown waits for this fence like for the others. */
-static int between_submit(void)
+static int between_submit(BetweenBudget *budget)
 {
     const VkSubmitInfo si = { .sType = VK_STRUCTURE_TYPE_SUBMIT_INFO, .commandBufferCount = 1,
                               .pCommandBuffers = &between.cmd };
     pthread_mutex_lock(&submit_lock);
-    if (submit_closed || pc_vk_stopping()) {
+    if (submit_closed || !between_current(budget)) {
         pthread_mutex_unlock(&submit_lock);
         return 0;
     }
@@ -1258,20 +1303,33 @@ PcVkBetweenResult pc_vk_draw_between(PcVkBetweenBank bank, uint64_t latest_ns, P
 {
     RtColor *c = rt_presented;
     unsigned sets;
-    *cost = (PcVkBetweenCost){ PC_VK_NS_UNKNOWN, PC_VK_NS_UNKNOWN, PC_VK_NS_UNKNOWN, 0 };
+    BetweenBudget budget = { .latest = latest_ns, .display = pc_vk_display_generation() };
+    *cost = (PcVkBetweenCost){ PC_VK_NS_UNKNOWN, PC_VK_NS_UNKNOWN, PC_VK_NS_UNKNOWN, 0, 0 };
     between.shown = NULL;
     between.redone = 0;
     between.detail[0] = between.also[0] = 0;
     const char *against = pc_vk_between_off();
-    if (against || (against = between_against(c, &sets))) return between_refuse(against);
+    if (against) return between_refuse(against);
     /* What an earlier one left in flight. */
     if (between_slot && !between_done(0)) return between_refuse("the last one is not finished");
+    if (between_continue(&budget)) against = between_against(c, &sets, &budget);
+    if (budget.stop) {
+        /* Draws of the next frame may follow immediately, even before
+         * present. Close the original recording just as on a late fence. */
+        pc_vk_between_submit();
+        return between_interrupted(&budget);
+    }
+    if (against) return between_refuse(against);
+    cost->checked = 1;
     /* First of all the title's work. Nothing of this holds it back. */
     FrameSlot *slot = vk.work;
     pc_vk_between_submit();
     if (vk.device_failed || !slot->serial) return between_refuse("title's picture not submitted");
+    if (!between_continue(&budget)) return between_interrupted(&budget);
     if (!between_commands()) return between_refuse("no memory");
+    if (!between_continue(&budget)) return between_interrupted(&budget);
     if ((against = between_twins(c, latest_ns, &cost->surfaces))) return between_refuse(against);
+    if (!between_continue(&budget)) return between_interrupted(&budget);
     kept.on = 0;
     between.early = 0;                  /* its list is used up */
     const VkCommandBufferBeginInfo bi = { .sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO,
@@ -1281,14 +1339,22 @@ PcVkBetweenResult pc_vk_draw_between(PcVkBetweenBank bank, uint64_t latest_ns, P
         return between_refuse("commands");
     const VkCommandBuffer title = vk.cmd;
     const Twin *shown = NULL;
+    const VkDeviceSize at = slot->ubo.at;
     vk.cmd = between.cmd;
-    const int moved = between_record(c, bank, &shown);
+    const int moved = between_record(c, bank, &shown, &budget);
     vk.cmd = title;
     vk.bound_pipe = VK_NULL_HANDLE;
     vk.bound_set = VK_NULL_HANDLE;
+    if (budget.stop || !between_continue(&budget)) {
+        /* No command referencing these constants will be submitted. The
+         * private command pool is reset before its next recording. */
+        slot->ubo.at = at;
+        return between_interrupted(&budget);
+    }
     if (moved < 0) return between_refuse("no memory");
     if (!device_ok(vkEndCommandBuffer(between.cmd), "end second picture")) return between_refuse("commands");
     if (!moved) return between_refuse("nothing moved");
+    if (!between_continue(&budget)) return between_interrupted(&budget);
     const int ended = between_wait(slot->fence, latest_ns);
     if (ended < 0) return between_refuse("commands");
     if (!ended) {
@@ -1297,6 +1363,8 @@ PcVkBetweenResult pc_vk_draw_between(PcVkBetweenBank bank, uint64_t latest_ns, P
     }
     cost->title_ns = between_title_ns(slot);
     cost->left_ns = clock_ns() - slot->submitted_ns;
+    if (!between_continue(&budget)) return between_interrupted(&budget);
+    if ((against = pc_vk_between_off())) return between_refuse(against);
 
     /* Half a millisecond for the submission and the wake-up. */
     const uint64_t begun = clock_ns();
@@ -1306,7 +1374,7 @@ PcVkBetweenResult pc_vk_draw_between(PcVkBetweenBank bank, uint64_t latest_ns, P
         between_refuse("no time left");
         return PC_VK_BETWEEN_NO_TIME;
     }
-    if (!between_submit()) return between_refuse("commands");
+    if (!between_submit(&budget)) return budget.stop ? between_interrupted(&budget) : between_refuse("commands");
     between_slot = slot;
     const int finished = between_wait(between.fence, latest_ns);
     if (finished < 0) return between_refuse("commands");
@@ -1363,8 +1431,9 @@ static void between_told(const ScanoutRequest *asked, uint64_t queued_ns)
 
 void pc_vk_between_pairs(int on)
 {
+    /* A request made after startup can use the existing capacity. Only
+     * a normal window change may replace a smaller working chain. */
     between_pairs = on != 0;
-    if (on && vk.swap && vk.swap_n < 4 && vk.present_mode != VK_PRESENT_MODE_FIFO_KHR) vk.must_replace_swap = 1;
 }
 
 int pc_vk_can_keep(void) { return between_pairs && vk.window_requested && vk.swap_n >= 4 && !pc_vk_between_off(); }

@@ -122,7 +122,8 @@ typedef struct {
     uint64_t title_ns;          /* GPU time of the title's picture */
     uint64_t second_ns;         /* from the second one's submission to its end */
     uint64_t left_ns;           /* from the last submission of the title's to its end */
-    int surfaces;           /* it only lacked surfaces, see pc_vk_between_prepare */
+    int surfaces;               /* it only lacked surfaces, see pc_vk_between_prepare */
+    int checked;                /* completed the draw list check before the deadline */
 } PcVkBetweenCost;              /* PC_VK_NS_UNKNOWN if not measured */
 void pc_vk_keep_draws(int keep);
 /* Why there can be none whatever is drawn, or NULL: how the window shows
@@ -157,7 +158,7 @@ typedef struct {
     uint64_t queued_ns;         /* when the window got it, PC_VK_NS_UNKNOWN if it did not */
     PcVkResult result;          /* PC_VK_QUEUED, or PC_VK_SKIPPED: left out or refused */
 } PcVkKept;
-void pc_vk_between_pairs(int on);               /* before the first: the window needs an image more */
+void pc_vk_between_pairs(int on);               /* request one extra image before creating the swapchain */
 int pc_vk_can_keep(void);
 int pc_vk_between_took(void);                   /* the last pc_vk_present gave the window the second one first */
 void pc_vk_between_forget(void);                /* a second picture that came too late: it is not shown */

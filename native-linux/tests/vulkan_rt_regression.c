@@ -712,6 +712,13 @@ static int half_bank(uint32_t id, int light, const float **bank)
     return 1;
 }
 
+static int changed_bank(uint32_t id, int light, const float **bank)
+{
+    const int moved = half_bank(id, light, bank);
+    if (g_asked == 1) pc_vk_display_changed();
+    return moved;
+}
+
 /* The second picture moves the draw it is asked to move and nothing else. The
  * title's surface and its own present stay as they were. */
 static void second_picture(void)
@@ -736,7 +743,7 @@ static void second_picture(void)
     PcVkBetweenCost cost;
     CHECK(pc_vk_draw_between(half_bank, 0, &cost) == PC_VK_BETWEEN_REFUSED, "nothing is kept yet");
     pc_vk_keep_draws(1);
-    for (unsigned step = 0; step < 6; ++step) {
+    for (unsigned step = 0; step < 10; ++step) {
         CHECK(select_surface(surface(color, 0x80500000u, 640, 480, 0x128)) == 1, "select");
         combiner(NV2A_REG_V0, 0);
         g_dev->lpVtbl->Clear(g_dev, 0, NULL, D3DCLEAR_TARGET | D3DCLEAR_ZBUFFER, 0xFF000030u, 1.0f, 0);
@@ -744,20 +751,33 @@ static void second_picture(void)
         CHECK(pc_vk_draw_mesh(&mesh) == PC_VK_MESH_DRAWN, "moving draw");
         mesh.constants = resting; mesh.constant_revision = step * 2 + 2; mesh.replay_id = 8;
         CHECK(pc_vk_draw_mesh(&mesh) == PC_VK_MESH_DRAWN, "resting draw");
+        /* Change the display during an open pass, with enough commands
+         * left for the recorder to see it before it reaches the end. */
+        if (step == 7) for (unsigned i = 0; i < 80; ++i) {
+            mesh.constant_revision = 100 + i;
+            CHECK(pc_vk_draw_mesh(&mesh) == PC_VK_MESH_DRAWN, "resting draw %u", i);
+        }
         pc_vk_stage_display(color);
         g_asked = 0;
         /* Step 5 has no time left when it begins. */
-        const PcVkBetweenResult result = pc_vk_draw_between(half_bank, step == 5, &cost);
+        const PcVkBetweenResult result = pc_vk_draw_between(step == 7 ? changed_bank : half_bank, step == 5, &cost);
         const int drawn = result == PC_VK_BETWEEN_DRAWN;
         /* The first picture waits for new pipelines, and reading the canvas
          * after step 1 divides the next one: neither can be drawn again. */
         if (!(step & 1)) CHECK(result == PC_VK_BETWEEN_REFUSED, "step %u is incomplete", step);
-        else if (step == 5) CHECK(result == PC_VK_BETWEEN_NO_TIME && cost.second_ns == PC_VK_NS_UNKNOWN,
-                                  "step %u is given up before its submission", step);
+        else if (step == 5) CHECK(result == PC_VK_BETWEEN_NO_TIME && !cost.checked && !g_asked &&
+                                  cost.second_ns == PC_VK_NS_UNKNOWN, "checked or recorded with an expired turn");
+        else if (step == 7) {
+            CHECK(result == PC_VK_BETWEEN_REFUSED && !strcmp(pc_vk_between_refusal(), "display changed") &&
+                  cost.checked && g_asked && g_asked < 82 && cost.second_ns == PC_VK_NS_UNKNOWN,
+                  "display changed during draw %u of 82, result %d (%s)", g_asked, result, pc_vk_between_refusal());
+            CHECK(pc_vk_present_between(&frame) == PC_VK_SKIPPED, "presented partial commands");
+            printf("  display changed, stopped after %u of 82 draws\n", g_asked);
+        }
         else {
             CHECK(drawn && g_asked == 2, "step %u not drawn: %s", step, pc_vk_between_refusal());
-            /* Shown at step 1, given up at step 3. */
-            if (step == 1) {
+            /* Shown at step 1, given up at step 3, recovered at step 9. */
+            if (step == 1 || step == 9) {
                 CHECK(pc_vk_present_between(&frame) == PC_VK_OFFSCREEN, "present the second picture");
                 CHECK(canvas_pixel(&frame, 320, 240) == 0xFF0000u, "moved draw");
                 CHECK(canvas_pixel(&frame, 480, 240) == 0x000030u, "its old place is empty");

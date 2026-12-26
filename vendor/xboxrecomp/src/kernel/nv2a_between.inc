@@ -58,6 +58,7 @@
  * for one that refreshes N us after each beat of the clock, and N:M hands their
  * pictures over up to M us late as well. */
 #include "../d3d/pc_vulkan.h"
+#include "pc_between_options.h"
 #include "nv2a_between_late.h"
 #include "nv2a_between_hold.h"
 
@@ -138,6 +139,7 @@ static struct {
     unsigned waits;                     /* pc_vk_between_delayed before it */
     int drawn;                          /* and the second one went to the GPU, after the title's had finished */
     int surfaces;                       /* it only lacked some */
+    int list_checked;                   /* the list passed the renderer's full check */
     /* The title's picture that was let go last. */
     struct { BetweenTurn at; uint64_t id, tick, expected, left, display; uint32_t phase, sequence; int tried, even; } turn;
     uint64_t queued;                    /* when the window got the last one */
@@ -205,15 +207,13 @@ static int between_mode(void)
 {
     static int mode = -1;
     if (mode < 0) {
-        const char *value = getenv("TOPSPIN_INTERP");
-        mode = !value || !pgraph_d3d11_between_available() ? 0 :
-               !strcmp(value, "pan") ? 1 : !strcmp(value, "1") ? 2 : 0;
+        const PcBetweenOptions requested = pc_between_requested();
+        mode = pgraph_d3d11_between_available() ? requested.mode : 0;
         if (mode) {
             const char *log = getenv("TOPSPIN_INTERP_LOG");
             between_log = log && !strcmp(log, "1");
             pc_vk_between_log(between_log);
-            const char *replays = getenv("TOPSPIN_INTERP_REPLAY");
-            between_replays = mode == 2 && !(replays && !strcmp(replays, "0"));
+            between_replays = requested.replays;
             between_tests(getenv("TOPSPIN_INTERP_ROOM_US"), getenv("TOPSPIN_INTERP_PHASE_US"));
             for (unsigned i = 0; i < 2; ++i) {
                 mid.step[i] = calloc(1, sizeof *mid.step[i]);
@@ -226,7 +226,6 @@ static int between_mode(void)
             fprintf(stderr, "[BETWEEN] %s\n", !mode ? "no memory" : mode == 1 ? "camera pan before a match" :
                     between_replays ? "camera pan before a match, walk-on, scenes between points and replays" :
                     "camera pan before a match, walk-on and scenes between points");
-            if (mode && between_replays) pc_vk_between_pairs(1);
         }
     }
     between_use = mode;
@@ -296,7 +295,7 @@ static void between_arm(void)
 {
     const BetweenStep *previous = mid.step[0];
     between_on = 1;
-    between_record(between_two && previous->n && !previous->full && !between_suspended());
+    between_record(between_two && previous->n && !previous->full && !between_suspended() && !pc_vk_between_off());
 }
 
 /* Another tag in the commands. The first draw of a passage turns the recording
@@ -1556,7 +1555,8 @@ static void between_try(BetweenStep *old, BetweenStep *now)
     PcVkBetweenCost cost;
     ++mid.attempted;
     const PcVkBetweenResult result = pc_vk_draw_between(between_bank, latest, &cost);
-    mid.list_status = result == PC_VK_BETWEEN_REFUSED ? pc_vk_between_refusal() : "ok";
+    mid.list_checked = cost.checked;
+    mid.list_status = result == PC_VK_BETWEEN_REFUSED ? pc_vk_between_refusal() : cost.checked ? "ok" : "interrupted";
     const uint64_t finished = pc_commands_now(), spent = finished - begun;
     if (result != PC_VK_BETWEEN_REFUSED) {
         const uint64_t second = cost.second_ns == PC_VK_NS_UNKNOWN ? 0 : cost.second_ns;
@@ -1655,7 +1655,7 @@ static void between_step_line(const BetweenStep *old, const BetweenStep *now, co
             mid.camera_status ? mid.camera_status : "not searched", mid.camera_of.pairs, mid.camera_of.fit, mid.camera_of.move,
             (long long)room, (unsigned long long)pc_vk_recent_gpu_ns() / 1000,
             mid.list_status ? pc_vk_between_redone() : 0, mid.list_status ? mid.list_status : "not checked");
-    fprintf(stderr, " surfaces=%s detail=\"%s\"\n", mid.surfaces ? "missing" : mid.list_status ? "checked" : "unknown",
+    fprintf(stderr, " surfaces=%s detail=\"%s\"\n", mid.surfaces ? "missing" : mid.list_checked ? "checked" : "unknown",
             mid.list_status ? pc_vk_between_detail() : "");
 }
 
@@ -1704,7 +1704,7 @@ static void between_show(const PcFrameTag *tag)
     const int follow = between_on || (!between_closed && between_wanted(probe_tag()));
     mid.idle = 0;
     mid.slot = mid.promised = mid.retry_until = 0;
-    mid.paired = mid.surfaces = 0;
+    mid.paired = mid.surfaces = mid.list_checked = 0;
     mid.submitted = 0;
     if (mid.later) {
         /* Decide ownership before polling, even if the kept image is overdue. */
