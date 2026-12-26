@@ -14,6 +14,7 @@
 #include "../src/replay_ball.h"
 #include "kernel/nv2a_vsh_interp.h"
 #include "d3d/pc_vulkan.h"
+#include "d3d/pc_between_timing.h"
 
 static unsigned errors, test_line;
 #define CHECK(x, ...) do { if (!(x) && errors++ < 12) { fprintf(stderr, "line %d (from %u): %s: ", __LINE__, test_line, #x); \
@@ -109,6 +110,7 @@ static struct {
     int lose_slot;                      /* next_flip stops recognizing this request during drawing */
     int slow_submit;                    /* only the GPU tail could still fit */
     int estimate_only, change_display;   /* veto before a second submission, or swapchain replaced during drawing */
+    int partial_wait;                  /* the deadline, without a signaled second fence */
     PcVkBetweenBank bank;
 } v;
 static void show(uint64_t id) { v.shown[v.n++] = (Shown){ now, id }; }
@@ -215,22 +217,29 @@ int pc_vk_between_prepare(uint64_t before)
 }
 PcVkBetweenResult pc_vk_draw_between(PcVkBetweenBank bank, uint64_t latest, PcVkBetweenCost *cost)
 {
-    *cost = (PcVkBetweenCost){ PC_VK_NS_UNKNOWN, PC_VK_NS_UNKNOWN, PC_VK_NS_UNKNOWN, v.missing != 0, 1 };
+    *cost = (PcVkBetweenCost){ PC_VK_NS_UNKNOWN, PC_VK_NS_UNKNOWN, PC_VK_NS_UNKNOWN,
+                               v.missing != 0, 1, PC_VK_NS_UNKNOWN, 0 };
     v.bank = bank;
     ++v.draws;
     if (v.missing) return PC_VK_BETWEEN_REFUSED;
     if (!v.submit_at) v.submit_at = now;
-    if (v.estimate_only) {
+    if (v.estimate_only || v.partial_wait) {
         if (now < v.submit_at + title_time()) now = v.submit_at + title_time();
         cost->title_ns = v.title_ns;
         cost->left_ns = now - v.submit_at;
+        cost->record_ns = 400000;
+        if (v.partial_wait) {
+            now += MS / 2;
+            return PC_VK_BETWEEN_LATE;
+        }
+        cost->shortfall_ns = 200000;
         return PC_VK_BETWEEN_NO_TIME;
     }
     if (v.result != PC_VK_BETWEEN_DRAWN) return v.result;
     if (now < v.submit_at + title_time()) now = v.submit_at + title_time();
     for (const uint64_t end = now + v.second_ns; now < end; now += MS / 4)
         if (v.waiting && now >= v.kept_due) pc_vk_show_later();         /* as the renderer does in its work */
-    *cost = (PcVkBetweenCost){ v.title_ns, v.second_ns, title_time(), 0, 1 };
+    *cost = (PcVkBetweenCost){ v.title_ns, v.second_ns, title_time(), 0, 1, 400000, 0 };
     if (v.lose_slot) slot_known = 0;
     if (v.change_display) ++display_generation;
     v.ready = now <= latest;
@@ -1370,6 +1379,47 @@ static void check_live(void)
     EXPECT(14, 17, LATER);
 }
 
+static void check_submission_budget(void)
+{
+    BEGIN();
+    CHECK(pc_between_title_fallback(11*MS,10*MS,6*MS) == 6*MS &&
+          pc_between_title_fallback(18*MS,10*MS,6*MS) == 8*MS &&
+          pc_between_title_fallback(11*MS,10*MS,0) == MS &&
+          pc_between_title_fallback(9*MS,10*MS,6*MS) == PC_VK_NS_UNKNOWN,
+          "mistook the final submission for a full split frame");
+    /* A 3 ms draw with 4 ms left fits until the queue owner holds it
+     * up for 700 us. The last 500 us are reserved for sending and waking. */
+    const uint64_t need = pc_between_need(3 * MS, 256);
+    CHECK(need == 3500000 && !pc_between_shortfall(10*MS,14*MS,need) &&
+          !pc_between_shortfall(10500000,14*MS,need) &&
+          pc_between_shortfall(10700000,14*MS,need) == 200000 &&
+          !pc_between_shortfall(10700000,0,need), "lost the queue margin");
+    CHECK(pc_between_share(256,6700000,500000,0) == 256 &&
+          pc_between_share(256,6700000,500000,1) == 232 &&
+          pc_between_share(256,2000000,4000000,0) == 512,
+          "an incomplete wait reduced the expected cost");
+    run(REPLAY(1, .cut = 1), 5);
+    BetweenCosts *c = between_costs();
+    const unsigned cpu = c->cpu.n, second = c->second.n, timed = mid.timed;
+    const uint64_t recorded = mid.work.record_ns;
+    v.partial_wait = 1;
+    run(REPLAY(1), 1);
+    CHECK(c->cpu.n == cpu && c->second.n == second && mid.timed == timed &&
+          mid.work.timeouts == 1 && mid.work.record_ns == recorded + 400000,
+          "mistook a partial wait for a complete measurement");
+    CHECK(!mid.estimates && !v.ready && mid.work.searched, "retried as an estimate");
+    v.partial_wait = 0;
+    v.estimate_only = 1;
+    run(REPLAY(1), 4);
+    CHECK(mid.work.short_count && mid.work.short_ns == 200000u * mid.work.short_count,
+          "lost the estimate deficit");
+    settle(2*R);
+    EXPECT(2, id, LATER);
+    between_line();
+    CHECK(!mid.work.record_ns && !mid.work.searched && !mid.work.timeouts && !mid.work.short_count,
+          "carried timings across sequences");
+}
+
 static void check_options(void)
 {
     const struct { const char *value, *replays; int mode, pairs; } choices[] = {
@@ -2193,6 +2243,7 @@ int main(void)
     now = 1000 * MS;
     check_options();
     between_mode();
+    check_submission_budget();
     check_constant();
     check_ends();
     check_never_back();

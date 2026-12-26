@@ -120,10 +120,12 @@ typedef enum {
 } PcVkBetweenResult;
 typedef struct {
     uint64_t title_ns;          /* GPU time of the title's picture */
-    uint64_t second_ns;         /* from the second one's submission to its end */
+    uint64_t second_ns;         /* through completion, unknown when the fence timed out */
     uint64_t left_ns;           /* from the last submission of the title's to its end */
     int surfaces;               /* it only lacked surfaces, see pc_vk_between_prepare */
     int checked;                /* completed the draw list check before the deadline */
+    uint64_t record_ns;         /* command recording, can overlap the title's GPU work */
+    uint64_t shortfall_ns;      /* estimate in excess of the time left, zero if none */
 } PcVkBetweenCost;              /* PC_VK_NS_UNKNOWN if not measured */
 void pc_vk_keep_draws(int keep);
 /* Why there can be none whatever is drawn, or NULL: how the window shows

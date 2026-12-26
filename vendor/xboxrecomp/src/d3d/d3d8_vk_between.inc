@@ -35,6 +35,8 @@
  * not drawn into after it was sampled: just then the finished content is also
  * what the title sampled. */
 
+#include "pc_between_timing.h"
+
 enum { TWINS = 160, TWIN_FRAMES = 512, TWIN_SETS = 1024,
        TWIN_REDONE = 96,                /* surfaces drawn again beside the displayed one: every spectator of a replay */
        TWIN_REST = 120,                 /* pictures without twins after the title's targets took their memory */
@@ -60,6 +62,7 @@ typedef struct { uint32_t w, h; VkFormat format; VkImageAspectFlags aspect; } Tw
 typedef struct { VkImage title; TwinShape shape; } TwinNeed;
 static struct {
     Twin twin[TWINS];
+    uint16_t head[256], next[TWINS];    /* one-based, only while recording this picture */
     struct { VkRenderPass pass; VkImageView color, depth; uint32_t w, h; VkFramebuffer fb; } frame[TWIN_FRAMES];
     unsigned twins, frames, look;       /* look: through the commands, for RtAgain */
     VkDeviceSize bytes;                 /* of all twins */
@@ -262,11 +265,18 @@ static int twin_make(Twin *t, uint32_t w, uint32_t h, VkFormat format, VkImageAs
     return 1;
 }
 
+static unsigned twin_bucket(VkImage title)
+{
+    const uintptr_t x = (uintptr_t)title;
+    return (unsigned)(x ^ (x >> 4) ^ (x >> 12) ^ (x >> 20)) & 255u;
+}
+
 /* What stands for this image in the picture, or NULL. */
 static Twin *twin_of(VkImage title)
 {
-    for (unsigned i = 0; i < between.twins; ++i)
-        if (title && between.twin[i].title == title) return &between.twin[i];
+    if (!title) return NULL;
+    for (unsigned i = between.head[twin_bucket(title)]; i; i = between.next[i - 1])
+        if (between.twin[i - 1].title == title) return &between.twin[i - 1];
     return NULL;
 }
 
@@ -282,6 +292,7 @@ static PcVkBetweenResult between_refuse(const char *why)
  * subsequent picture for a GPU timeout. */
 typedef struct {
     uint64_t latest, display;
+    uint64_t checked_ns;                /* most recent deadline check on this thread */
     const char *stop;
     int expired;
 } BetweenBudget;
@@ -293,9 +304,12 @@ static int between_current(BetweenBudget *budget)
     else if (pc_vk_display_generation() != budget->display ||
              (vk.window_requested && (vk.must_replace_swap || vk.surface_lost || atomic_load(&scanout_hidden))))
         budget->stop = "display changed";
-    else if (budget->latest && clock_ns() >= budget->latest) {
-        budget->stop = "no time for commands";
-        budget->expired = 1;
+    else if (budget->latest) {
+        budget->checked_ns = clock_ns();
+        if (budget->checked_ns >= budget->latest) {
+            budget->stop = "no time for commands";
+            budget->expired = 1;
+        }
     }
     return !budget->stop;
 }
@@ -959,9 +973,18 @@ static const char *between_twins(const RtColor *shown, const BetweenBudget *budg
         between.twin[between.twins - 1].title = need[j].title;
     }
     between.refused_room = 0;
-    for (unsigned i = 0; i < between.twins; ++i) {
-        between.twin[i].layout = VK_IMAGE_LAYOUT_UNDEFINED;
-        if (between.twin[i].title) between.twin[i].used = rt_presents, between.twin[i].fresh = 0;
+    /* Allocation can reorder twins. Index only the final assignment, keeping
+     * the original lookup order when two handles share a bucket. */
+    memset(between.head, 0, sizeof between.head);
+    for (unsigned i = between.twins; i-- > 0; ) {
+        Twin *t = &between.twin[i];
+        t->layout = VK_IMAGE_LAYOUT_UNDEFINED;
+        if (!t->title) continue;
+        t->used = rt_presents;
+        t->fresh = 0;
+        const unsigned bucket = twin_bucket(t->title);
+        between.next[i] = between.head[bucket];
+        between.head[bucket] = (uint16_t)(i + 1);
     }
     return NULL;
 }
@@ -1274,16 +1297,29 @@ static uint64_t between_title_ns(const FrameSlot *slot)
         vkGetQueryPoolResults(vk.dev, slot->queries, 0, GPU_STAMPS + 2u * slot->spans, sizeof at, at,
                               sizeof at[0], VK_QUERY_RESULT_64_BIT) == VK_SUCCESS &&
         gpu_slot_times(slot, at, now, &total, stage)) return total;
-    return now - slot->submitted_ns;    /* with the wait: never too short */
+    return pc_between_title_fallback(now, slot->submitted_ns, slot->parts ? pc_vk_recent_gpu_ns() : 0);
+}
+
+/* No polling, logging or Vulkan calls here: the final check is made
+ * holding submit_lock, before even resetting the fence. */
+static int between_fits(BetweenBudget *budget, PcVkBetweenCost *cost, uint64_t at, uint64_t need)
+{
+    cost->shortfall_ns = pc_between_shortfall(at, budget->latest, need);
+    if (!cost->shortfall_ns) return 1;
+    /* A veto without submission must not prevent all future measurements. */
+    between.share = (between.share * 7u + 64u) / 8u;
+    budget->stop = "no time left";
+    budget->expired = 1;
+    return 0;
 }
 
 /* 1 submitted, 0 not. Shutdown waits for this fence like for the others. */
-static int between_submit(BetweenBudget *budget)
+static int between_submit(BetweenBudget *budget, PcVkBetweenCost *cost, uint64_t need)
 {
     const VkSubmitInfo si = { .sType = VK_STRUCTURE_TYPE_SUBMIT_INFO, .commandBufferCount = 1,
                               .pCommandBuffers = &between.cmd };
     pthread_mutex_lock(&submit_lock);
-    if (submit_closed || !between_current(budget)) {
+    if (submit_closed || !between_current(budget) || !between_fits(budget, cost, budget->checked_ns, need)) {
         pthread_mutex_unlock(&submit_lock);
         return 0;
     }
@@ -1354,7 +1390,8 @@ PcVkBetweenResult pc_vk_draw_between(PcVkBetweenBank bank, uint64_t latest_ns, P
     RtColor *c = rt_presented;
     unsigned sets;
     BetweenBudget budget = { .latest = latest_ns, .display = pc_vk_display_generation() };
-    *cost = (PcVkBetweenCost){ PC_VK_NS_UNKNOWN, PC_VK_NS_UNKNOWN, PC_VK_NS_UNKNOWN, 0, 0 };
+    *cost = (PcVkBetweenCost){ .title_ns = PC_VK_NS_UNKNOWN, .second_ns = PC_VK_NS_UNKNOWN,
+                               .left_ns = PC_VK_NS_UNKNOWN, .record_ns = PC_VK_NS_UNKNOWN };
     between.shown = NULL;
     between.pending.count = 0;
     between.redone = 0;
@@ -1381,6 +1418,7 @@ PcVkBetweenResult pc_vk_draw_between(PcVkBetweenBank bank, uint64_t latest_ns, P
     if (!between_continue(&budget)) return between_interrupted(&budget);
     if ((against = between_twins(c, &budget, &cost->surfaces))) return between_refuse(against);
     if (!between_continue(&budget)) return between_interrupted(&budget);
+    const uint64_t record_at = budget.checked_ns;
     kept.on = 0;
     between.early = 0;                  /* its list is used up */
     const VkCommandBufferBeginInfo bi = { .sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO,
@@ -1406,6 +1444,7 @@ PcVkBetweenResult pc_vk_draw_between(PcVkBetweenBank bank, uint64_t latest_ns, P
     if (!device_ok(vkEndCommandBuffer(between.cmd), "end second picture")) return between_refuse("commands");
     if (!moved) return between_refuse("nothing moved");
     if (!between_continue(&budget)) return between_interrupted(&budget);
+    if (latest_ns && budget.checked_ns >= record_at) cost->record_ns = budget.checked_ns - record_at;
     const int ended = between_wait(slot->fence, latest_ns);
     if (ended < 0) return between_refuse("commands");
     if (!ended) {
@@ -1417,29 +1456,23 @@ PcVkBetweenResult pc_vk_draw_between(PcVkBetweenBank bank, uint64_t latest_ns, P
     if (!between_continue(&budget)) return between_interrupted(&budget);
     if ((against = pc_vk_between_off())) return between_refuse(against);
 
-    /* Half a millisecond for the submission and the wake-up. */
+    /* Check the same estimate both before and after waiting for the queue. */
     const uint64_t begun = clock_ns();
-    if (latest_ns && begun + cost->title_ns * between.share / 256u + 500000u > latest_ns) {
-        /* Forgotten a little each time, or one long one would stop them all. */
-        between.share = (between.share * 7u + 64u) / 8u;
-        between_refuse("no time left");
-        return PC_VK_BETWEEN_NO_TIME;
-    }
-    if (!between_submit(&budget)) return budget.stop ? between_interrupted(&budget) : between_refuse("commands");
+    const uint64_t need = pc_between_need(cost->title_ns, between.share);
+    if (!between_fits(&budget, cost, begun, need) || !between_submit(&budget, cost, need))
+        return budget.stop ? between_interrupted(&budget) : between_refuse("commands");
     between_slot = slot;
     const int finished = between_wait(between.fence, latest_ns);
     if (finished < 0) return between_refuse("commands");
     const uint64_t done = clock_ns();
-    cost->second_ns = done - begun;
-    /* Its time for 256 of the title's. Rises at once, falls slowly. */
-    const uint64_t share = cost->second_ns * 256u / (cost->title_ns ? cost->title_ns : 1u);
-    const uint32_t bounded = share < 64u ? 64u : share > 1024u ? 1024u : (uint32_t)share;
-    between.share = bounded > between.share ? bounded : (between.share * 7u + bounded) / 8u;
+    if (done >= begun && done != PC_VK_NS_UNKNOWN)
+        between.share = pc_between_share(between.share, cost->title_ns, done - begun, finished);
     if (!finished) {
         /* Left to the GPU. Nobody waits for it before the slot is used again. */
         between_refuse("not finished in time");
         return PC_VK_BETWEEN_LATE;
     }
+    if (done >= begun && done != PC_VK_NS_UNKNOWN) cost->second_ns = done - begun;
     between_settle();
     between.shown = shown;
     if (latest_ns && done > latest_ns) {

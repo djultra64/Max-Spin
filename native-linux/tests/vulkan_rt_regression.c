@@ -1504,7 +1504,11 @@ static void second_picture_made_ahead(void)
         moved_step(color, step + 1, SMALL);
         const PcVkBetweenResult result = pc_vk_draw_between(half_bank, now_ns() + LEFT, &cost);
         const int without = !strcmp(pc_vk_between_refusal(), "no time for new surfaces");
-        if (result == PC_VK_BETWEEN_DRAWN) ++drawn;
+        if (result == PC_VK_BETWEEN_DRAWN) {
+            CHECK(cost.record_ns != PC_VK_NS_UNKNOWN && cost.second_ns != PC_VK_NS_UNKNOWN && !cost.shortfall_ns,
+                  "step %u: no command or completion time", step);
+            ++drawn;
+        }
         else if (step > 1 && !made) CHECK(without, "step %u: %s", step, pc_vk_between_refusal());
         else if (complete) CHECK(!without, "step %u: again without", step);     /* a slow machine has no time to draw */
         CHECK(ahead || result != PC_VK_BETWEEN_DRAWN, "step %u: drawn without surfaces", step);

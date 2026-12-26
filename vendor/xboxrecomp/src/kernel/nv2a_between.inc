@@ -184,6 +184,12 @@ static struct {
      * how long after its due time those that were kept. */
     struct { uint32_t n, kept, left_out; uint64_t least, most, off; } shot;
     uint64_t cpu_sum, title_sum, second_sum;
+    /* Wall times can overlap the original. These are observations, not
+     * extra terms to add to the scheduler's estimate. */
+    struct {
+        uint64_t search_ns, record_ns, short_ns;
+        uint32_t searched, recorded, short_count, timeouts;
+    } work;
     const char *why, *limit_why;
     const char *camera_status, *list_status;      /* only work done for this step */
     struct { unsigned pairs, fit; double move; } camera_of;    /* of the last search */
@@ -1640,7 +1646,9 @@ static void between_line(void)
                 "overran=%u delayed=%u clock=%u own=%u camera=%u (again=%u lone=%u players=%u) redone=%u shadow=%u "
                 "mean_us cpu=%u gpu=%u+%u max_us total=%u present=%u after_slot=%u made=%u kept=%u left_out=%u backlog=%u "
                 "estimates=%u metadata_only=%u ball_pairs=%u ball_kept=%u ball_draws=%u"
-                " ball_shadows=%u ball_shadow_kept=%u ball_trails=%u ball_trail_kept=%u displaced=%u\n",
+                " ball_shadows=%u ball_shadow_kept=%u ball_trails=%u ball_trail_kept=%u displaced=%u"
+                " timed=%u searches=%u search_us=%u recordings=%u record_us=%u"
+                " shortfalls=%u short_us=%u fence_timeouts=%u\n",
                 between_passage(mid.phase, mid.sequence), mid.sequence, mid.steps, mid.attempted,
                 mid.shown, mid.limited, mid.limit_why ? mid.limit_why : "none", mid.other,
                 mid.why ? mid.why : "none", mid.overran, mid.delayed, mid.clock, mid.own, mid.camera, mid.again, mid.lone,
@@ -1649,7 +1657,10 @@ static void between_line(void)
                 between_us(mid.second_sum, mid.timed), mid.most_us, mid.present_us, mid.after_us,
                 mid.made, mid.held_back, mid.left_out, mid.backlog, mid.estimates, mid.metadata_steps,
                 mid.ball_pairs, mid.ball_kept, mid.ball_draws, mid.ball_shadows, mid.ball_shadow_kept,
-                mid.ball_trails, mid.ball_trail_kept, mid.displaced);
+                mid.ball_trails, mid.ball_trail_kept, mid.displaced, mid.timed,
+                mid.work.searched, between_us(mid.work.search_ns, mid.work.searched),
+                mid.work.recorded, between_us(mid.work.record_ns, mid.work.recorded),
+                mid.work.short_count, between_us(mid.work.short_ns, mid.work.short_count), mid.work.timeouts);
     }
     mid.steps = mid.attempted = mid.shown = mid.limited = mid.other = mid.overran = mid.redone = mid.again = mid.lone = 0;
     mid.own = mid.camera = mid.timed = mid.most_us = mid.present_us = mid.failed = mid.empty = 0;
@@ -1659,6 +1670,7 @@ static void between_line(void)
     mid.ball_shadows = mid.ball_shadow_kept = 0;
     mid.ball_trails = mid.ball_trail_kept = 0;
     mid.cpu_sum = mid.title_sum = mid.second_sum = 0;
+    memset(&mid.work, 0, sizeof mid.work);
     mid.why = mid.limit_why = NULL;
 }
 
@@ -2129,10 +2141,9 @@ static int between_wait_slot(uint64_t due)
 
 /* When it would be ready if it was as slow as the slowest of the last ones. The
  * title's picture can be on the GPU already (mid.submitted). */
-static uint64_t between_ready_ns(uint64_t recent, uint64_t *tail)
+static uint64_t between_ready_ns(uint64_t now, uint64_t recent, uint64_t *tail)
 {
     const BetweenCosts *c = between_costs();
-    const uint64_t now = pc_commands_now();
     /* With parts, the tail of a cold recording is unknown. Learn it from
      * actual attempts, never by waiting for a rejected picture's fence. */
     const int early = between_early(mid.phase);
@@ -2243,7 +2254,8 @@ static void between_try(const BetweenStep *old, BetweenStep *now)
         return;
     }
     uint64_t tail;
-    if (between_ready_ns(recent, &tail) + between_expect(&costs->cpu, 1000000) > latest) {
+    uint64_t search_at = pc_commands_now();
+    if (between_ready_ns(search_at, recent, &tail) + between_expect(&costs->cpu, 1000000) > latest) {
         between_limit("no room");
         between_forget(&costs->cpu, 0);
         between_forget(&costs->title, 0);
@@ -2263,7 +2275,8 @@ static void between_try(const BetweenStep *old, BetweenStep *now)
     if (between_early(now->phase)) {
         mid.submitted = pc_commands_now();
         pc_vk_between_submit();
-        if (!nv2a_flip_stalled() || pc_commands_now() >= latest) {
+        search_at = pc_commands_now();
+        if (!nv2a_flip_stalled() || search_at >= latest) {
             between_limit("no time after submission");
             guest_turn_return(left);
             return;
@@ -2284,8 +2297,13 @@ static void between_try(const BetweenStep *old, BetweenStep *now)
     const int settled = camera && between_settle(old, now, &search);
     const int same = settled && between_search_room(&search) && between_known() && display == pc_vk_display_generation() &&
                      !mid.flip.released && mid.flip.due >= slot && (replay || mid.flip.before >= due);
-    if (!same || between_ready_ns(recent, NULL) > latest) {
-        between_time(&costs->cpu, pc_commands_now() - begun);
+    const uint64_t matched_at = pc_commands_now();
+    if (settled && matched_at >= search_at) {
+        ++mid.work.searched;
+        mid.work.search_ns += matched_at - search_at;
+    }
+    if (!same || between_ready_ns(matched_at, recent, NULL) > latest) {
+        between_time(&costs->cpu, matched_at - begun);
         between_limit(search.stop ? search.stop : same ? "no time after the search" : "slot unavailable");
         guest_turn_return(left);
         return;
@@ -2296,6 +2314,14 @@ static void between_try(const BetweenStep *old, BetweenStep *now)
     mid.list_checked = cost.checked;
     mid.list_status = result == PC_VK_BETWEEN_REFUSED ? pc_vk_between_refusal() : cost.checked ? "ok" : "interrupted";
     const uint64_t finished = pc_commands_now(), spent = finished - begun;
+    if (cost.record_ns != PC_VK_NS_UNKNOWN) {
+        ++mid.work.recorded;
+        mid.work.record_ns += cost.record_ns;
+    }
+    if (cost.shortfall_ns) {
+        ++mid.work.short_count;
+        mid.work.short_ns += cost.shortfall_ns;
+    }
     if (result != PC_VK_BETWEEN_REFUSED) {
         const uint64_t second = cost.second_ns == PC_VK_NS_UNKNOWN ? 0 : cost.second_ns;
         uint64_t title = mid.submitted ? cost.left_ns : cost.title_ns;
@@ -2309,7 +2335,10 @@ static void between_try(const BetweenStep *old, BetweenStep *now)
             mid.title_sum += title;
             mid.second_sum += second;
         }
-        if (title) between_time(&costs->cpu, cpu);
+        /* A timeout sampled only the wait so far. It is neither a complete
+         * GPU duration nor CPU work. Keep the measured original above. */
+        if (result == PC_VK_BETWEEN_LATE && cost.second_ns == PC_VK_NS_UNKNOWN) ++mid.work.timeouts;
+        else if (title) between_time(&costs->cpu, cpu);
         mid.redone += pc_vk_between_redone();
         if (spent / 1000 > mid.most_us) mid.most_us = (uint32_t)(spent / 1000);
     }
