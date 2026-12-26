@@ -187,6 +187,9 @@ La [revisión 22](VALIDATION.md#cadencia-revisión-22) amplía los dos modos
 de interpolación de cámara a la entrada de Training. Separa la carga y
 la espera de entrada. Al salir de cada imagen deja de grabar hasta que
 otra marca confirme el inicio de la cancha. No cambia la lección.
+En la [carga inicial](VALIDATION.md#cadencia-revisión-41), dos originales
+puntuales seguidos permiten volver a intentar la interpolación si aún
+no se intentó en esa toma y el reloj sigue estable.
 
 La [revisión 23](VALIDATION.md#cadencia-revisión-23) mantiene juntas las
 diez copias de la estela normal de una repetición, la pelota y su sombra.

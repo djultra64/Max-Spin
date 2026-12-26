@@ -96,7 +96,9 @@ con retornos `40EBA` y `40FDF`, identifican la carga y la espera. En
 de retorno, el dueño de la escena y la ausencia de transición se validan
 en cada paso. Una etiqueta imprecisa podría aplicar la cámara a la interfaz.
 Se exige una marca posterior en la misma actualización y se abandona la
-pareja si falta. Queda por observar la cobertura en una sesión del usuario.
+pareja si falta. Durante la carga marcada, un original tardío anterior al
+primer intento imponía la misma pausa que un problema de presentación.
+Queda por observar la cobertura en una sesión del usuario.
 
 **G08 · Resultado de Training.** En `1E140` la lección activa entrega
 1/60 s al reloj y `12770` alterna actualización y dibujo. La petición

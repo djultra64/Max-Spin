@@ -88,6 +88,9 @@ estado neutro en el cursor exacto del búfer. Una secuencia empieza en cada
 fase y se corta ante una marca fallida. `pan_source` distingue Training de
 Game. El ejecutor exige una vista, actualización completa, intervalo dos y
 fin de escena confirmado. No reserva el turno siguiente para un original.
+`between_show` aplica la recuperación inicial de dos originales solo
+a la carga con interfaz marcada en ambos pasos. La espera de entrada y
+el resultado siguen usando la pausa normal de seis originales.
 
 **G08 · Resultado de Training.** Un segundo conjunto de nueve funciones
 de `TrainingPan.cmake` se verifica por separado. Si falla, se conservan

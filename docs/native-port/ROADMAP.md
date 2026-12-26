@@ -77,7 +77,9 @@ revisión puede alimentar varios dibujos y reutilizar su resultado.
 En Training, cotejar `[TRAINING-PAN]` con `training-load` y `training-wait`
 de `[BETWEEN]` en ambos sistemas cuando haya una sesión del usuario.
 Distinguir carga instantánea, transición activa, falta de marcas y rechazo
-por tiempo. Observar si el texto permanece fijo y la primera entrada en
+por tiempo. En una carga lenta, contar los originales puntuales tras el
+último retraso y antes del primer intento de interpolación. Observar si
+el texto permanece fijo y la primera entrada en
 la lección responde sin demora. Para la victoria y la derrota con Adaptive,
 contrastar `[TRAINING-RESULT]` con `shown` de `training-result`. Revisar la
 raqueta, la sombra al cambiar de luz, la pose fija y el regreso al menú.

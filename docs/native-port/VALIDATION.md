@@ -2,6 +2,21 @@
 
 ## Versión 0.3.0
 
+### Cadencia, revisión 41
+
+En Windows el caso reproducido en `between_turns` esperaba seis pasos
+tras tres imágenes de carga de Training de 34 ms. No llegó a dibujar
+una intermedia tras otros dos originales puntuales y el primer turno
+elegible. Fallaron tres comprobaciones.
+
+Tras el ajuste, Windows (Clang) y Linux (GCC 16.2.1) obtuvieron cero
+errores. Un nuevo retraso reinició la espera. Tras dos originales
+puntuales consecutivos, el siguiente intento produjo una intermedia
+sin retrasar el original en la simulación. Se conservaron los seis
+pasos tras el primer intento o un cambio de reloj y en la espera de
+entrada y el resultado. Coincidieron las 33 declaraciones. Es un caso
+de CPU con tiempos controlados. Falta medir la carga real en Training.
+
 ### Cadencia, revisión 40
 
 En Windows, antes del cambio, el contador de `between_turns` registró
