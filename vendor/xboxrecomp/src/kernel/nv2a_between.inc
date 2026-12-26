@@ -2125,6 +2125,20 @@ static void between_presented(const PcFrameTag *tag)
         between_later(0);
         return;
     }
+    PcVkResult result;
+    if (pc_vk_title_result(tag->present_id, &result)) {
+        /* between_show has already promoted this pose. Nothing following
+         * a missing original may use it, including a newly armed capture.
+         * The pending original, if any, was handled above. */
+        if (result == PC_VK_SKIPPED || result == PC_VK_FAILED) {
+            between_reset_step(mid.step[0]);
+            if (mid.recording) between_record(0);
+            if (mid.hold.state == HOLD_ON) mid.hold.state = HOLD_REFUSED;
+            mid.queued = PC_VK_NS_UNKNOWN;
+            return;
+        }
+        if (result == PC_VK_QUEUED && mid.hold.state == HOLD_ON) mid.hold.state = HOLD_REFUSED;
+    }
     if (queued == mid.queued) return;   /* the host showed another one */
     mid.queued = queued;
     if (mid.hold.state == HOLD_ON && queued != PC_VK_NS_UNKNOWN) mid.hold.state = HOLD_REFUSED;

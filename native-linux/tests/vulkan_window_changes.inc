@@ -115,12 +115,19 @@ static void change_size(int *w, int *h, void *window)
 
 static void present_visible(void)
 {
+    static uint64_t id = 100;
     unsigned before = resize_test.queued;
     for (int i = 0; i < 12 && resize_test.queued == before; i++) {
         SDL_PumpEvents();
         clear(GREEN, NULL);
         PcVkFrame frame;
+        pc_vk_identify_present(++id);
         PcVkResult result = pc_vk_present(&frame);
+        PcVkResult receipt;
+        CHECK(pc_vk_title_result(id, &receipt) && receipt == result && !pc_vk_title_result(id - 1, &receipt),
+              "wrong title receipt");
+        CHECK((pc_vk_title_queued_ns() != PC_VK_NS_UNKNOWN) == (result == PC_VK_QUEUED),
+              "wrong queue time for title result %d", result);
         CHECK(result == (resize_test.queued == before ? PC_VK_SKIPPED : PC_VK_QUEUED),
               "queue receipt disagrees with the Vulkan driver");
     }
@@ -272,8 +279,12 @@ static int window_changes(int init_loss, int host_wait)
     for (int i = 0; i < 3; ++i) {
         PcVkFrame frame;
         clear(BLUE, NULL);
+        pc_vk_identify_present(2000u + i);
         CHECK(pc_vk_present(&frame) == PC_VK_SKIPPED && frame.result == PC_VK_SKIPPED,
               "a minimized frame counted toward presented FPS");
+        PcVkResult missed;
+        CHECK(pc_vk_title_result(2000u + i, &missed) && missed == PC_VK_SKIPPED &&
+              pc_vk_title_queued_ns() == PC_VK_NS_UNKNOWN, "lost the minimized title receipt");
     }
     CHECK(resize_test.acquired == before, "acquired with zero drawable");
     resize_test.minimized = 0;

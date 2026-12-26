@@ -992,6 +992,8 @@ static GpuFrame gpu_frames[GPU_FRAMES];
 static uint64_t gpu_frame;          /* being recorded, modulo GPU_FRAMES */
 static uint64_t gpu_kept_frame;     /* the last one that was kept */
 static uint64_t gpu_present_id;     /* pc_vk_identify_present, used once */
+static uint64_t title_result_id;    /* render thread, for the synchronous callback */
+static PcVkResult title_result;
 static uint64_t gpu_source_id;      /* the same, or that of pc_vk_identify_between */
 static uint32_t gpu_picture;        /* PcVkPicture */
 static uint64_t gpu_build_us;       /* shader and pipeline creation since the previous present */
@@ -1406,6 +1408,8 @@ static PcVkResult gpu_present_close(PcVkResult result)
     frame->event.picture = gpu_picture;
     frame->event.version = PC_VK_FRAME_EVENT_VERSION;
     frame->event.result = (int32_t)result;
+    title_result_id = gpu_present_id;
+    title_result = result;
     frame->event.compile_ns = gpu_build_us * 1000u;
     gpu_present_id = gpu_source_id = gpu_build_us = 0;
     gpu_picture = PC_VK_PICTURE_TITLE;
@@ -6569,6 +6573,12 @@ static int window_blit(VkImage from, VkImageView view, uint32_t image, WindowPic
  * given to the window. */
 static uint64_t title_queued_ns = PC_VK_NS_UNKNOWN;
 uint64_t pc_vk_title_queued_ns(void) { return title_queued_ns; }
+int pc_vk_title_result(uint64_t present_id, PcVkResult *result)
+{
+    if (!present_id || present_id != title_result_id || !result) return 0;
+    *result = title_result;
+    return 1;
+}
 #include "d3d8_vk_scanout.inc"
 #include "d3d8_vk_between.inc"
 
@@ -6830,7 +6840,6 @@ static PcVkResult canvas_present(void)
             g_present_ticks += (uint64_t)(qb.QuadPart - qa.QuadPart);
         event->queue_ns = dpt_a_ok && dpt_b_ok ? ticks_ns(qb.QuadPart - qa.QuadPart) : PC_VK_NS_UNKNOWN;
         event->time_ns = dpt_b_ok ? ticks_ns(qb.QuadPart) : PC_VK_NS_UNKNOWN;
-        title_queued_ns = event->time_ns;
         if (r == VK_ERROR_DEVICE_LOST) {
             device_ok(r,"present");
             return PC_VK_FAILED;
@@ -6848,7 +6857,10 @@ static PcVkResult canvas_present(void)
             if (vk.device_failed) return PC_VK_FAILED;
         }
         const int queued = r == VK_SUCCESS || r == VK_SUBOPTIMAL_KHR;
-        if (queued) scanout_queued(&shown, event->time_ns, event->gpu_ns, vk.slot_count == 1);
+        if (queued) {
+            title_queued_ns = event->time_ns;
+            scanout_queued(&shown, event->time_ns, event->gpu_ns, vk.slot_count == 1);
+        }
         else if (shown.id && r != VK_ERROR_OUT_OF_DATE_KHR && r != VK_ERROR_SURFACE_LOST_KHR)
             scanout_refuse("an image was refused", (int)r);     /* the next chain is made without */
         pc_present_observe(&g_queue_stats, queued, dpt_b_ok ? qb.QuadPart : 0);
@@ -6892,8 +6904,8 @@ PcVkResult pc_vk_present(PcVkFrame *frame)
     if (frame) *frame = (PcVkFrame){ .result = PC_VK_FAILED };
     between.took = 0;
     pc_vk_drop_later();                 /* its turn has passed: this one waits for nothing */
-    if (!vk.ready) return gpu_present_close(PC_VK_FAILED);
     title_queued_ns = PC_VK_NS_UNKNOWN;
+    if (!vk.ready) return gpu_present_close(PC_VK_FAILED);
     dpt_begin_present();
     vsj_backend_boundary(VSJ_HOST_ENTER, 0, 0);
     PcVkResult result = canvas_present();

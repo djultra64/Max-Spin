@@ -181,6 +181,10 @@ int pc_vk_between_prepare(uint64_t before_ns);
 /* When the title's last picture was given to the window, PC_VK_NS_UNKNOWN if it
  * was not, or not yet. */
 uint64_t pc_vk_title_queued_ns(void);
+/* Render thread only. Immediate status returned by pc_vk_present for
+ * this nonzero title id, before a possible later delivery. A timestamp
+ * alone cannot distinguish a rejected image from an unavailable clock. */
+int pc_vk_title_result(uint64_t present_id, PcVkResult *result);
 /* Changes on a new swapchain, display, timing domain or visibility change. */
 uint64_t pc_vk_display_generation(void);
 /* Only 1 supplies a time. 0 pending, -1 not known. This separate result

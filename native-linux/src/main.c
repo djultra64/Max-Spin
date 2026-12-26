@@ -680,16 +680,18 @@ static void present(void) {
     }
     pc_frame_post_return(now,exec_ns,shaders,pipelines,result);
     drain_frame_events();
-    pthread_mutex_unlock(&present_lock);
     if(result==PC_VK_FAILED) {
+        pthread_mutex_unlock(&present_lock);
         if(!pc_vk_stopping()) fputs("[PRESENT] Vulkan frame failed\n",stderr);
         return;
     }
     uint64_t frame=atomic_fetch_add(&frames,1)+1;
     const HostImage image={.frame=frame,.exec_ns=exec_ns,.fence_ns=fence_ns,.interval=interval,.shaders=shaders,
                            .pipelines=pipelines,.swaps=guest_swap_count(),.asked=guest_present_interval()};
+    /* Shutdown consumes a kept image and finalizes these same counters. */
     if(result==PC_VK_KEPT) kept_image=image;
     else count_image(&image,now,result);
+    pthread_mutex_unlock(&present_lock);
     topspin_frame_capture_after_present(&canvas,now,frame);
     if(topspin_black_frame_watch_after_present(&canvas,now,frame)){
         extern void nv2a_pb_dump_present_history(uint64_t,uint64_t);
@@ -701,12 +703,13 @@ static void present(void) {
 /* A picture between two of the title's. It has no number and is in no count of
  * the title's frames, but in those of the window and the display. */
 static int present_between(int now) {
-    if(repeating || !canvas_kept) return 0;
+    if(repeating || !canvas_kept || atomic_load(&frame_closing)) return 0;
     if(!now) return 1;
     /* It is not worth a wait: the title's next image could come late. */
     if(pthread_mutex_trylock(&present_lock)) return -1;
+    if(atomic_load(&frame_closing)) { pthread_mutex_unlock(&present_lock); return 0; }
     pc_vk_identify_between(title_present);
-    const PcVkResult result=atomic_load(&frame_closing)?PC_VK_SKIPPED:pc_vk_present_between(NULL);
+    const PcVkResult result=pc_vk_present_between(NULL);
     pthread_mutex_unlock(&present_lock);
     return result==PC_VK_QUEUED || result==PC_VK_OFFSCREEN;
 }

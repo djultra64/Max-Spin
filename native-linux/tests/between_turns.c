@@ -93,6 +93,9 @@ static struct {
     unsigned n;
     uint64_t kept, kept_due, keep, queued, late_ns, submit_at, prepare_before;
     int waiting, told, ready, took, can_keep, refuse_keep, window_refuses;
+    uint64_t reported;
+    PcVkResult receipt;
+    int skip_title, no_stamp;
     PcVkKept out;
     unsigned draws, submits, prepares, parts_on, waits, made, missing, inspections, replay_ids;
     int parts, keeping, disabled;
@@ -148,7 +151,12 @@ static void renderer_present(uint64_t id)
     v.waits += v.busy != 0;
     pc_vk_drop_later();
     now += 200000;
-    if (v.keep && !v.refuse_keep) {
+    v.reported = id;
+    if (v.skip_title) {
+        v.receipt = v.skip_title == 1 ? PC_VK_SKIPPED : PC_VK_FAILED;
+        v.queued = PC_VK_NS_UNKNOWN;
+    } else if (v.keep && !v.refuse_keep) {
+        v.receipt = PC_VK_KEPT;
         if (v.ready) { show(0); v.took = 1; }
         v.waiting = 1;
         v.kept = id;
@@ -157,7 +165,8 @@ static void renderer_present(uint64_t id)
     } else {
         now += v.late_ns;
         show(id);
-        v.queued = now;
+        v.receipt = PC_VK_QUEUED;
+        v.queued = v.no_stamp ? PC_VK_NS_UNKNOWN : now;
     }
     v.ready = 0;
     v.keep = 0;
@@ -165,6 +174,12 @@ static void renderer_present(uint64_t id)
     v.went = 0;
 }
 uint64_t pc_vk_title_queued_ns(void) { return v.queued; }
+int pc_vk_title_result(uint64_t id, PcVkResult *result)
+{
+    if (!id || id != v.reported) return 0;
+    *result = v.receipt;
+    return 1;
+}
 int pc_vk_title_shown(uint64_t id, uint64_t *flip)
 {
     if (!v.display) return -1;
@@ -592,6 +607,38 @@ static void check_ends(void)
     run((Picture){ .phase = PC_TAG_PHASE_PAUSED, .interval = 2, .late_interval = 1, .work = 32 * MS }, 1);
     EXPECT(5, 5, NEVER);
     EXPECT(6, 6, NOW);
+}
+
+/* A missing timestamp alone does not imply a missing original. */
+static void check_original_receipt(void)
+{
+    for (int miss = 0; miss < 3; ++miss) {
+        BEGIN();
+        run(SCENE(3, .cut = 1), 3);
+        v.no_stamp = 1;
+        v.skip_title = miss;
+        run(SCENE(3), 1);
+        CHECK(!!mid.step[0]->n == !miss && !!mid.recording == !miss, "wrong reference after receipt %d",miss);
+        const unsigned before = v.draws;
+        v.no_stamp = v.skip_title = 0;
+        run(SCENE(3), 1);
+        CHECK(v.draws == before + !miss, "paired across an unshown title %d",miss);
+        run(SCENE(3), 1);
+        CHECK(v.draws == before + !miss + 1, "did not recover on the first complete pair %d",miss);
+    }
+    BEGIN();
+    run(REPLAY(1, .cut = 1), 4);
+    settle(2*R);
+    v.skip_title = 1;
+    run(REPLAY(1), 1);
+    CHECK(!mid.later && !mid.step[0]->n && mid.hold.state == HOLD_REFUSED,
+          "kept an unqueued replay as a reference");
+    v.skip_title = 0;
+    run(REPLAY(1), 2);
+    CHECK(!mid.later && mid.hold.state == HOLD_REFUSED, "restarted a hold in mid-shot");
+    run(REPLAY(1, .cut = 1), 2);
+    CHECK(mid.hold.state == HOLD_ON && mid.later, "did not resume after a cut");
+    settle(2*R);
 }
 
 /* Inside a shot it ends once and does not begin again. After a pause the title
@@ -2301,6 +2348,7 @@ int main(void)
     check_constant();
     check_ends();
     check_never_back();
+    check_original_receipt();
     check_delays();
     check_backlog();
     check_deadlines();
