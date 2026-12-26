@@ -91,6 +91,11 @@ alguno perdió una pieza y se omite el repaso de sombras compartidas cuando
 todas las vistas dibujadas se mueven. Dos materiales pueden compartir
 la validación de cámara o luz si coinciden sus matrices en ambos pasos.
 
+Una [espera de Vulkan](VALIDATION.md#cadencia-revisión-37) que termina
+con un error de dispositivo interrumpe la recuperación de superficies.
+El relevo de ventana conserva la última imagen aceptada si el trabajo
+acabó y la fuente sigue disponible.
+
 Un [original rechazado](VALIDATION.md#cadencia-revisión-36) corta la
 pareja de interpolación. La escena se recupera con dos originales válidos.
 Si se perdió la retención de una repetición, el siguiente corte permite

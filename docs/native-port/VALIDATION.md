@@ -2,6 +2,29 @@
 
 ## Versión 0.3.0
 
+### Cadencia, revisión 37
+
+`test_pc_between_shutdown.py` ejercitó las funciones de retirada sin crear
+dispositivo. Una consulta pendiente conservó la señal. Una pérdida de
+dispositivo o el vencimiento del plazo de recuperación detuvo las esperas.
+También cambió la fuente de 320 × 180 a 640 × 360 al salir el último
+usuario de la cola y comprobó la protección de las dos imágenes. Pasó
+en Windows y en Linux.
+
+En `window-kept` se añadió un último original rojo sobre una imagen verde.
+Después de cerrar el renderizador se rechazó un límite de 230.399 bytes y
+se recuperó la imagen con 230.400. Se comprobó el píxel central en BGR.
+
+| Plataforma y adaptador | Controlador | Adquiridas | En cola | Tamaño | BGR | Fallos |
+| --- | --- | ---: | ---: | --- | --- | ---: |
+| Windows, RTX 2060 `10de:1e89` | 98960000 | 7 | 7 | 320 × 180 | 0 0 255 | 0 |
+| Linux Wayland, RX 9070 XT `1002:7550` | 06802007 | 7 | 7 | 320 × 180 | 0 0 255 | 0 |
+
+Una cadena y una ventana oculta por caso. RADV avisó de falta de
+conformidad. Pasaron los cuatro parches del SDK de Windows y coincidieron
+las 33 declaraciones. La prueba ejercita la fuente del traspaso en ambos
+sistemas. El cambio de proceso durante una partida sigue pendiente.
+
 ### Cadencia, revisión 36
 
 Antes del cambio, la comprobación de un original omitido, un fallo de

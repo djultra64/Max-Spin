@@ -29,6 +29,9 @@ con el movimiento de la vista principal y con los cortes a pantalla completa.
 Al restaurar una ventana, comprobar que la primera pareja parta de una
 imagen aceptada. En el cierre, contrastar los originales contabilizados
 con el último original pendiente de entrega.
+Contrastar el traspaso de ventana entre modos tras una repetición.
+Si el último trabajo sigue en curso o se perdió el dispositivo, conservar
+la salida de respaldo sin leer recursos ocupados.
 
 Antes de publicar con Adaptive en perfiles nuevos, contrastar los registros
 de las partidas del usuario en ambos sistemas. Comprobar también la fila de

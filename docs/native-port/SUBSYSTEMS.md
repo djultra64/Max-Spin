@@ -31,6 +31,14 @@ Las parejas solo se escriben en la imagen actual. `nv2a_interp_probe.inc`
 incluye dimensiones y formato en todas las claves y calcula las direcciones
 de textura solo para la pelota y el diagnóstico.
 
+**G08 · Retirada de superficies.** `between_done` distingue `VK_NOT_READY`
+de los errores terminales. `frame_finish` y `rt_evict` interrumpen el
+trabajo ante un fallo. `last_picture_release` sincroniza la retirada de
+la fuente con el cierre de la cola. `last_picture_snapshot` comprueba
+la salida de sus usuarios antes de leer la fuente y las dimensiones.
+El traspaso entre procesos de Windows emplea esa misma copia para el
+tamaño, el recorte y la lectura.
+
 **G08 · Recepción del original.** `pc_vk_title_result` comprueba el
 identificador del original en el hilo que lo envió. `between_presented`
 invalida la referencia si el resultado inmediato es `SKIPPED` o `FAILED`.

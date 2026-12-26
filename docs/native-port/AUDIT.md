@@ -35,6 +35,12 @@ asignación que ya no se consultaba. La búsqueda solo necesita saber si una
 malla se ha utilizado en ese intento. Las coincidencias de color, sombra y
 proyección siguen dependiendo de la misma vista y del mismo jugador.
 
+**G08 · Señales y último original.** Una consulta de señal pendiente y
+un error de dispositivo seguían la misma ruta. Al recuperar superficies
+se podía volver a esperar tras agotar el plazo. El traspaso entre modos
+leía el tamaño de la ventana antes de que terminara el último usuario
+de la cola. Una entrega diferida aún podía cambiar la fuente y su tamaño.
+
 **G08 · Entrega rechazada.** La rotación de poses ocurre antes de que
 `pc_vk_present` conozca el resultado. Una llamada rechazada dejaba una hora
 de entrada a la cola y una pose anterior aparentemente válida. Tampoco se
