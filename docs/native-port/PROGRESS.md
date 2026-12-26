@@ -95,6 +95,12 @@ imagen de ventana al abrir el partido si se permiten las repeticiones
 interpoladas. Vulkan comprueba el plazo y la pantalla durante la preparación
 del dibujo. Con una ventana FIFO se omite la grabación adicional.
 
+La [revisión 17](VALIDATION.md#cadencia-revisión-17) alinea la proyección
+de la raqueta con la de la mano cuando ambas referencias están confirmadas.
+Si no lo están, mantiene el promedio de las proyecciones originales. Si la
+sombra de la raqueta requiere una referencia de luz que falta o es ambigua,
+el jugador y sus objetos conservan la pose del segundo paso.
+
 **0.3.0 · Jugadores en los cambios de cámara.** En algunos cortes el título
 oculta o mueve a los jugadores una o dos imágenes antes de mover la cámara. El
 presentador repite la imagen anterior en las escenas entre puntos y al terminar

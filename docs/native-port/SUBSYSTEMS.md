@@ -33,6 +33,14 @@ revisar las dependencias de superficies, grabar los comandos privados y
 admitir el envío. Al descartar una grabación parcial se recupera el espacio
 de constantes y la siguiente grabación reinicia su propio grupo de comandos.
 
+**G08 · Jugadores y luz.** `nv2a_interp_geometry.h` comparte con el
+diagnóstico la conversión de índices de huesos y el reconocimiento del
+destino de profundidad. `between_subjects` agrupa por jugador y vista. El
+dibujo articulado proporciona la referencia de cámara y el de profundidad
+la de luz. Para proyectar la raqueta se verifica en los dos extremos el
+producto de la cámara y la matriz de mundo. La interfaz con pase identificado
+se vuelve a dibujar con sus constantes originales y queda fuera del cálculo.
+
 **G02 / G08 · Cola de pantalla.** En `N/pc_frame_queue.c`, el hilo del
 temporizador observa los dos puntos de llamada a `topspin_complete_frames`.
 Asocia cada solicitud a su búfer, intervalo y posición en la cola. Cuando la

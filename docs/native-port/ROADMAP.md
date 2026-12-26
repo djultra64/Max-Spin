@@ -24,6 +24,12 @@ ventana en mitad de una repetición y las sombras de cada jugador en vistas
 pequeñas. El caso aislado de ventana cubre la reutilización de imágenes,
 pero queda pendiente la continuidad visual en una partida.
 
+En un primer plano con giro o zoom, observar si la mano mantiene la
+empuñadura y si cuerpo, raqueta y sombra avanzan juntos. En dobles,
+comprobar también los recuadros y sus bordes. Las pruebas geométricas
+emplean proyecciones conocidas. Falta verificar cuántas raquetas del
+juego permiten confirmar ambos extremos de la transformación.
+
 El final de las escenas y repeticiones, el contorno de los recortes, el ritmo y el
 registro ya se comprobaron en juego, y el sonido con medidores y grabaciones. La
 parada rara de la imagen no ha vuelto a aparecer, sin que eso la descarte. Faltan

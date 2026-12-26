@@ -43,6 +43,14 @@ activarse la primera repetición de comandos. La revisión 16 realiza la
 petición al abrir el partido. Un límite de tres imágenes del controlador
 sigue impidiendo reservar el original en una repetición.
 
+**G08 · Movimiento del jugador.** En las capturas anteriores de Linux no
+cambiaron las posiciones locales muestreadas en 106 362 dibujos de
+jugadores de repeticiones. La referencia de Windows tampoco mostró cambios
+en los jugadores. En las gradas y los efectos sí cambian. La revisión 17
+usa muestras de posiciones locales, índices y huesos solo en los jugadores
+para descartar emparejamientos incompatibles entre mallas del mismo tamaño.
+Las muestras por sí solas no prueban que dos mallas sean idénticas.
+
 **Base 0.2.0.** Se priorizaron la instalación de la ISO USA, la
 entrada desde el menú, el reinicio, la persistencia de Carrera y el
 acceso a Exhibición. [Pruebas en juego de la base R26](PC-2026-12.md).

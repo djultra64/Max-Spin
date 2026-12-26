@@ -2,6 +2,25 @@
 
 ## Versión 0.3.0
 
+### Cadencia, revisión 17
+
+En `ec4649f`, `between_turns.c` terminó con `ok, 0 errors` y salida 0
+tanto en Windows (Clang UCRT64) como en Linux (GCC 16.2.1). Es una prueba
+de CPU con matrices y metadatos, sin dibujo. Al pasar el zoom de 1 a 1,2
+y mover el agarre de 0 a 100 cm, la referencia intermedia de la mano y
+la raqueta da 55 en la proyección de prueba. Sin una referencia fiable
+se conserva el promedio de los extremos, 60. El caso distingue cámara y
+luz, incluye sombras con datos ausentes, incompatibles o singulares,
+y comprueba valores no finitos, límites de paleta y pases de interfaz.
+
+Por separado se compiló el objeto de producción de `nv2a_pb_exec.c` con
+Clang en Windows y GCC 15.3 en Linux. Persisten avisos anteriores de
+comentarios e indentación. La sintaxis de `scene_rate_adapter.c` pasó en
+ambos sistemas y la de `main.c` en Windows. En Linux la primera orden
+aislada omitió `TOPSPIN_PC_COMMANDS=1` y perdió la declaración de
+`pc_frame_hold`. Con la definición de producción terminó sin diagnósticos.
+La alineación visible en el juego sigue pendiente de observación.
+
 ### Cadencia, revisión 16
 
 Se ejecutaron tres casos acotados en `78a557b`. Los tres devolvieron 0 en
