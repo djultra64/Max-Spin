@@ -92,13 +92,22 @@ static inline BetweenSeen between_seen(BetweenUsual *u, int doubted, unsigned ag
  * step. While nothing comes of them the pauses double, up to the most. Each
  * picture shown halves the next one, so a scene where one step in four is too
  * tight loses that one and not those around it. */
-typedef struct { uint32_t left, next; } BetweenPause;
+typedef struct { uint32_t left, next, estimates; } BetweenPause;
 static inline void between_pause_failed(BetweenPause *p, uint32_t most)
 {
+    p->estimates = 0;
     p->left = p->next;
     p->next = !p->next ? 1 : p->next * 2 < most ? p->next * 2 : most;
 }
-static inline void between_pause_shown(BetweenPause *p) { p->next /= 2; }
+/* An estimate changes only when the renderer gets another look. Leave at
+ * most two steps between looks, without spending or clearing the backoff
+ * from actual waits or missed deadlines. */
+static inline void between_pause_estimated(BetweenPause *p)
+{
+    p->left = p->estimates;
+    if (p->estimates < 2) ++p->estimates;
+}
+static inline void between_pause_shown(BetweenPause *p) { p->next /= 2; p->estimates = 0; }
 
 /* Whether a step is tried at all. All of this is of one passage: the next one
  * begins with nothing left over.

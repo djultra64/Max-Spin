@@ -1345,29 +1345,18 @@ static volatile uint32_t *words(uint32_t address)
     return (volatile uint32_t *)((uintptr_t)g_xbox_mem_offset + address);
 }
 
-int topspin_complete_frames(uint32_t displayed_address)
-{
-    const uint32_t va = g_ecx;
-    if (!direct || !nv2a_flip_enabled() || !g_xbox_mem_offset ||
-        !mapped(va, QUEUE_BYTES) || !mapped(displayed_address, 4)) return 0;
-    volatile uint32_t *queue = words(va);
-    if (queue[0] != 0xfd000000u) return 0;
-    FrameCompletion done = consume(queue, words(displayed_address));
-    g_ecx = va + done.offset;
-    g_edx = done.status;
-    g_eax = done.count;
-    g_esp += 4;
-    return 1;
-}
-
 #ifdef TOPSPIN_DISPLAY_HANDLER
 #include "kernel/pc_display.h"
 extern uint64_t xbox_ReadTimeStampCounter(void);
 static uint32_t device_owner;
+enum { DPC = 0x84/4, EARLY = 0xa4/4, ENABLE = 0xb4/4, EVENT = 0x194, EXPECTED = 0x1c4/4,
+       SWAP_CALLBACK = 0x18c/4, SCHEDULED = 0x1c8/4, WRITER = 0x1cc/4 };
 #ifdef TOPSPIN_PC_COMMANDS
 /* Only the timer thread touches slot metadata. A due request can use the
  * last observed tick of this same serial, never a synthetic 'now'. */
-static struct { uint64_t id; uint32_t target, cursor, context; } scheduled[2];
+typedef struct { uint64_t id, epoch; uint32_t target, cursor, context; } ScheduledFrame;
+static ScheduledFrame scheduled[2];
+static _Thread_local int display_owner;     /* set only by a verified timer service */
 static uint32_t tick_context, tick_serial;
 static uint64_t tick_time;
 /* How far the clock had been moved at this tick, and how far it will be at the
@@ -1375,6 +1364,17 @@ static uint64_t tick_time;
 static int64_t tick_shift, next_shift;
 
 static uint64_t tick_epoch, tick_index;
+
+static void remember_tick(uint32_t context, uint32_t serial, uint64_t now, const PcDisplayClock *clock)
+{
+    tick_time=now;
+    tick_shift=next_shift;
+    tick_epoch=clock->epoch;
+    tick_index=clock->ticks;
+    next_shift=clock->moved_ns;
+    tick_context=context;
+    tick_serial=serial;
+}
 
 static void publish_next_flip(uint32_t context, const volatile uint32_t *q)
 {
@@ -1408,10 +1408,7 @@ static void schedule_request(uint32_t context, uint32_t cursor, uint32_t target,
         ++stage_loss;
         id=0;
     }
-    scheduled[slot].id=id;
-    scheduled[slot].target=target;
-    scheduled[slot].cursor=cursor;
-    scheduled[slot].context=context;
+    scheduled[slot]=(ScheduledFrame){id,tick_epoch,target,cursor,context};
 }
 
 static void stamp_due(uint32_t context, const volatile uint32_t *q)
@@ -1430,6 +1427,72 @@ static void stamp_due(uint32_t context, const volatile uint32_t *q)
         scheduled[slot].id=0;
     }
 }
+
+/* An unrelated interrupt can put both the request and the tick through the
+ * title's own dispatcher. The same verified consumer runs after the queue
+ * write. Attach only the executor request whose buffer and interval match. */
+static int observe_request(uint32_t context, const volatile uint32_t *q)
+{
+    const uint32_t cursor=q[WRITER]-1u, at=FIRST_SLOT+SLOT_WORDS*(cursor&1u);
+    if (cursor-q[READ_INDEX]>1u || !q[at] || q[at+1]!=q[SCHEDULED]) return 0;
+    uint64_t id=atomic_load_explicit(&dispatch_id,memory_order_acquire);
+    if (!id || atomic_load(&requests[id%IN_FLIGHT].id)!=id) return 0;
+    const uint32_t raw=atomic_load(&requests[id%IN_FLIGHT].detail);
+    if ((raw&31u)!=1 || q[at+2]!=((raw>>5)&~15u) || q[EXPECTED]!=q[at+1]+((raw>>5)&7u) ||
+        !atomic_compare_exchange_strong(&dispatch_id,&id,0)) return 0;
+    scheduled[cursor&1u]=(ScheduledFrame){id,tick_epoch,q[at+1],cursor,context};
+    return 1;
+}
+
+/* Both entries can be consumed by one pulse. Do not expose the second one
+ * after release of the first unless it too belongs to the observed queue. */
+static int observed_queue(uint32_t context, const volatile uint32_t *q)
+{
+    const uint32_t first=q[READ_INDEX], count=q[WRITER]-first;
+    if (count>2) return 0;
+    for (unsigned n=0; n<2; ++n) {
+        const uint32_t cursor=first+n, i=cursor&1u, at=FIRST_SLOT+SLOT_WORDS*i;
+        if (!!q[at] != (n<count)) return 0;
+        if (n>=count) continue;
+        const ScheduledFrame *f=&scheduled[i];
+        const unsigned index=f->id%IN_FLIGHT;
+        if (!f->id || f->epoch!=tick_epoch || f->context!=context || f->cursor!=cursor || f->target!=q[at+1] ||
+            atomic_load(&requests[index].id)!=f->id ||
+            ((atomic_load(&requests[index].detail)>>5)&~15u)!=q[at+2]) return 0;
+    }
+    return 1;
+}
+
+/* The two return sites in config/frame-queues.json are shared by the USA
+ * profiles. A combined dispatch writes the request first, while the timer
+ * can already be one pulse ahead. Wait for the actual serial increment.
+ * These observations never consume an entry, signal the event or run a DPC. */
+static int observe_completion(uint32_t context, uint32_t displayed, const volatile uint32_t *q)
+{
+    if (!display_owner || displayed!=TOPSPIN_DISPLAY_ADDRESS || context!=tick_context ||
+        !tick_time || !tick_epoch || !tick_index || !mapped(device_owner,4) || context<0x1c18u ||
+        *words(device_owner)!=context-0x1c18u || q[0x14/4]!=TOPSPIN_DISPLAY_HANDLER-0x120u ||
+        q[0x18/4]!=context || !q[0xa0/4] || q[ENABLE]!=1 || q[SWAP_CALLBACK] || q[0x190/4] ||
+        !mapped(g_esp,4)) return 0;
+    const uint32_t site=*words(g_esp);
+    PcDisplayClock clock;
+    pc_display_clock(&clock);
+    if (clock.epoch!=tick_epoch || !clock.last_ns || !clock.due[1]) return 0;
+    if (site==TOPSPIN_DISPLAY_HANDLER+0x4d2u) {
+        if (q[SERIAL]!=tick_serial || clock.ticks-tick_index>1 || !observe_request(context,q)) return 0;
+        if (clock.ticks!=tick_index) return 0; /* the pulse will publish both */
+    } else if (site==TOPSPIN_DISPLAY_HANDLER+0x126u) {
+        if (clock.ticks!=tick_index+1 || q[SERIAL]!=tick_serial+1u) return 0;
+        remember_tick(context,q[SERIAL],pc_frame_clock_ns(),&clock);
+    } else return 0;
+    if (!observed_queue(context,q)) {
+        publish_next_flip(context,NULL);
+        return 0;
+    }
+    stamp_due(context,q);
+    publish_next_flip(context,q);
+    return 1;
+}
 #endif
 
 /* PC output is progressive. Keep the field identifier seen by the original
@@ -1438,9 +1501,6 @@ static uint32_t output_field(uint32_t mode)
 {
     return (mode & 0xc0000000u) != 0x40000000u;
 }
-
-enum { DPC = 0x84/4, EARLY = 0xa4/4, ENABLE = 0xb4/4, EVENT = 0x194,
-       EXPECTED = 0x1c4/4 };
 
 static volatile uint32_t *ready_queue(uint32_t object, uint32_t handler, uint32_t context)
 {
@@ -1470,7 +1530,6 @@ static volatile uint32_t *ready_queue(uint32_t object, uint32_t handler, uint32_
 static int display_submit(uint32_t object, uint32_t handler,
                           uint32_t context, uint32_t request)
 {
-    enum { SWAP_CALLBACK = 0x18c/4, SCHEDULED = 0x1c8/4, WRITER = 0x1cc/4 };
     if ((request & 31u) != 1u) return 0;
     volatile uint32_t *q = ready_queue(object, handler, context);
     if (!q || q[SWAP_CALLBACK]) {
@@ -1537,15 +1596,11 @@ static int display_tick(uint32_t object, uint32_t handler, uint32_t context)
     q[LAST_TICK] = now;
     ++q[SERIAL];
 #ifdef TOPSPIN_PC_COMMANDS
-    tick_time=pc_frame_clock_ns();
-    tick_shift=next_shift;
+    display_owner=1;
+    const uint64_t observed=pc_frame_clock_ns();
     PcDisplayClock clock;
     pc_display_clock(&clock);
-    tick_epoch=clock.epoch;
-    tick_index=clock.ticks;
-    next_shift=clock.moved_ns;
-    tick_context=context;
-    tick_serial=q[SERIAL];
+    remember_tick(context,q[SERIAL],observed,&clock);
     stamp_due(context,q);
     publish_next_flip(context,q);
 #endif
@@ -1572,3 +1627,24 @@ int topspin_display_init(uint32_t device_pointer)
     return 1;
 }
 #endif
+
+int topspin_complete_frames(uint32_t displayed_address)
+{
+    const uint32_t va = g_ecx;
+    if (!direct || !nv2a_flip_enabled() || !g_xbox_mem_offset ||
+        !mapped(va, QUEUE_BYTES) || !mapped(displayed_address, 4)) return 0;
+    volatile uint32_t *queue = words(va);
+    if (queue[0] != 0xfd000000u) return 0;
+#if defined(TOPSPIN_DISPLAY_HANDLER) && defined(TOPSPIN_PC_COMMANDS)
+    const int observed=observe_completion(va,displayed_address,queue);
+#endif
+    FrameCompletion done = consume(queue, words(displayed_address));
+#if defined(TOPSPIN_DISPLAY_HANDLER) && defined(TOPSPIN_PC_COMMANDS)
+    if (observed && done.count) publish_next_flip(va,queue);
+#endif
+    g_ecx = va + done.offset;
+    g_edx = done.status;
+    g_eax = done.count;
+    g_esp += 4;
+    return 1;
+}

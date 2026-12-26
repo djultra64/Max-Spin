@@ -26,6 +26,7 @@ static int slot_known, clock_silent;    /* the host knows the request; the clock
 static uint64_t untold;                 /* the request is known this long after each tick */
 static int jitter;                      /* the clock lets go this much later than it said */
 static uint64_t id;                     /* of the picture */
+static unsigned slot_queries;
 static uint64_t pc_commands_now(void) { return now; }
 static int guest_turn_leave(void) { return 1; }
 static void guest_turn_return(int left) { (void)left; }
@@ -39,6 +40,7 @@ static int nv2a_flip_wait_until(uint64_t t)
 /* The ticks stay on their beat, also after a late one. */
 static int next_flip(PcFlipSlot *s)
 {
+    ++slot_queries;
     const int gone = s->released && !s->epoch, same = s->epoch && s->serial == (uint32_t)id;
     if (clock_silent || (!gone && !slot_known) || (s->epoch && !same)) return 0;
     if (gone || (same && !nv2a_flip_stalled())) {
@@ -92,6 +94,7 @@ static struct {
     uint64_t feedback_ns, between_ns;    /* late feedback or a blocked intermediate present */
     unsigned title_waits;
     int lose_slot;                      /* next_flip stops recognizing this request during drawing */
+    int estimate_only, change_display;   /* veto before a second submission, or swapchain replaced during drawing */
     PcVkBetweenBank bank;
 } v;
 static void show(uint64_t id) { v.shown[v.n++] = (Shown){ now, id }; }
@@ -198,12 +201,19 @@ PcVkBetweenResult pc_vk_draw_between(PcVkBetweenBank bank, uint64_t latest, PcVk
     ++v.draws;
     if (v.missing) return PC_VK_BETWEEN_REFUSED;
     if (!v.submit_at) v.submit_at = now;
+    if (v.estimate_only) {
+        if (now < v.submit_at + title_time()) now = v.submit_at + title_time();
+        cost->title_ns = v.title_ns;
+        cost->left_ns = now - v.submit_at;
+        return PC_VK_BETWEEN_NO_TIME;
+    }
     if (v.result != PC_VK_BETWEEN_DRAWN) return v.result;
     if (now < v.submit_at + title_time()) now = v.submit_at + title_time();
     for (const uint64_t end = now + v.second_ns; now < end; now += MS / 4)
         if (v.waiting && now >= v.kept_due) pc_vk_show_later();         /* as the renderer does in its work */
     *cost = (PcVkBetweenCost){ v.title_ns, v.second_ns, title_time(), 0 };
     if (v.lose_slot) slot_known = 0;
+    if (v.change_display) ++display_generation;
     v.ready = now <= latest;
     return v.ready ? PC_VK_BETWEEN_DRAWN : PC_VK_BETWEEN_LATE;
 }
@@ -247,6 +257,7 @@ typedef struct {
     int cut;
     uint64_t work;                      /* ns until it is finished, 0: 9 ms */
     int unknown;                        /* names no phase */
+    int late_interval;                  /* interval only published by the flip request */
     int views;                          /* 0: one, 1: two, 2: it does not say */
     uint32_t inset;                     /* flags of the second view's draws; 1u << 31: they name no view */
     float inset_cam;
@@ -300,7 +311,9 @@ static void picture(const Picture *asked)
     if (p->cut) t.flags |= PC_TAG_DISCONTINUITY;
     current = t;
     current.flags = 0;
-    if (between_use) between_tag(&t);
+    PcFrameTag packet = t;
+    if (p->late_interval) packet.valid &= ~PC_TAG_HAS_INTERVAL;
+    if (between_use) between_tag(&packet);
     /* The work, with a look at the clock now and then. */
     const uint64_t end = now + p->work;
     while (now < end) {
@@ -504,6 +517,14 @@ static void check_ends(void)
     run(LIVE(2), 1);
     EXPECT(7, 7, NOW);
     EXPECT(6, 6, NEVER);
+
+    /* A pause command can precede the interval. Once the request arrives
+     * the kept picture is overdue and the next original is 1 ms away. */
+    BEGIN();
+    run(REPLAY(1, .cut = 1), 4);
+    run((Picture){ .phase = PC_TAG_PHASE_PAUSED, .interval = 2, .late_interval = 1, .work = 32 * MS }, 1);
+    EXPECT(5, 5, NEVER);
+    EXPECT(6, 6, NOW);
 }
 
 /* Inside a shot it ends once and does not begin again. After a pause the title
@@ -721,6 +742,58 @@ static void check_deadlines(void)
     run(REPLAY(1), 1);
     settle(2 * R);
     CHECK(mid.overran == 1, "missed the original deadline");
+}
+
+/* The renderer finished the original but its estimate rejected the second
+ * submission. The next affordable step must not be hidden by a long pause.
+ * An actual timeout waiting for the original still needs the long pause. */
+static void check_estimates(void)
+{
+    for (int predicted = 0; predicted < 2; ++predicted) {
+        BEGIN();
+        run(REPLAY(1, .cut = 1), 4);
+        const unsigned shown = between_shown(), draws_before = v.draws;
+        v.estimate_only = predicted;
+        v.result = PC_VK_BETWEEN_NO_TIME;
+        run(REPLAY(1), 24);
+        CHECK(between_shown() == shown, "presented a rejected picture");
+        const unsigned tries = v.draws - draws_before;
+        v.estimate_only = 0;
+        v.result = PC_VK_BETWEEN_DRAWN;
+        run(REPLAY(1), 3);
+        settle(R);
+        if (predicted) {
+            CHECK(tries >= 8 && tries < 24 && between_shown() > shown, "%u estimates, %u resumed", tries,
+                  between_shown() - shown);
+        } else CHECK(tries < 8 && between_shown() == shown, "ignored a real timeout");
+        CHECK(!mid.delayed && !mid.overran, "cost an original");
+        EXPECT(2, id, LATER);
+    }
+}
+
+/* A beat or image learned on one display cannot be handed to the next. */
+static void check_change_display(void)
+{
+    BEGIN();
+    phase = 1400000;
+    tells = v.display = 1;
+    run(REPLAY(1, .cut = 1), 5);
+    const unsigned shown = between_shown();
+    CHECK(mid.hold.lead, "first display had no lead");
+    ++display_generation;
+    tells = v.display = 0;
+    run(REPLAY(1), 1);
+    CHECK(between_shown() == shown && !mid.hold.lead, "inherited the previous display's beat");
+    run(REPLAY(1), 1);
+    CHECK(between_shown() == shown + 1, "did not recover on the new display");
+    v.change_display = 1;
+    const unsigned before = between_shown();
+    run(REPLAY(1), 1);
+    CHECK(between_shown() == before && !v.ready, "used an image after the display changed");
+    v.change_display = 0;
+    run(REPLAY(1), 1);
+    settle(R);
+    CHECK(between_shown() == before + 1 && !mid.delayed && !mid.left_out, "lost an original or the next turn");
 }
 
 /* A late tick, one that is left out and a clock that says nothing. None of it
@@ -961,8 +1034,10 @@ static void check_live(void)
     CHECK(!v.parts && !v.keeping && !between_on, "the first live command ends it");
     run(LIVE(1), 1);
     const unsigned submits = v.submits, draws_then = v.draws, parts = v.parts_on, prepares = v.prepares;
+    const unsigned queries = slot_queries;
     run(LIVE(1), 50);
     run(LIVE(2), 50);
+    CHECK(slot_queries == queries, "%u optional clock lookups in live play", slot_queries - queries);
     CHECK(v.submits == submits && v.draws == draws_then && v.parts_on == parts && v.prepares == prepares && !v.keeping &&
           !mid.step[0]->n && !mid.step[1]->n, "work in live play");
     EXPECT(13, id, NOW);
@@ -1057,6 +1132,8 @@ int main(void)
     check_delays();
     check_backlog();
     check_deadlines();
+    check_estimates();
+    check_change_display();
     check_clock();
     check_display();
     check_room();

@@ -15,10 +15,10 @@ static PcDisplayService service;
 void pc_display_connect(PcDisplayService fn) { service = fn; }
 static PcFrameService submit;
 void pc_display_connect_frame(PcFrameService fn) { submit = fn; }
-static uint64_t coming[PC_DISPLAY_LOOKAHEAD+1], epoch=1, last_tick;
+static uint64_t coming[PC_DISPLAY_LOOKAHEAD+1], epoch=1, last_tick, ticks=1;
 void pc_display_clock(PcDisplayClock *c)
 {
-    *c=(PcDisplayClock){.epoch=epoch,.ticks=1,.last_ns=last_tick};
+    *c=(PcDisplayClock){.epoch=epoch,.ticks=ticks,.last_ns=last_tick};
     memcpy(c->due,coming,sizeof coming);
 }
 #endif
@@ -267,6 +267,88 @@ static void check_next_flip(void)
 #endif
 }
 
+#ifdef TOPSPIN_PC_COMMANDS
+/* The full dispatcher can deliver the frame request and a display pulse
+ * together, in that order. Only the second call has advanced the serial.
+ * Enter at the same two return sites as the verified queue consumer. */
+static void complete_at(uint32_t caller)
+{
+    g_ecx = CONTEXT;
+    g_esp = STACK-4;
+    memory[g_esp/4] = TOPSPIN_DISPLAY_HANDLER + caller;
+    CHECK(topspin_complete_frames(NOW) && g_esp == STACK);
+}
+
+static void check_full_queue(void)
+{
+    const uint64_t period = 16666667;
+    const PcFrameCallbacks *cb = pc_frame_host_callbacks();
+    const uint32_t request = 0x10180041u;
+    const PcFrameTag tag = { .version = PC_FRAME_TAG_VERSION, .present_id = 701, .valid = PC_TAG_HAS_PRESENT };
+    PcFlipSlot slot = {0};
+    ++epoch;
+    ticks = 1;
+    prepare(0,0,0xfffffffdu,0);
+    last_tick = pc_frame_clock_ns();
+    for (unsigned i=1; i<=3; ++i) coming[i] = last_tick + period*i;
+    CHECK(service(CONTEXT+0x14,ISR,CONTEXT));
+    CHECK(Q(0x1c0) == 0xfffffffeu && !flips);
+    cb->stage(&tag,PC_FRAME_STAGE_REQUESTED,request,last_tick);
+    Q(0x174) = 1;
+    Q(0x178) = Q(0x1c8) = 0;           /* two ticks from now, through wrap */
+    Q(0x17c) = (request >> 5) & ~15u;
+    Q(0x1c4) = 2;
+    Q(0x1cc) = 1;
+    ++ticks;
+    last_tick = pc_frame_clock_ns();
+    complete_at(0x4d2);
+    CHECK(!cb->next_flip(&slot) && !flips);
+    ++Q(0x1c0);
+    complete_at(0x126);
+    CHECK(cb->next_flip(&slot) && slot.serial == 0 && slot.context == CONTEXT && slot.epoch == epoch &&
+          slot.due == coming[1] && slot.after == coming[2] && !slot.released && !flips);
+    PcFlipSlot wrong = slot;
+    ++wrong.serial;
+    CHECK(!cb->next_flip(&wrong));
+    ++ticks;
+    last_tick = pc_frame_clock_ns();
+    ++Q(0x1c0);
+    complete_at(0x126);
+    CHECK(cb->next_flip(&slot) && slot.released && slot.after == coming[1]);
+    CHECK(flips == 1 && Q(0x1bc) == 1 && !Q(0x174) && memory[NOW/4] == Q(0x17c));
+    CHECK(!cb->next_flip(&(PcFlipSlot){0}));
+
+    /* A request with no simultaneous pulse can be published immediately.
+     * Neither the wrong site nor a different buffer may adopt the request. */
+    PcFrameTag next = tag;
+    ++next.present_id;
+    cb->stage(&next,PC_FRAME_STAGE_REQUESTED,request,last_tick);
+    Q(0x180) = 1;
+    Q(0x184) = Q(0x1c8) = 2;
+    Q(0x188) = Q(0x17c) + 16;
+    Q(0x1c4) = 4;
+    Q(0x1cc) = 2;
+    complete_at(0x4d2);
+    CHECK(!cb->next_flip(&(PcFlipSlot){0}));
+    Q(0x188) = Q(0x17c);
+    complete_at(0x120);
+    CHECK(!cb->next_flip(&(PcFlipSlot){0}));
+    complete_at(0x4d2);
+    slot = (PcFlipSlot){0};
+    CHECK(cb->next_flip(&slot) && slot.serial == 2 && slot.due == coming[2]);
+    ++ticks;
+    complete_at(0x126);                /* missing serial advance */
+    CHECK(!cb->next_flip(&slot));
+    ++Q(0x1c0);
+    ++ticks;                           /* one clock publication was skipped */
+    complete_at(0x126);
+    CHECK(!cb->next_flip(&slot) && flips == 1);
+    ++epoch;
+    CHECK(!cb->next_flip(&slot));
+    memset(coming,0,sizeof coming);
+}
+#endif
+
 /* A picture that is shown later is counted once, when the window has got it or
  * never will, and with the time of that. */
 static void queue_event(uint64_t id, int result, uint64_t at, int later)
@@ -421,16 +503,25 @@ static void check_pause(void)
 }
 #endif
 
-int main(void)
+int main(int argc, char **argv)
 {
+    (void)argc;
+    (void)argv;
     g_xbox_mem_offset = (ptrdiff_t)(uintptr_t)memory;
 #ifndef REFERENCE_ONLY
     CHECK(!topspin_frame_queue_init(0));
     CHECK(!topspin_display_init(OWNER) && !service);
     CHECK(topspin_frame_queue_init(1));
     if (!topspin_display_init(OWNER) || !service) return 2;
-    reject_unknown();
     check_next_flip();
+#ifdef TOPSPIN_PC_COMMANDS
+    check_full_queue();
+    if (argc == 2 && !strcmp(argv[1],"--slots")) {
+        printf("%s display queue, %u errors\n", errors ? "FAIL" : "PASS", errors);
+        return errors != 0;
+    }
+#endif
+    reject_unknown();
     check_kept();
     check_late_cause();
     check_shown_late();

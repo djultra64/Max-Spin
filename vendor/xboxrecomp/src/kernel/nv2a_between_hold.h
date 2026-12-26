@@ -68,8 +68,10 @@ static inline uint64_t between_lead(uint64_t lead, uint64_t phase, uint64_t refr
     return before - phase;
 }
 
-static inline void between_hold_reset_lead(BetweenHold *h)
+static inline void between_hold_reset_timing(BetweenHold *h)
 {
+    h->beat = h->due = 0;
+    h->even = 0;
     h->lead = h->before = h->left = h->moved = 0;
 }
 
@@ -79,7 +81,7 @@ static inline uint64_t between_hold(BetweenHold *h, const BetweenRelease *r)
     const int possible = r->possible && r->next;
     const int going = h->state == HOLD_ON && r->replay && h->sequence == r->sequence;
     const uint64_t even = going && h->due ? h->beat + 2u * HOLD_REFRESH : 0;
-    if (!going) between_hold_reset_lead(h);
+    if (!going) between_hold_reset_timing(h);
     h->due = h->left = 0;
     h->even = 0;
     if (!r->replay) {
