@@ -16,6 +16,9 @@ void topspin_scene_render(void);
  * written. detail adds one for each camera and body, the updates around the
  * first anomaly and the check of the bones. */
 void topspin_motion_connect(int detail);
+/* The executor can only read a copy published by the update thread. */
+struct PcFrameTag;
+int topspin_motion_ball(const struct PcFrameTag *tag, float world[4][4]);
 /* 1 if the worker may still write a line. The rest are counted. */
 int topspin_motion_line(void);
 /* One guest word, if all of it can be read. */
@@ -60,14 +63,14 @@ void topspin_motion_geometry(int known, uint32_t indices);
 void topspin_motion_palette(uint32_t esp);
 
 /* Optional observer of three calls in hair_pass_trace.c, installed once before
- * the guest starts. It runs on whichever thread draws and only counts. NULL
+ * the guest starts. It watches draws and marks the visible replay ball. NULL
  * costs one comparison. */
 typedef enum {
     TOPSPIN_DRAW_TIER,                  /* 86810 starts: its stack */
     TOPSPIN_DRAW_TIER_END,              /* the tier it chose */
     TOPSPIN_DRAW_MODEL,                 /* a manager starts to draw: the manager */
     TOPSPIN_DRAW_MODEL_END,
-    TOPSPIN_DRAW_MESH,                  /* 68AE0 starts one mesh: the mesh */
+    TOPSPIN_DRAW_MESH,                  /* 68AE0 starts: the mesh and its stack */
     TOPSPIN_DRAW_MESH_END
 } TopspinDrawEvent;
 extern void (*topspin_draw_observer)(TopspinDrawEvent,uint32_t,uint32_t);

@@ -16,7 +16,7 @@
 extern "C" {
 #endif
 
-#define PC_FRAME_TAG_VERSION 1u
+#define PC_FRAME_TAG_VERSION 2u
 #define PC_FRAME_NS_UNKNOWN UINT64_MAX  /* a time or duration that was not measured */
 
 /* Phase of the guest update that produced the work. Never inferred later. */
@@ -38,7 +38,11 @@ enum {
 
 /* Pass numbers published by the scene adapter. A known overlay keeps
  * the new original's geometry, including the border of an inset. */
-enum { PC_TAG_PASS_NONE, PC_TAG_PASS_SCENE, PC_TAG_PASS_OVERLAY };
+enum {
+    PC_TAG_PASS_NONE, PC_TAG_PASS_SCENE, PC_TAG_PASS_OVERLAY,
+    PC_TAG_PASS_BALL,                    /* visible model, world available for this update and view */
+    PC_TAG_PASS_BALL_HELD                /* same traversal without a confirmed position */
+};
 
 /* PcFrameTag.valid. A field whose bit is clear is unknown and must read zero. */
 enum {
@@ -158,6 +162,9 @@ typedef struct PcFrameCallbacks {
      * an image was let go: the tick that did it (due) and the one after it.
      * Return zero if the slot is unknown. */
     int (*next_flip)(PcFlipSlot *slot);
+    /* Executor only. A copy in the title's column order, keyed by replay,
+     * original update and view. Zero means the sample is unavailable. */
+    int (*replay_ball)(const PcFrameTag *tag, float world[4][4]);
 } PcFrameCallbacks;
 
 /* Once per process, before the guest or the executor starts. Copies both

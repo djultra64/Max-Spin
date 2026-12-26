@@ -62,6 +62,7 @@
 #include "nv2a_interp_geometry.h"
 #include "nv2a_between_late.h"
 #include "nv2a_between_hold.h"
+#include <float.h>
 
 enum { BT_DRAWS = 2560, BT_VIEWS = 32, BT_WINDOW = 32, BT_NONE = 0xffff, BT_WORLDS = 12,
        BT_PAUSE = 16,                   /* most steps left out after failed attempts */
@@ -69,6 +70,7 @@ enum { BT_DRAWS = 2560, BT_VIEWS = 32, BT_WINDOW = 32, BT_NONE = 0xffff, BT_WORL
        BT_FORGIVEN = 3,                 /* a replay, where nobody plays, ends at this delay and not at the first */
        BT_TIMES = 8,
        BT_NEAR = 30, BT_FAR = 150,      /* cm that a draw can move in a step, see between_settle */
+       BT_BALL_CM = 300, BT_BALL_PARTS = 16,
        BT_LATE = 4000000,               /* ns from its slot until the title's present must be done */
        BT_SILENT = 30,                  /* other images that end a passage */
        BT_REFRESH = 16666667,           /* ns */
@@ -85,7 +87,13 @@ typedef struct {
     uint8_t view;                       /* that the title named, or the last one */
     uint8_t shadow;                     /* the surface is depth alone */
     uint16_t subject;                   /* same player and view in this pair of steps, or 0 */
+    uint8_t ball;                       /* the visible model, never a camera reference */
 } BetweenDraw;
+typedef struct {
+    float world[4][4];                 /* copied from this update and view, by columns */
+    uint16_t first, count;
+    int bad;
+} BetweenBall;
 typedef struct {
     uint16_t body, light;               /* skinned draw indices plus one, 0 if absent */
     uint8_t actor, carried_shadow;
@@ -101,6 +109,8 @@ typedef struct {
     int placed;                         /* the title named the camera shot */
     uint32_t view_count;                /* views that the title composes, 0 if it does not say */
     uint32_t cut_views;                 /* small ones that begin a shot here */
+    uint32_t ball_views;
+    BetweenBall ball[BT_VIEWS];         /* only initialized for a set bit */
 } BetweenStep;
 /* The last few times of one thing. */
 typedef struct { uint64_t ns[BT_TIMES]; uint32_t n; } BetweenTimes;
@@ -111,6 +121,7 @@ static struct {
     BetweenStep *step[2];               /* previous, current */
     BetweenSubject subject[BT_DRAWS + 1]; /* only the entries used in a step are initialized */
     double half[BT_VIEWS][4][4];        /* for each view, clip position of the new step to the picture's */
+    double ball_clip[BT_VIEWS][4][4];   /* verified projection, shared by all its materials */
     uint32_t views, still;              /* views of the new step; those of them without a movement */
     float out[NV2A_VSH_CONSTANTS][4];
     uint16_t last_bank, last_pair_bank, last_subject;
@@ -126,7 +137,7 @@ static struct {
     /* For the line of the current passage. */
     uint32_t phase, sequence, steps, attempted, shown, limited, other, overran, redone, again, lone, cast;
     uint32_t own, camera, failed, timed, most_us, present_us, delayed, stiff, after_us, clock, backlog, estimates;
-    uint32_t metadata_steps;
+    uint32_t metadata_steps, ball_pairs, ball_kept, ball_draws;
     int placed, adrift;                 /* the last step named the shot; the camera is not known since then */
     BetweenHold hold;                   /* of a replay's pictures */
     uint64_t later;                     /* when the title's picture of a replay is due, or 0 */
@@ -334,7 +345,7 @@ static void between_tag(const PcFrameTag *t)
     if (!between_on) return;
     between_on = 0;
     if (between_log) fprintf(stderr, "[BETWEEN-STEP] ended by phase=%u after %u draws\n", t->phase, mid.step[1]->n);
-    mid.step[1]->n = mid.step[1]->metadata_only = 0;
+    mid.step[1]->n = mid.step[1]->metadata_only = mid.step[1]->ball_views = 0;
     between_record(0);
 }
 
@@ -412,6 +423,26 @@ static uint64_t between_actor_key(uint64_t key, const ProbeProgram *program, con
     return key;
 }
 
+/* Count even a material whose program we cannot move. One such member
+ * rules out shifting any of the others in this view. */
+static void between_ball_part(BetweenStep *s, const PcFrameTag *t, const ProbeProgram *p)
+{
+    const unsigned view = t->view & 31u;
+    BetweenBall *b = &s->ball[view];
+    if (!(s->ball_views & (1u << view))) {
+        const PcFrameCallbacks *cb = pc_frame_callbacks();
+        s->ball_views |= 1u << view;
+        *b = (BetweenBall){ .first = (uint16_t)s->n };
+        if (!cb->replay_ball || !cb->replay_ball(t, b->world)) b->bad = 1;
+    }
+    if (t->pass != PC_TAG_PASS_BALL || !p || p->kind != IP_RIGID || !(t->valid & PC_TAG_HAS_VIEW) ||
+        (t->valid & PC_TAG_HAS_ACTOR) || view != t->view || !between_identified(t) ||
+        !(t->flags & PC_TAG_WHOLE) || t->phase != PC_TAG_PHASE_REPLAY ||
+        t->sequence != s->sequence || t->update != s->update ||
+        b->count == BT_BALL_PARTS || b->first + b->count != s->n) b->bad = 1;
+    if (!b->bad) ++b->count;
+}
+
 /* A mesh as the renderer is about to receive it. */
 static void between_draw(const float *vertices, uint32_t count, uint32_t used, uint32_t primitive,
                          const uint16_t *index, uint32_t indices)
@@ -456,6 +487,9 @@ static void between_draw(const float *vertices, uint32_t count, uint32_t used, u
     }
     const unsigned program = probe_program();
     const ProbeProgram *p = program == IP_NONE ? NULL : &probe.program[program];
+    const int ball = (t->valid & PC_TAG_HAS_PASS) &&
+                     (t->pass == PC_TAG_PASS_BALL || t->pass == PC_TAG_PASS_BALL_HELD);
+    if (ball) between_ball_part(s, t, p);
     if (!p || (p->kind != IP_RIGID && p->kind != IP_SKINNED)) return;
     uint32_t revision, textures = 0;
     const float *bank = nv2a_vsh_constants(&revision);
@@ -482,7 +516,9 @@ static void between_draw(const float *vertices, uint32_t count, uint32_t used, u
     d->base = p->base;
     d->dots = p->dots;
     d->actor = t->valid & PC_TAG_HAS_ACTOR ? (uint8_t)(128u | t->actor) : 0;
-    if (d->actor) d->key = between_actor_key(d->key, p, vertices, count, used, index, indices);
+    d->ball = (uint8_t)ball;
+    if (ball) d->key = probe_mix(d->key, textures);
+    if (d->actor || ball) d->key = between_actor_key(d->key, p, vertices, count, used, index, indices);
     d->view = (uint8_t)view;
     d->shadow = (uint8_t)interp_depth_only(s_gpu.format, s_gpu.color_offset);
     d->subject = 0;
@@ -625,7 +661,7 @@ static int between_camera_of(const BetweenStep *old, const BetweenStep *now, uns
         if (!(i & 255u) && !between_search_room(search)) return 0;
         const BetweenDraw *d = &now->draw[i];
         double m[4][4];
-        if (d->view != view || d->pair == BT_NONE || d->kind != IP_RIGID || d->actor) continue;
+        if (d->view != view || d->pair == BT_NONE || d->kind != IP_RIGID || d->actor || d->ball) continue;
         between_matrix(now, d, m);
         if (between_deep(m)) tried[pairs] = 0, list[pairs++] = (uint16_t)i;
     }
@@ -738,7 +774,7 @@ static int between_camera(const BetweenStep *old, BetweenStep *now, BetweenSearc
         mid.why = "views not known";
         return 0;
     }
-    if (now->view_count <= 1 && !(mid.views & (mid.views - 1))) {
+    if (now->view_count <= 1 && !(mid.views & (mid.views - 1)) && (!now->ball_views || mid.views == 1)) {
         for (uint32_t i = 0; i < now->n; ++i) now->draw[i].view = 0;
         mid.views = 1;
         return between_camera_of(old, now, 0, search);
@@ -882,6 +918,77 @@ static int between_subjects(const BetweenStep *old, BetweenStep *now, BetweenSea
     return 1;
 }
 
+static int between_world(const float (*bank)[4], unsigned first);
+
+/* The model supplied by the update thread must be a rotation and a
+ * uniform scale. Take it out of the mesh's projection to recover the
+ * camera, without relying on any unused shader registers. */
+static int between_ball_camera(const BetweenStep *step, const BetweenBall *ball, double camera[4][4])
+{
+    double w[4][4], inverse[4][4], clip[4][4], scale = 0;
+    if (!between_world(ball->world, 0)) return 0;
+    for (unsigned c = 0; c < 4; ++c)
+        for (unsigned r = 0; r < 4; ++r) w[r][c] = ball->world[c][r];
+    for (unsigned c = 0; c < 3; ++c) for (unsigned j = 0; j <= c; ++j) {
+        double dot = 0;
+        for (unsigned r = 0; r < 3; ++r) dot += w[r][c] * w[r][j];
+        if (!c) scale = dot;
+        if (!(fabs(dot - (j == c ? scale : 0)) <= 0.002 * scale)) return 0;
+    }
+    between_matrix(step, &step->draw[ball->first], clip);
+    if (!between_deep(clip) || !(clip[3][3] > 1e-6) || !between_invert(w, inverse)) return 0;
+    between_multiply(clip, inverse, camera);
+    return between_finite(camera) && between_same(camera, w, clip);
+}
+
+/* One visible model per view, in one contiguous group of materials.
+ * A different LOD, an omitted traversal or a change in the relation
+ * between this camera and the court leaves all its parts at B. */
+static int between_ball_pair(BetweenStep *old, BetweenStep *now, unsigned view)
+{
+    const uint32_t bit = 1u << view;
+    const BetweenBall *a = &old->ball[view], *b = &now->ball[view];
+    if (!(old->ball_views & bit) || ((mid.still | now->cut_views) & bit) ||
+        old->phase != PC_TAG_PHASE_REPLAY || now->phase != old->phase || now->cut ||
+        now->sequence != old->sequence || now->update - old->update != 1 ||
+        a->bad || b->bad || !b->count || a->count != b->count ||
+        a->first + a->count > old->n || b->first + b->count > now->n) return 0;
+    for (unsigned i = 0; i < b->count; ++i) {
+        const BetweenDraw *x = &old->draw[a->first + i], *y = &now->draw[b->first + i];
+        if (!x->ball || !y->ball || x->view != view || y->view != view || x->key != y->key ||
+            x->shadow || y->shadow || x->program != y->program || x->base != y->base || x->dots != y->dots ||
+            (i && (!between_equal_matrix(old, x, &old->draw[a->first]) ||
+                   !between_equal_matrix(now, y, &now->draw[b->first])))) return 0;
+    }
+    double travel = 0;
+    for (unsigned r = 0; r < 3; ++r) {
+        const double d = (double)b->world[3][r] - a->world[3][r];
+        travel += d * d;
+    }
+    if (!(travel <= BT_BALL_CM * BT_BALL_CM)) return 0;
+    double ca[4][4], cb[4][4], whole[4][4], w[4][4];
+    if (!between_ball_camera(old, a, ca) || !between_ball_camera(now, b, cb)) return 0;
+    for (unsigned r = 0; r < 4; ++r) for (unsigned c = 0; c < 4; ++c)
+        whole[r][c] = 2 * mid.half[view][r][c] - (r == c);
+    if (!between_same(whole, cb, ca)) return 0;
+    /* Interpolate the centre, then project it. Averaging two rotations
+     * can flatten even a perfectly round ball during fast spin. */
+    for (unsigned r = 0; r < 4; ++r) for (unsigned c = 0; c < 4; ++c) {
+        ca[r][c] = 0.5 * (ca[r][c] + cb[r][c]);
+        w[r][c] = b->world[c][r];
+        if (c == 3) w[r][c] = 0.5 * (w[r][c] + a->world[c][r]);
+    }
+    between_multiply(ca, w, mid.ball_clip[view]);
+    if (!(mid.ball_clip[view][3][3] > 1e-6) || !between_finite(mid.ball_clip[view])) return 0;
+    for (unsigned r = 0; r < 4; ++r) for (unsigned c = 0; c < 4; ++c)
+        if (fabs(mid.ball_clip[view][r][c]) > FLT_MAX) return 0;
+    for (unsigned i = 0; i < b->count; ++i) {
+        now->draw[b->first + i].pair = (uint16_t)(a->first + i);
+        old->draw[a->first + i].pair = (uint16_t)(b->first + i);
+    }
+    return 1;
+}
+
 /* Many draws look the same: spectators share a few bodies. When one leaves the
  * view the others are paired with their neighbors, and would be drawn between
  * two seats. So a pair must also be near each other, and no older draw serves
@@ -905,7 +1012,7 @@ static int between_settle(BetweenStep *old, BetweenStep *now, BetweenSearch *sea
         double m[4][4];
         if (!(i & 127u) && !between_search_room(search)) return 0;
         if (d->pair == BT_NONE) continue;
-        if (mid.still & (1u << d->view)) {
+        if (d->ball || old->draw[d->pair].ball || (mid.still & (1u << d->view))) {
             d->pair = BT_NONE;
             continue;
         }
@@ -927,7 +1034,7 @@ static int between_settle(BetweenStep *old, BetweenStep *now, BetweenSearch *sea
     if (n) {
         memset(head, 0xff, sizeof head);
         for (uint32_t j = old->n; j-- > 0; ) {
-            if (old->draw[j].pair != BT_NONE) continue;
+            if (old->draw[j].pair != BT_NONE || old->draw[j].ball) continue;
             const unsigned bucket = old->draw[j].key % BUCKETS;
             next[j] = head[bucket];
             head[bucket] = (uint16_t)j;
@@ -966,6 +1073,11 @@ static int between_settle(BetweenStep *old, BetweenStep *now, BetweenSearch *sea
         } else ++lone;
     }
     if (!between_subjects(old, now, search)) return 0;
+    for (uint32_t views = now->ball_views; views; views &= views - 1u) {
+        if (!between_search_room(search)) return 0;
+        if (between_ball_pair(old, now, (unsigned)__builtin_ctz(views))) ++mid.ball_pairs;
+        else ++mid.ball_kept;
+    }
     mid.again += again;
     mid.lone += lone;
     return 1;
@@ -982,7 +1094,7 @@ static void between_bones(const BetweenDraw *d, const float old[NV2A_VSH_CONSTAN
 
 /* What a player carries, as the racket, has a second matrix behind the first:
  * from the mesh to the world, where it meets the light. */
-static int between_world(const float bank[NV2A_VSH_CONSTANTS][4], unsigned first)
+static int between_world(const float (*bank)[4], unsigned first)
 {
     for (unsigned r = first; r < first + 3; ++r) {
         const float size = bank[r][0] * bank[r][0] + bank[r][1] * bank[r][1] + bank[r][2] * bank[r][2];
@@ -1047,11 +1159,31 @@ static int between_bank(uint32_t id, int light, const float **rows)
     if (!id || id > now->n) return 0;
     const BetweenDraw *d = &now->draw[id - 1];
     const BetweenDraw *a = d->pair == BT_NONE ? NULL : &old->draw[d->pair];
+    /* A rejected group might contain a program without a replay id.
+     * Its other materials must also keep the original projection. */
+    if (d->ball && !a) return 0;
     double b[4][4], m[4][4];
     between_matrix(now, d, b);
     if (light) return between_cast(d, a, b, rows);
     /* Flat text: equal letters pair with their neighbour when a line changes. */
     if (d->shadow || !between_deep(b) || mid.still & (1u << d->view)) return 0;
+    if (d->ball) {
+        const BetweenBall *was = &old->ball[d->view], *is = &now->ball[d->view];
+        mid.last_how = 0;
+        memcpy(mid.out, now->bank[d->bank], sizeof mid.out);
+        /* Some programs also use the world for lighting. Change it only
+         * where both sets of constants are exactly the observed model. */
+        if (!d->dots && !memcmp(mid.out[d->base + 4], is->world, sizeof is->world) &&
+            !memcmp(old->bank[a->bank][a->base + 4], was->world, sizeof was->world))
+            for (unsigned c = 0; c < 3; ++c)
+                mid.out[d->base + 7][c] = (float)(0.5 * ((double)was->world[3][c] + is->world[3][c]));
+        for (unsigned r = 0; r < 4; ++r) for (unsigned c = 0; c < 4; ++c)
+            *(d->dots ? &mid.out[d->base + r][c] : &mid.out[d->base + c][r]) = (float)mid.ball_clip[d->view][r][c];
+        *rows = mid.out[0];
+        ++mid.ball_draws;
+        ++mid.own;
+        return 1;
+    }
     /* Even with identical banks a carried object can also move its world matrix. */
     enum { BT_CAMERA = 1, BT_RIGID, BT_CARRIED, BT_SKINNED };
     const uint8_t how = !a ? BT_CAMERA : d->kind == IP_SKINNED ? BT_SKINNED :
@@ -1104,19 +1236,21 @@ static void between_line(void)
         fprintf(stderr, "[BETWEEN] %s sequence=%u steps=%u attempted=%u shown=%u limit=%u (%s) other=%u (%s) "
                 "overran=%u delayed=%u clock=%u own=%u camera=%u (again=%u lone=%u players=%u) redone=%u shadow=%u "
                 "mean_us cpu=%u gpu=%u+%u max_us total=%u present=%u after_slot=%u made=%u kept=%u left_out=%u backlog=%u "
-                "estimates=%u metadata_only=%u\n",
+                "estimates=%u metadata_only=%u ball_pairs=%u ball_kept=%u ball_draws=%u\n",
                 between_passage(mid.phase, mid.sequence), mid.sequence, mid.steps, mid.attempted,
                 mid.shown, mid.limited, mid.limit_why ? mid.limit_why : "none", mid.other,
                 mid.why ? mid.why : "none", mid.overran, mid.delayed, mid.clock, mid.own, mid.camera, mid.again, mid.lone,
                 mid.stiff, mid.redone, mid.cast,
                 between_us(mid.cpu_sum, mid.timed), between_us(mid.title_sum, mid.timed),
                 between_us(mid.second_sum, mid.timed), mid.most_us, mid.present_us, mid.after_us,
-                mid.made, mid.held_back, mid.left_out, mid.backlog, mid.estimates, mid.metadata_steps);
+                mid.made, mid.held_back, mid.left_out, mid.backlog, mid.estimates, mid.metadata_steps,
+                mid.ball_pairs, mid.ball_kept, mid.ball_draws);
     }
     mid.steps = mid.attempted = mid.shown = mid.limited = mid.other = mid.overran = mid.redone = mid.again = mid.lone = 0;
     mid.own = mid.camera = mid.timed = mid.most_us = mid.present_us = mid.failed = mid.empty = 0;
     mid.cast = mid.delayed = mid.stiff = mid.after_us = mid.clock = mid.backlog = mid.estimates = 0;
     mid.made = mid.held_back = mid.left_out = mid.metadata_steps = 0;
+    mid.ball_pairs = mid.ball_kept = mid.ball_draws = 0;
     mid.cpu_sum = mid.title_sum = mid.second_sum = 0;
     mid.why = mid.limit_why = NULL;
 }
@@ -1967,7 +2101,7 @@ static void between_show(const PcFrameTag *tag)
     mid.step[1] = old;
     old->n = old->banks = old->revision = 0;
     old->full = old->cut = old->placed = old->metadata_only = 0;
-    old->view_count = old->cut_views = 0;
+    old->view_count = old->cut_views = old->ball_views = 0;
     for (uint32_t i = 0; i < now->n; ++i) now->draw[i].pair = BT_NONE;
     /* The next one belongs to the same passage until its first draw with a
      * name says otherwise. */

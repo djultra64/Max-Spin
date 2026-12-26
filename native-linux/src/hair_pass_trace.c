@@ -235,7 +235,7 @@ void (*topspin_draw_observer)(TopspinDrawEvent,uint32_t,uint32_t);
 #define TELL(event,a,b) do{if(topspin_draw_observer)topspin_draw_observer(event,a,b);}while(0)
 static void select_tier(void){TELL(TOPSPIN_DRAW_TIER,g_esp,0);__real_sub_00086810();TELL(TOPSPIN_DRAW_TIER_END,g_eax,0);}
 static void draw_manager(void){TELL(TOPSPIN_DRAW_MODEL,g_ecx,0);__real_sub_00079AE0();TELL(TOPSPIN_DRAW_MODEL_END,0,0);}
-static void draw_mesh(void){TELL(TOPSPIN_DRAW_MESH,g_ecx,0);sub_00068AE0_hair_trace_original();TELL(TOPSPIN_DRAW_MESH_END,0,0);}
+static void draw_mesh(void){TELL(TOPSPIN_DRAW_MESH,g_ecx,g_esp);sub_00068AE0_hair_trace_original();TELL(TOPSPIN_DRAW_MESH_END,0,0);}
 #define HPT_OFF(original) if(!enabled()){original();return;}
 void __wrap_sub_00079AE0(void){HPT_OFF(draw_manager);HPT_START();HptManager m={0};manager_before(&m,&cpu);HPT_ORIGINAL(draw_manager);manager_after(&m);guest_thread_restore(&cpu);}
 void __wrap_sub_00085450(void){HPT_OFF(__real_sub_00085450);HPT_START();HptModel m={0};model_before(&m,&cpu);HPT_ORIGINAL(__real_sub_00085450);model_after(&m);guest_thread_restore(&cpu);}

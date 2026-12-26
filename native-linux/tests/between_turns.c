@@ -11,6 +11,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include "kernel/pc_frame_tag.h"
+#include "../src/replay_ball.h"
 #include "kernel/nv2a_vsh_interp.h"
 #include "d3d/pc_vulkan.h"
 
@@ -54,7 +55,9 @@ static int next_flip(PcFlipSlot *s)
     *s = (PcFlipSlot){ .epoch = 1, .before = slot - R, .due = slot, .after = slot + R, .serial = (uint32_t)id };
     return 1;
 }
-static const PcFrameCallbacks host = { .next_flip = next_flip };
+static ReplayBallHistory balls;
+static int read_ball(const PcFrameTag *t, float world[4][4]) { return replay_ball_read(&balls, t, world); }
+static const PcFrameCallbacks host = { .version = PC_FRAME_TAG_VERSION, .next_flip = next_flip, .replay_ball = read_ball };
 const PcFrameCallbacks *pc_frame_callbacks(void) { return &host; }
 
 /* The display's refresh, this long after each beat of the clock. */
@@ -313,7 +316,7 @@ static void picture(const Picture *asked)
     Picture whole = *asked, *const p = &whole;
     if (!p->interval) p->interval = 2;
     if (!p->work) p->work = 9 * MS;
-    PcFrameTag t = { .present_id = ++id, .version = 1, .valid = PC_TAG_HAS_PRESENT | PC_TAG_HAS_INTERVAL,
+    PcFrameTag t = { .present_id = ++id, .version = PC_FRAME_TAG_VERSION, .valid = PC_TAG_HAS_PRESENT | PC_TAG_HAS_INTERVAL,
                      .interval = p->interval };
     ++update;
     if (!p->unknown) {
@@ -384,6 +387,7 @@ static void begin(unsigned line)
     mid.step[0] = a;
     mid.step[1] = b;
     if (a) a->n = a->banks = 0, b->n = b->banks = b->revision = b->cut_views = b->view_count = 0;
+    if (a) a->ball_views = b->ball_views = 0;
     v.can_keep = slot_known = 1;
     v.title_ns = v.second_ns = 3 * MS;
     v.result = PC_VK_BETWEEN_DRAWN;
@@ -1391,6 +1395,76 @@ static void check_actor_geometry(void)
           v.replay_ids == ids + 2, "color and depth are different targets");
 }
 
+/* With a half-turn about Z the average of the two bases flattens the ball.
+ * Its centre moved 150 cm and the camera zoomed, so projecting the halfway
+ * position puts it at 82.5, not 90. Each material must follow the same rule. */
+static void check_ball(void)
+{
+    const ProbeProgram saved = probe.program[1];
+    enum { COLUMNS, DOTS, MISSING, PARTIAL, WRONG_VIEW, WRONG_PROJECTION, SEEK, LEAP, CUT, HELD,
+           STALE, SHADOW, MATERIAL, SINGULAR, UNSUPPORTED, FAULTS };
+    for (unsigned fault = 0; fault < FAULTS; ++fault) {
+        BEGIN();
+        const int dots = fault == DOTS;
+        probe.program[1].dots = (uint8_t)dots;
+        BetweenStep *a = mid.step[0], *b = mid.step[1];
+        a->cut_views = b->cut_views = 0;
+        for (unsigned s = 0; s < 2; ++s) {
+            mid.step[1] = s ? b : a;
+            /* Fault cases stay inside the generic 30 cm radius where possible. */
+            const float spin = s && fault <= DOTS ? -1 : 1, zoom = s ? 1.2f : 1;
+            const float x = !s ? 0 : fault == LEAP ? 350 : fault <= DOTS ? 150 : 5;
+            float world[4][4] = { {spin}, {0,spin}, {0,0,1}, {x,0,0,1} };
+            if (s && fault == SINGULAR) world[1][1] = 0;
+            const float clip[4][4] = { {spin * zoom,0,0,x * zoom}, {0,spin}, {0,0,1,990}, {0,0,1,1000} };
+            current = (PcFrameTag){ .version = PC_FRAME_TAG_VERSION, .phase = PC_TAG_PHASE_REPLAY, .sequence = 94 + fault,
+                .valid = PC_TAG_HAS_PHASE | PC_TAG_HAS_UPDATE | PC_TAG_HAS_SEQUENCE | PC_TAG_HAS_PASS | PC_TAG_HAS_VIEW,
+                .flags = PC_TAG_WHOLE, .pass = PC_TAG_PASS_BALL, .update = 1 + s + (s && fault == SEEK) };
+            if (s && fault == CUT) current.flags |= PC_TAG_VIEW_CUT;
+            if (s && fault == WRONG_VIEW) current.view = 1;
+            if (!(s && fault == MISSING)) CHECK(replay_ball_publish(&balls, &current, world), "publish");
+            if (s && fault == STALE) {
+                PcFrameTag later = current;
+                later.update += REPLAY_BALL_HISTORY;
+                CHECK(replay_ball_publish(&balls, &later, world) && !read_ball(&current, world), "stale world");
+            }
+            current.view = 0;
+            if (s && fault == HELD) current.pass = PC_TAG_PASS_BALL_HELD;
+            memset(bank, 0, sizeof bank);
+            for (unsigned r = 0; r < 4; ++r) for (unsigned c = 0; c < 4; ++c)
+                bank[96+r][c] = dots ? clip[r][c] : clip[c][r];
+            memcpy(bank[100],world,sizeof world);
+            if (s && fault == WRONG_PROJECTION) bank[99][0] += 30;
+            ++bank_revision;
+            for (unsigned i = 0; i < 2; ++i) {
+                const uint16_t tri[3] = {0,1,2};
+                const float pts[12] = {0,1,0,1, 1,0,0,1, 0,0,1,1};
+                if (s && i && fault == PARTIAL) break;
+                mesh = i + (s && i && fault == MATERIAL ? 30 : 0);
+                s_gpu.format = 0x0113u;
+                s_gpu.color_offset = !(s && i && fault == SHADOW);
+                probe.program[1].kind = s && i && fault == UNSUPPORTED ? IP_ODD : IP_RIGID;
+                between_draw(pts, 3, 1, 5, tri, 3);
+            }
+        }
+        for (unsigned i = 0; i < 4; ++i) mid.half[0][i][i] = i ? 1 : 0.5 * (1 + 1 / 1.2);
+        CHECK(between_pair(a, b, NULL) && between_settle(a, b, NULL), "ball search %u", fault);
+        const float *rows = NULL;
+        for (unsigned i = 0; i < b->n; ++i) {
+            if (fault > DOTS) {
+                CHECK(b->draw[i].pair == BT_NONE && !between_bank(i+1, 0, &rows),
+                      "partial ball movement, fault=%u draw=%u", fault, i);
+                continue;
+            }
+            CHECK(b->draw[i].pair == i && between_bank(i+1, 0, &rows) && rows &&
+                  fabs(mid.out[96][0]+1.1) < 1e-5 && mid.out[97][1] == -1 &&
+                  fabs((dots ? mid.out[96][3] : mid.out[99][0])-82.5) < 1e-4 &&
+                  mid.out[103][0] == (dots ? 150 : 75), "ball centre, spin or lighting %u/%u", fault, i);
+        }
+    }
+    probe.program[1] = saved;
+}
+
 /* X zoom 1 -> 1.2, grip 0 -> 100 cm. Projecting the halfway grip places
  * it at 55, while averaging the composed endpoints puts it at 60. */
 static void check_grip(void)
@@ -1566,6 +1640,7 @@ int main(void)
     check_camera_search();
     check_actor_geometry();
     check_grip();
+    check_ball();
     check_actor_light();
     check_between_banks();
     printf("%s, %u errors\n", errors ? "FAILED" : "ok", errors);

@@ -1174,7 +1174,16 @@ int main(int argc,char **argv) {
     if(review && !strcmp(review,"1") && worker.image==PC_IMAGE_GAME)
         worker.leg=worker_number("TOPSPIN_REVIEW_LEG");
     pc_frame_worker_start(TOPSPIN_XBE_NAME,worker.generation,worker.leg,worker_start);
-    if(!pc_frame_tag_register(pc_frame_host_callbacks(),&worker))
+    const PcFrameCallbacks *frame_callbacks=pc_frame_host_callbacks();
+#if defined(TOPSPIN_SCENE_RATE) && defined(TOPSPIN_TAGGED_EXECUTOR)
+    PcFrameCallbacks game_callbacks;
+    if(frame_callbacks && worker.image==PC_IMAGE_GAME) {
+        game_callbacks=*frame_callbacks;
+        game_callbacks.replay_ball=topspin_motion_ball;
+        frame_callbacks=&game_callbacks;
+    }
+#endif
+    if(!pc_frame_tag_register(frame_callbacks,&worker))
         fputs("[FRAME-PACING] registration=failed\n",stderr);
     topspin_controls_start();
     pthread_attr_t attr; pthread_attr_init(&attr); pthread_attr_setstacksize(&attr,8u*1024u*1024u);

@@ -5,6 +5,8 @@
 #include "scene_rate_hooks.h"
 #include "pc_frame_queue.h"
 #include "kernel/pc_frame_tag.h"
+#include "kernel/pc_between_options.h"
+#include "replay_ball.h"
 
 #include <fenv.h>
 #include <stdatomic.h>
@@ -63,6 +65,8 @@ typedef struct {
     uint8_t stepped, sampled, spacing, shot, director;
     uint8_t expected, returned;         /* views, by bit */
     uint8_t unclear;                    /* views drawn without knowing which */
+    uint8_t ball_present;
+    uint32_t ball[3];                   /* applied XYZ, keep the guest's exact bits */
     float root[SLOTS][3];
     ViewTrace view[VIEWS];
 } UpdateTrace;
@@ -131,6 +135,7 @@ static _Thread_local struct {
     int choosing;                       /* a call that chooses its tier */
     uint32_t model[MODELS];             /* managers drawing, each inside the last */
     unsigned models, meshes, emitted;
+    unsigned ball_depth;
     uint32_t lines, suppressed, dumped;
     uint32_t notices, notify;
 } m;
@@ -138,6 +143,8 @@ static _Atomic uint64_t threads;        /* given out so far, never reused */
 static _Atomic uint64_t owner_thread;   /* number of the thread that owns the match */
 static _Atomic uint32_t strangers;      /* calls from any other thread */
 static int detailed;                    /* set before the guest starts */
+static int watch_ball;
+static ReplayBallHistory replay_balls;
 
 /* One sequence. */
 static _Thread_local struct {
@@ -153,6 +160,7 @@ static _Thread_local struct {
     Applied shown;                      /* main camera of the last image */
     uint32_t excess, skipped, traversals, moved, other, altered;
     uint32_t records, samples, out_of_range, early_end, late_start, jumps;
+    uint32_t ball_samples, ball_model, ball_visible, ball_sent[VIEWS];
     float jump_max;                     /* squared */
     Camera camera[VIEWS];
     Presence presence[VIEWS][SLOTS];
@@ -235,7 +243,13 @@ int topspin_motion_read(uint32_t va, uint32_t *out)
 void topspin_motion_connect(int detail)
 {
     detailed = detail;
+    watch_ball = pc_between_requested().replays;
     topspin_draw_observer = topspin_motion_draw;
+}
+
+int topspin_motion_ball(const PcFrameTag *tag, float world[4][4])
+{
+    return replay_ball_read(&replay_balls,tag,world);
 }
 
 /* Each thread takes a number the first time it gets here. An address could be
@@ -302,6 +316,7 @@ void topspin_motion_update(uint32_t app)
     m.rendering = 0;
     m.app = app;
     m.owner = m.drawing = 0;
+    m.ball_depth = 0;
     m.view = m.subject = m.current = -1;
     if (!++m.serial) m.serial = 1;
     memset(&m.now,0,sizeof m.now);
@@ -481,6 +496,7 @@ static int record_mask(uint32_t r, uint32_t index, uint16_t *mask)
 
 void topspin_motion_sample(uint32_t r, uint32_t first, uint32_t second)
 {
+    m.now.ball_present = 0;
     if (!s.id || s.phase != PC_TAG_PHASE_REPLAY || !ram(m.app,0x647c) ||
         word(m.app+0x6418) != r || !ram(r,0xb10) || word(r) != 0x237c1c) return;
     UpdateTrace *u = &m.now;
@@ -498,6 +514,13 @@ void topspin_motion_sample(uint32_t r, uint32_t first, uint32_t second)
     u->second = b & 0x7ff;
     u->applied_known = enabled_mask(word(r+0x10),tracks(),&u->applied);
     u->sampled = 1;
+    /* FFBC0 leaves the last position in memory if a record has no ball. */
+    if (watch_ball && (a & b & 0x400) && word(r+0x10) == m.app+0x144 &&
+        *address(m.app+0x144) == 1) {
+        memcpy(u->ball,address(m.app+0x148),sizeof u->ball);
+        u->ball_present = 1;
+        ++s.ball_samples;
+    }
     /* Interpolation needs both ends, so a body leaves early or enters late. */
     if (first != second) {
         if (a & ~b & 0x3ff) ++s.early_end;
@@ -662,6 +685,7 @@ static void observe_insets(uint32_t app)
 /* view: 0 for the main one, else the place of the camera in the list plus 1. */
 static void enter(uint32_t view, uint32_t pass)
 {
+    m.ball_depth = 0;
     const int known = pass && view != UNKNOWN_VIEW;
     m.view = view < VIEWS ? (int)view : -1;
     m.current = m.subject = -1;
@@ -1029,9 +1053,51 @@ static void mesh_end(ViewTrace *v)
     } else add(&v->carried[m.current]);
 }
 
+/* EA900 draws the visible model after the players. F1E50 can traverse
+ * its materials twice. The shadow (F31C3) uses this very same model,
+ * and the trail uses a different one. Never infer either from geometry. */
+static void ball_mesh(uint32_t mesh, uint32_t esp)
+{
+    if (!observing() || m.view < 0 || m.view >= VIEWS || m.current >= 0 ||
+        m.tag.pass != PC_TAG_PASS_SCENE || !ram(m.app,0x647c)) return;
+    const uint32_t owner = word(m.app+0x6408);
+    if (!ram(owner,0x2c) || word(owner) != 0x236940) return;
+    const uint32_t model = word(owner+0x24);
+    if (mesh != model+4 || !ram(model,0x1b0) || word(model) != 0x222b9c) return;
+    ++s.ball_model;
+    if (!ram(esp,0x94)) return;
+    const uint32_t pc = word(esp);
+    if ((pc != 0x6bc4c && pc != 0x6bc74 && pc != 0x6bc97) ||
+        word(esp+0x30) != 0x6bcd2 || word(esp+0x3c) != 0x6b9fc ||
+        word(esp+0x40) != model+0x170 || word(esp+0x44) != owner ||
+        word(esp+0x48) != 0xf213d || word(esp+0x90) != 0xea98e) return;
+    ++s.ball_visible;
+    /* F14A0 copied the applied position into the model. 662C0 built the
+     * world matrix for this view. An uncertain ball must not join the
+     * camera search or be averaged as an ordinary slow rigid object. */
+    const int known = m.now.ball_present && plain_scene() && word(model+0x11c) == 2 &&
+        word(owner+0x10) == m.app+0x144 && *address(m.app+0x144) == 1 &&
+        !memcmp(m.now.ball,address(m.app+0x148),sizeof m.now.ball) &&
+        !memcmp(m.now.ball,address(model+0x130),sizeof m.now.ball) &&
+        !memcmp(m.now.ball,address(model+0x1a0),sizeof m.now.ball) &&
+        replay_ball_publish(&replay_balls,&m.tag,address(model+0x170));
+    if (known) ++s.ball_sent[m.view];
+    m.ball_depth = 1;
+    m.tag.pass = known ? PC_TAG_PASS_BALL : PC_TAG_PASS_BALL_HELD;
+    mark();
+}
+
 void topspin_motion_draw(TopspinDrawEvent event, uint32_t a, uint32_t b)
 {
-    (void)b;
+    if (!m.drawing && watch_ball && m.phase == PC_TAG_PHASE_REPLAY) {
+        if (event == TOPSPIN_DRAW_MESH) {
+            if (m.ball_depth) ++m.ball_depth;
+            else ball_mesh(a,b);
+        } else if (event == TOPSPIN_DRAW_MESH_END && m.ball_depth && !--m.ball_depth) {
+            m.tag.pass = PC_TAG_PASS_SCENE;
+            mark();
+        }
+    }
     ViewTrace *v = view();
     if (!m.owner || !v) return;
     switch (event) {
@@ -1558,6 +1624,10 @@ static void report(void)
             s.jumps,s.jump_max > 0 ? s.jump_max : 0.0f,
             (unsigned)atomic_load_explicit(&strangers,memory_order_relaxed),
             s.blinks,s.flashes,lost,s.reasons,detailed);
+    if (watch_ball && s.phase == PC_TAG_PHASE_REPLAY && topspin_motion_line())
+        fprintf(stderr,"[REPLAY-BALL] sequence=%u applied=%u model=%u visible=%u sent=%u,%u,%u,%u,%u,%u\n",
+                s.id,s.ball_samples,s.ball_model,s.ball_visible,s.ball_sent[0],s.ball_sent[1],
+                s.ball_sent[2],s.ball_sent[3],s.ball_sent[4],s.ball_sent[5]);
     if (!detailed) return;
     /* A scene is quiet unless something in it was wrong. */
     if (s.phase != PC_TAG_PHASE_REPLAY && !s.reasons) return;
