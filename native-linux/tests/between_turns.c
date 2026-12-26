@@ -65,7 +65,12 @@ static uint64_t refresh_of(uint64_t at)
 }
 static int tells;                       /* the driver tells the refresh */
 static uint64_t display_generation;
-uint64_t pc_vk_display_generation(void) { return display_generation; }
+static unsigned change_after;
+uint64_t pc_vk_display_generation(void)
+{
+    if (change_after && !--change_after) ++display_generation;
+    return display_generation;
+}
 int pc_vk_next_refresh(uint64_t after, uint64_t *at, uint64_t *refresh)
 {
     if (!tells) return 0;
@@ -82,7 +87,7 @@ static struct {
     uint64_t kept, kept_due, keep, queued, late_ns, submit_at, prepare_before;
     int waiting, told, ready, took, can_keep, refuse_keep, window_refuses;
     PcVkKept out;
-    unsigned draws, submits, prepares, parts_on, waits, made, missing;
+    unsigned draws, submits, prepares, parts_on, waits, made, missing, inspections, replay_ids;
     int parts, keeping;
     uint64_t title_ns, second_ns, prepare_ns;
     uint64_t rest_ns;                   /* of the title's picture that went in parts, once it is complete */
@@ -95,6 +100,7 @@ static struct {
     uint64_t feedback_ns, between_ns;    /* late feedback or a blocked intermediate present */
     unsigned title_waits;
     int lose_slot;                      /* next_flip stops recognizing this request during drawing */
+    int slow_submit;                    /* only the GPU tail could still fit */
     int estimate_only, change_display;   /* veto before a second submission, or swapchain replaced during drawing */
     PcVkBetweenBank bank;
 } v;
@@ -169,14 +175,19 @@ unsigned pc_vk_between_redone(void) { return 0; }
 const char *pc_vk_between_refusal(void) { return "a reason"; }
 const char *pc_vk_between_off(void) { return NULL; }
 void pc_vk_between_log(int on) { (void)on; }
-const char *pc_vk_between_check(char *s, uint32_t n) { if (n) *s = 0; return "ok"; }
+const char *pc_vk_between_check(char *s, uint32_t n) { ++v.inspections; if (n) *s = 0; return "ok"; }
 const char *pc_vk_between_detail(void) { return ""; }
 void pc_vk_between_rest(void) {}
 void pc_vk_between_parts(int on) { v.parts = on; v.parts_on += on != 0; v.went |= on != 0; }
 static uint64_t title_time(void) { return v.went && v.rest_ns ? v.rest_ns : v.title_ns; }
 void pc_vk_keep_draws(int on) { v.keeping = on; }
 uint64_t pc_vk_recent_gpu_ns(void) { return v.title_ns; }
-void pc_vk_between_submit(void) { ++v.submits; if (!v.submit_at) v.submit_at = now; }
+void pc_vk_between_submit(void)
+{
+    ++v.submits;
+    if (!v.submit_at) v.submit_at = now;
+    if (v.slow_submit) now = slot - R + MS;
+}
 uint64_t pc_vk_between_title(uint64_t latest)
 {
     ++v.title_waits;
@@ -229,7 +240,7 @@ int pgraph_d3d11_between(int present)
     show(0);
     return 1;
 }
-void pgraph_d3d11_replay_id(uint32_t id) { (void)id; }
+void pgraph_d3d11_replay_id(uint32_t id) { v.replay_ids += id != 0; }
 void pgraph_d3d11_replay_screen(const float corner[6][4]) { (void)corner; }
 
 /* ── What the executor has beside it ───────────────────────────────────── */
@@ -376,6 +387,7 @@ static void begin(unsigned line)
     v.result = PC_VK_BETWEEN_DRAWN;
     v.queued = PC_VK_NS_UNKNOWN;
     jitter = clock_silent = tells = 0;
+    change_after = 0;
     phase = latch = 0;
     between_on = between_closed = between_two = 0;
     between_turn = (PcFlipSlot){0};
@@ -1139,7 +1151,7 @@ static void check_live(void)
     BEGIN();
     v.can_keep = 0;
     run(REPLAY(1, .cut = 1), 10);
-    CHECK(!v.parts_on && !v.draws, "%u in parts", v.parts_on);
+    CHECK(!v.parts_on && !v.draws && !v.replay_ids, "%u in parts, %u IDs", v.parts_on, v.replay_ids);
 }
 
 /* Which views move. The camera of the second one is another. */
@@ -1202,14 +1214,104 @@ static void check_views(void)
         }
         mid.step[0] = old;
         for (uint32_t i = 0; i < new->n; ++i) new->draw[i].pair = BT_NONE;
-        between_pair(old, new);
-        const int ok = between_camera(old, new);
+        between_pair(old, new, NULL);
+        const int ok = between_camera(old, new, NULL);
         /* No players, no local shadows, both local shadows, or only one. */
         CHECK(ok == (shadow == 0 || shadow == 2), "shadow %u: %d, %s", shadow, ok, mid.why ? mid.why : "");
         new->cut_views = 1;
-        CHECK(!between_camera(old, new) && !strcmp(mid.why, "cut"), "a cut of the first view");
+        CHECK(!between_camera(old, new, NULL) && !strcmp(mid.why, "cut"), "a cut of the first view");
     }
     between_on = 0;
+}
+
+/* A key collision, an equal-distance tie, the 30/150 cm boundaries and
+ * an original that another part of the same player has claimed first. */
+static void check_matching(void)
+{
+    BEGIN();
+    BetweenStep *a = mid.step[0], *b = mid.step[1];
+    const float clip[4][4] = {{1}, {0,1}, {0,0,1}, {0,0,1,1}};
+    memcpy(a->bank[0][96], clip, sizeof clip);
+    memcpy(b->bank[0][96], clip, sizeof clip);
+    for (unsigned i = 0; i < 4; ++i) mid.half[0][i][i] = 1;
+    const struct { int key, x, actor; } was[] = {
+        {1,100,0}, {257,0,0}, {1,-10,0}, {1,10,0}, {1,200,0}, {1,300,0}, {1,30,0},
+        {2,30,0}, {3,150,129}, {4,151,130}, {5,0,130}, {6,100,131}, {6,50,131}
+    };
+    const uint16_t initial[] = {0,4,5,7,8,9,10,11,12};
+    const uint16_t expected[] = {2,3,BT_NONE,7,8,BT_NONE,BT_NONE,BT_NONE,BT_NONE};
+    a->n = sizeof was / sizeof *was;
+    b->n = sizeof initial / sizeof *initial;
+    for (unsigned i = 0; i < a->n; ++i)
+        a->draw[i] = (BetweenDraw){ .key = was[i].key, .kind = IP_RIGID, .base = 96, .dots = 1,
+                                    .actor = was[i].actor, .point = { was[i].x, 0, 0, 1 } };
+    for (unsigned i = 0; i < b->n; ++i) {
+        b->draw[i] = a->draw[initial[i]];
+        b->draw[i].pair = initial[i];
+        b->draw[i].point[0] = i == 8 ? 100 : 0;
+    }
+    CHECK(between_settle(a, b, NULL), "interrupted without a deadline");
+    for (unsigned i = 0; i < b->n; ++i)
+        CHECK(b->draw[i].pair == expected[i], "draw %u paired with %u", i, b->draw[i].pair);
+    CHECK(mid.again == 3 && mid.lone == 3 && mid.stiff == 2, "unexpected matching totals");
+
+    /* The last allowed poll in a dense group expires. No partial result
+     * may become a drawn frame. */
+    release_at = now + R;
+    a->n = 400;
+    for (unsigned i = 0; i < a->n; ++i) a->draw[i] = a->draw[0];
+    b->n = 1;
+    b->draw[0].pair = 0;
+    BetweenSearch search = { .until = release_at, .display = display_generation };
+    change_after = 3;
+    CHECK(!between_settle(a, b, &search) && search.stop && !strcmp(search.stop, "display changed"),
+          "completed after losing the display");
+    release_at = 0;
+}
+
+static void check_camera_search(void)
+{
+    BEGIN();
+    run(SCENE(3, .cut = 1), 4);
+    const unsigned previous = v.draws;
+    const unsigned ids = v.replay_ids;
+    between_log = 1;
+    mid.plan.calm = 1;
+    run(SCENE(3), 1);
+    CHECK(!mid.camera_status && !mid.list_status && !mid.camera_of.pairs && !v.inspections,
+          "searched just to log a paused step");
+    CHECK(ids && v.replay_ids == ids && mid.step[0]->n == 40 && v.keeping, "need only poses during a pause");
+    v.slow_submit = 1;
+    run(SCENE(3), 1);
+    CHECK(v.draws == previous && v.replay_ids == ids + 40 && !v.inspections && !mid.failed && mid.limit_why &&
+          !strcmp(mid.limit_why, "no time in the search"), "started drawing past the search budget");
+    between_log = 0;
+    EXPECT(2, id, NOW);
+
+    /* Two equally large groups agree on different cameras. The first one
+     * wins. It needs eight points in front and uses the upper median. */
+    BEGIN();
+    BetweenStep *a = mid.step[0], *b = mid.step[1];
+    const float clip[4][4] = {{1}, {0,1}, {0,0,1}, {0,0,1,1}};
+    memcpy(a->bank[0][96], clip, sizeof clip);
+    memcpy(a->bank[1][96], clip, sizeof clip);
+    memcpy(b->bank[0][96], clip, sizeof clip);
+    a->bank[1][96][3] = 0.5f;
+    a->n = b->n = 24;
+    for (unsigned i = 0; i < a->n; ++i) {
+        b->draw[i] = (BetweenDraw){ .kind = IP_RIGID, .base = 96, .dots = 1, .pair = i,
+                                    .point = {0, 0, i < 4 ? 1 : i < 8 ? 0 : -2, 1} };
+        a->draw[i] = b->draw[i];
+        a->draw[i].bank = i >= 12;
+    }
+    CHECK(between_camera_of(a, b, 0, NULL) && mid.camera_of.fit == 12 && mid.camera_of.move == 0, "camera tie");
+    b->draw[7].point[2] = -2;
+    CHECK(!between_camera_of(a, b, 0, NULL), "accepted seven visible points");
+    b->draw[7].point[2] = 0;
+    a->bank[0][96][3] = 0.2f;
+    CHECK(!between_camera_of(a, b, 0, NULL) && !strcmp(mid.why, "cut"), "upper median at the cut");
+    a->bank[0][96][3] = nextafterf(0.2f, 0.0f);
+    CHECK(between_camera_of(a, b, 0, NULL), "motion below the cut");
 }
 
 /* Bone addresses and reuse of constants across draws, without a renderer. */
@@ -1299,6 +1401,8 @@ int main(void)
     check_prepare();
     check_live();
     check_views();
+    check_matching();
+    check_camera_search();
     check_between_banks();
     printf("%s, %u errors\n", errors ? "FAILED" : "ok", errors);
     return errors != 0;

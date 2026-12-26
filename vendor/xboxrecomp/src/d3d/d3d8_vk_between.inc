@@ -1260,6 +1260,8 @@ PcVkBetweenResult pc_vk_draw_between(PcVkBetweenBank bank, uint64_t latest_ns, P
     unsigned sets;
     *cost = (PcVkBetweenCost){ PC_VK_NS_UNKNOWN, PC_VK_NS_UNKNOWN, PC_VK_NS_UNKNOWN, 0 };
     between.shown = NULL;
+    between.redone = 0;
+    between.detail[0] = between.also[0] = 0;
     const char *against = pc_vk_between_off();
     if (against || (against = between_against(c, &sets))) return between_refuse(against);
     /* What an earlier one left in flight. */
