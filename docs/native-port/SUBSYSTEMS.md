@@ -153,6 +153,12 @@ de nuevo si la superficie se dibuja y si sus componentes están listos.
 `between_runs` busca su propio destino porque el diagnóstico puede seguir
 a un intento interrumpido antes de llegar a ese pase.
 
+`twin_needs` agrupa solicitudes por imagen. `twin_match` reconstruye la
+tabla por tamaño, formato y componentes e identifica la primera superficie
+libre. Tras las reservas, `between_twins` reconstruye el índice de imágenes
+para grabar. `twin_frame` compara el pase, las dos vistas y las dimensiones
+antes de reutilizar un framebuffer. Su índice se vacía al destruirlos.
+
 `between_draw` toma el primer vértice del banco completo. Para guardar
 solo la pose conserva las filas 0 a 104, incluidas la ventana, la matriz
 de proyección y la matriz de mundo. Si el mismo banco se usa con otra base

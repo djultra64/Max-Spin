@@ -2,6 +2,25 @@
 
 ## Versión 0.3.0
 
+### Cadencia, revisión 46
+
+En Windows se compararon las funciones de solicitud y asignación en CPU
+con las anteriores para 144 combinaciones y 11 424 solicitudes. Se
+incluyeron identificadores distintos en la misma entrada, profundidades
+compartidas, formatos diferentes, faltantes y el límite de 160. Coincidieron
+los destinos, el orden y los faltantes. En el caso de 60 superficies iguales
+ya disponibles se examinaron 60 candidatas frente a 1 830 en el recorrido
+anterior. El recuento excluye la construcción del índice.
+
+`second_picture_small_ones` pasó una vez sin ventana en la RTX 2060 de
+Windows y en la RX 9070 XT de Linux. Ambas completaron cuatro originales,
+361 dibujos de media, 421,8 pases y cero consultas perdidas. El caso
+contrasta dos vistas de 60 superficies con profundidad común y las dos
+posiciones del objeto móvil. Se cronometraron 128 pases y otros 113
+quedaron fuera del registro. RADV 06802007 emitió el aviso de conformidad.
+Las lecturas de diagnóstico provocaron 241 envíos síncronos en cada equipo.
+Estos tiempos no permiten estimar la cadencia de un partido.
+
 ### Cadencia, revisión 45
 
 Al recibir la última confirmación tardía, `between_turns` pasa de la

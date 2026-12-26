@@ -163,6 +163,11 @@ La selección de superficies, su verificación y la grabación volvían a
 recorrer las listas de color y profundidad. Esas listas son estables
 durante el intento. Se conserva cada resultado solo hasta que termine.
 
+En las repeticiones, varios espectadores usan imágenes distintas con
+la misma profundidad. Volver a buscar desde el principio para cada
+superficie de igual formato examinaba también las ya asignadas. La lista
+de disponibles conserva el mismo orden y retira cada una al asignarla.
+
 **G08 · Originales sin tiempo de pantalla.** Los registros W1 y W2 suman
 96 y 21 resultados `no_time` respectivamente y cero sustituciones
 confirmadas en ambos. Si entre dos refrescos consecutivos falta un único

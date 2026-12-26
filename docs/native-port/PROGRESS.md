@@ -129,6 +129,9 @@ el identificador completo de la imagen en una tabla de la grabación actual.
 La [identificación de los destinos](VALIDATION.md#cadencia-revisión-44)
 se hace una vez por pase y por intento, incluidas las copias que muestran
 lo dibujado sobre la propia superficie.
+La [asignación de superficies del público](VALIDATION.md#cadencia-revisión-46)
+reutiliza la primera libre con las mismas dimensiones, formato y componentes.
+La imagen de profundidad compartida se solicita una vez.
 
 En los [finales de partido](VALIDATION.md#cadencia-revisión-33) de Game
 USA, el movimiento de cada toma puede interpolarse hasta que se congela.
