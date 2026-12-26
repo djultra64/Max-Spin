@@ -59,13 +59,16 @@ se vuelve a dibujar con sus constantes originales y queda fuera del cálculo.
 **G08 · Pelota.** `scene_rate_adapter.c` comprueba el registro aplicado y la
 ruta de dibujo del modelo visible. `replay_ball.h` guarda hasta 16 pasos
 de seis vistas por proceso. El ejecutor lee una copia por secuencia, paso y
-vista mediante `PcFrameCallbacks` v3. `PcFrameTag` sigue ocupando 88 bytes.
+vista mediante `PcFrameCallbacks` v4. `PcFrameTag` sigue ocupando 88 bytes.
 `PcReplayBall` lleva la matriz del modelo, la de la cámara y el producto
 seleccionado. Cada vista conserva su conjunto para comprobar el programa
 que usó cada material.
 Si la copia está ocupada o hay posiciones contradictorias, la vista conserva
 la pelota original. `between_ball_pair` separa cámara y modelo, verifica
 el movimiento respecto de la pista e interpola el centro del grupo completo.
+La sombra de la pelota usa una segunda proyección por vista. Se contrasta
+con la cámara y el plano horizontal de la pista sin invertir una matriz
+singular. Ningún material del grupo se mueve antes de validar los demás.
 
 **G02 / G08 · Cola de pantalla.** En `N/pc_frame_queue.c`, el hilo del
 temporizador observa los dos puntos de llamada a `topspin_complete_frames`.

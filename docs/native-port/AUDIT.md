@@ -35,6 +35,11 @@ los mismos registros. Con una pelota a 1 cm del origen y 1000 unidades
 de profundidad, la comprobación de consenso de la cámara aceptaba ambas
 rutas. La revisión 20 contrasta el producto seleccionado por el título
 con cada componente de la proyección recibida.
+Los punteros que usa el programa se eligen dentro del recorrido de
+materiales. A su entrada todavía pueden apuntar al pase anterior. La
+revisión 21 observa el modo de cámara que preparó las matrices y comprueba
+después las constantes recibidas. Separa la proyección de la pelota sobre
+el suelo del grupo visible y de las referencias de cámara.
 
 **G08 · Preparación de superficies.** Un registro anterior de Windows contiene
 88 descartes por superficies ausentes. En 47 de ellos ocurrió lo mismo en el

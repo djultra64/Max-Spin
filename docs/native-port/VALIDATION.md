@@ -2,6 +2,16 @@
 
 ## Versión 0.3.0
 
+### Cadencia, revisión 21
+
+En `d0570ca`, `between_turns` y `replay_ball` terminaron con salida 0
+en Windows. El caso con giro, avance y zoom proyecta la sombra en el
+mismo punto horizontal que la pelota y a la altura del suelo. Si cambia
+el plano, el modelo o la proyección, o falta el dato de la sombra, ambos
+grupos conservan las constantes originales. El productor reconoce la
+cámara correcta aunque los punteros de subida aún indiquen el pase
+anterior. La comprobación de Linux se agrupa con la siguiente revisión.
+
 ### Cadencia, revisión 20
 
 En Windows se reprodujo la aceptación indebida de los dos materiales

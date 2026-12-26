@@ -412,6 +412,12 @@ with a confirmed midpoint and `ball_kept` counts views where the ball kept
 its original projection. `ball_draws` counts material updates during drawing.
 These counts describe work on the extra image. Check `shown` for delivery.
 
+`projected` counts identified ball shadows and `shadow_sent` counts the
+ones with a usable model and ground plane. `ball_shadows` counts views
+where the renderer matched both the ball and its shadow. If the two
+cannot move together, `ball_shadow_kept` increases and both keep their
+original projection.
+
 The `[REPLAY-TRACE] end <replay|scene> seq=<n> ...` line counts what the
 game drew in that sequence.
 

@@ -118,6 +118,9 @@ ese instante. Conserva el giro y la escala de la imagen nueva para evitar
 que la pelota se aplane. La cobertura por vista sigue pendiente de medir.
 La [revisión 20](VALIDATION.md#cadencia-revisión-20) lee la cámara elegida
 por el título y elimina la inversión de la matriz de cada extremo.
+En la [revisión 21](VALIDATION.md#cadencia-revisión-21), si la imagen
+nueva incluye una sombra de pelota identificada, ambas partes solo se
+mueven juntas. El plano de la pista debe ser el mismo en ambos pasos.
 
 **0.3.0 · Jugadores en los cambios de cámara.** En algunos cortes el título
 oculta o mueve a los jugadores una o dos imágenes antes de mover la cámara. El

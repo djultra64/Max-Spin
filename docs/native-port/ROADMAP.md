@@ -36,6 +36,9 @@ con `ball_pairs`, `ball_kept` y `ball_draws`. Observar la continuidad entre
 pelota, raqueta, sombra y estela por separado en la vista principal y en
 los recuadros. La prueba de CPU confirma la proyección entre dos puntos.
 No reconstruye una colisión ni mide la trayectoria real.
+`projected` y `shadow_sent` permiten separar una llamada a la sombra
+de una proyección confirmada. Comparar `ball_shadows` y `ball_shadow_kept`
+en primeros planos y recuadros, con especial atención al bote y al saque.
 
 En un primer plano con giro o zoom, observar si la mano mantiene la
 empuñadura y si cuerpo, raqueta y sombra avanzan juntos. En dobles,
