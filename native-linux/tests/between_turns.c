@@ -1143,6 +1143,28 @@ static void check_room(void)
     settle(R);
     CHECK(between_shown() >= first + 28, "%u of 40", between_shown() - first);
     EXPECT(2, id, LATER);
+
+    /* Presentation starts at the turn. When the lead covers its measured
+     * cost and the original's margin, finishing just before the turn fits.
+     * The same estimate must fail if the lead is short, or work is late. */
+    for (unsigned mode = 0; mode < 5; ++mode) {
+        BEGIN();
+        phase = mode == 3 ? 5 * MS : mode == 1 ? 1900000 : 1400000;
+        tells = 1;
+        if (mode == 4) v.between_ns = 500000;
+        run(REPLAY(1, .cut = 1), 6);
+        const uint64_t lead = mid.hold.lead, turn = between_turn_of(&mid.hold);
+        const uint64_t present = between_expect(&mid.present, MS);
+        CHECK(lead == (mode == 3 ? 0 : mode == 1 ? 2100000 : 2600000) && present == 200000 + v.between_ns,
+              "setup lead %llu present %llu", (unsigned long long)lead, (unsigned long long)present);
+        const unsigned before = between_shown();
+        const uint64_t work = turn - now - v.title_ns - v.second_ns - 100000 + (mode == 2 ? 200000 : 0);
+        run(REPLAY(1, .work = work), 1);
+        CHECK(between_shown() == before + !mode && !mid.delayed, "replay turn with margin %u", mode);
+        if (!mode) CHECK(v.shown[v.n-1].at == turn + present, "moved the turn");
+        CHECK(v.waiting && v.kept == id && v.kept_due == turn + R, "moved the original %u", mode);
+        settle(R);
+    }
 }
 
 /* A picture that is complete just after a tick, when its slot is not told yet. */
@@ -1689,6 +1711,78 @@ static void check_grip(void)
           "used an unconfirmed world transform");
 }
 
+/* A racket turns 90 degrees about the grip as the camera zooms. The
+ * visible mesh, its world normals, its depth shadow and a projected
+ * shadow all need the same length at the midpoint. */
+static void check_racket_turn(void)
+{
+    BEGIN();
+    BetweenStep *old = mid.step[0], *now = mid.step[1];
+    for (unsigned s = 0; s < 2; ++s) {
+        BetweenStep *p = s ? now : old;
+        p->n = p->banks = 6;
+        memset(p->bank, 0, 6 * sizeof p->bank[0]);
+        const double z = s ? 1.2 : 1, tx = s ? 90 : 10;
+        const double model[4][4] = {{!s,-(double)s,0,tx},{s,!s},{0,0,1},{0,0,0,1}};
+        const double view[3][4][4] = {
+            {{z},{0,1},{0,0,1,990},{0,0,1,1000}},
+            {{1,0,0,s ? 13 : 3},{0,1},{0,0,1},{0,0,0,1}},
+            {{z,0,0,-3},{0,0,1},{0,0,1,990},{0,0,1,1000}}
+        };
+        for (unsigned v = 0; v < 3; ++v) {
+            const unsigned b = 2*v;
+            double clip[4][4];
+            between_multiply(view[v], model, clip);
+            p->draw[b] = (BetweenDraw){.kind=IP_SKINNED,.base=97,.bank=b,.pair=b,.actor=129,
+                                      .dots=1,.shadow=v==1,.projected=v==2};
+            p->draw[b+1] = (BetweenDraw){.kind=IP_RIGID,.base=97,.bank=b+1,.pair=b+1,.actor=129,
+                                        .dots=v!=0,.shadow=v==1,.projected=v==2};
+            for (unsigned r = 0; r < 4; ++r) for (unsigned c = 0; c < 4; ++c) {
+                p->bank[b][97+r][c] = (float)view[v][r][c];
+                p->bank[b+1][97+(v ? r : c)][v ? c : r] = (float)clip[r][c];
+                if (!v) p->bank[b+1][101+c][r] = (float)model[r][c];
+            }
+        }
+    }
+    for (unsigned i = 0; i < 4; ++i) mid.half[0][i][i] = i ? 1 : 0.5 * (1 + 1 / 1.2);
+    const float *rows = NULL;
+    const double h = sqrt(0.5);
+    CHECK(between_subjects(old, now, NULL) && !mid.stiff, "lost turning player");
+    CHECK(between_bank(2, 0, &rows) == 1 && fabs(mid.out[97][0] - 1.1*h) < 1e-5 &&
+          fabs(mid.out[97][1] - h) < 1e-5 && fabs(mid.out[100][0] - 55) < 1e-5 &&
+          fabs(mid.out[101][0] - h) < 1e-5 && fabs(mid.out[102][0] + h) < 1e-5 &&
+          mid.out[104][0] == 50, "shortened racket, axis %.5f %.5f", mid.out[101][0], mid.out[101][1]);
+    CHECK(between_bank(2, 0, &rows) == 2, "unnecessary second upload for same turn");
+    CHECK(between_bank(4, 1, &rows) == 1 && fabs(mid.out[97][0] - h) < 1e-5 &&
+          fabs(mid.out[97][1] + h) < 1e-5 && mid.out[97][3] == 63, "shortened depth shadow");
+    CHECK(between_bank(6, 0, &rows) == 1 && fabs(mid.out[97][0] - 1.1*h) < 1e-5 &&
+          fabs(mid.out[97][3] - 52) < 1e-5, "shortened projected shadow");
+    now->bank[3][97][3] += 5;       /* The shadow cannot belong to this world. */
+    mid.last_how = 0;
+    CHECK(between_subjects(old, now, NULL) && between_bank(2, 0, &rows) == 1 &&
+          mid.out[101][0] == 0.5f, "corrected only the visible racket");
+    now->bank[3][97][3] -= 5;
+    old->draw[5].projected = now->draw[5].projected = 2;
+    mid.last_how = 0;
+    CHECK(between_subjects(old, now, NULL) && between_bank(2, 0, &rows) == 1 &&
+          mid.out[101][0] == 0.5f, "borrowed the other light");
+
+    /* A 120 degree turn around (1,1,1) with uniform scale 2. */
+    const double start[4][4] = {{2},{0,2},{0,0,2},{0,0,0,1}};
+    double turn[4][4] = {{0,0,2},{2},{0,2},{0,0,0,1}}, out[4][4];
+    CHECK(between_rigid_midpoint(start, turn, out) && fabs(out[0][0] - 4.0/3) < 1e-9 &&
+          fabs(out[0][1] + 2.0/3) < 1e-9 && fabs(out[0][2] - 4.0/3) < 1e-9, "scaled oblique turn");
+    turn[0][2] = -2;
+    CHECK(!between_rigid_midpoint(start, turn, out), "accepted a reflection");
+    turn[0][2] = 1;
+    CHECK(!between_rigid_midpoint(start, turn, out), "lost a scale change");
+    turn[0][2] = 2;
+    turn[1][0] = NAN;
+    CHECK(!between_rigid_midpoint(start, turn, out), "nonfinite axis");
+    const double opposite[4][4] = {{-2},{0,-2},{0,0,2},{0,0,0,1}};
+    CHECK(!between_rigid_midpoint(start, opposite, out), "ambiguous turn");
+}
+
 /* The first flat skinned draw is color. Only the second is the player's
  * light. The rigid shadow must use that light or stay with the body. */
 static void check_actor_light(void)
@@ -1820,6 +1914,7 @@ int main(void)
     check_camera_search();
     check_actor_geometry();
     check_grip();
+    check_racket_turn();
     check_ball();
     check_ball_trail();
     check_actor_light();

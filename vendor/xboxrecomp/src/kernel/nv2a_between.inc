@@ -89,7 +89,8 @@ typedef struct {
     uint8_t shadow;                     /* the surface is depth alone */
     uint16_t subject;                   /* same player and view in this pair of steps, or 0 */
     uint8_t ball;                       /* group plus one, 0 for an unrelated draw */
-    uint8_t projected;                  /* Training projects a player onto a color surface */
+    uint8_t projected;                  /* Training color projection plus one, 0 for other draws */
+    uint16_t next_rigid;                /* carried draws in this subject, index plus one */
 } BetweenDraw;
 typedef struct {
     PcReplayBall pose;                 /* copied from this update and view, by columns */
@@ -98,8 +99,10 @@ typedef struct {
 } BetweenBall;
 typedef struct {
     uint16_t body, light;               /* skinned draw indices plus one, 0 if absent */
-    uint8_t actor, carried_shadow;
+    uint16_t projected[PC_TRAINING_PROJECTIONS], rigid;
+    uint8_t actor, carried_shadow, turning;
     double relight[4][4];               /* old light space to the new one */
+    double object[4][4];                /* halfway rigid world, shared by all confirmed projections */
 } BetweenSubject;
 typedef struct {
     BetweenDraw draw[BT_DRAWS];
@@ -130,7 +133,7 @@ static struct {
     uint32_t views, still;              /* views of the new step; those of them without a movement */
     float out[NV2A_VSH_CONSTANTS][4];
     uint16_t last_bank, last_pair_bank, last_subject;
-    uint8_t last_how, last_base, last_dots, last_view;
+    uint8_t last_how, last_base, last_dots, last_view, last_projection;
     uint8_t last_pair_base, last_pair_dots;
     BetweenCosts costs[2];              /* of a replay in the second */
     BetweenTimes present;               /* of the second picture's */
@@ -578,8 +581,9 @@ static void between_draw(const float *vertices, uint32_t count, uint32_t used, u
         /* A racket, its extra material traversal and its shadow can use
          * the same mesh. Preserve the full visit and light identity. */
         d->key = probe_mix(d->key, t->pass);
-        if (t->pass >= PC_TAG_PASS_TRAINING_CAST) d->projected = !d->shadow;
-        else if (!d->shadow) s->training_players |= 1u << t->actor;
+        if (t->pass >= PC_TAG_PASS_TRAINING_CAST) {
+            if (!d->shadow) d->projected = 1 + (t->pass - PC_TAG_PASS_TRAINING_CAST) % PC_TRAINING_PROJECTIONS;
+        } else if (!d->shadow) s->training_players |= 1u << t->actor;
     }
     d->subject = 0;
     if (mid.recording) pgraph_d3d11_replay_id(s->n);
@@ -921,6 +925,105 @@ static int between_light(const BetweenStep *old, const BetweenStep *now, Between
     return between_finite(subject->relight) && between_same(subject->relight, a, b);
 }
 
+static int between_world(const float (*bank)[4], unsigned first);
+
+/* Gram matrix of the three axes. A model may have a uniform scale, but
+ * the two steps and the result must all have the same one. */
+static double between_dot(const double m[4][4], unsigned i, unsigned j)
+{
+    return m[0][i] * m[0][j] + m[1][i] * m[1][j] + m[2][i] * m[2][j];
+}
+
+static int between_orthogonal(const double m[4][4], double scale2)
+{
+    for (unsigned i = 0; i < 3; ++i)
+        for (unsigned j = i; j < 3; ++j)
+            if (!(fabs(between_dot(m, i, j) - (i == j ? scale2 : 0)) <= 0.0001 * scale2)) return 0;
+    return 1;
+}
+
+/* Averaging two rotations shortens a racket by cos(angle/2). For a
+ * rigid turn the squared lengths of the mean M in its principal axes
+ * are 1, h*h, h*h after removing scale. Restore the two shortened axes
+ * with M * (I + (I - M' M / scale^2) / (h * (1+h))). The rotation axis
+ * and the position of the grip are unchanged. Avoid ambiguous half turns. */
+static int between_rigid_midpoint(const double a[4][4], const double b[4][4], double out[4][4])
+{
+    const double scale2 = between_dot(a, 0, 0);
+    if (!(scale2 > 0.04 && scale2 < 25) ||
+        !between_orthogonal(a, scale2) || !between_orthogonal(b, scale2)) return 0;
+    double m[4][4], gram[3][3];
+    for (unsigned r = 0; r < 4; ++r)
+        for (unsigned c = 0; c < 4; ++c) m[r][c] = 0.5 * (a[r][c] + b[r][c]);
+    for (unsigned i = 0; i < 3; ++i)
+        for (unsigned j = 0; j < 3; ++j) gram[i][j] = between_dot(m, i, j) / scale2;
+    const double h2 = 0.5 * (gram[0][0] + gram[1][1] + gram[2][2] - 1);
+    if (!(h2 > 0.0625 && h2 < 0.99995)) return 0;
+    const double factor = 1 / (sqrt(h2) + h2);
+    memcpy(out, m, sizeof m);
+    for (unsigned r = 0; r < 3; ++r)
+        for (unsigned c = 0; c < 3; ++c)
+            for (unsigned k = 0; k < 3; ++k)
+                out[r][c] += m[r][k] * ((k == c) - gram[k][c]) * factor;
+    return between_orthogonal(out, scale2);  /* also rejects a change of handedness */
+}
+
+static uint16_t between_projector(const BetweenSubject *s, const BetweenDraw *d)
+{
+    return d->shadow ? s->light : d->projected ? s->projected[d->projected - 1] : s->body;
+}
+
+/* Only accept a single rigid object reproduced by every material and
+ * every shadow of this player in this view. An unconfirmed part keeps
+ * the prior linear treatment for the entire object. No light or ground
+ * projection needs to be inverted here. Return 0 only on a deadline. */
+static int between_rotation(const BetweenStep *old, const BetweenStep *now, BetweenSubject *s, BetweenSearch *search)
+{
+    if (!s->body || s->body == BT_NONE) return 1;
+    unsigned visits = 0;
+    const BetweenDraw *model = NULL;
+    for (uint16_t n = s->rigid; n; n = now->draw[n - 1].next_rigid) {
+        if (!(++visits & 63u) && !between_search_room(search)) return 0;
+        const BetweenDraw *d = &now->draw[n - 1];
+        if (!d->shadow && !d->projected && !d->dots) {
+            model = d;
+            break;
+        }
+    }
+    if (!model) return 1;
+    const BetweenDraw *before = &old->draw[model->pair];
+    const float (*x)[4] = old->bank[before->bank] + before->base + 4;
+    const float (*y)[4] = now->bank[model->bank] + model->base + 4;
+    if (!between_world(x, 0) || !between_world(y, 0)) return 1;
+    double a[4][4], b[4][4], camera[4][4];
+    for (unsigned r = 0; r < 4; ++r) for (unsigned c = 0; c < 4; ++c) {
+        a[r][c] = x[c][r];
+        b[r][c] = y[c][r];
+        camera[r][c] = 2 * mid.half[model->view][r][c] - (r == c);
+    }
+    if (!between_rigid_midpoint(a, b, s->object)) return 1;
+    for (uint16_t n = s->rigid; n; n = now->draw[n - 1].next_rigid) {
+        if (!(++visits & 31u) && !between_search_room(search)) return 0;
+        const BetweenDraw *d = &now->draw[n - 1], *was = &old->draw[d->pair];
+        const uint16_t ref = between_projector(s, d);
+        if (!ref || ref == BT_NONE) return 1;
+        if (!d->shadow && !d->projected && !d->dots && d != model &&
+            (memcmp(x, old->bank[was->bank] + was->base + 4, 4 * sizeof *x) ||
+             memcmp(y, now->bank[d->bank] + d->base + 4, 4 * sizeof *y))) return 1;
+        const BetweenDraw *base = &now->draw[ref - 1];
+        double p[4][4], q[4][4], clip[4][4];
+        between_matrix(old, &old->draw[base->pair], p);
+        between_matrix(now, base, q);
+        if (d == model && !between_same(camera, q, p)) return 1;
+        between_matrix(old, was, clip);
+        if (!between_same(p, a, clip)) return 1;
+        between_matrix(now, d, clip);
+        if (!between_same(q, b, clip)) return 1;
+    }
+    s->turning = 1;
+    return 1;
+}
+
 static int between_subjects(const BetweenStep *old, BetweenStep *now, BetweenSearch *search)
 {
     static uint16_t by_view[BT_VIEWS][256];
@@ -945,6 +1048,10 @@ static int between_subjects(const BetweenStep *old, BetweenStep *now, BetweenSea
         }
         d->subject = *slot;
         BetweenSubject *subject = &mid.subject[*slot];
+        if (d->kind == IP_RIGID) {
+            d->next_rigid = subject->rigid;
+            subject->rigid = (uint16_t)(i + 1);
+        }
         if (!d->shadow && !d->projected && d->kind != IP_SKINNED) continue;
         double was[4][4], is[4][4];
         between_matrix(old, a, was);
@@ -956,16 +1063,17 @@ static int between_subjects(const BetweenStep *old, BetweenStep *now, BetweenSea
         }
         /* A projected color draw has its own perspective matrix. It can
          * follow the verified pose but never defines the body's camera. */
-        if (d->projected) {
-            if (!between_deep(was) || !between_deep(is)) stiff[d->actor] = 1;
+        if (d->projected && (!between_deep(was) || !between_deep(is))) {
+            stiff[d->actor] = 1;
             continue;
         }
         if (d->kind != IP_SKINNED) {
-            subject->carried_shadow = 1;
+            if (d->shadow) subject->carried_shadow = 1;
             continue;
         }
         if (!d->shadow && (!between_deep(was) || !between_deep(is))) continue;
-        uint16_t *ref = d->shadow ? &subject->light : &subject->body;
+        uint16_t *ref = d->shadow ? &subject->light : d->projected ?
+                        &subject->projected[d->projected - 1] : &subject->body;
         if (!*ref) *ref = (uint16_t)(i + 1);
         else if (*ref != BT_NONE) {
             const BetweenDraw *first = &now->draw[*ref - 1];
@@ -977,14 +1085,13 @@ static int between_subjects(const BetweenStep *old, BetweenStep *now, BetweenSea
         BetweenSubject *s = &mid.subject[i];
         if (!(i & 63u) && !between_search_room(search)) return 0;
         if (!stiff[s->actor] && s->carried_shadow && !between_light(old, now, s)) stiff[s->actor] = 1;
+        if (!stiff[s->actor] && s->rigid && !between_rotation(old, now, s, search)) return 0;
     }
     for (uint32_t i = 0; i < now->n; ++i)
         if (stiff[now->draw[i].actor]) now->draw[i].pair = BT_NONE;
     for (unsigned a = 1; a < 256; ++a) mid.stiff += stiff[a];
     return 1;
 }
-
-static int between_world(const float (*bank)[4], unsigned first);
 
 /* 82070 and 7FFD0 can both write c[97..100]. Only the former uploads
  * the model's projection. Check every component against the independently
@@ -1295,6 +1402,28 @@ static void between_carried(const BetweenDraw *d, const BetweenDraw *a, const do
     between_multiply(p, x, m);
 }
 
+/* All materials use the same halfway object. The skinned body supplies
+ * the halfway camera or ground projection. A shadow map uses the new
+ * light, as does the court that samples it. */
+static void between_turned(const BetweenDraw *d)
+{
+    const BetweenSubject *s = &mid.subject[d->subject];
+    const BetweenDraw *base = &mid.step[1]->draw[between_projector(s, d) - 1];
+    double p[4][4], q[4][4], clip[4][4];
+    between_matrix(mid.step[1], base, q);
+    if (!d->shadow) {
+        between_matrix(mid.step[0], &mid.step[0]->draw[base->pair], p);
+        for (unsigned r = 0; r < 4; ++r)
+            for (unsigned c = 0; c < 4; ++c) q[r][c] = 0.5 * (p[r][c] + q[r][c]);
+    }
+    between_multiply(q, s->object, clip);
+    for (unsigned r = 0; r < 4; ++r) for (unsigned c = 0; c < 4; ++c) {
+        *(d->dots ? &mid.out[d->base + r][c] : &mid.out[d->base + c][r]) = (float)clip[r][c];
+        if (!d->shadow && !d->projected && !d->dots)
+            mid.out[d->base + 4 + c][r] = (float)s->object[r][c];
+    }
+}
+
 /* A draw into a shadow map: the player halfway, under the light of the new
  * step. The draws that sample the map keep that light too. */
 static int between_cast(const BetweenDraw *d, const BetweenDraw *a, const double b[4][4], const float **rows)
@@ -1304,6 +1433,7 @@ static int between_cast(const BetweenDraw *d, const BetweenDraw *a, const double
     memcpy(mid.out, now->bank[d->bank], sizeof mid.out);
     mid.last_how = 0;
     if (d->kind == IP_SKINNED) between_bones(d, old->bank[a->bank]);
+    else if (mid.subject[d->subject].turning) between_turned(d);
     else {
         double x[4][4], half[4][4];
         between_matrix(old, a, x);
@@ -1350,17 +1480,20 @@ static int between_bank(uint32_t id, int light, const float **rows)
         return 1;
     }
     /* Even with identical banks a carried object can also move its world matrix. */
-    enum { BT_CAMERA = 1, BT_RIGID, BT_CARRIED, BT_SKINNED };
+    enum { BT_CAMERA = 1, BT_RIGID, BT_CARRIED, BT_SKINNED, BT_TURNED };
     const uint8_t how = !a ? BT_CAMERA : d->kind == IP_SKINNED ? BT_SKINNED :
+                        d->subject && mid.subject[d->subject].turning ? BT_TURNED :
                         d->actor && !d->dots && !d->projected ? BT_CARRIED : BT_RIGID;
     ++*(a ? &mid.own : &mid.camera);
     *rows = mid.out[0];
     if (mid.last_how == how && mid.last_bank == d->bank && mid.last_base == d->base && mid.last_dots == d->dots &&
-        (how != BT_CARRIED || mid.last_subject == d->subject) &&
+        (how != BT_TURNED || mid.last_projection == d->projected) &&
+        ((how != BT_CARRIED && how != BT_TURNED) || mid.last_subject == d->subject) &&
         mid.last_view == d->view && (!a || (mid.last_pair_bank == a->bank && mid.last_pair_base == a->base &&
                                            mid.last_pair_dots == a->dots))) return 2;
     mid.last_how = how;
     mid.last_subject = d->subject;
+    mid.last_projection = d->projected;
     mid.last_bank = d->bank;
     mid.last_base = d->base;
     mid.last_dots = d->dots;
@@ -1369,6 +1502,11 @@ static int between_bank(uint32_t id, int light, const float **rows)
         mid.last_pair_bank = a->bank;
         mid.last_pair_base = a->base;
         mid.last_pair_dots = a->dots;
+        if (how == BT_TURNED) {
+            memcpy(mid.out, now->bank[d->bank], sizeof mid.out);
+            between_turned(d);
+            return 1;
+        }
         between_matrix(old, a, m);
         for (unsigned r = 0; r < 4; ++r) for (unsigned c = 0; c < 4; ++c) m[r][c] = 0.5 * (m[r][c] + b[r][c]);
     } else between_multiply(mid.half[d->view], b, m);
@@ -1963,7 +2101,13 @@ static void between_try(BetweenStep *old, BetweenStep *now)
         return;
     }
     const uint64_t deadline = replay ? turn : slot;
-    const uint64_t reserve = present + (replay ? 0 : BT_MARGIN);
+    /* A replay waits until turn to begin the hand-over. If its measured
+     * cost and the original's full margin fit after that turn, don't also
+     * deduct the hand-over before it. Keep the earlier deadline whenever
+     * a previous original is pending or the display timing is unknown. */
+    const int after_turn = replay && !mid.later && mid.hold.lead && mid.present.n >= 2 &&
+                           turn < slot && slot - turn > BT_MARGIN && present < slot - turn - BT_MARGIN;
+    const uint64_t reserve = after_turn ? 0 : present + (replay ? 0 : BT_MARGIN);
     const uint64_t end = deadline > reserve ? deadline - reserve : 0;
     const uint64_t latest = replay || end < due + BT_GRACE ? end : due + BT_GRACE;
     BetweenCosts *const costs = between_costs();

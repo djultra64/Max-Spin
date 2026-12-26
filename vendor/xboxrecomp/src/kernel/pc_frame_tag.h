@@ -57,6 +57,8 @@ enum {
     PC_TAG_PASS_TRAINING_END = PC_TAG_PASS_TRAINING_CAST + 2 * 9  /* simple or up to eight lights */
 };
 
+enum { PC_TRAINING_PROJECTIONS = (PC_TAG_PASS_TRAINING_END - PC_TAG_PASS_TRAINING_CAST) / 2 };
+
 static inline unsigned pc_ball_group(uint32_t pass)
 {
     if (pass == PC_TAG_PASS_BALL || pass == PC_TAG_PASS_BALL_HELD) return PC_BALL_VISIBLE;
