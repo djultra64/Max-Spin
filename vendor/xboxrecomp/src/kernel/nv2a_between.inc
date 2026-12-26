@@ -60,6 +60,7 @@
 #include "../d3d/pc_vulkan.h"
 #include "pc_between_options.h"
 #include "nv2a_interp_geometry.h"
+#include "nv2a_ball_trail.h"
 #include "nv2a_between_late.h"
 #include "nv2a_between_hold.h"
 #include <float.h>
@@ -123,6 +124,7 @@ static struct {
     BetweenSubject subject[BT_DRAWS + 1]; /* only the entries used in a step are initialized */
     double half[BT_VIEWS][4][4];        /* for each view, clip position of the new step to the picture's */
     double ball_clip[BT_VIEWS][PC_BALL_GROUPS][4][4];
+    double ball_centre[BT_VIEWS][PC_BALL_GROUPS][3]; /* same centre for projection and lighting */
     uint32_t views, still;              /* views of the new step; those of them without a movement */
     float out[NV2A_VSH_CONSTANTS][4];
     uint16_t last_bank, last_pair_bank, last_subject;
@@ -139,6 +141,7 @@ static struct {
     uint32_t phase, sequence, steps, attempted, shown, limited, other, overran, redone, again, lone, cast;
     uint32_t own, camera, failed, timed, most_us, present_us, delayed, stiff, after_us, clock, backlog, estimates;
     uint32_t metadata_steps, ball_pairs, ball_kept, ball_draws, ball_shadows, ball_shadow_kept;
+    uint32_t ball_trails, ball_trail_kept;
     int placed, adrift;                 /* the last step named the shot; the camera is not known since then */
     BetweenHold hold;                   /* of a replay's pictures */
     uint64_t later;                     /* when the title's picture of a replay is due, or 0 */
@@ -475,7 +478,7 @@ static void between_ball_part(BetweenStep *s, const PcFrameTag *t, const ProbePr
         b->first = (uint16_t)s->n;
         if (!cb->replay_ball || !cb->replay_ball(t, &b->pose)) b->bad = 1;
     }
-    if (t->pass != (group == PC_BALL_VISIBLE ? PC_TAG_PASS_BALL : PC_TAG_PASS_BALL_SHADOW) ||
+    if (pc_ball_held(t->pass) ||
         !p || p->kind != IP_RIGID || !(t->valid & PC_TAG_HAS_VIEW) ||
         (t->valid & PC_TAG_HAS_ACTOR) || view != t->view || !between_identified(t) ||
         !(t->flags & PC_TAG_WHOLE) || t->phase != PC_TAG_PHASE_REPLAY ||
@@ -528,11 +531,8 @@ static void between_draw(const float *vertices, uint32_t count, uint32_t used, u
     }
     const unsigned program = probe_program();
     const ProbeProgram *p = program == IP_NONE ? NULL : &probe.program[program];
-    unsigned ball = 0;
-    if (t->valid & PC_TAG_HAS_PASS) {
-        if (t->pass == PC_TAG_PASS_BALL || t->pass == PC_TAG_PASS_BALL_HELD) ball = PC_BALL_VISIBLE + 1;
-        if (t->pass == PC_TAG_PASS_BALL_SHADOW || t->pass == PC_TAG_PASS_BALL_SHADOW_HELD) ball = PC_BALL_SHADOW + 1;
-    }
+    const unsigned group = t->valid & PC_TAG_HAS_PASS ? pc_ball_group(t->pass) : PC_BALL_GROUPS;
+    const unsigned ball = group < PC_BALL_GROUPS ? group + 1u : 0;
     if (ball) between_ball_part(s, t, p, ball - 1);
     if (!p || (p->kind != IP_RIGID && p->kind != IP_SKINNED)) return;
     uint32_t revision, textures = 0;
@@ -546,7 +546,10 @@ static void between_draw(const float *vertices, uint32_t count, uint32_t used, u
         s->revision = revision;
     }
     const unsigned view = t->valid & PC_TAG_HAS_VIEW ? t->view & 31u : 31u;
-    const unsigned pass = t->valid & PC_TAG_HAS_PASS ? t->pass & 7u : 7u;
+    /* A sorted copy can change slot. Its mesh key must be independent of
+     * the slot, and its age is established only after matching the paths. */
+    const unsigned pass = ball && group >= PC_BALL_TRAIL ? PC_TAG_PASS_BALL_TRAIL :
+                          t->valid & PC_TAG_HAS_PASS ? t->pass & 7u : 7u;
     BetweenDraw *d = &s->draw[s->n++];
     d->key = probe_mix(probe_mix(probe_signature(view * 8u + pass, t->valid & PC_TAG_HAS_ACTOR ? t->actor & 255u : 0,
                                                  s_gpu.imm_count || s_gpu.inline_count,
@@ -1022,10 +1025,11 @@ static int between_ball_receiver(const BetweenStep *step, unsigned view)
 /* One model and one projection per view, each in a contiguous group.
  * A different LOD, an omitted traversal or a change in the relation
  * between this camera and the court leaves all its parts at B. */
-static int between_ball_project(const BetweenStep *old, const BetweenStep *now, unsigned view, unsigned group)
+static int between_ball_project(const BetweenStep *old, const BetweenStep *now, unsigned view,
+                                unsigned previous, unsigned group, const double centre[3])
 {
     const uint32_t bit = 1u << view;
-    const BetweenBall *a = &old->ball[view][group], *b = &now->ball[view][group];
+    const BetweenBall *a = &old->ball[view][previous], *b = &now->ball[view][group];
     if (!(old->ball_views & bit) || ((mid.still | now->cut_views) & bit) ||
         old->phase != PC_TAG_PHASE_REPLAY || now->phase != old->phase || now->cut ||
         now->sequence != old->sequence || now->update - old->update != 1 ||
@@ -1033,7 +1037,7 @@ static int between_ball_project(const BetweenStep *old, const BetweenStep *now, 
         a->first + a->count > old->n || b->first + b->count > now->n) return 0;
     for (unsigned i = 0; i < b->count; ++i) {
         const BetweenDraw *x = &old->draw[a->first + i], *y = &now->draw[b->first + i];
-        if (x->ball != group + 1 || y->ball != group + 1 ||
+        if (x->ball != previous + 1 || y->ball != group + 1 ||
             x->view != view || y->view != view || x->key != y->key ||
             x->shadow || y->shadow || x->program != y->program || x->base != y->base || x->dots != y->dots ||
             (i && (!between_equal_matrix(old, x, &old->draw[a->first]) ||
@@ -1050,6 +1054,9 @@ static int between_ball_project(const BetweenStep *old, const BetweenStep *now, 
     if (group == PC_BALL_SHADOW) {
         if (a->pose.ground != b->pose.ground ||
             !between_ball_receiver(old, view) || !between_ball_receiver(now, view)) return 0;
+    } else if (group >= PC_BALL_TRAIL) {
+        if (memcmp(a->pose.camera, old->ball[view][PC_BALL_VISIBLE].pose.camera, sizeof a->pose.camera) ||
+            memcmp(b->pose.camera, now->ball[view][PC_BALL_VISIBLE].pose.camera, sizeof b->pose.camera)) return 0;
     } else {
         for (unsigned r = 0; r < 4; ++r) for (unsigned c = 0; c < 4; ++c)
             whole[r][c] = 2 * mid.half[view][r][c] - (r == c);
@@ -1060,7 +1067,10 @@ static int between_ball_project(const BetweenStep *old, const BetweenStep *now, 
     for (unsigned r = 0; r < 4; ++r) for (unsigned c = 0; c < 4; ++c) {
         ca[r][c] = 0.5 * (ca[r][c] + cb[r][c]);
         w[r][c] = b->pose.world[c][r];
-        if (c == 3) w[r][c] = 0.5 * (w[r][c] + a->pose.world[c][r]);
+        if (c == 3 && r < 3) {
+            w[r][c] = centre ? centre[r] : 0.5 * (w[r][c] + a->pose.world[c][r]);
+            mid.ball_centre[view][group][r] = w[r][c];
+        }
     }
     double (*clip)[4] = mid.ball_clip[view][group];
     between_multiply(ca, w, clip);
@@ -1070,19 +1080,52 @@ static int between_ball_project(const BetweenStep *old, const BetweenStep *now, 
     return 1;
 }
 
+static int between_trail_project(const BetweenStep *old, const BetweenStep *now, unsigned view,
+                                 unsigned previous[PC_BALL_GROUPS])
+{
+    const PcReplayBall *a[PC_BALL_TRAILS], *b[PC_BALL_TRAILS];
+    for (unsigned i = 0; i < PC_BALL_TRAILS; ++i) {
+        const BetweenBall *x = &old->ball[view][PC_BALL_TRAIL + i], *y = &now->ball[view][PC_BALL_TRAIL + i];
+        if (!x->count || !y->count || x->bad || y->bad) return 0;
+        a[i] = &x->pose;
+        b[i] = &y->pose;
+    }
+    BetweenTrail clock;
+    unsigned from[PC_BALL_TRAILS], to[PC_BALL_TRAILS];
+    if (old->view_count != now->view_count ||
+        !between_same_point(a[0]->path.xyz[0], old->ball[view][PC_BALL_VISIBLE].pose.world[3]) ||
+        !between_same_point(b[0]->path.xyz[0], now->ball[view][PC_BALL_VISIBLE].pose.world[3]) ||
+        !between_trail_clock(&a[0]->path, &b[0]->path, now->view_count, BT_BALL_CM, &clock) ||
+        !between_trail_order(a, &clock, from) || !between_trail_order(b, &clock, to)) return 0;
+    for (unsigned i = 0; i < PC_BALL_TRAILS; ++i) {
+        const unsigned group = PC_BALL_TRAIL + to[i];
+        previous[group] = PC_BALL_TRAIL + from[i];
+        if (!between_ball_project(old, now, view, previous[group], group, clock.centre[i])) return 0;
+    }
+    return 1;
+}
+
 static int between_ball_pair(BetweenStep *old, BetweenStep *now, unsigned view)
 {
     const BetweenBall *shade = &now->ball[view][PC_BALL_SHADOW];
     const int projected = shade->bad || shade->count;
-    if (!between_ball_project(old, now, view, PC_BALL_VISIBLE) ||
-        (projected && !between_ball_project(old, now, view, PC_BALL_SHADOW))) {
+    unsigned previous[PC_BALL_GROUPS] = { PC_BALL_VISIBLE, PC_BALL_SHADOW };
+    int trail = 0;
+    for (unsigned i = PC_BALL_TRAIL; i < PC_BALL_GROUPS; ++i)
+        trail |= now->ball[view][i].bad || now->ball[view][i].count;
+    if (!between_ball_project(old, now, view, PC_BALL_VISIBLE, PC_BALL_VISIBLE, NULL) ||
+        (projected && !between_ball_project(old, now, view, PC_BALL_SHADOW, PC_BALL_SHADOW, NULL)) ||
+        (trail && !between_trail_project(old, now, view, previous))) {
         mid.ball_shadow_kept += projected;
+        mid.ball_trail_kept += trail;
         return 0;
     }
-    /* Do not commit the visible movement until the shadow is ready too. */
+    /* Commit the visible movement, projected shadow and trail together. */
     mid.ball_shadows += projected;
-    for (unsigned group = 0; group < PC_BALL_GROUPS; ++group) {
-        const BetweenBall *a = &old->ball[view][group], *b = &now->ball[view][group];
+    mid.ball_trails += trail;
+    const unsigned groups = trail ? PC_BALL_GROUPS : PC_BALL_TRAIL;
+    for (unsigned group = 0; group < groups; ++group) {
+        const BetweenBall *a = &old->ball[view][previous[group]], *b = &now->ball[view][group];
         for (unsigned i = 0; i < b->count; ++i) {
             now->draw[b->first + i].pair = (uint16_t)(a->first + i);
             old->draw[a->first + i].pair = (uint16_t)(b->first + i);
@@ -1271,7 +1314,7 @@ static int between_bank(uint32_t id, int light, const float **rows)
     if (d->shadow || !between_deep(b) || mid.still & (1u << d->view)) return 0;
     if (d->ball) {
         const unsigned group = d->ball - 1u;
-        const PcReplayBall *was = &old->ball[d->view][group].pose, *is = &now->ball[d->view][group].pose;
+        const PcReplayBall *was = &old->ball[d->view][a->ball - 1u].pose, *is = &now->ball[d->view][group].pose;
         mid.last_how = 0;
         memcpy(mid.out, now->bank[d->bank], sizeof mid.out);
         /* Some programs also use the world for lighting. Change it only
@@ -1279,7 +1322,7 @@ static int between_bank(uint32_t id, int light, const float **rows)
         if (!d->dots && !memcmp(mid.out[d->base + 4], is->world, sizeof is->world) &&
             !memcmp(old->bank[a->bank][a->base + 4], was->world, sizeof was->world))
             for (unsigned c = 0; c < 3; ++c)
-                mid.out[d->base + 7][c] = (float)(0.5 * ((double)was->world[3][c] + is->world[3][c]));
+                mid.out[d->base + 7][c] = (float)mid.ball_centre[d->view][group][c];
         for (unsigned r = 0; r < 4; ++r) for (unsigned c = 0; c < 4; ++c)
             *(d->dots ? &mid.out[d->base + r][c] : &mid.out[d->base + c][r]) = (float)mid.ball_clip[d->view][group][r][c];
         *rows = mid.out[0];
@@ -1342,7 +1385,7 @@ static void between_line(void)
                 "overran=%u delayed=%u clock=%u own=%u camera=%u (again=%u lone=%u players=%u) redone=%u shadow=%u "
                 "mean_us cpu=%u gpu=%u+%u max_us total=%u present=%u after_slot=%u made=%u kept=%u left_out=%u backlog=%u "
                 "estimates=%u metadata_only=%u ball_pairs=%u ball_kept=%u ball_draws=%u"
-                " ball_shadows=%u ball_shadow_kept=%u\n",
+                " ball_shadows=%u ball_shadow_kept=%u ball_trails=%u ball_trail_kept=%u\n",
                 between_passage(mid.phase, mid.sequence), mid.sequence, mid.steps, mid.attempted,
                 mid.shown, mid.limited, mid.limit_why ? mid.limit_why : "none", mid.other,
                 mid.why ? mid.why : "none", mid.overran, mid.delayed, mid.clock, mid.own, mid.camera, mid.again, mid.lone,
@@ -1350,7 +1393,8 @@ static void between_line(void)
                 between_us(mid.cpu_sum, mid.timed), between_us(mid.title_sum, mid.timed),
                 between_us(mid.second_sum, mid.timed), mid.most_us, mid.present_us, mid.after_us,
                 mid.made, mid.held_back, mid.left_out, mid.backlog, mid.estimates, mid.metadata_steps,
-                mid.ball_pairs, mid.ball_kept, mid.ball_draws, mid.ball_shadows, mid.ball_shadow_kept);
+                mid.ball_pairs, mid.ball_kept, mid.ball_draws, mid.ball_shadows, mid.ball_shadow_kept,
+                mid.ball_trails, mid.ball_trail_kept);
     }
     mid.steps = mid.attempted = mid.shown = mid.limited = mid.other = mid.overran = mid.redone = mid.again = mid.lone = 0;
     mid.own = mid.camera = mid.timed = mid.most_us = mid.present_us = mid.failed = mid.empty = 0;
@@ -1358,6 +1402,7 @@ static void between_line(void)
     mid.made = mid.held_back = mid.left_out = mid.metadata_steps = 0;
     mid.ball_pairs = mid.ball_kept = mid.ball_draws = 0;
     mid.ball_shadows = mid.ball_shadow_kept = 0;
+    mid.ball_trails = mid.ball_trail_kept = 0;
     mid.cpu_sum = mid.title_sum = mid.second_sum = 0;
     mid.why = mid.limit_why = NULL;
 }

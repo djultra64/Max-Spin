@@ -1543,6 +1543,88 @@ static void check_ball(void)
     probe.program[1] = saved;
 }
 
+/* A bounce at (0,0), from (-80,60) to (100,50). At age 0.2 the
+ * intermediate copy should be on the outgoing segment at (30,15).
+ * 135030 reverses the draw order here. Other views repeat a sample. */
+static void check_ball_trail(void)
+{
+    static const float path[][2] = { {100,50}, {0,0}, {-80,60}, {-140,120}, {-200,160} };
+    enum { SINGLE, FIRST, SECOND, THIRD, LOST, RESET, WRONG_PAST, WRONG_COPY, WRONG_SHADER, UNVERIFIED, CASES };
+    const ProbeProgram saved = probe.program[1];
+    probe.program[1].dots = 0;
+    for (unsigned trial = 0; trial < CASES; ++trial) {
+        BEGIN();
+        const unsigned views = trial == THIRD ? 3 : trial == FIRST || trial == SECOND ? 2 : 1;
+        const unsigned copies = trial == FIRST ? 1 : views;
+        BetweenStep *a = mid.step[0], *b = mid.step[1];
+        for (unsigned s = 0; s < 2; ++s) {
+            mid.step[1] = s ? b : a;
+            current = (PcFrameTag){ .version = PC_FRAME_TAG_VERSION, .phase = PC_TAG_PHASE_REPLAY, .sequence = 300+trial,
+                .valid = PC_TAG_HAS_PHASE | PC_TAG_HAS_UPDATE | PC_TAG_HAS_SEQUENCE | PC_TAG_HAS_VIEW |
+                         PC_TAG_HAS_VIEW_COUNT | PC_TAG_HAS_PASS, .view_count = views,
+                .flags = PC_TAG_WHOLE, .update = 1+s };
+            PcBallPath history = { .head = s ? views-1 : PC_TRAIL_RING-1 };
+            for (unsigned i = 0; i < PC_TRAIL_SAMPLES; ++i) {
+                const unsigned at = 1-s + (i + views - copies) / views;
+                memcpy(history.xyz[i], path[at < 5 ? at : 4], sizeof path[0]);
+            }
+            if (s && trial == RESET) ++history.head;
+            if (s && trial == WRONG_PAST) history.xyz[3][1] += 5;
+            for (unsigned i = 0; i <= PC_BALL_TRAILS; ++i) {
+                if (s && i == 4 && trial == LOST) continue;
+                const unsigned group = i ? PC_BALL_TRAIL + i - 1 : PC_BALL_VISIBLE;
+                current.pass = i ? PC_TAG_PASS_BALL_TRAIL + i - 1 : PC_TAG_PASS_BALL;
+                const unsigned fifth = i && s ? 11-i : i;
+                /* The title stores a single-precision running age. */
+                float age = 0;
+                for (unsigned k = 0; k < fifth; ++k) age += 0.2f;
+                const unsigned j = (unsigned)age;
+                const float f = age - j;
+                float x = (1-f)*history.xyz[j][0] + f*history.xyz[j+1][0];
+                const float y = (1-f)*history.xyz[j][1] + f*history.xyz[j+1][1];
+                if (s && i == 4 && trial == WRONG_COPY) x += 1;
+                PcReplayBall pose = { .world = {{1},{0,1},{0,0,1},{x,y,0,1}},
+                    .camera = {{1},{0,1},{0,0,1,1},{0,0,990,1000}},
+                    .clip = {{1},{0,1},{0,0,1,1},{x,y,990,1000}}, .path = history };
+                CHECK(replay_ball_publish(&balls, &current, group, &pose), "trail publication %u/%u", trial, i);
+                if (s && i == 5 && trial == UNVERIFIED) current.pass = PC_TAG_PASS_BALL_TRAIL_HELD;
+                memcpy(bank[96], pose.clip, sizeof pose.clip);
+                memcpy(bank[100], pose.world, sizeof pose.world);
+                if (s && i == 4 && trial == WRONG_SHADER) bank[99][1] += 1;
+                ++bank_revision;
+                mesh = i != 0;
+                s_gpu.format = 0x0113u;
+                s_gpu.color_offset = 1;
+                const uint16_t tri[3] = {0,1,2};
+                const float pts[12] = {0,1,0,1, 1,0,0,1, 0,0,1,1};
+                between_draw(pts, 3, 1, 5, tri, 3);
+            }
+        }
+        for (unsigned i = 0; i < 4; ++i) mid.half[0][i][i] = 1;
+        CHECK(between_pair(a,b,NULL) && between_settle(a,b,NULL), "trail search %u", trial);
+        const float *rows = NULL;
+        if (trial >= LOST) {
+            for (unsigned i = 0; i < b->n; ++i)
+                CHECK(!between_bank(i+1,0,&rows), "partly moved a rejected trail %u/%u", trial, i);
+            continue;
+        }
+        static const float expected[][3][2] = {
+            {{30,15}, {-56,42}, {-110,90}}, {{30,15}, {-40,30}, {-40,30}},
+            {{50,25}, {30,15}, {-40,30}}, {{50,25}, {50,25}, {50,25}}
+        };
+        const unsigned draws_in_order[] = { 11, 6, 2 };
+        for (unsigned n = 0; n < 3; ++n) {
+            const unsigned draw = draws_in_order[n];
+            CHECK(between_bank(draw,0,&rows) && rows &&
+                  fabs(mid.out[99][0]-expected[trial][n][0]) < 1e-4 &&
+                  fabs(mid.out[99][1]-expected[trial][n][1]) < 1e-4 &&
+                  mid.out[99][0] == mid.out[103][0] && mid.out[99][1] == mid.out[103][1],
+                  "trail %u at draw %u got %g,%g", trial, draw, mid.out[99][0], mid.out[99][1]);
+        }
+    }
+    probe.program[1] = saved;
+}
+
 /* X zoom 1 -> 1.2, grip 0 -> 100 cm. Projecting the halfway grip places
  * it at 55, while averaging the composed endpoints puts it at 60. */
 static void check_grip(void)
@@ -1720,6 +1802,7 @@ int main(void)
     check_actor_geometry();
     check_grip();
     check_ball();
+    check_ball_trail();
     check_actor_light();
     check_between_banks();
     printf("%s, %u errors\n", errors ? "FAILED" : "ok", errors);

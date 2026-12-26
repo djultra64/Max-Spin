@@ -16,7 +16,7 @@
 extern "C" {
 #endif
 
-#define PC_FRAME_TAG_VERSION 5u
+#define PC_FRAME_TAG_VERSION 6u
 #define PC_FRAME_NS_UNKNOWN UINT64_MAX  /* a time or duration that was not measured */
 
 /* Phase of the guest update that produced the work. Never inferred later. */
@@ -36,6 +36,12 @@ enum {
     PC_TAG_PHASES
 };
 
+enum {
+    PC_BALL_TRAILS = 10, PC_TRAIL_RING = 40, PC_TRAIL_SAMPLES = 9,
+    PC_BALL_VISIBLE = 0, PC_BALL_SHADOW, PC_BALL_TRAIL,
+    PC_BALL_GROUPS = PC_BALL_TRAIL + PC_BALL_TRAILS
+};
+
 /* Pass numbers published by the scene adapter. A known overlay keeps
  * the new original's geometry, including the border of an inset. */
 enum {
@@ -43,9 +49,26 @@ enum {
     PC_TAG_PASS_BALL,                    /* visible model, world available for this update and view */
     PC_TAG_PASS_BALL_HELD,               /* same traversal without a confirmed position */
     PC_TAG_PASS_BALL_SHADOW,             /* projection of that model onto the court */
-    PC_TAG_PASS_BALL_SHADOW_HELD
+    PC_TAG_PASS_BALL_SHADOW_HELD,
+    PC_TAG_PASS_BALL_TRAIL,              /* ten depth-sorted slots, never a temporal identity */
+    PC_TAG_PASS_BALL_TRAIL_HELD = PC_TAG_PASS_BALL_TRAIL + PC_BALL_TRAILS
 };
-enum { PC_BALL_VISIBLE, PC_BALL_SHADOW, PC_BALL_GROUPS };
+
+static inline unsigned pc_ball_group(uint32_t pass)
+{
+    if (pass == PC_TAG_PASS_BALL || pass == PC_TAG_PASS_BALL_HELD) return PC_BALL_VISIBLE;
+    if (pass == PC_TAG_PASS_BALL_SHADOW || pass == PC_TAG_PASS_BALL_SHADOW_HELD) return PC_BALL_SHADOW;
+    if (pass == PC_TAG_PASS_BALL_TRAIL_HELD) return PC_BALL_TRAIL;
+    if (pass >= PC_TAG_PASS_BALL_TRAIL && pass < PC_TAG_PASS_BALL_TRAIL_HELD)
+        return PC_BALL_TRAIL + (pass - PC_TAG_PASS_BALL_TRAIL);
+    return PC_BALL_GROUPS;
+}
+
+static inline int pc_ball_held(uint32_t pass)
+{
+    return pass == PC_TAG_PASS_BALL_HELD || pass == PC_TAG_PASS_BALL_SHADOW_HELD ||
+           pass == PC_TAG_PASS_BALL_TRAIL_HELD;
+}
 
 /* PcFrameTag.valid. A field whose bit is clear is unknown and must read zero. */
 enum {
@@ -151,11 +174,19 @@ typedef struct PcFlipSlot {
     int released;
 } PcFlipSlot;
 
+/* The latest three samples and up to six more for checking the previous
+ * update. A view can append the same position as the one before it. */
+typedef struct PcBallPath {
+    uint32_t head;
+    float xyz[PC_TRAIL_SAMPLES][3];
+} PcBallPath;
+
 /* Matrices selected by the title before the visible replay ball's material
  * traversal. Keep model, view-projection and their product independent. */
 typedef struct PcReplayBall {
     float world[4][4], camera[4][4], clip[4][4];
     float ground;                        /* height of a verified horizontal receiver */
+    PcBallPath path;                     /* only for the depth-sorted copies */
 } PcReplayBall;
 
 /* Only a match can infer the opening pan from unmarked flips. Other

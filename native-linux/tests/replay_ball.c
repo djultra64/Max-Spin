@@ -91,6 +91,7 @@ int main(void)
     memcpy(memory+0x30c310,camera,sizeof camera); memcpy(memory+0x30c350,clip,sizeof clip);
     put(0x30c324,0); put(0x30c364,0); put(0x30c344,0x40000000); put(0x30c384,0x40000000);
     topspin_draw_observer(TOPSPIN_DRAW_MESH,model+4,shade);
+    const PcFrameTag shadow=last;
     REQUIRE(last.pass==PC_TAG_PASS_BALL_SHADOW && topspin_motion_ball(&last,&copy) &&
             copy.ground==2 && copy.camera[1][1]==0 && copy.clip[3][1]==2);
     REQUIRE(topspin_motion_ball(&original,&copy) && copy.camera[1][1]==1 && copy.ground==0);
@@ -100,6 +101,66 @@ int main(void)
     REQUIRE(last.pass==PC_TAG_PASS_BALL_SHADOW_HELD);
     topspin_draw_observer(TOPSPIN_DRAW_MESH_END,0,0);
     put(renderer+0x6c,0);
+    /* F2430 reuses the call slot. The most recent points straddle the
+     * end of the ring. The depth order is opposite to increasing age. */
+    enum { fx=0x22000, trail=0x23000, copies=0x23100, ring=0x24000,
+           ordered=0x30d1c8, sp=((players-0x38)&~7u)-0x8c };
+    put(owner+0x28,fx); put(owner+0x2c,trail); put(model+0x11c,0);
+    put(fx,0x222b9c); put(fx+0x11c,2); put(players,0xea9d8); put(0x236954,0xf2430);
+    put(trail,copies); put(trail+0x10,PC_TRAIL_RING); put(trail+0x14,ring); put(trail+0x18,1);
+    put(copies,0x243074); put(0x243078,0x135030); put(copies+4,fx);
+    put(copies+8,PC_BALL_TRAILS); put(copies+12,3);
+    put(players-0x34,0x1343b1); put(players-0x30,trail+0x10); put(players-0x2c,0xf2313);
+    put(sp,0x6bc97); put(sp+0x30,0x6bcd2); put(sp+0x3c,0x6b9fc);
+    put(sp+0x40,fx+0x170); put(sp+0x44,copies); put(sp+0x48,0x13529a);
+    PcBallPath expected={.head=1};
+    for (unsigned i=0; i<PC_TRAIL_SAMPLES; ++i) {
+        expected.xyz[i][0]=150.0f-30.0f*i;
+        expected.xyz[i][2]=-3;
+        memcpy(memory+ring+12*((PC_TRAIL_RING+1-i)%PC_TRAIL_RING),expected.xyz[i],12);
+    }
+    PcFrameTag first_copy={0};
+    for (unsigned i=0; i<PC_BALL_TRAILS; ++i) {
+        const float xyz[3]={90.0f+6.0f*i,0,-3};
+        put(sp+0x34,i); put(sp+0x18,ordered+12*i);
+        memcpy(memory+ordered+12*i,xyz,12);
+        memcpy(memory+fx+0x130,xyz,12); put(fx+0x134,0x80000000u);
+        memcpy(memory+fx+0x170,world,sizeof world); memcpy(memory+fx+0x1a0,xyz,12);
+        memcpy(memory+0x30c290,memory+fx+0x170,sizeof world);
+        memcpy(memory+0x30c300,xyz,4);
+        topspin_draw_observer(TOPSPIN_DRAW_MESH,fx+4,sp);
+        if (!i) first_copy=last;
+        REQUIRE(last.pass==PC_TAG_PASS_BALL_TRAIL+i && topspin_motion_ball(&last,&copy));
+        REQUIRE(!memcmp(&copy.path,&expected,sizeof expected) && !memcmp(copy.world[3],xyz,12) &&
+                !memcmp(copy.camera,camera,sizeof camera) && copy.clip[3][0]==xyz[0]);
+        topspin_draw_observer(TOPSPIN_DRAW_MESH_END,0,0);
+        REQUIRE(last.pass==PC_TAG_PASS_SCENE);
+    }
+    /* Keep a recognizable but unconfirmed copy out of the general
+     * scene, without publishing over any confirmed pose. */
+    const struct { uint32_t at, value; } bad[]={
+        {sp+0x34,PC_BALL_TRAILS}, {sp+0x18,ordered}, {sp+0x44,owner}, {sp+0x48,0xf213d},
+        {players-0x30,trail}, {0x236954,0xf2bd0}, {0x243078,0x135550}, {copies+4,model}, {owner+0x24,fx},
+        {copies+8,9}, {copies+12,2}, {trail+0x1c,1}, {trail+0x1c,2},
+        {trail+0x10,PC_TRAIL_RING-1}, {trail+0x18,PC_TRAIL_RING}, {trail+0x14,sizeof memory-8},
+        {ring+12,0}, {ring,0x7f800000}, {ordered+12*(PC_BALL_TRAILS-1),0}, {fx+0x1a0,0}, {0x30c290,0}
+    };
+    for (unsigned i=0; i<sizeof bad/sizeof *bad; ++i) {
+        uint32_t saved;
+        memcpy(&saved,memory+bad[i].at,4);
+        put(bad[i].at,bad[i].value);
+        topspin_draw_observer(TOPSPIN_DRAW_MESH,fx+4,sp);
+        REQUIRE(last.pass==PC_TAG_PASS_BALL_TRAIL_HELD && !topspin_motion_ball(&last,&copy));
+        topspin_draw_observer(TOPSPIN_DRAW_MESH_END,0,0);
+        REQUIRE(last.pass==PC_TAG_PASS_SCENE);
+        put(bad[i].at,saved);
+    }
+    REQUIRE(topspin_motion_ball(&first_copy,&copy) && copy.world[3][0]==90 &&
+            !memcmp(&copy.path,&expected,sizeof expected));
+    REQUIRE(topspin_motion_ball(&shadow,&copy) && copy.ground==2 && !copy.path.head);
+    REQUIRE(topspin_motion_ball(&original,&copy) && !memcmp(copy.world,world,sizeof world) && !copy.path.head);
+    put(model+0x11c,2);
+    memcpy(memory+0x30c290,world,sizeof world); memcpy(memory+0x30c2d0,clip,sizeof clip);
     put(esp+0x48,0xf213d); put(rec+0x54+0x12,0);
     topspin_motion_sample(replay,0,1);
     topspin_draw_observer(TOPSPIN_DRAW_MESH,model+4,esp);

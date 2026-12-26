@@ -163,6 +163,7 @@ static _Thread_local struct {
     uint32_t records, samples, out_of_range, early_end, late_start, jumps;
     uint32_t ball_samples, ball_model, ball_visible, ball_matrices, ball_sent[VIEWS];
     uint32_t ball_shadows, ball_shadow_sent;
+    uint32_t ball_trails, ball_trail_sent;
     float jump_max;                     /* squared */
     Camera camera[VIEWS];
     Presence presence[VIEWS][SLOTS];
@@ -1058,26 +1059,55 @@ static void mesh_end(ViewTrace *v)
 
 /* F14A0 compares coordinates numerically. Match both signs of zero
  * without doing floating-point work on the guest thread. */
-static int ball_position(uint32_t at)
+static int ball_position(const uint32_t xyz[3], uint32_t at)
 {
     for (unsigned c=0; c<3; ++c) {
-        const uint32_t a=m.now.ball[c], b=word(at+4*c);
+        const uint32_t a=xyz[c], b=word(at+4*c);
         if ((a & 0x7fffffff) >= 0x7f800000 || (a != b && ((a | b) & 0x7fffffff))) return 0;
     }
     return 1;
 }
 
-/* F2BD0 has its own aligned frame. Its return slot is the one occupied
- * by EA941 at the start of this view. Check the call and the virtual
- * target together, as well as the saved owner inside the frame. */
-static int ball_shadow_call(uint32_t esp, uint32_t owner, uint32_t renderer)
+static int ball_sample(uint32_t owner, uint32_t model)
+{
+    return m.now.ball_present && plain_scene() && word(owner+0x10) == m.app+0x144 &&
+           *address(m.app+0x144) == 1 && ball_position(m.now.ball,m.app+0x148) &&
+           ball_position(m.now.ball,model+0x130) && ball_position(m.now.ball,model+0x1a0);
+}
+
+/* Both later calls use the return slot occupied by EA941 at the start of
+ * this view. Check the call and the virtual target together. */
+static int ball_owner_call(uint32_t target)
 {
     const uint32_t p=m.view_stack;
-    if (!ram(p,16) || !ram(0x236954,8) || !ram(renderer,0x148) ||
-        esp+0x12c != ((p-4) & ~15u) || word(p+12) != (m.view ? 0xf071e : 0xeb664) ||
-        word(esp+0x78) != owner || word(esp+0x44) != renderer+0x110 || *address(owner+0x31)) return 0;
-    return (word(p) == 0xea9c2 && word(0x236958) == 0xf2bd0) ||
-           (word(p) == 0xea9d8 && word(0x236954) == 0xf2bd0);
+    if (!ram(p,16) || !ram(0x236954,8) || word(p+12) != (m.view ? 0xf071e : 0xeb664)) return 0;
+    return (word(p) == 0xea9c2 && word(0x236958) == target) ||
+           (word(p) == 0xea9d8 && word(0x236954) == target);
+}
+
+static int ball_shadow_call(uint32_t esp, uint32_t owner, uint32_t renderer)
+{
+    return ball_owner_call(0xf2bd0) && ram(renderer,0x148) &&
+           esp+0x12c == ((m.view_stack-4) & ~15u) && word(esp+0x78) == owner &&
+           word(esp+0x44) == renderer+0x110 && !*address(owner+0x31);
+}
+
+/* 134400 appends once per traversal, even when a second view sees the
+ * same sample. Preserve the ring order separately from the draw order. */
+static int ball_path(uint32_t trail, PcBallPath *path)
+{
+    const uint32_t ring=word(trail+0x14), head=word(trail+0x18);
+    if (word(trail+0x10) != PC_TRAIL_RING || head >= PC_TRAIL_RING ||
+        !span(ring,PC_TRAIL_RING,12) || !ball_position(m.now.ball,ring+12*head)) return 0;
+    path->head = head;
+    for (unsigned i=0, slot=head; i<PC_TRAIL_SAMPLES; ++i) {
+        const uint32_t at=ring+12*slot;
+        for (unsigned c=0; c<3; ++c)
+            if ((word(at+4*c) & 0x7fffffff) >= 0x7f800000) return 0;
+        memcpy(path->xyz[i],address(at),sizeof path->xyz[i]);
+        slot = slot ? slot-1 : PC_TRAIL_RING-1;
+    }
+    return 1;
 }
 
 /* A vertical projection onto Y=h preserves X, Z and W. Read bits so
@@ -1100,19 +1130,56 @@ static int ball_plane(uint32_t renderer, float *ground)
 
 /* 746B0 already prepared these matrices. 708F0 can still be pending at
  * mesh entry, so its cached upload pointers can refer to the last pass. */
-static int ball_matrices(uint32_t model, uint32_t renderer, unsigned group)
+static int ball_matrices(uint32_t model, uint32_t renderer, unsigned group, uint32_t trail)
 {
     const int shadow=group == PC_BALL_SHADOW;
     if (!ram(renderer,0x148) || word(renderer+0x6c) != (uint32_t)shadow || !ram(0x30c250,0x140)) return 0;
     const uint32_t clip=shadow ? 0x30c350 : 0x30c2d0, camera=shadow ? 0x30c310 : 0x30c250;
     PcReplayBall pose = {0};
     if (shadow && !ball_plane(renderer,&pose.ground)) return 0;
+    if (group >= PC_BALL_TRAIL && !ball_path(trail,&pose.path)) return 0;
     if (memcmp(address(0x30c290),address(model+0x170),sizeof pose.world)) return 0;
     memcpy(pose.world,address(0x30c290),sizeof pose.world);
     memcpy(pose.camera,address(camera),sizeof pose.camera);
     memcpy(pose.clip,address(clip),sizeof pose.clip);
-    if (!shadow) ++s.ball_matrices;
+    if (group == PC_BALL_VISIBLE) ++s.ball_matrices;
     return replay_ball_publish(&replay_balls,&m.tag,group,&pose);
+}
+
+static int ball_mesh_call(uint32_t model, uint32_t esp)
+{
+    if (!ram(esp,0x94) || !ram(0x30c148,12)) return 0;
+    const uint32_t pc=word(esp);
+    return (pc == 0x6bc4c || pc == 0x6bc74 || pc == 0x6bc97) &&
+           word(esp+0x30) == 0x6bcd2 && word(esp+0x3c) == 0x6b9fc &&
+           word(esp+0x40) == model+0x170;
+}
+
+/* F2430 tail-calls F2210. Only selector zero enters 135030 through
+ * 1343A0. Its saved EDI is a depth ordinal and EBX points into the
+ * sorted XYZ array. Neither gives the age of the copy. */
+static unsigned ball_trail_pass(uint32_t owner, uint32_t body, uint32_t model, uint32_t esp)
+{
+    const uint32_t p=m.view_stack, trail=word(owner+0x2c);
+    if (model == body || !ram(body,0x1b0) || word(body) != 0x222b9c || word(body+0x11c) == 1 ||
+        !ram(model,0x1b0) || word(model) != 0x222b9c || word(model+0x11c) != 2 ||
+        !ball_mesh_call(model,esp) || word(esp+0x48) != 0x13529a ||
+        !ball_owner_call(0xf2430) || !ram(p-0x38,0x38) || esp+0x8c != ((p-0x38) & ~7u) ||
+        !ram(trail,0x20) || word(trail+0x1c) != 0 || word(p-0x34) != 0x1343b1 ||
+        word(p-0x30) != trail+0x10 || word(p-0x2c) != 0xf2313 ||
+        !ball_sample(owner,body)) return PC_TAG_PASS_BALL_TRAIL_HELD;
+    const uint32_t copies=word(trail), ordinal=word(esp+0x34);
+    if (!ram(copies,0x10) || word(copies) != 0x243074 || word(esp+0x44) != copies ||
+        !ram(0x243078,4) || word(0x243078) != 0x135030 || word(copies+4) != model ||
+        word(copies+8) != PC_BALL_TRAILS || word(copies+12) != 3 || ordinal >= PC_BALL_TRAILS ||
+        !span(0x30d1c8,PC_BALL_TRAILS,12)) return PC_TAG_PASS_BALL_TRAIL_HELD;
+    const uint32_t at=0x30d1c8+12*ordinal;
+    uint32_t xyz[3];
+    memcpy(xyz,address(at),sizeof xyz);
+    if (word(esp+0x18) != at || !ball_position(xyz,model+0x130) || !ball_position(xyz,model+0x1a0) ||
+        !ball_matrices(model,word(0x30c148),PC_BALL_TRAIL+ordinal,trail)) return PC_TAG_PASS_BALL_TRAIL_HELD;
+    ++s.ball_trail_sent;
+    return PC_TAG_PASS_BALL_TRAIL+ordinal;
 }
 
 /* EA900 draws the visible model after the players. F1E50 can traverse
@@ -1124,14 +1191,18 @@ static void ball_mesh(uint32_t mesh, uint32_t esp)
         m.tag.pass != PC_TAG_PASS_SCENE || !ram(m.app,0x647c)) return;
     const uint32_t owner = word(m.app+0x6408);
     if (!ram(owner,0x34) || word(owner) != 0x236940) return;
-    const uint32_t model = word(owner+0x24);
+    const uint32_t model = word(owner+0x24), copy = word(owner+0x28);
+    if (copy && mesh >= 4 && mesh-4 == copy &&
+        (copy != model || (ram(esp,0x4c) && word(esp+0x48) == 0x13529a))) {
+        ++s.ball_trails;
+        m.tag.pass = ball_trail_pass(owner,model,copy,esp);
+        m.ball_depth = 1;
+        mark();
+        return;
+    }
     if (mesh != model+4 || !ram(model,0x1b0) || word(model) != 0x222b9c) return;
     ++s.ball_model;
-    if (!ram(esp,0x94) || !ram(0x30c148,12)) return;
-    const uint32_t pc = word(esp);
-    if ((pc != 0x6bc4c && pc != 0x6bc74 && pc != 0x6bc97) ||
-        word(esp+0x30) != 0x6bcd2 || word(esp+0x3c) != 0x6b9fc ||
-        word(esp+0x40) != model+0x170) return;
+    if (!ball_mesh_call(model,esp)) return;
     const uint32_t renderer=word(0x30c148), caller=word(esp+0x48);
     const int shadow=caller == 0xf31c3;
     if (shadow) {
@@ -1144,10 +1215,8 @@ static void ball_mesh(uint32_t mesh, uint32_t esp)
     /* F14A0 copied the applied position into the model. 662C0 built the
      * world matrix for this view. An uncertain ball must not join the
      * camera search or be averaged as an ordinary slow rigid object. */
-    const int known = m.now.ball_present && plain_scene() && word(model+0x11c) == 2 &&
-        word(owner+0x10) == m.app+0x144 && *address(m.app+0x144) == 1 &&
-        ball_position(m.app+0x148) && ball_position(model+0x130) && ball_position(model+0x1a0) &&
-        ball_matrices(model,renderer,shadow ? PC_BALL_SHADOW : PC_BALL_VISIBLE);
+    const int known = word(model+0x11c) == 2 && ball_sample(owner,model) &&
+        ball_matrices(model,renderer,shadow ? PC_BALL_SHADOW : PC_BALL_VISIBLE,0);
     m.ball_depth = 1;
     if (shadow) {
         if (known) ++s.ball_shadow_sent;
@@ -1698,9 +1767,10 @@ static void report(void)
             s.blinks,s.flashes,lost,s.reasons,detailed);
     if (watch_ball && s.phase == PC_TAG_PHASE_REPLAY && topspin_motion_line())
         fprintf(stderr,"[REPLAY-BALL] sequence=%u applied=%u model=%u visible=%u matrices=%u sent=%u,%u,%u,%u,%u,%u"
-                       " projected=%u shadow_sent=%u\n",
+                       " projected=%u shadow_sent=%u trail=%u trail_sent=%u\n",
                 s.id,s.ball_samples,s.ball_model,s.ball_visible,s.ball_matrices,s.ball_sent[0],s.ball_sent[1],
-                s.ball_sent[2],s.ball_sent[3],s.ball_sent[4],s.ball_sent[5],s.ball_shadows,s.ball_shadow_sent);
+                s.ball_sent[2],s.ball_sent[3],s.ball_sent[4],s.ball_sent[5],s.ball_shadows,s.ball_shadow_sent,
+                s.ball_trails,s.ball_trail_sent);
     if (!detailed) return;
     /* A scene is quiet unless something in it was wrong. */
     if (s.phase != PC_TAG_PHASE_REPLAY && !s.reasons) return;
