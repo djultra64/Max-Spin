@@ -63,7 +63,7 @@ WSI_WRAP(VkResult, vkAcquireNextImageKHR,
          (VkDevice dev, VkSwapchainKHR swap, uint64_t timeout, VkSemaphore sem,
           VkFence fence, uint32_t *index))
 {
-    if (resize_test.active) ++resize_test.acquired;
+    ++resize_test.acquired;
     VkResult r = __real_vkAcquireNextImageKHR(dev, swap, timeout, sem, fence, index);
     if (resize_test.active && (r == VK_SUCCESS || r == VK_SUBOPTIMAL_KHR)) {
         delivery.index=*index;
@@ -90,9 +90,9 @@ WSI_WRAP(VkResult, vkQueuePresentKHR, (VkQueue queue, const VkPresentInfoKHR *in
         }
     }
     VkResult r = __real_vkQueuePresentKHR(queue, info);
-    if (resize_test.active && (r == VK_SUCCESS || r == VK_SUBOPTIMAL_KHR)) {
+    if (r == VK_SUCCESS || r == VK_SUBOPTIMAL_KHR) {
         ++resize_test.queued;
-        return resize_test.presentation ? VK_SUBOPTIMAL_KHR : VK_SUCCESS;
+        if (resize_test.active) return resize_test.presentation ? VK_SUBOPTIMAL_KHR : VK_SUCCESS;
     }
     return r;
 }
@@ -126,15 +126,15 @@ static void present_visible(void)
     CHECK(resize_test.queued > before, "no image reached the presentation queue");
 }
 
-static int window_changes(int init_loss, int host_wait)
+static SDL_Window *change_window(int host_wait)
 {
     env_set("RECOMP_HEADLESS", "");
     env_set("RECOMP_WINDOW_SHOT", "");
     env_set("RECOMP_PRESENT_HOST_WAIT", host_wait ? "1" : "");
-    if (!SDL_Init(SDL_INIT_VIDEO)) return 2;
+    if (!SDL_Init(SDL_INIT_VIDEO)) return NULL;
     SDL_Window *window = SDL_CreateWindow("Synthetic presentation changes", 320, 180,
         SDL_WINDOW_HIDDEN | SDL_WINDOW_BORDERLESS | SDL_WINDOW_RESIZABLE | SDL_WINDOW_VULKAN);
-    if (!window || !SDL_SyncWindow(window)) return 2;
+    if (!window || !SDL_SyncWindow(window)) return NULL;
     D3D8VkHost host = {0};
     host.instance_extensions = SDL_Vulkan_GetInstanceExtensions(&host.instance_extension_count);
     host.create_surface = make_surface;
@@ -143,6 +143,65 @@ static int window_changes(int init_loss, int host_wait)
     d3d8_vk_set_host(&host);
     d3d8_present_enable_scaling(1);
     d3d8_present_set_aspect(1, 16, 9);
+    return window;
+}
+
+/* Actual presentation mode and signals. A clock change alone preserves an
+ * original. A hidden or resized target makes its image available for reuse. */
+static int window_kept(void)
+{
+    SDL_Window *window = change_window(0);
+    if (!window) return 2;
+    pc_vk_between_pairs(1);
+    if (!start_device(&modes[0])) return 2;
+    uint64_t id = 1;
+    clear(GREEN, NULL);
+    pc_vk_identify_present(id);
+    if (pc_vk_present(NULL) != PC_VK_QUEUED) return 2;
+    if (!pc_vk_can_keep()) {
+        fprintf(stderr, "Window cannot hold an original (%s)\n", pc_vk_between_off() ? pc_vk_between_off() : "images");
+        return 77;
+    }
+    enum { CLOCK_CHANGE, HIDDEN, MINIMIZED, RESIZED };
+    for (unsigned action = CLOCK_CHANGE; action <= RESIZED; ++action) {
+        const uint64_t due = SDL_GetTicksNS() + 16666667u;
+        clear(RED, NULL);
+        pc_vk_identify_present(++id);
+        pc_vk_between_keep(due);
+        if (pc_vk_present(NULL) != PC_VK_KEPT || pc_vk_later_due() != due) return 1;
+        const unsigned acquired = resize_test.acquired, queued = resize_test.queued;
+        if (action == CLOCK_CHANGE) pc_vk_display_changed();
+        if (action == HIDDEN) pc_vk_display_visible(0);
+        resize_test.minimized = action == MINIMIZED;
+        resize_test.report_only = action == RESIZED;
+        const int show = action == CLOCK_CHANGE;
+        CHECK(pc_vk_show_later() == (show ? 1 : -1), "outcome after change %u", action);
+        CHECK(!pc_vk_later_due() && !pc_vk_show_later(), "duplicate presentation");
+        PcVkKept out;
+        CHECK(pc_vk_kept_outcome(&out) && out.present_id == id && out.due_ns == due &&
+              out.result == (show ? PC_VK_QUEUED : PC_VK_SKIPPED) && (out.queued_ns != PC_VK_NS_UNKNOWN) == show,
+              "receipt after change %u", action);
+        CHECK(!pc_vk_kept_outcome(&out) && resize_test.queued == queued + show, "duplicate or stale receipt");
+        if (show) continue;
+        pc_vk_display_visible(1);
+        resize_test.minimized = resize_test.report_only = 0;
+        clear(GREEN, NULL);
+        pc_vk_identify_present(++id);
+        CHECK(pc_vk_present(NULL) == PC_VK_QUEUED && resize_test.queued == queued + 1 &&
+              resize_test.acquired == acquired, "did not reuse the dropped image after change %u", action);
+    }
+    pc_vk_shutdown();
+    SDL_DestroyWindow(window);
+    SDL_Quit();
+    printf("kept originals: %u acquires, %u queued, %u checks failed\n",
+           resize_test.acquired, resize_test.queued, failures);
+    return failures != 0;
+}
+
+static int window_changes(int init_loss, int host_wait)
+{
+    SDL_Window *window = change_window(host_wait);
+    if (!window) return 2;
     resize_test.active = 1;
     resize_test.scripted_modes = 3;
     if (init_loss) {

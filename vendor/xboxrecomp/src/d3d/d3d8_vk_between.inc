@@ -266,6 +266,18 @@ static PcVkBetweenResult between_refuse(const char *why)
 
 /* ── What the title's picture allows ───────────────────────────────────── */
 
+/* Also checked when a retained original is due. A new clock estimate alone
+ * leaves that original valid, even if it rules out the picture in between. */
+static const char *between_window(void)
+{
+    if (!vk.swap || vk.surface_lost || vk.must_replace_swap || pc_vk_stopping()) return "window not ready";
+    if (atomic_load(&scanout_hidden)) return "window hidden";
+    const VkExtent2D pixels = wsi_drawable();
+    if (!pixels.width || !pixels.height || pixels.width != vk.swap_drawable.width ||
+        pixels.height != vk.swap_drawable.height) return "window size";
+    return NULL;
+}
+
 /* What rules a second picture out whatever is drawn. The window must take the
  * newest image at each refresh: where it shows every image in turn, a late one
  * would push the title's to the next refresh. */
@@ -277,15 +289,11 @@ static const char *between_config(void)
     if (video.visible) return "video in the picture";
     if (s_have_overlay || s_shot_pending) return "overlay or window capture";
     if (!vk.window_requested) return NULL;
-    if (!vk.swap || vk.surface_lost || vk.must_replace_swap) return "window not ready";
     if (vk.present_mode != VK_PRESENT_MODE_MAILBOX_KHR && vk.present_mode != VK_PRESENT_MODE_IMMEDIATE_KHR)
         return "window shows every image in turn";
     if (vk.swap_n < 3) return "too few window images";
     if (!vk.swap_ready[0]) return "window without signals";
-    const VkExtent2D pixels = wsi_drawable();
-    if (!pixels.width || !pixels.height || pixels.width != vk.swap_drawable.width ||
-        pixels.height != vk.swap_drawable.height) return "window size";
-    return NULL;
+    return between_window();
 }
 
 const char *pc_vk_between_off(void)
@@ -1494,6 +1502,13 @@ static int later_present(void)
     if (vk.device_failed || !vk.swap || !queue_client_enter()) {
         later_told(PC_VK_SKIPPED, 0);
         last_picture_kept(NULL);
+        return -1;
+    }
+    if (between_window()) {
+        /* Keep the acquired image and its unconsumed signal together. The next
+         * original reuses both, or later_forget retires them with the chain. */
+        pc_vk_drop_later();
+        queue_client_leave();
         return -1;
     }
     const int queued = window_give(later.image, later.present_id, later.present_id, PC_VK_PICTURE_TITLE, &queued_ns,

@@ -590,6 +590,7 @@ int main(int argc, char **argv)
     if (argc == 2 && !strcmp(argv[1], "limit-budget")) return limited_device(5);
     if (argc == 2 && !strcmp(argv[1], "limit-minimum")) return limited_device(6);
     if (argc == 2 && !strcmp(argv[1], "window-changes")) return window_changes(0,0);
+    if (argc == 2 && !strcmp(argv[1], "window-kept")) return window_kept();
     if (argc == 2 && !strcmp(argv[1], "window-init-loss")) return window_changes(1,0);
     if (argc == 2 && !strcmp(argv[1], "window-host-wait")) return window_changes(0,1);
     if (argc == 2 && !strcmp(argv[1], "window-pacing")) return sample_pacing(1);

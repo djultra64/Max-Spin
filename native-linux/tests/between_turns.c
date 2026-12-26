@@ -88,6 +88,7 @@ static struct {
     uint64_t rest_ns;                   /* of the title's picture that went in parts, once it is complete */
     int went;                           /* this one did */
     int busy;                           /* the title's copy finds the slot of the one in between in use */
+    int reject_host;                    /* the callback returns before touching the renderer */
     PcVkBetweenResult result;           /* of the next drawing */
     int display;                        /* the driver tells its times: 0 no, 1 yes, 2 never answers */
     uint64_t missed, missed_next;       /* pictures shown a refresh late */
@@ -222,6 +223,7 @@ int pgraph_d3d11_between(int present)
 {
     if (!present) return 1;
     if (!v.ready) return 0;
+    if (v.reject_host) return v.reject_host < 0 ? -1 : 0;
     v.ready = 0;
     now += 200000 + v.between_ns;
     show(0);
@@ -257,6 +259,7 @@ typedef struct {
     int cut;
     uint64_t work;                      /* ns until it is finished, 0: 9 ms */
     int unknown;                        /* names no phase */
+    int unstepped;                      /* a repeated original without a new simulation step */
     int late_interval;                  /* interval only published by the flip request */
     int views;                          /* 0: one, 1: two, 2: it does not say */
     uint32_t inset;                     /* flags of the second view's draws; 1u << 31: they name no view */
@@ -302,6 +305,7 @@ static void picture(const Picture *asked)
     ++update;
     if (!p->unknown) {
         t.valid |= PC_TAG_HAS_PHASE | PC_TAG_HAS_SEQUENCE | PC_TAG_HAS_UPDATE | PC_TAG_HAS_SHOT;
+        if (!p->unstepped && p->sequence) t.flags |= PC_TAG_WHOLE;
         t.phase = p->phase;
         t.sequence = p->sequence;
         t.update = update;
@@ -771,6 +775,96 @@ static void check_estimates(void)
     }
 }
 
+static void check_endpoints(void)
+{
+    BEGIN();
+    const PcFrameTag pan = { .phase = PC_TAG_PHASE_INTRO, .sequence = UINT32_MAX };
+    CHECK(between_wanted(&pan), "opening pan disabled");
+    run(REPLAY(1, .cut = 1), 4);
+    CHECK(!between_wanted(&pan), "mistook a later transition for the opening pan");
+    const unsigned before = between_shown();
+    run(REPLAY(1, .unstepped = 1), 1);
+    CHECK(!mid.step[0]->n && before == between_shown(), "used a repeated original");
+    run(REPLAY(1), 1);
+    CHECK(before == between_shown(), "paired across a held update");
+    run(REPLAY(1), 1);
+    settle(R);
+    CHECK(before + 1 == between_shown(), "did not resume on two whole steps");
+    EXPECT(2, id, LATER);
+
+    BetweenStep *p = mid.step[0];
+    PcFrameTag t = current;
+    t.flags = PC_TAG_WHOLE;
+    CHECK(between_endpoint(p, &t), "missed a whole step");
+    ++t.update;
+    CHECK(!between_endpoint(p, &t), "mismatched update");
+    t.update = p->update;
+    t.phase = PC_TAG_PHASE_REACTION;
+    CHECK(!between_endpoint(p, &t), "mismatched phase");
+    t.phase = p->phase;
+    t.valid &= ~PC_TAG_HAS_SEQUENCE;
+    CHECK(!between_endpoint(p, &t), "unknown sequence");
+    t.valid |= PC_TAG_HAS_SEQUENCE;
+    t.flags |= PC_TAG_MIXED;
+    CHECK(!between_endpoint(p, &t), "mixed endpoint");
+    t.flags = PC_TAG_INTERMEDIATE;
+    CHECK(!between_endpoint(p, &t), "intermediate endpoint");
+    t = (PcFrameTag){ .valid = PC_TAG_HAS_INTERVAL, .interval = 2 };
+    p->phase = PC_TAG_PHASE_INTRO;
+    p->sequence = UINT32_MAX;
+    CHECK(between_endpoint(p, &t), "unmarked opening pan");
+    t.valid |= PC_TAG_HAS_PHASE;
+    t.phase = PC_TAG_PHASE_PAUSED;
+    CHECK(!between_endpoint(p, &t), "pause in the opening pan");
+}
+
+/* A refusal ends that picture. The title's copy can also take a ready
+ * intermediate, so leaving it ready would silently retry it there. */
+static void check_refused_turn(void)
+{
+    for (int busy = -1; busy <= 1; busy += 2) {
+        BEGIN();
+        run(REPLAY(1, .cut = 1), 4);
+        const unsigned shown = between_shown(), draws_before = v.draws;
+        v.reject_host = busy;
+        run(REPLAY(1), 1);
+        CHECK(v.draws == draws_before + 1 && !v.took && between_shown() == shown, "retried a refused image");
+        v.reject_host = 0;
+        run(REPLAY(1), 1);
+        settle(R);
+        CHECK(between_shown() == shown + 1 && !mid.delayed, "lost the next turn");
+        EXPECT(2, id, LATER);
+    }
+
+    /* The previous original is due while drawing the next intermediate.
+     * Losing it changes the plan even though this draw finished on time. */
+    BEGIN();
+    run(REPLAY(1, .cut = 1), 4);
+    const unsigned shown = between_shown(), draws_before = v.draws;
+    v.window_refuses = 1;
+    run(REPLAY(1, .work = 14 * MS), 1);
+    v.window_refuses = 0;
+    CHECK(v.draws == draws_before + 1 && mid.left_out == 1 && mid.plan.calm, "did not see the loss during drawing");
+    CHECK(between_shown() == shown && !v.took, "showed an image without its earlier original");
+    run(REPLAY(1), BT_CALM + 1);
+    settle(R);
+    CHECK(between_shown() == shown + 1 && mid.delayed == 1, "did not resume after the pause");
+    EXPECT(6, id, LATER);
+
+    /* A late hand-over with display feedback still pending. The pending
+     * intermediate must not follow less than half a refresh behind it. */
+    BEGIN();
+    v.display = 1;
+    run(REPLAY(1, .cut = 1), 4);
+    const unsigned count = between_shown();
+    v.late_ns = 9 * MS;
+    run(REPLAY(1, .work = 14 * MS), 1);
+    CHECK(between_doubt() && between_shown() == count && !v.took, "crowded the previous original");
+    v.late_ns = 0;
+    settle(R);
+    EXPECT(6, 6, LATER);
+}
+
 /* A beat or image learned on one display cannot be handed to the next. */
 static void check_change_display(void)
 {
@@ -1093,7 +1187,7 @@ static void check_views(void)
     /* The view that fills the picture cuts by itself. */
     BEGIN();
     BetweenStep *old = mid.step[0], *new = mid.step[1];
-    for (unsigned shadow = 0; shadow < 3; ++shadow) {
+    for (unsigned shadow = 0; shadow < 4; ++shadow) {
         for (unsigned s = 0; s < 2; ++s) {
             current = (PcFrameTag){ .valid = PC_TAG_HAS_PHASE | PC_TAG_HAS_VIEW_COUNT, .phase = PC_TAG_PHASE_REPLAY,
                                     .sequence = 1, .view_count = 2 };
@@ -1103,18 +1197,78 @@ static void check_views(void)
             between_on = 1;
             camera += 2;
             draws(0, camera, 1, 0, 1, 2, 1);            /* two shadows of players in the first */
-            draws(1, camera, 0.3, s ? PC_TAG_VIEW_CUT : 0, 1, shadow ? 2 : 0, shadow == 2);
+            draws(1, camera, 0.3, s ? PC_TAG_VIEW_CUT : 0, 1, shadow ? 2 : 0, 0);
+            if (shadow >= 2) draws(1, camera, 0.3, 0, 1, shadow == 2 ? 2 : 1, 1);
         }
         mid.step[0] = old;
         for (uint32_t i = 0; i < new->n; ++i) new->draw[i].pair = BT_NONE;
         between_pair(old, new);
         const int ok = between_camera(old, new);
-        /* 0: it shows no player, 1: players without shadows of their own, 2: with them */
-        CHECK(ok == (shadow != 1), "shadow %u: %d, %s", shadow, ok, mid.why ? mid.why : "");
+        /* No players, no local shadows, both local shadows, or only one. */
+        CHECK(ok == (shadow == 0 || shadow == 2), "shadow %u: %d, %s", shadow, ok, mid.why ? mid.why : "");
         new->cut_views = 1;
         CHECK(!between_camera(old, new) && !strcmp(mid.why, "cut"), "a cut of the first view");
     }
     between_on = 0;
+}
+
+/* Bone addresses and reuse of constants across draws, without a renderer. */
+static void check_between_banks(void)
+{
+    BEGIN();
+    BetweenStep *a = mid.step[0], *b = mid.step[1];
+    /* A doubles replay can change constants for every mesh. */
+    current = (PcFrameTag){ .valid = PC_TAG_HAS_PHASE | PC_TAG_HAS_SEQUENCE | PC_TAG_HAS_UPDATE,
+                            .phase = PC_TAG_PHASE_REPLAY, .sequence = 1, .update = 1 };
+    const float position[4] = { 1, 1, 1, 1 };
+    const uint16_t indices[12] = {0};
+    for (unsigned i = 0; i < BT_DRAWS; ++i) {
+        ++bank_revision;
+        between_draw(position, 100, 1, 5, indices, 12);
+    }
+    CHECK(!b->full && b->n == BT_DRAWS && b->banks == b->n, "only %u of %u banks", b->banks, BT_DRAWS);
+    between_draw(position, 100, 1, 5, indices, 12);
+    CHECK(b->full && b->banks == BT_DRAWS, "overflowed draw history");
+    float (*from)[4] = a->bank[0], (*to)[4] = b->bank[0];
+    memset(from, 0, sizeof a->bank[0]);
+    memset(to, 0, sizeof b->bank[0]);
+    const ProbeProgram p = { .n_index = 1, .input = {1} };
+    float vertex[8] = {2, 3, 5, 1, 93}, point[4];
+    for (unsigned i = 0; i < 3; ++i) from[NV2A_VSH_CONSTANTS - 3 + i][i] = 1;
+    between_bone(&p, from, vertex, 3, point);
+    CHECK(point[3] == 1 && point[0] == 2 && point[1] == 3 && point[2] == 5, "last complete bone");
+    vertex[4] = 93.9995f;
+    between_bone(&p, from, vertex, 3, point);
+    CHECK(point[3] == 0, "biased address would run into the next bank");
+
+    /* A rigid mesh and a racket have the same two banks. Only the racket
+     * averages the world transform behind its projection. */
+    a->n = b->n = 2;
+    a->banks = b->banks = 1;
+    for (unsigned i = 0; i < 4; ++i) {
+        from[96 + i][i] = to[96 + i][i] = from[100 + i][i] = to[100 + i][i] = 1;
+        mid.half[0][i][i] = 1;
+    }
+    from[98][3] = to[98][3] = 1;
+    from[99][0] = 2;
+    to[99][0] = 10;
+    from[103][0] = 4;
+    to[103][0] = 12;
+    a->draw[0] = b->draw[0] = (BetweenDraw){ .kind = IP_RIGID, .base = 96, .pair = 0 };
+    a->draw[1] = b->draw[1] = (BetweenDraw){ .kind = IP_RIGID, .base = 96, .pair = 1, .actor = 129 };
+    const float *rows = NULL;
+    CHECK(between_bank(1, 0, &rows) == 1 && rows == mid.out[0] && mid.out[99][0] == 6 &&
+          mid.out[103][0] == 12, "rigid world");
+    CHECK(between_bank(2, 0, &rows) == 1 && mid.out[103][0] == 8, "carried world");
+    CHECK(between_bank(2, 0, &rows) == 2, "same carried world");
+    CHECK(between_bank(1, 0, &rows) == 1 && mid.out[103][0] == 12, "rigid world after racket");
+    a->draw[0].base = 100;
+    CHECK(between_bank(1, 0, &rows) == 1 && mid.out[99][0] == 7, "different old base");
+    a->draw[0].dots = 1;
+    CHECK(between_bank(1, 0, &rows) == 1 && mid.out[99][0] == 5, "different old layout");
+    b->draw[0].pair = BT_NONE;
+    mid.half[0][0][3] = -2;
+    CHECK(between_bank(1, 0, &rows) == 1 && mid.out[99][0] == 8, "camera without a pair");
 }
 
 int main(void)
@@ -1133,6 +1287,8 @@ int main(void)
     check_backlog();
     check_deadlines();
     check_estimates();
+    check_endpoints();
+    check_refused_turn();
     check_change_display();
     check_clock();
     check_display();
@@ -1143,6 +1299,7 @@ int main(void)
     check_prepare();
     check_live();
     check_views();
+    check_between_banks();
     printf("%s, %u errors\n", errors ? "FAILED" : "ok", errors);
     return errors != 0;
 }
