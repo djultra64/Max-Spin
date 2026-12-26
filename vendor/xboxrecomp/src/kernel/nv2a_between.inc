@@ -136,6 +136,15 @@ typedef struct {
     PcFlipSlot slot;
     uint32_t sequence, update, flip, count;
 } BetweenReturn;
+/* Only a different output can retire a refusal caused exclusively by
+ * measured misses on the old one, and only once during this passage. */
+typedef struct {
+    uintptr_t refused;
+    uint64_t id, flip;
+    uint32_t update;
+    unsigned n;
+    int active, blocked;
+} BetweenRecovery;
 static struct {
     BetweenStep *step[2];               /* previous, current */
     BetweenSubject subject[BT_DRAWS + 1]; /* only the entries used in a step are initialized */
@@ -154,6 +163,7 @@ static struct {
     int past_pan;                       /* a match sequence has been presented */
     int recording;                      /* commands needed for this turn, distinct from pose history */
     BetweenPlan plan;
+    BetweenRecovery recovery;
     /* For the line of the current passage. */
     uint32_t phase, sequence, steps, attempted, shown, limited, other, overran, redone, again, lone, cast;
     uint32_t own, camera, failed, timed, most_us, present_us, delayed, stiff, after_us, clock, backlog, estimates;
@@ -169,7 +179,7 @@ static struct {
     uint32_t made, held_back, left_out; /* surfaces made ahead; title's pictures kept, and never shown */
     /* Those whose time at the display is still to come. `doubted`: the window
      * got it late. `drawn`: something of this file was at work before it. */
-    struct { uint64_t id, slot, by, left; uint32_t phase, sequence; unsigned age; int doubted, drawn; } watch[8];
+    struct { uint64_t id, slot, by, left; uint32_t phase, sequence, update; unsigned age; int doubted, drawn; } watch[8];
     unsigned watched;                   /* how many so far */
     unsigned draining;                  /* through the last image queued before a display miss was known */
     uint64_t display;                   /* timing generation of this history */
@@ -186,7 +196,7 @@ static struct {
     int surfaces;                       /* it only lacked some */
     int list_checked;                   /* the list passed the renderer's full check */
     /* The title's picture that was let go last. */
-    struct { BetweenTurn at; uint64_t id, tick, expected, left, display; uint32_t phase, sequence; int tried, even; } turn;
+    struct { BetweenTurn at; uint64_t id, tick, expected, left, display; uint32_t phase, sequence, update; int tried, even; } turn;
     uint64_t queued;                    /* when the window got the last one */
     /* Of the shot of a replay: how long after its tick each one was shown, and
      * how long after its due time those that were kept. */
@@ -1811,6 +1821,9 @@ static void between_late(BetweenCause cause, uint64_t by, uint32_t phase, uint32
     }
     const int ended = mid.plan.ended;
     between_plan_delayed(&mid.plan, cause, phase == PC_TAG_PHASE_REPLAY ? BT_FORGIVEN : 1, BT_CALM);
+    if (cause != BETWEEN_MISSED) mid.recovery = (BetweenRecovery){ .blocked = 1 };
+    else if (!ended && mid.plan.ended && !mid.recovery.blocked)
+        mid.recovery.refused = pc_vk_display_output();
     if (cause == BETWEEN_CLOCK) {
         ++mid.clock;
         mid.usual.n = mid.draining = 0; /* that was with the old clock */
@@ -1824,7 +1837,8 @@ static void between_late(BetweenCause cause, uint64_t by, uint32_t phase, uint32
         fprintf(stderr, "[BETWEEN] %s sequence=%u late_us=%llu cause=between (%s): %u steps left out\n", passage,
                 sequence, us, why[cause], (unsigned)BT_CALM);
     else if (!ended) fprintf(stderr, "[BETWEEN] %s sequence=%u late_us=%llu cause=between (%s): only the title's "
-                             "pictures until its end\n", passage, sequence, us, why[cause]);
+                             "pictures %s\n", passage, sequence, us, why[cause],
+                             mid.recovery.refused ? "on this output" : "until its end");
 }
 
 /* Times, pending observations and learned lead belong to one display only.
@@ -1841,9 +1855,42 @@ static void between_display(void)
     }
     mid.usual.n = mid.watched = mid.draining = 0;
     mid.present.n = mid.estimate.n = 0;
+    const uintptr_t output = pc_vk_display_output();
+    mid.recovery.n = 0;
+    mid.recovery.active = mid.plan.ended && mid.recovery.refused && output && output != mid.recovery.refused;
     /* mid.later still belongs to the original already retained. Its due time
      * cannot also be the basis for a new extra picture on this display. */
     between_hold_reset_timing(&mid.hold);
+}
+
+/* Only whole, consecutive originals with their own slots count. A resize,
+ * an expired query or a regular stream one refresh behind is no evidence. */
+static void between_recover(uint64_t id, uint32_t update, uint64_t flip, int64_t after)
+{
+    BetweenRecovery *r = &mid.recovery;
+    if (!update || after < 0 || after >= BT_REFRESH || between_doubt() || pc_vk_between_off()) {
+        r->n = 0;
+        return;
+    }
+    if (r->n && (id != r->id + 1 || update != r->update + 1 ||
+                 flip < r->flip + 2 * BT_REFRESH - BT_MARGIN || flip > r->flip + 2 * BT_REFRESH + BT_MARGIN))
+        r->n = 0;
+    r->id = id;
+    r->update = update;
+    r->flip = flip;
+    if (++r->n < BT_CALM) return;
+    uint64_t next, period;
+    if (!pc_vk_next_refresh(flip, &next, &period) || period < BT_REFRESH - 50000 || period > BT_REFRESH + 50000 ||
+        mid.display != pc_vk_display_generation()) {
+        r->n = 0;
+        return;
+    }
+    /* Keep the previous strikes, backoff and replay hold. The next miss
+     * ends the passage even if the window moves again. */
+    mid.plan.ended = mid.plan.calm = 0;
+    *r = (BetweenRecovery){ .blocked = 1 };
+    fprintf(stderr, "[BETWEEN] %s sequence=%u resumed after %u confirmed originals on another output\n",
+            between_passage(mid.phase, mid.sequence), mid.sequence, (unsigned)BT_CALM);
 }
 
 /* What the display did with the pictures before. One that the window got late
@@ -1870,6 +1917,7 @@ static void between_watch(int next)
              * displaced this original, which has no flip time to learn. */
             mid.watch[at].id = 0;
             ++mid.displaced;
+            mid.recovery = (BetweenRecovery){ .blocked = 1 };
             if (doubted) between_late(BETWEEN_PRESENT, by, mid.phase, mid.sequence);
             else {
                 ++mid.delayed;
@@ -1885,6 +1933,10 @@ static void between_watch(int next)
         const int64_t after = (int64_t)(flip - mid.watch[at].slot);
         const BetweenSeen seen = between_seen(&mid.usual, doubted, mid.watch[at].age, known, after, BT_REFRESH);
         if (seen == WATCH_WAIT) continue;
+        if (mid.recovery.active) {
+            const int certain = known == 1 && seen == WATCH_FINE && after >= 0 && (uint64_t)after >= by;
+            between_recover(mid.watch[at].id, certain ? mid.watch[at].update : 0, flip, after);
+        }
         mid.watch[at].id = 0;
         if (seen == WATCH_FINE && known > 0) mid.draining = 0;
         if (seen == WATCH_LATE) between_late(BETWEEN_PRESENT, by, mid.phase, mid.sequence);
@@ -1952,6 +2004,8 @@ static void between_judge(uint64_t queued)
         mid.watch[i].age = 0;
         mid.watch[i].doubted = cause == BETWEEN_PRESENT;
         mid.watch[i].drawn = t->drawn;
+        mid.watch[i].update = !concerned && queued != PC_VK_NS_UNKNOWN && queued >= at && after <= BT_LATE &&
+                              t->released <= at + BT_MARGIN ? mid.turn.update : 0;
         between_watch(0);               /* at once if the display tells nothing */
     } else between_late(cause, cause == BETWEEN_CLOCK ? t->released - expected : after, mid.turn.phase, mid.turn.sequence);
 }
@@ -2150,6 +2204,10 @@ static void between_released(const PcFrameTag *tag, int waited)
     if (tag->valid & PC_TAG_HAS_PHASE && tag->phase == mid.phase && tag->sequence == mid.sequence) {
         mid.turn.phase = tag->phase;
         mid.turn.sequence = tag->sequence;
+        const BetweenStep *s = mid.step[0];
+        if (mid.recovery.active && waited && !(tag->flags & PC_TAG_DISCONTINUITY) &&
+            (s->n || s->metadata_only) && !s->cut && between_endpoint(s, tag) && !pc_vk_between_off())
+            mid.turn.update = tag->update;
     }
 }
 
@@ -2685,7 +2743,7 @@ static void between_show(const PcFrameTag *tag)
         ++mid.steps;
         ++mid.metadata_steps;
         if (pgraph_d3d11_between(0)) between_limit("title's image was delayed before");
-        else { ++mid.other; mid.why = "held"; }
+        else { now->metadata_only = 0; ++mid.other; mid.why = "held"; }
     } else if (between_on && now->n) {
         /* Of the whole picture, also of draws that are not in the step. */
         now->cut |= (tag->flags & PC_TAG_DISCONTINUITY) != 0;
@@ -2698,6 +2756,7 @@ static void between_show(const PcFrameTag *tag)
             mid.phase = now->phase;
             mid.sequence = now->sequence;
             mid.plan = (BetweenPlan){0};
+            mid.recovery = (BetweenRecovery){0};
             mid.placed = mid.adrift = 0;
             mid.usual.n = mid.draining = 0;
         }

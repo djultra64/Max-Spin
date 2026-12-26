@@ -72,6 +72,8 @@ static uint64_t refresh_of(uint64_t at)
 }
 static int tells;                       /* the driver tells the refresh */
 static uint64_t display_generation;
+static uintptr_t display_output = 1;
+uintptr_t pc_vk_display_output(void) { return display_output; }
 static unsigned change_after;
 uint64_t pc_vk_display_generation(void)
 {
@@ -833,6 +835,14 @@ static void check_backlog(void)
     CHECK(mid.delayed == 2 && !mid.plan.ended && between_shown() > displaced && between_shown() < displaced + 9,
           "did not drain once and recover from replacements");
     EXPECT(2, id, NOW);
+    v.missed = id + 1;
+    run(SCENE(3), 5);
+    CHECK(mid.plan.ended && mid.displaced == 3, "independent replacement did not stop the scene");
+    ++display_output;
+    ++display_generation;
+    tells = 1;
+    run(SCENE(3), 12);
+    CHECK(mid.plan.ended, "a replacement was mistaken for a late scanout");
 
     BEGIN();
     v.display = 1;
@@ -1127,6 +1137,63 @@ static void check_change_display(void)
     run(REPLAY(1), 1);
     settle(R);
     CHECK(between_shown() == before + 1 && !mid.delayed && !mid.left_out, "lost an original or the next turn");
+}
+
+/* Changing the timing source can retire a display-only refusal once. It
+ * cannot erase delays caused by the renderer, or serve as display feedback. */
+static void check_display_recovery(void)
+{
+    BEGIN();
+    tells = v.display = 1;
+    run(SCENE(3, .cut = 1), 12);
+    for (unsigned i = 0; i < 2; ++i) {
+        v.missed = id + 1;
+        run(SCENE(3), 10);
+    }
+    const unsigned stopped = between_shown();
+    run(SCENE(3), 10);
+    CHECK(mid.plan.ended && mid.delayed == 2 && between_shown() == stopped, "retried on the same display");
+    ++display_generation;
+    run(SCENE(3), 10);
+    CHECK(mid.plan.ended, "resizing the window counted as a new output");
+    ++display_output;
+    ++display_generation;
+    v.display = 0;
+    run(SCENE(3), 10);
+    CHECK(mid.plan.ended, "silence counted as display feedback");
+    v.display = 1;
+    tells = 0;
+    run(SCENE(3), 10);
+    CHECK(mid.plan.ended, "no fixed refresh to confirm");
+    tells = 1;
+    v.disabled = 1;
+    run(SCENE(3), 10);
+    CHECK(mid.plan.ended, "resumed on an unsuitable window");
+    v.disabled = 0;
+    run(SCENE(3), 5);
+    run(SCENE(3, .unstepped = 1), 1);
+    run(SCENE(3), 5);
+    CHECK(mid.plan.ended && between_shown() == stopped, "joined two short runs over a repeated pose");
+    run(SCENE(3), 6);
+    CHECK(!mid.plan.ended && mid.plan.delays == 2 && between_shown() > stopped, "stuck on the previous display");
+    v.missed = id + 1;
+    run(SCENE(3), 5);
+    CHECK(mid.plan.ended && mid.delayed == 3, "forgave another miss after resuming");
+    ++display_output;
+    ++display_generation;
+    run(SCENE(3), 12);
+    CHECK(mid.plan.ended, "more than one retry in the passage");
+    EXPECT(2, id, NOW);
+
+    BEGIN();
+    v.busy = 1;
+    run(SCENE(3, .cut = 1), 12);
+    v.busy = 0;
+    tells = v.display = 1;
+    ++display_output;
+    ++display_generation;
+    run(SCENE(3), 12);
+    CHECK(mid.plan.ended && between_shown() == 1, "forgot waiting for the intermediate");
 }
 
 /* A late tick, one that is left out and a clock that says nothing. None of it
@@ -2497,6 +2564,7 @@ int main(void)
     check_training();
     check_refused_turn();
     check_change_display();
+    check_display_recovery();
     check_clock();
     check_display();
     check_room();

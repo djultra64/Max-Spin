@@ -226,7 +226,7 @@ static void display_info(int width,int height,uintptr_t parent,int refresh) {
         }
     }
     if(display==previous && old_w==width && old_h==height && old_num==num && old_den==den) return;
-    pc_vk_display_mode(num,den);
+    pc_vk_display_mode(num,den,display);
     previous=display;
     old_w=width; old_h=height; old_num=num; old_den=den;
     char rate[32]="unknown";

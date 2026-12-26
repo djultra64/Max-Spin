@@ -203,7 +203,7 @@ static int window_kept(void)
         { UINT32_MAX, UINT32_MAX, 1 }, { UINT32_MAX, 70000000, 0 }
     };
     for (unsigned i = 0; i < sizeof rates / sizeof rates[0]; ++i) {
-        pc_vk_display_mode(rates[i].num, rates[i].den);
+        pc_vk_display_mode(rates[i].num, rates[i].den, 0);
         CHECK((!pc_vk_can_keep()) == rates[i].limited && (pc_vk_between_off() != NULL) == rates[i].limited,
               "eligibility at %u/%u Hz", rates[i].num, rates[i].den);
     }
@@ -217,7 +217,7 @@ static int window_kept(void)
         const unsigned acquired = resize_test.acquired, queued = resize_test.queued;
         if (action == CLOCK_CHANGE) pc_vk_display_changed();
         if (action == RATE_CHANGE) {
-            pc_vk_display_mode(50, 1);
+            pc_vk_display_mode(50, 1, 0);
             pc_vk_display_changed();  /* the chain's clock invalidation must not forget the rate */
             CHECK(!pc_vk_can_keep() && pc_vk_between_off(), "still offering a pair at 50 Hz");
         }
@@ -233,7 +233,7 @@ static int window_kept(void)
               "receipt after change %u", action);
         CHECK(!pc_vk_kept_outcome(&out) && resize_test.queued == queued + show, "duplicate or stale receipt");
         if (action == RATE_CHANGE) {
-            pc_vk_display_mode(60000, 1001);
+            pc_vk_display_mode(60000, 1001, 0);
             CHECK(pc_vk_can_keep() && !pc_vk_between_off(), "blocked after return to 59.94 Hz");
         }
         if (show) continue;

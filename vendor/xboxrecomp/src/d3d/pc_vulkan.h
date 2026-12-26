@@ -268,9 +268,10 @@ int pc_vk_pace(int64_t shift_ns, int64_t spent_ns, PcVkClockTarget *target);
 /* Any thread. The window, its display or the mode of that display may be another
  * one now, so nothing measured before counts for the clock. */
 void pc_vk_display_changed(void);
-/* As above, with the active window's refresh in Hz. Zero means unknown.
- * This never selects a present mode or changes the game's clock. */
-void pc_vk_display_mode(uint32_t numerator, uint32_t denominator);
+/* As above, with the active window's refresh in Hz and opaque output id.
+ * Zero means unknown. Never selects a mode or changes the game's clock. */
+void pc_vk_display_mode(uint32_t numerator, uint32_t denominator, uintptr_t output);
+uintptr_t pc_vk_display_output(void);
 
 /* ---- Frame events -------------------------------------------------------
  * Identity comes from kernel/pc_frame_tag.h. Times use the same clock and
