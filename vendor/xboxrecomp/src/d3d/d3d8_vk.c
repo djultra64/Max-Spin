@@ -1910,15 +1910,15 @@ static void frame_enqueue(VkSemaphore wait, VkSemaphore signal)
 static const FrameSlot *between_slot;
 static uint64_t between_blit;           /* the submission that showed the last one */
 static uint64_t pair_blit;              /* the same if the title's own picture was in it */
-static void between_settle(void);
-static void between_shown_wait(const FrameSlot *slot);
+static int between_settle(int wait);
+static int between_shown_wait(const FrameSlot *slot);
 
 static void frame_finish(FrameSlot *slot)
 {
     uint64_t wait_ns = PC_VK_NS_UNKNOWN;
     if (!slot->serial || vk.device_failed) return;
-    if (between_slot == slot) between_settle();
-    if (between_blit == slot->serial) between_shown_wait(slot);
+    if (between_slot == slot && !between_settle(1)) return;
+    if (between_blit == slot->serial && !between_shown_wait(slot)) return;
     {
         LARGE_INTEGER a, b;
         int dpt_a_ok=QueryPerformanceCounter(&a);
@@ -1936,6 +1936,7 @@ static void frame_finish(FrameSlot *slot)
     submit_fences[slot - vk.slots] = VK_NULL_HANDLE;
     pthread_mutex_unlock(&submit_lock);
     g_submits_done = slot->serial;
+    if (between_blit == slot->serial) between_blit = 0;
     slot->serial = 0;
     gpu_retired(slot, wait_ns);
     pc_pipeline_retire(&vk.pipelines,PC_PIPE_RESIDENT,pipeline_drop);
@@ -2242,6 +2243,7 @@ static int between_reclaim(void);
 static int rt_evict(const RtColor *keep,const RtDepth *keep_depth)
 {
     if(between_reclaim()) return 1;
+    if(vk.device_failed || pc_vk_stopping()) return 0;
     int best_tier=3,best_depth=0;
     unsigned best=0;
     uint64_t best_used=UINT64_MAX;

@@ -221,7 +221,24 @@ static int window_kept(void)
         CHECK(pc_vk_present(NULL) == PC_VK_QUEUED && resize_test.queued == queued + 1 &&
               resize_test.acquired == acquired, "did not reuse the dropped image after change %u", action);
     }
+    /* The final red original was queued later than its callback, over a
+     * green frame. The handoff must copy that exact source and extent. */
+    clear(RED, NULL);
+    pc_vk_identify_present(++id);
+    pc_vk_between_keep(SDL_GetTicksNS() + 16666667u);
+    CHECK(pc_vk_present(NULL) == PC_VK_KEPT && pc_vk_show_later() == 1, "last original not queued");
     pc_vk_shutdown();
+    uint32_t width = 0, height = 0;
+    const uint64_t bytes = (uint64_t)resize_test.actual.width * resize_test.actual.height * 4u;
+    CHECK(bytes && !pc_vk_last_picture(bytes - 1, &width, &height), "accepted a short handoff");
+    const uint8_t *last = pc_vk_last_picture(bytes, &width, &height);
+    CHECK(last && width == resize_test.actual.width && height == resize_test.actual.height,
+          "wrong final extent %u x %u",width,height);
+    if (last && width && height) {
+        const uint8_t *centre = last + 4*((size_t)(height/2)*width + width/2);
+        CHECK(centre[2] > 200 && centre[1] < 40 && centre[0] < 40, "last original was not red");
+        printf("last original: %u x %u, BGR %u %u %u\n",width,height,centre[0],centre[1],centre[2]);
+    }
     SDL_DestroyWindow(window);
     SDL_Quit();
     printf("kept originals: %u chains, %u acquires, %u queued, %u checks failed\n",

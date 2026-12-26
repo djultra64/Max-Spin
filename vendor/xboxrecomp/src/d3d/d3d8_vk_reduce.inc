@@ -176,16 +176,17 @@ static int reduce_make(void)
     return 0;
 }
 
-static void reduce_image_drop(void)
+static int reduce_image_drop(void)
 {
+    if (!last_picture_release(reduce.image)) return 0;
     if (reduce.framebuffer) vkDestroyFramebuffer(vk.dev, reduce.framebuffer, NULL);
-    if (window_picture.from == reduce.image) last_picture_overwritten();
     rt_image_destroy(reduce.image, reduce.memory, reduce.view);
     reduce.framebuffer = VK_NULL_HANDLE;
     reduce.image = VK_NULL_HANDLE;
     reduce.memory = VK_NULL_HANDLE;
     reduce.view = VK_NULL_HANDLE;
     reduce.width = reduce.height = 0;
+    return 1;
 }
 
 /* The image has the size of the picture in the window. The open recording has
@@ -196,8 +197,7 @@ static int reduce_image(uint32_t width, uint32_t height)
     if (reduce.refused_width == width && reduce.refused_height == height) return 0;
     if (reduce.image) {
         frame_drain_for(DRAIN_RESIZE);
-        if (vk.device_failed) return 0;
-        reduce_image_drop();
+        if (vk.device_failed || !reduce_image_drop()) return 0;
     }
     if (image_make(width, height, VK_FORMAT_R8G8B8A8_UNORM,
                    VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT,

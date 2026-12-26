@@ -128,10 +128,10 @@ static void between_frames_drop(void)
 }
 
 /* Its framebuffers are gone already. */
-static void twin_drop(Twin *t)
+static int twin_drop(Twin *t)
 {
+    if (!last_picture_release(t->img)) return 0;
     if (display_effect && display_effect == t->img) display_effect = VK_NULL_HANDLE;
-    if (window_picture.from == t->img) last_picture_overwritten();
     for (unsigned i = 0; i < 2 * FRAME_SLOTS; ++i)
         if (reduce.slot[i].source == t->view) reduce.slot[i].source = VK_NULL_HANDLE;
     if (t->sample && t->sample != t->view) vkDestroyImageView(vk.dev, t->sample, NULL);
@@ -141,6 +141,7 @@ static void twin_drop(Twin *t)
     between.bytes -= t->charge;
     *t = between.twin[--between.twins];
     memset(&between.twin[between.twins], 0, sizeof *t);
+    return 1;
 }
 
 /* Nothing of the second picture may be in flight. */
@@ -149,45 +150,65 @@ static void between_drop(void)
     between.pending.count = 0;
     between.shown = NULL;
     between_frames_drop();
-    while (between.twins) twin_drop(&between.twin[between.twins - 1]);
+    while (between.twins)
+        if (!twin_drop(&between.twin[between.twins - 1])) break;
 }
 
-/* Its own draws are still in flight, and the title's work needs what they use:
- * the slot, or an image. It has to wait for them, which counts as a delay. */
-static void between_settle(void)
+/* Only VK_NOT_READY means a later poll might succeed. A device error
+ * closes admission, even when all we asked for was the current status. */
+static int between_fence_ready(VkFence fence)
 {
-    if (!between_slot) return;
-    if (vkGetFenceStatus(vk.dev, between.fence) != VK_SUCCESS) {
-        ++between.delayed;
-        if (!device_ok(vkWaitForFences(vk.dev, 1, &between.fence, VK_TRUE, MAXSPIN_FENCE_TIMEOUT_NS),
-                       "wait for the second picture")) return;
-    }
+    if (vk.device_failed) return 0;
+    const VkResult r = vkGetFenceStatus(vk.dev, fence);
+    return r != VK_NOT_READY && device_ok(r, "query a second picture fence");
+}
+
+static void between_retired(void)
+{
     pthread_mutex_lock(&submit_lock);
     submit_fences[FRAME_SLOTS] = VK_NULL_HANDLE;
     pthread_mutex_unlock(&submit_lock);
     between_slot = NULL;
 }
 
-/* The slot of the second picture's own blit to the window is needed again. */
-static void between_shown_wait(const FrameSlot *slot)
+/* The title can need the slot or one of its images. A poll never waits.
+ * Leave a failed submission in the inventory for device shutdown. */
+static int between_settle(int wait)
 {
-    if (vkGetFenceStatus(vk.dev, slot->fence) == VK_NOT_READY) ++between.delayed;
-    between_blit = 0;
+    if (vk.device_failed) return 0;
+    if (!between_slot) return 1;
+    if (!between_fence_ready(between.fence)) {
+        if (!wait || vk.device_failed) return 0;
+        ++between.delayed;
+        if (!device_ok(vkWaitForFences(vk.dev, 1, &between.fence, VK_TRUE, MAXSPIN_FENCE_TIMEOUT_NS),
+                       "wait for the second picture")) return 0;
+    }
+    between_retired();
+    return 1;
+}
+
+/* The slot of the second picture's own blit to the window is needed again. */
+static int between_shown_wait(const FrameSlot *slot)
+{
+    if (!between_fence_ready(slot->fence)) {
+        if (vk.device_failed) return 0;
+        ++between.delayed;
+    }
+    return 1;
 }
 
 /* 1 once the GPU has finished everything that names a twin. Only that is
  * waited for, if at all, and nothing of the title's frames is retired. */
 static int between_done(int wait)
 {
-    if (between_slot && !wait && vkGetFenceStatus(vk.dev, between.fence) != VK_SUCCESS) return 0;
-    between_settle();
-    if (vk.device_failed) return 0;
+    if (!between_settle(wait)) return 0;
     for (unsigned i = 0; i < vk.slot_count; ++i) {
         const FrameSlot *slot = &vk.slots[i];
         if (!slot->serial || (slot->serial != between_blit && slot->serial != pair_blit)) continue;
-        const VkResult r = wait ? vkWaitForFences(vk.dev, 1, &slot->fence, VK_TRUE, MAXSPIN_FENCE_TIMEOUT_NS)
-                                : vkGetFenceStatus(vk.dev, slot->fence);
-        if (r != VK_SUCCESS) return 0;
+        if (!wait) {
+            if (!between_fence_ready(slot->fence)) return 0;
+        } else if (!device_ok(vkWaitForFences(vk.dev, 1, &slot->fence, VK_TRUE, MAXSPIN_FENCE_TIMEOUT_NS),
+                              "wait for a second picture blit")) return 0;
     }
     return 1;
 }
@@ -198,6 +219,7 @@ static int between_reclaim(void)
 {
     if (!between.twins || !between_done(1)) return 0;
     between_drop();
+    if (between.twins) return 0;        /* a source belongs to shutdown */
     between.rest = rt_presents + TWIN_REST;
     return 1;
 }
@@ -965,7 +987,8 @@ static const char *between_twins(const RtColor *shown, const BetweenBudget *budg
     for (unsigned j = 0; j < n; ++j) {
         if (!need[j].title) continue;
         if (!twin_add(&need[j].shape, shown)) {
-            while (between.twins > had) twin_drop(&between.twin[between.twins - 1]);
+            while (between.twins > had)
+                if (!twin_drop(&between.twin[between.twins - 1])) break;
             twins_drop_fresh();
             twin_refused(&need[j].shape, shown);
             return "no room for its surfaces";
@@ -1341,6 +1364,7 @@ static int between_wait(VkFence fence, uint64_t latest_ns)
 {
     VkResult r;
     for (;;) {
+        if (vk.device_failed) return -1;
         uint64_t left = MAXSPIN_FENCE_TIMEOUT_NS;
         const uint64_t now = clock_ns();
         if (latest_ns) left = latest_ns > now ? latest_ns - now : 0;
@@ -1473,7 +1497,7 @@ PcVkBetweenResult pc_vk_draw_between(PcVkBetweenBank bank, uint64_t latest_ns, P
         return PC_VK_BETWEEN_LATE;
     }
     if (done >= begun && done != PC_VK_NS_UNKNOWN) cost->second_ns = done - begun;
-    between_settle();
+    between_retired();                  /* between_wait already proved completion */
     between.shown = shown;
     if (latest_ns && done > latest_ns) {
         between.shown = NULL;
@@ -1731,7 +1755,7 @@ static PcVkResult between_present(PcVkFrame *frame)
     if (off) return between_skip(off);
     /* As frame_begin will choose it. */
     const FrameSlot *slot = vk.slot_count == 2 && vk.work->serial ? &vk.slots[vk.work == vk.slots] : vk.work;
-    if (slot->serial && vkGetFenceStatus(vk.dev, slot->fence) != VK_SUCCESS) return between_skip("slot in use");
+    if (slot->serial && !between_fence_ready(slot->fence)) return between_skip("slot in use");
     if (!between_done(0)) return between_skip("the last one is not finished");
     VkOffset3D to[2];
     present_rect(vk.swap_ext.width, vk.swap_ext.height, to);

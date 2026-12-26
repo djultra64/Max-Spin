@@ -24,6 +24,22 @@ static void last_picture_overwritten(void)
     window_picture_written = 0;
 }
 
+/* A twin or reduction target can be retired outside the host's presentation
+ * lock. Invalidate the source before closing submission, or leave it alive
+ * for the final read. No driver call is made under this lock. */
+static int last_picture_release(VkImage image)
+{
+    if (!image || (image != window_picture.from && image != kept_picture.from)) return 1;
+    pthread_mutex_lock(&submit_lock);
+    const int release = !submit_closed;
+    if (release) {
+        if (image == window_picture.from) last_picture_overwritten();
+        if (image == kept_picture.from) kept_picture.from = VK_NULL_HANDLE;
+    }
+    pthread_mutex_unlock(&submit_lock);
+    return release;
+}
+
 /* The open recording writes into `image`. It counts once it is submitted. */
 static void last_picture_recorded(VkImage image)
 {
@@ -80,7 +96,7 @@ static int last_picture_image(VkExtent2D size, VkImage *image)
 
 /* The render owner's own command buffers can be open at this point. Repeat its
  * last step to the window with separate ones. */
-static VkCommandBuffer last_picture_commands(VkImage image, VkBuffer buffer)
+static VkCommandBuffer last_picture_commands(const WindowPicture *picture, VkImage image, VkBuffer buffer)
 {
     VkCommandPoolCreateInfo pi = { .sType = VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO };
     pi.queueFamilyIndex = vk.qfam;
@@ -97,23 +113,23 @@ static VkCommandBuffer last_picture_commands(VkImage image, VkBuffer buffer)
 
     const VkImageSubresourceRange range = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1 };
     const VkClearColorValue black = { .float32 = { 0, 0, 0, 1 } };
-    image_layout(cmd, window_picture.from, VK_IMAGE_ASPECT_COLOR_BIT,
-                 window_picture.from == vk.color ? VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL
-                                                 : VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+    image_layout(cmd, picture->from, VK_IMAGE_ASPECT_COLOR_BIT,
+                 picture->from == vk.color ? VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL
+                                           : VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
                  VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
     image_layout(cmd, image, VK_IMAGE_ASPECT_COLOR_BIT,
                  VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
     vkCmdClearColorImage(cmd, image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, &black, 1, &range);
     image_layout(cmd, image, VK_IMAGE_ASPECT_COLOR_BIT,
                  VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
-    vkCmdBlitImage(cmd, window_picture.from, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
-                   image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &window_picture.blit,
+    vkCmdBlitImage(cmd, picture->from, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+                   image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &picture->blit,
                    s_linear ? VK_FILTER_LINEAR : VK_FILTER_NEAREST);
     image_layout(cmd, image, VK_IMAGE_ASPECT_COLOR_BIT,
                  VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
     const VkBufferImageCopy copy = {
         .imageSubresource = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1 },
-        .imageExtent = { window_picture.window.width, window_picture.window.height, 1 } };
+        .imageExtent = { picture->window.width, picture->window.height, 1 } };
     vkCmdCopyImageToBuffer(cmd, image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, buffer, 1, &copy);
     VkMemoryBarrier read = { .sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER };
     read.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
@@ -123,20 +139,30 @@ static VkCommandBuffer last_picture_commands(VkImage image, VkBuffer buffer)
     return vkEndCommandBuffer(cmd) == VK_SUCCESS ? cmd : VK_NULL_HANDLE;
 }
 
+/* A queued original may replace the source and extent as the last client
+ * leaves. Take them together only after that publication. */
+static const char *last_picture_snapshot(uint64_t max_bytes, WindowPicture *picture)
+{
+    if (!pc_vk_stopping() || !stop_submissions(0)) return "unfinished work";
+    if (atomic_load(&cache_device_failed)) return "the device failed";
+    if (!queue_clients_gone(250)) return "another user of the queue";
+    if (atomic_load(&cache_device_failed)) return "the device failed";
+    *picture = window_picture;
+    const VkExtent2D size = picture->window;
+    if (!picture->from || !size.width || !size.height) return "none was shown, or it was drawn over";
+    if ((uint64_t)size.width * size.height > max_bytes / 4) return "too large";
+    return NULL;
+}
+
 const void *pc_vk_last_picture(uint64_t max_bytes, uint32_t *width, uint32_t *height)
 {
-    /* A queue takes one caller at a time. Admission is closed for all others by
-     * now. Go on only when what they had submitted has provably finished. */
-    const VkExtent2D size = window_picture.window;
-    const char *why = !pc_vk_stopping() || !stop_submissions(0) ? "unfinished work"
-        : atomic_load(&cache_device_failed) ? "the device failed"
-        : !queue_clients_gone(250) ? "another user of the queue"
-        : !window_picture.from ? "none was shown, or it was drawn over"
-        : (uint64_t)size.width * size.height * 4 > max_bytes ? "too large" : NULL;
+    WindowPicture picture;
+    const char *why = last_picture_snapshot(max_bytes, &picture);
     if (why) {
         LOG("no last picture: %s", why);
         return NULL;
     }
+    const VkExtent2D size = picture.window;
     Ring pixels = {0};
     VkImage image = VK_NULL_HANDLE;
     VkFence fence = VK_NULL_HANDLE;
@@ -145,7 +171,7 @@ const void *pc_vk_last_picture(uint64_t max_bytes, uint32_t *width, uint32_t *he
     if (ring_make_ex(&pixels, (VkDeviceSize)size.width * size.height * 4,
                      VK_BUFFER_USAGE_TRANSFER_DST_BIT, 1)
         && last_picture_image(size, &image) && vkCreateFence(vk.dev, &fi, NULL, &fence) == VK_SUCCESS)
-        cmd = last_picture_commands(image, pixels.buf);
+        cmd = last_picture_commands(&picture, image, pixels.buf);
     VkSubmitInfo si = { .sType = VK_STRUCTURE_TYPE_SUBMIT_INFO };
     si.commandBufferCount = 1;
     si.pCommandBuffers = &cmd;
