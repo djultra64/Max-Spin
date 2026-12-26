@@ -103,6 +103,7 @@ static struct {
     PcVkBetweenResult result;           /* of the next drawing */
     int display;                        /* the driver tells its times: 0 no, 1 yes, 2 never answers */
     uint64_t missed, missed_next;       /* pictures shown a refresh late */
+    int replaced;                       /* those pictures never got a refresh */
     uint64_t feedback_ns, between_ns;    /* late feedback or a blocked intermediate present */
     unsigned title_waits;
     int lose_slot;                      /* next_flip stops recognizing this request during drawing */
@@ -169,6 +170,7 @@ int pc_vk_title_shown(uint64_t id, uint64_t *flip)
     for (unsigned i = v.n; i-- > 0; )
         if (v.shown[i].id == id) {
             if (now < v.shown[i].at + (v.feedback_ns ? v.feedback_ns : 20 * MS)) return 0;
+            if (v.replaced && (v.missed == id || v.missed_next == id)) return PC_VK_TITLE_REPLACED;
             *flip = (phase ? refresh_of(v.shown[i].at) : v.shown[i].at + 10 * MS) +
                     (v.missed == id || v.missed_next == id ? R : 0);
             return 1;
@@ -733,6 +735,22 @@ static void check_delays(void)
  * independent miss must still stop the scene. */
 static void check_backlog(void)
 {
+    /* The cut has no preceding intermediate. The following one can
+     * still displace it. Feedback arrives two originals later. */
+    BEGIN();
+    v.replaced = v.display = 1;
+    v.feedback_ns = 40 * MS;
+    v.missed = id + 1;
+    v.missed_next = id + 2;
+    run(SCENE(3, .cut = 1), 4);
+    CHECK(mid.displaced == 2 && mid.delayed == 2 && mid.backlog == 1 && !mid.plan.ended && !mid.usual.n,
+          "replacement evidence %u/%u, times %u", mid.delayed, mid.backlog, mid.usual.n);
+    const unsigned displaced = between_shown();
+    run(SCENE(3), 9);
+    CHECK(mid.delayed == 2 && !mid.plan.ended && between_shown() > displaced && between_shown() < displaced + 9,
+          "did not drain once and recover from replacements");
+    EXPECT(2, id, NOW);
+
     BEGIN();
     v.display = 1;
     v.feedback_ns = 40 * MS;

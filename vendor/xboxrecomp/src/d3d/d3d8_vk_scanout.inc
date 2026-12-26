@@ -68,7 +68,7 @@ static _Atomic uint64_t scanout_local_generation;
 static uint64_t (*scanout_generation_source)(int);
 /* What the display did with the title's last images, by their numbers. */
 enum { SCANOUT_TITLES = 32 };
-static struct { uint64_t id, flip, generation; int certain; } scanout_title[SCANOUT_TITLES];
+static struct { uint64_t id, flip, generation; int outcome; } scanout_title[SCANOUT_TITLES];
 
 void pc_vk_clock_connect(uint64_t (*generation)(int))
 {
@@ -96,9 +96,10 @@ static int scanout_fixed(void)
 int pc_vk_title_shown(uint64_t present_id, uint64_t *flip_ns)
 {
     const unsigned at = present_id % SCANOUT_TITLES;
-    if (!scanout_fixed()) return -1;
+    if (!present_id || !scanout_fixed()) return -1;
     if (scanout_title[at].id != present_id) return 0;
-    if (!scanout_title[at].certain || scanout_title[at].generation != scanout_generation(0)) return -1;
+    if (scanout_title[at].generation != scanout_generation(0)) return -1;
+    if (scanout_title[at].outcome != 1) return scanout_title[at].outcome;
     *flip_ns = scanout_title[at].flip;
     return 1;
 }
@@ -262,14 +263,14 @@ static VkSwapchainCreateFlagsKHR scanout_flags(void)
     return VK_SWAPCHAIN_CREATE_PRESENT_TIMING_BIT_EXT | VK_SWAPCHAIN_CREATE_PRESENT_ID_2_BIT_KHR;
 }
 
-static void scanout_release(int replaced);
+static void scanout_release(const ScanoutRecord *replacement);
 
 /* Retain the driver's outstanding credit count until the reports arrive.
  * Retire their host records as untimed, without crossing a timing boundary. */
 static void scanout_reset_records(uint64_t generation)
 {
     scanout.generation = generation;
-    scanout_release(0);
+    scanout_release(NULL);
     scanout.sure.serial = scanout.from = 0;
     scanout.tail = 0;
     scanout.skipped = 0;
@@ -441,7 +442,8 @@ static void scanout_queued(const ScanoutRequest *request, uint64_t queued_ns, ui
     scanout.skipped = 0;
 }
 
-static void scanout_emit(uint32_t kind, const ScanoutRecord *r, int certain, uint64_t gap)
+static void scanout_emit(uint32_t kind, const ScanoutRecord *r, int certain, uint64_t gap,
+                         const ScanoutRecord *replacement)
 {
     static const char *const names[] = { "replaced", "no_time" };
     PcVkFrameEvent event = { .version = PC_VK_FRAME_EVENT_VERSION, .result = PC_VK_QUEUED, .kind = kind,
@@ -457,7 +459,12 @@ static void scanout_emit(uint32_t kind, const ScanoutRecord *r, int certain, uin
         scanout_title[at].id = r->present_id;
         scanout_title[at].flip = r->flip;
         scanout_title[at].generation = r->generation;
-        scanout_title[at].certain = kind == PC_VK_EVENT_DISPLAYED && certain;
+        scanout_title[at].outcome = kind == PC_VK_EVENT_DISPLAYED && certain ? 1 : -1;
+        /* The following intermediate names this original. Do not infer
+         * which image replaced which across an untimed run or a cut. */
+        if (replacement && replacement->picture == PC_VK_PICTURE_BETWEEN &&
+            replacement->source_id == r->present_id && replacement->generation == r->generation &&
+            scanout_fixed()) scanout_title[at].outcome = PC_VK_TITLE_REPLACED;
     }
     if (scanout.trace && scanout.rows < SCANOUT_ROWS) {
         scanout.rows++;
@@ -474,11 +481,12 @@ static void scanout_emit(uint32_t kind, const ScanoutRecord *r, int certain, uin
 
 /* Images without a time. They were replaced only if the ones around them were
  * shown at two refreshes in a row, which leaves none for them. */
-static void scanout_release(int replaced)
+static void scanout_release(const ScanoutRecord *replacement)
 {
     for (unsigned i = 0; i < scanout.held_count; ++i)
-        scanout_emit(replaced ? PC_VK_EVENT_UNSEEN : PC_VK_EVENT_UNTIMED, &scanout.held[i], 0, PC_VK_NS_UNKNOWN);
-    if (replaced) scanout.replaced += scanout.held_count;
+        scanout_emit(replacement ? PC_VK_EVENT_UNSEEN : PC_VK_EVENT_UNTIMED, &scanout.held[i], 0, PC_VK_NS_UNKNOWN,
+                     scanout.held_count == 1 ? replacement : NULL);
+    if (replacement) scanout.replaced += scanout.held_count;
     else if (scanout.held_count) {
         scanout.untimed += scanout.held_count;
         scanout.from = 0;           /* perhaps shown, perhaps not: no rate over this */
@@ -492,22 +500,22 @@ static void scanout_result(const ScanoutRecord *r, uint64_t now)
 {
     int certain = 0;
     if (r->dead || r->generation != scanout_generation(0) || now >= r->expires || scanout_hidden) {
-        scanout_release(0);
+        scanout_release(NULL);
         scanout.sure.serial = scanout.from = 0;
         scanout.tail = 0;
-        scanout_emit(PC_VK_EVENT_UNTIMED, r, 0, PC_VK_NS_UNKNOWN);
+        scanout_emit(PC_VK_EVENT_UNTIMED, r, 0, PC_VK_NS_UNKNOWN, NULL);
         ++scanout.untimed;
         if (!r->dead) pc_scanout_expire(&scanout.lock);
         return;
     }
     if (r->skipped) {
-        scanout_release(0);
+        scanout_release(NULL);
         scanout.sure.serial = scanout.from = 0;
         scanout.tail = 0;
     }
     if (r->state != RECORD_TIMED) {
         if (scanout.held_count == SCANOUT_HELD) {
-            scanout_release(0);
+            scanout_release(NULL);
             scanout.sure.serial = 0;
         }
         scanout.held[scanout.held_count++] = *r;
@@ -521,7 +529,7 @@ static void scanout_result(const ScanoutRecord *r, uint64_t now)
         const int replaced = gap != PC_VK_NS_UNKNOWN && scanout.lock.refresh
             && gap < (uint64_t)scanout.lock.refresh * 3u / 2u;
         if (scanout.held_count && !replaced) gap = PC_VK_NS_UNKNOWN;
-        scanout_release(replaced);
+        scanout_release(replaced ? r : NULL);
         scanout.shown += (uint32_t)certain;
         scanout.doubtful += (uint32_t)!certain;
         scanout.tail += scanout.from && !certain;
@@ -543,7 +551,7 @@ static void scanout_result(const ScanoutRecord *r, uint64_t now)
             }
             scanout.sure = *r;
         } else scanout.sure.serial = 0;
-        scanout_emit(PC_VK_EVENT_DISPLAYED, r, certain, gap);
+        scanout_emit(PC_VK_EVENT_DISPLAYED, r, certain, gap, NULL);
     }
     if (!scanout.steer) return;
     pc_scanout_image(&scanout.lock, certain && r->done, r->queued,
@@ -626,7 +634,7 @@ static void scanout_collect(void)
         scanout.first = (scanout.first + 1u) % SCANOUT_RECORDS;
         scanout.count--;
     }
-    if (!scanout.chain && scanout.held_count) scanout_release(0);
+    if (!scanout.chain && scanout.held_count) scanout_release(NULL);
 }
 #else
 typedef struct { uint64_t id; } ScanoutRequest;

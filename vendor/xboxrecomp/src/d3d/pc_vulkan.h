@@ -181,7 +181,9 @@ int pc_vk_between_prepare(uint64_t before_ns);
 uint64_t pc_vk_title_queued_ns(void);
 /* Changes on a new swapchain, display, timing domain or visibility change. */
 uint64_t pc_vk_display_generation(void);
-/* When it reached the display: 1 known, 0 not known yet, -1 never known. */
+/* Only 1 supplies a time. 0 pending, -1 not known. This separate result
+ * needs a confirmed replacement by the original's own intermediate. */
+enum { PC_VK_TITLE_REPLACED = -2 };
 int pc_vk_title_shown(uint64_t present_id, uint64_t *flip_ns);
 /* The first refresh of the display after this time, and how long one is. Worked
  * out from the last certain display time, and 0 unless that is less than a

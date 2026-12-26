@@ -146,6 +146,7 @@ static struct {
     /* For the line of the current passage. */
     uint32_t phase, sequence, steps, attempted, shown, limited, other, overran, redone, again, lone, cast;
     uint32_t own, camera, failed, timed, most_us, present_us, delayed, stiff, after_us, clock, backlog, estimates;
+    uint32_t displaced;                 /* originals replaced by their own intermediate */
     uint32_t metadata_steps, ball_pairs, ball_kept, ball_draws, ball_shadows, ball_shadow_kept;
     uint32_t ball_trails, ball_trail_kept;
     int placed, adrift;                 /* the last step named the shot; the camera is not known since then */
@@ -1544,7 +1545,7 @@ static void between_line(void)
                 "overran=%u delayed=%u clock=%u own=%u camera=%u (again=%u lone=%u players=%u) redone=%u shadow=%u "
                 "mean_us cpu=%u gpu=%u+%u max_us total=%u present=%u after_slot=%u made=%u kept=%u left_out=%u backlog=%u "
                 "estimates=%u metadata_only=%u ball_pairs=%u ball_kept=%u ball_draws=%u"
-                " ball_shadows=%u ball_shadow_kept=%u ball_trails=%u ball_trail_kept=%u\n",
+                " ball_shadows=%u ball_shadow_kept=%u ball_trails=%u ball_trail_kept=%u displaced=%u\n",
                 between_passage(mid.phase, mid.sequence), mid.sequence, mid.steps, mid.attempted,
                 mid.shown, mid.limited, mid.limit_why ? mid.limit_why : "none", mid.other,
                 mid.why ? mid.why : "none", mid.overran, mid.delayed, mid.clock, mid.own, mid.camera, mid.again, mid.lone,
@@ -1553,11 +1554,11 @@ static void between_line(void)
                 between_us(mid.second_sum, mid.timed), mid.most_us, mid.present_us, mid.after_us,
                 mid.made, mid.held_back, mid.left_out, mid.backlog, mid.estimates, mid.metadata_steps,
                 mid.ball_pairs, mid.ball_kept, mid.ball_draws, mid.ball_shadows, mid.ball_shadow_kept,
-                mid.ball_trails, mid.ball_trail_kept);
+                mid.ball_trails, mid.ball_trail_kept, mid.displaced);
     }
     mid.steps = mid.attempted = mid.shown = mid.limited = mid.other = mid.overran = mid.redone = mid.again = mid.lone = 0;
     mid.own = mid.camera = mid.timed = mid.most_us = mid.present_us = mid.failed = mid.empty = 0;
-    mid.cast = mid.delayed = mid.stiff = mid.after_us = mid.clock = mid.backlog = mid.estimates = 0;
+    mid.cast = mid.delayed = mid.stiff = mid.after_us = mid.clock = mid.backlog = mid.estimates = mid.displaced = 0;
     mid.made = mid.held_back = mid.left_out = mid.metadata_steps = 0;
     mid.ball_pairs = mid.ball_kept = mid.ball_draws = 0;
     mid.ball_shadows = mid.ball_shadow_kept = 0;
@@ -1680,6 +1681,23 @@ static void between_watch(int next)
         }
         mid.watch[at].age += next != 0;
         const int known = pc_vk_title_shown(mid.watch[at].id, &flip);
+        if (known == PC_VK_TITLE_REPLACED) {
+            /* drawn describes the preceding intermediate. The next one
+             * displaced this original, which has no flip time to learn. */
+            mid.watch[at].id = 0;
+            ++mid.displaced;
+            if (doubted) between_late(BETWEEN_PRESENT, by, mid.phase, mid.sequence);
+            else {
+                ++mid.delayed;
+                if (i < mid.draining) ++mid.backlog;
+                else {
+                    mid.draining = mid.watched;
+                    between_plan_delayed(&mid.plan, BETWEEN_MISSED,
+                                         mid.phase == PC_TAG_PHASE_REPLAY ? BT_FORGIVEN : 1, BT_CALM);
+                }
+            }
+            continue;
+        }
         const int64_t after = (int64_t)(flip - mid.watch[at].slot);
         const BetweenSeen seen = between_seen(&mid.usual, doubted, mid.watch[at].age, known, after, BT_REFRESH);
         if (seen == WATCH_WAIT) continue;

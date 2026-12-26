@@ -223,6 +223,31 @@ int main(void)
     scanout_text(text, sizeof text);
     CHECK(strstr(text, " certain=19 doubtful=0 replaced=1 no_time=0 "));
 
+    /* Title 9 is followed by its own intermediate. The missing time
+     * alone proves nothing. The two certain neighbours must be one
+     * refresh apart and identify exactly one displaced original. */
+    for (unsigned mode = 0; mode < 4; ++mode) {
+        begin("a missing original followed by an intermediate");
+        for (unsigned i = 0; i < 20; ++i) {
+            if (mode == 1 && i == 9) gpu_source_id = 7;
+            present(2);
+            if (mode != 2 && i > 8) table[i].flip -= 16666667;
+            if (mode == 3 && i > 9) table[i].flip -= 16666667;
+            table[8].missing = 2;
+            if (mode == 3) table[9].missing = 2;
+            answer_all(asked);
+            next();
+        }
+        at = 1234;
+        CHECK(events[8].kind == (mode == 2 ? PC_VK_EVENT_UNTIMED : PC_VK_EVENT_UNSEEN));
+        CHECK(pc_vk_title_shown(9, &at) == (mode ? -1 : PC_VK_TITLE_REPLACED) && at == 1234);
+        scanout.lock.state = PC_SCANOUT_VARIABLE;
+        CHECK(pc_vk_title_shown(9, &at) == -1);
+        scanout.lock.state = PC_SCANOUT_WAITING;
+        pc_vk_display_changed();
+        CHECK(pc_vk_title_shown(9, &at) == -1 && at == 1234);
+    }
+
     begin("no time, but a refresh that could have been its own");
     for (unsigned i = 0; i < 20; ++i) { present(1); table[9].missing = 1; answer_all(asked); next(); }
     CHECK(!count(PC_VK_EVENT_UNSEEN, -1) && count(PC_VK_EVENT_UNTIMED, -1) == 1);
