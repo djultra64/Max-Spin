@@ -192,12 +192,15 @@ report and say which scene was slow.
 
 ### Replays or scenes between points run at 30 FPS
 
-This is normal. The original game plays replays, match intros and scenes
-between points at 30 images per second. Max Spin keeps that rate, except in the
-camera pan before a match. That and live play run at 60. The `cinematic_fps`
-setting has no visible effect in a match. The experimental
-[`interpolation=on` setting](graphics.md#settings-file) can add extra images
-in scenes and replays when the GPU and display allow it.
+Check **Graphics Options → Interpolation**. Choose **Adaptive** and save,
+then restart Max Spin. Existing profiles without the setting keep **Pan only**.
+`cinematic_fps` has no visible effect in a match.
+
+In `MaxSpin.log` look for `[RENDER-CONFIG] interpolation=on`. If the source
+is `env`, a diagnostic variable overrides the file. Adaptive can skip extra
+images around a cut, on a busy GPU or if the window cannot replace a queued
+image. Live play keeps its own 60 FPS target. See
+[frame interpolation](graphics.md#frame-interpolation).
 
 If a replay looks slower or faster than it should, include its `[MOTION]` line
 and the [frame summaries](#frame-summary) with your report.
@@ -476,7 +479,7 @@ ones a bug report may ask for:
 | `TOPSPIN_BIND_<ACTION>` `TOPSPIN_KEY_<ACTION>` | not set | Controller button or key for one action. See [controls](controls.md#remapping-controller-buttons). |
 | `RECOMP_FRAMES_IN_FLIGHT` | `1` | `2` prepares a frame while the GPU finishes the previous one. Optional and less tested. Needs about 132 MiB more. |
 | `RECOMP_RT_BUDGET_MB` | automatic | Graphics memory for drawing surfaces, from 16 to 65536 MiB. Automatic is a quarter of the video memory, at least 256 MiB. The limit is 1536 MiB, or 2048 MiB for a canvas above 2160 lines. |
-| `TOPSPIN_INTERP` | from settings | `pan` shows the camera pan before a match at 60 images per second, `0` leaves it at 30. Trial: `1` also shows the players' walk-on, the scenes between points and replays at 60. Max Spin draws a picture between two of the game's own, and leaves it out when it could delay the game's next one, there is no graphics memory left or the window cannot replace an image it has not shown yet. The game itself is not changed. Wins over the `interpolation` key of `graphics.ini`. |
+| `TOPSPIN_INTERP` | from settings | `1` selects Adaptive, `pan` selects Pan only and `0` disables extra frames. Overrides `interpolation` in `graphics.ini` for this session. |
 | `TOPSPIN_INTERP_REPLAY` | `1` | With `TOPSPIN_INTERP=1`, `0` leaves replays at 30 images per second. |
 | `TOPSPIN_INTERP_ROOM_US` | not set | For tests, with `TOPSPIN_INTERP`: holds every step outside replays back until only this many microseconds, and up to 3000 more, are left for the picture in between. `1800-3400` sets the least and the most. `5000` is what a slower card has in close-ups. |
 | `TOPSPIN_INTERP_PHASE_US` | not set | For tests, with `TOPSPIN_INTERP=1`: replays take the display for one that refreshes this many microseconds after each beat of the game's clock, whatever the driver tells. `1400:1600` also hands their pictures over up to 1600 microseconds late. |

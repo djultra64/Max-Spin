@@ -4,10 +4,16 @@
 `Settings/controls.ini`, límite de las reservas del montón invitado para el
 fallo del Creador de jugadores y un resumen de tiempos de fotograma por
 modo. En Game USA, las repeticiones y las escenas entre puntos conservan sus 30
-imágenes por segundo y `scene_rate_hooks.c` solo mide su ritmo y repite la
-imagen anterior en algunos cambios de cámara. SSAA 2×2 llega a un lienzo de
+pasos por segundo. G08 puede añadir imágenes en la presentación. SSAA 2×2 llega a un lienzo de
 7680 × 4320. [Alcance y decisiones](PROGRESS.md) ·
 [Estado de la validación](VALIDATION.md).
+
+**S07 y G08 · Elección de interpolación.** El selector anterior del lanzador
+controlaba `cinematic_fps` y el menú mostraba un límite que no se podía
+ajustar. Ambos permiten elegir `interpolation`. Los archivos nuevos de Max Spin
+guardan `on`. El lector y RecompLauncher interpretan la ausencia de la clave
+como `pan` porque versiones anteriores omitían esa elección. La copia de
+sesión y el valor efectivo de diagnóstico siguen separados del archivo editable.
 
 **G08 · Presentación a 60 Hz.** La simulación conserva sus pasos originales.
 En las trazas anteriores de Windows, cinco de 27 escenas abandonaron la

@@ -54,6 +54,12 @@ de dibujo a una caché hasta llenar su presupuesto, 1486 MiB en la RTX 2060. Ent
 se recuperan las que el título ya liberó. No se vio ningún defecto en la imagen al
 alcanzar ese límite y la memoria del juego no crece.
 
+**0.3.0 · Interpolación en el menú y el lanzador.** La [revisión 7 de
+preferencias gráficas](VALIDATION.md#preferencias-gráficas-revisión-7)
+ofrece Adaptive, Pan only y Off en Windows y Linux. Los perfiles nuevos
+creados por el instalador guardan `on`. Los ya existentes mantienen la
+opción guardada o `pan` si falta la clave. Se aplica al reiniciar Max Spin.
+
 **0.3.0 · Repeticiones y escenas entre puntos.** El juego en vivo pide
 60 imágenes por segundo y las repeticiones y escenas conservan 30 pasos
 por segundo. Con `interpolation=pan`, el PC añade imágenes intermedias al

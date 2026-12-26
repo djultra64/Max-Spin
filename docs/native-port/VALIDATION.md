@@ -2,6 +2,28 @@
 
 ## Versión 0.3.0
 
+### Preferencias gráficas, revisión 7
+
+Los cuatro casos de CPU de `8e2e46f` pasaron en Windows (Clang UCRT64)
+y Linux (GCC 16.2.1). Se usaron archivos temporales y la preparación
+sintética de RecompLauncher con la llamada al juego sustituida.
+
+- `test_interpolation_legacy_choices_and_overrides` contrasta los tres
+  valores guardados, la ausencia de la clave y las variables de diagnóstico.
+- `test_menu_changes_only_the_next_session` recorre la fila en ambos sentidos,
+  descarta cambios sin guardar, escribe Off y mantiene Adaptive en la sesión.
+  Comprueba el límite de 60, el idioma francés y `cinematic_fps=original`.
+- `test_default_and_saved_ini_are_self_documenting` comprueba que el
+  instalador y el menú generan los mismos bytes y respetan un archivo previo.
+- `test_prepare_from_disc_reuse_after_update_and_repair_without_disc` comprueba
+  la opción en la preparación inicial, al pasar a pantalla completa y al
+  reutilizar la instalación sintética.
+
+En Windows se repitió solo el caso del menú tras corregir la expectativa de
+la prueba. Al omitir el idioma, el guardado añade `language=english`. El caso
+definitivo conserva una elección explícita. En Linux se hizo una sola pasada.
+Falta la comprobación visual de la fila y de la cadencia en el juego.
+
 ### Cadencia, revisión 17
 
 En `ec4649f`, `between_turns.c` terminó con `ok, 0 errors` y salida 0

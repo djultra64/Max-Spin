@@ -32,7 +32,7 @@ through all mode switches.
 | --- | --- |
 | Resolution and antialiasing | One list, from 1280 × 720 to 3840 × 2160, each with the game's antialiasing or SSAA 2×2. |
 | Display mode | Windowed or desktop fullscreen. |
-| Replays and cutscenes | **60 (plays at 30)** or **Original**. No visible effect in a match. |
+| Frame interpolation | **Adaptive (up to 60 FPS)**, **Pan only** or **Off**. |
 | 2D sprite filter | Original, Super-xBR 2× or Super-xBR 4×. |
 | Game language | English, French or German. Menus added for PC stay in English. |
 | Keyboard | Keys for the ten game actions. Movement keys are fixed. |
@@ -40,11 +40,12 @@ through all mode switches.
 | Left and right stick deadzone | How far each stick must move before it counts. Raise it if a stick drifts. |
 | Button prompts | Auto, Xbox, PlayStation or Nintendo Switch. |
 
-Under **Video**, **Replays and cutscenes** has no visible effect in a match.
-Replays, the players' walk-on and scenes between points play at the original 30
-images per second with either choice. Live play and the camera pan before a match
-run at 60. See
-[replays and cutscenes](graphics.md#replays-and-cutscenes).
+Under **Video**, choose **Frame interpolation → Adaptive** to smooth player
+entrances, scenes between points and replays as well as the opening pan.
+Max Spin selects it when creating a new graphics file. An existing file
+without `interpolation` keeps **Pan only** until you choose another mode.
+The same choice appears in **Graphics Options** in the game. See
+[frame interpolation](graphics.md#frame-interpolation) for timing and limits.
 
 If the graphics card does not have enough memory for the selected resolution
 with SSAA, Max Spin drops SSAA first and then lowers the resolution for that

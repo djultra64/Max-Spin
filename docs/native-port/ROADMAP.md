@@ -2,15 +2,16 @@
 
 ## Versión 0.3.0
 
-El juego en vivo va a 60 imágenes por segundo. Las repeticiones y las escenas
-entre puntos conservan las 30 del original. El recorrido de la cámara antes del
-partido se muestra a 60 con una interpolación en el lado del PC, sin añadir pasos
-al título. `interpolation=on` la extiende a la entrada, las escenas y las
-repeticiones. Esa parte es una prueba y está desactivada por defecto. La
-introducción a 60 sigue en diagnóstico.
+El objetivo del juego en vivo es de 60 imágenes por segundo. Las repeticiones
+y las escenas entre puntos conservan los 30 pasos del original. Adaptive
+(`interpolation=on`) permite añadir imágenes al paneo, las entradas, las
+escenas y las repeticiones. Esta versión de desarrollo lo selecciona al
+crear un perfil. Una preferencia existente sin la clave conserva Pan only.
+La introducción con cambios de velocidad de simulación sigue en diagnóstico.
 
-Antes de cambiar el valor predeterminado, contrastar los registros de las
-partidas del usuario en ambos sistemas. En escenas, comprobar que la
+Antes de publicar con Adaptive en perfiles nuevos, contrastar los registros
+de las partidas del usuario en ambos sistemas. Comprobar también la fila de
+interpolación con un menú ya preparado y con uno nuevo. En escenas, verificar que la
 interpolación se recupera tras un retraso aislado y que no se retrasa el
 primer fotograma al volver al juego o abrir la pausa. En las repeticiones
 de dobles más costosas, distinguir los descartes por estimación (`estimates`)

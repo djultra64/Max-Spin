@@ -20,11 +20,10 @@ Texture updates are grouped across the four texture slots. Use
 | Sprite filter | Original, Super-xBR 2x, or Super-xBR 4x where the prepared sprite resources are available. It applies to selected 2D sprites, not all textures or the whole scene. |
 | Window mode | Windowed or desktop fullscreen. Save and restart to apply. |
 | Controller prompts | Auto, Xbox, PlayStation, or Nintendo. |
-| Frame limit | Capped at 60 FPS. Replays, the players' walk-on and scenes between points play at the original 30. |
-| Replays and cutscenes | No visible effect in a match. See [Replays and cutscenes](#replays-and-cutscenes). |
+| Interpolation | Adaptive, Pan only or Off. See [frame interpolation](#frame-interpolation). |
 | Game language | English, French or German. Set it in RecompLauncher or in the [settings file](#settings-file). It has no entry in Graphics Options. |
 
-The default configuration is 1280 × 720, the game's antialiasing, original 2D filtering, a 60 FPS host cap, and windowed output. A frame cap is an upper bound; it does not guarantee that frame rate or prove correct gameplay timing.
+New profiles use 1280 × 720, the game's antialiasing, original 2D filtering, Adaptive interpolation and windowed output. The host caps presentation at 60 FPS. Actual frame rates depend on the scene, hardware and display.
 
 Higher resolutions and antialiasing increase GPU and memory requirements. A settings label does not establish that every original render surface uses that size. Performance and visual compatibility vary by scene. Live play does not go above 60 FPS.
 
@@ -73,19 +72,32 @@ Leave `Saves` alone.
 | `frame_cap` | `60` |
 | `window_mode` | `windowed` or `fullscreen` |
 | `language` | `english`, `french` or `german`. Optional. Without it the game uses English. |
-| `cinematic_fps` | `60` (default if omitted) or `original`. No visible effect in a match. |
-| `interpolation` | `off`, `pan` (default if omitted) or `on`. `pan` shows the camera pan before a match at 60 images per second. `on` is a trial that also does so for the players' walk-on, the scenes between points and replays. |
+| `cinematic_fps` | Legacy diagnostic setting. `60` (default if omitted) or `original`. No visible effect in a match. |
+| `interpolation` | `on` for Adaptive, `pan` for Pan only or `off`. Max Spin writes `on` when creating a profile. An older file without the key keeps `pan`. |
 
 The `language`, `cinematic_fps` and `interpolation` keys need v0.3.0 or newer.
 Saving Graphics Options preserves the three choices. Older versions reject an
 INI with any of these keys and use default graphics settings. Back up the file
 and remove the lines before using it with an older version.
 
-Max Spin can draw an extra image halfway between two of the game's own.
-The game keeps its original timing. A busy scene or replay can stay at 30 FPS
-when there is too little time to draw the extra images. This happened in a
-doubles replay on the Windows PC in earlier tests. Full interpolation is still
-experimental and `pan` remains the default.
+## Frame interpolation
+
+Choose **Options → Graphics Options → Interpolation** in Max Spin or
+**Video → Frame interpolation** in RecompLauncher. Save and restart the
+whole application. Switching from a match to the menu keeps the current
+session's settings.
+
+| Mode | Where Max Spin tries to draw an extra frame |
+| --- | --- |
+| Adaptive | Opening camera pan, player entrances, scenes between points and replays |
+| Pan only | Opening camera pan before a match |
+| Off | Nowhere |
+
+Adaptive aims for 60 FPS by drawing an image halfway between two originals.
+Live play keeps its own 60 FPS target. A busy scene can stay at 30 FPS
+when time or graphics memory runs short. The renderer checks again as the
+scene changes. Interpolated replays add about 16.7 ms of video delay at 60 Hz.
+Motion quality still needs verification across matches and graphics cards.
 
 In a replay, Max Spin can finish the original image and estimate that the
 extra one would miss its turn. If there is still time to spare, it skips at
@@ -113,7 +125,7 @@ with the next two matching steps. When a window is hidden or resized, a
 pending replay image for the old window is discarded. The original game
 clock keeps running at its usual rate.
 
-The extra pictures need graphics memory of their own: up to 190 MiB when the
+The extra pictures use up to 190 MiB of graphics memory when the
 game is drawn at 3840x2160 (1080p with SSAA) and up to 665 MiB at 7680x4320 (4K
 with SSAA). They only use what the game leaves of the limit for drawing surfaces
 and give it back when the game needs it. Without room, `MaxSpin.log` says so
@@ -141,10 +153,10 @@ in the step in which it cuts, or if the game does not say which view it is.
 
 ## Replays and cutscenes
 
-The original game plays replays, match intros and scenes between points at 30
-images per second. Max Spin keeps that rate and holds each image for two
-refreshes at 60 Hz, except in the camera pan before a match, which plays at 60.
-Live play runs at 60. For the other passages see `interpolation` above.
+The game updates replays, match intros and scenes between points 30 times
+per second. At 60 Hz each original covers two refreshes. When the
+[interpolation mode](#frame-interpolation) allows it, Max Spin draws a
+second picture for one of those refreshes without adding a game update.
 
 `cinematic_fps` has no visible effect in a match. The two values change only
 the reason written to `MaxSpin.log`. The separate `interpolation` setting

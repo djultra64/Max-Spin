@@ -47,10 +47,9 @@ The [changelog](CHANGELOG.md) has the full list, including earlier versions.
 
 - On Linux, Exhibition can show stretched triangles on the integrated Radeon
   in AMD Raphael processors. Use a dedicated GPU if you have one.
-- Live play and the camera pan before a match run at 60 images per second.
-  Replays, the players' walk-on and scenes between points play at the original
-  30 by default. [Experimental interpolation](docs/graphics.md#settings-file)
-  can add intermediate images when there is enough time to draw them.
+- [Adaptive interpolation](docs/graphics.md#frame-interpolation) can bring
+  player entrances, replays and scenes between points up to 60 FPS. Some
+  shots still play at 30. Interpolated replays add one refresh of video delay.
 - SSAA 2×2 at 4K needs more memory than a 6 GB graphics card can give it.
   Max Spin then uses 4K with the game's antialiasing.
 - Some edges still look stepped, such as seat rims and some flowers, because
@@ -77,9 +76,9 @@ your previous installation until your player loads in the new one.
 - **Setup from your own disc image**, with a wizard in English and Spanish. It accepts a full ISO, an XISO or an extracted folder, and needs no other downloads.
 - **RecompLauncher support**, including Easy Setup, game settings, save backups and shortcuts to the saves, logs and athlete folders.
 - **Rendering up to 4K, or 7680 × 4320 with supersampling, in 16:9 widescreen**, including full-width loading artwork and corrected menu spacing.
-- **Live play at 60 images per second.** Replays and scenes between points keep their original 30 by default.
+- **Live play targets 60 FPS.** Adaptive interpolation can add frames to slower scenes without speeding up the game.
 - **Antialiasing and sprite filtering**, with Original, Super-xBR 2x and Super-xBR 4x options for supported 2D sprites.
-- **In-game Graphics Options** for resolution, antialiasing, sprite filtering, display mode and controller prompts.
+- **In-game Graphics Options** for resolution, antialiasing, sprite filtering, interpolation, display mode and controller prompts.
 - **Windowed and fullscreen output** with shared preferences across mode transitions. Windows and X11 keep the same window. Native Wayland opens a surface for each mode.
 - **English, French and German game language.**
 - **Xbox, PlayStation and Nintendo Switch button prompts**, chosen automatically from the active controller or by hand.

@@ -22,16 +22,14 @@ Notable changes to Max Spin. Dates are GitHub publication dates (UTC).
   Career matches, with SSAA 2×2. On plants very close to the camera the outline
   is also straighter. At normal distance, or with 1080p output, that makes no
   visible difference. Set `RECOMP_CUTOUT_AA=0` for the old look.
-- `cinematic_fps` in `Settings/graphics.ini`, shown as **Replays and
-  cutscenes** in RecompLauncher. It has no visible effect in a match. Replays
-  and scenes between points play at the original 30 images per second with
-  either value.
-- The camera pan before a match plays at 60 images per second. Max Spin draws an
-  image between two of the game's own. `interpolation=off` in
-  `Settings/graphics.ini` goes back to the original 30. As a trial,
-  `interpolation=on` does the same for the players' walk-on, the scenes between
-  points and replays. In replays the game's own images then come one refresh
-  later, and motion can still be uneven. See `docs/graphics.md`.
+- **Frame interpolation** in RecompLauncher and **Interpolation** in Graphics
+  Options. Adaptive can add frames to the opening pan, player entrances,
+  scenes between points and replays. The game keeps its original timing.
+  Interpolated replays add one refresh of video delay and may still look
+  uneven. See [frame interpolation](docs/graphics.md#frame-interpolation).
+- New profiles created by Max Spin select Adaptive. Existing files keep
+  their choice, including Pan only when `interpolation` is absent.
+  `cinematic_fps` remains available for diagnostics in `Settings/graphics.ini`.
 - `MaxSpin.log` has separate frame summaries for live play, scenes between
   points and replays, GPU times, and a line for each scene and replay.
 - `MaxSpin.log` tells how many images per second reached the display and how long

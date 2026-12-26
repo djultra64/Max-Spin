@@ -1,5 +1,13 @@
 # Inventario de subsistemas
 
+**S07 / G08 · Interpolación.** En ambos sistemas `graphics_settings.c` y
+`portable/install.py` guardan la opción en `graphics.ini`. `render_config.c`
+lee la copia de sesión y registra la selección efectiva tras consultar
+`TOPSPIN_INTERP`. `native_graphics.c` compara esa selección con la elegida
+para el próximo arranque. El menú conserva el control 226 y el valor 248
+de la escena v5. Las flechas de la antigua fila del límite cambian la
+interpolación. El límite sigue en 60 FPS.
+
 **G08 / E06 · Cadencia.** En ambos sistemas, `nv2a_between.inc` decide si
 cabe otra imagen antes de la original. Conserva la identidad de la solicitud
 y su plazo inicial. El planificador omite la entrega intermedia si pierde
