@@ -127,6 +127,11 @@ de interpolación de cámara a la entrada de Training. Separa la carga y
 la espera de entrada. Al salir de cada imagen deja de grabar hasta que
 otra marca confirme el inicio de la cancha. No cambia la lección.
 
+La [revisión 23](VALIDATION.md#cadencia-revisión-23) mantiene juntas las
+diez copias de la estela normal de una repetición, la pelota y su sombra.
+Comprueba el orden temporal de las posiciones y evalúa cada copia sobre
+la trayectoria registrada. El orden de dibujo permanece intacto.
+
 **0.3.0 · Jugadores en los cambios de cámara.** En algunos cortes el título
 oculta o mueve a los jugadores una o dos imágenes antes de mover la cámara. El
 presentador repite la imagen anterior en las escenas entre puntos y al terminar

@@ -427,6 +427,13 @@ where the renderer matched both the ball and its shadow. If the two
 cannot move together, `ball_shadow_kept` increases and both keep their
 original projection.
 
+`trail` and `trail_sent` count the standard trail meshes observed and
+confirmed before drawing. In `[BETWEEN]`, `ball_trails` counts views where
+the renderer could move all ten copies with the ball. `ball_trail_kept`
+counts those where it preserved the original group. Extra cameras can
+record the same position more than once, so mesh counts and view counts
+measure different things.
+
 The `[REPLAY-TRACE] end <replay|scene> seq=<n> ...` line counts what the
 game drew in that sequence.
 

@@ -157,6 +157,12 @@ overlays still change 30 times per second, and so does the position of a small
 view in a replay while it comes in or grows. What it shows moves at 60, except
 in the step in which it cuts, or if the game does not say which view it is.
 
+In a replay, the renderer checks the ball, its ground shadow and the
+standard trail together. The trail follows the recorded path through a
+bounce. If one of its ten copies is missing or the camera changes abruptly,
+the group keeps its original position. Special trails and the flash at
+impact use the game's own timing.
+
 ## Replays and cutscenes
 
 The game updates replays, match intros and scenes between points 30 times

@@ -50,6 +50,15 @@ revisión 21 observa el modo de cámara que preparó las matrices y comprueba
 después las constantes recibidas. Separa la proyección de la pelota sobre
 el suelo del grupo visible y de las referencias de cámara.
 
+`F2210` añade una posición por recorrido de la vista a un anillo de 40.
+En el modo cero, `135030` calcula diez copias a intervalos de una quinta
+parte de muestra y las ordena por profundidad. Su posición en la lista
+puede cambiar de un paso al otro. El registro histórico W1 contiene
+3287 imágenes con dos vistas, 248 con tres y 20 con una. La revisión 23
+comprueba los recorridos repetidos y distingue el tiempo de cada copia
+de su orden de dibujo. La tira de `135550`, los cuadriláteros de `134900`
+y el destello de impacto en `F2428` siguen sus rutas originales.
+
 **G08 · Preparación de superficies.** Un registro anterior de Windows contiene
 88 descartes por superficies ausentes. En 47 de ellos ocurrió lo mismo en el
 paso anterior. Los 65 casos de repetición suman 91 220 dibujos. Si quedaba

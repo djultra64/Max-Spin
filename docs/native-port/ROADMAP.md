@@ -45,6 +45,10 @@ No reconstruye una colisión ni mide la trayectoria real.
 `projected` y `shadow_sent` permiten separar una llamada a la sombra
 de una proyección confirmada. Comparar `ball_shadows` y `ball_shadow_kept`
 en primeros planos y recuadros, con especial atención al bote y al saque.
+Para la estela normal, distinguir `trail_sent` de `ball_trails` y
+`ball_trail_kept`. Comprobar el cambio de dirección en el bote con
+varias cámaras y el inicio y final de los efectos especiales. Revisar
+por separado las variantes de tira y de cuadros proyectados.
 
 En un primer plano con giro o zoom, observar si la mano mantiene la
 empuñadura y si cuerpo, raqueta y sombra avanzan juntos. En dobles,

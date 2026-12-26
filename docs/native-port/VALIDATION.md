@@ -2,6 +2,22 @@
 
 ## Versión 0.3.0
 
+### Cadencia, revisión 23
+
+En Windows, con la estela enviada al emparejamiento general, el caso
+sintético de rebote dejó la primera copia en (80, 40) al invertir el
+orden de dibujo. Para el instante intermedio correspondía (30, 15).
+También se desplazaban partes de un grupo incompleto.
+
+En `2ceb9ac`, `between_turns` y `replay_ball` terminaron con salida 0 en
+Windows y Linux. Se contrastaron por separado el centro proyectado y la
+iluminación en tres puntos de la estela, con una, dos y tres vistas. Una
+copia ausente, un índice de anillo incorrecto, una trayectoria alterada,
+otra proyección o una posición sin confirmar dejaron el grupo original.
+La captura comprobó las diez posiciones de dibujo y la vuelta del anillo.
+Los ensayos se ejecutaron en CPU. Queda por comprobar en juego la frecuencia
+de aceptación, el cambio de efecto y la composición visible sobre la pista.
+
 ### Cadencia, revisión 22
 
 En Windows, `between_turns` y `training_pan` terminaron con salida 0.
