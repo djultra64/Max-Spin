@@ -279,6 +279,7 @@ typedef struct {
     int cut;
     uint64_t work;                      /* ns until it is finished, 0: 9 ms */
     int unknown;                        /* names no phase */
+    int opening;                        /* probe_tag recognizes the pan before match tags */
     int unstepped;                      /* a repeated original without a new simulation step */
     int late_interval;                  /* interval only published by the flip request */
     int training;                       /* complete, missing overlay or changed update */
@@ -355,6 +356,10 @@ static void picture(const Picture *asked)
     }
     current = p->training ? packet : t;
     current.flags = 0;
+    if (p->opening) {
+        current = (PcFrameTag){.valid=PC_TAG_HAS_PHASE | PC_TAG_HAS_SEQUENCE | PC_TAG_HAS_UPDATE,
+                               .phase=PC_TAG_PHASE_INTRO,.sequence=UINT32_MAX,.update=update};
+    }
     if (between_use) between_tag(&packet);
     /* The work, with a look at the clock now and then. */
     const uint64_t end = now + p->work;
@@ -1147,6 +1152,35 @@ static void check_switches(void)
               "refresh known %d: %u uneven of %u, lead %llu us", on, n, between_shown(), (unsigned long long)mid.hold.lead / 1000);
     }
     between_tests(NULL, NULL);
+}
+
+/* During loading the original may not make its own tick. The probe
+ * recognizes the opening pan, the actual presents still have no tags. */
+static void check_opening_recovery(void)
+{
+    const Picture early = { .opening=1,.unknown=1 }, late = { .opening=1,.unknown=1,.work=34*MS };
+    BEGIN();
+    run(late,4);
+    CHECK(mid.phase == PC_TAG_PHASE_INTRO && mid.sequence == UINT32_MAX && !mid.past_pan &&
+          !mid.attempted && mid.plan.calm == 2, "opening load pause %u",mid.plan.calm);
+    run(early,1);
+    run(late,1);
+    run(early,2);
+    CHECK(!mid.attempted && !mid.plan.calm, "two consecutive punctual originals before a retry");
+    run(early,1);
+    CHECK(mid.attempted == 1 && mid.shown == 1 && !mid.delayed, "did not recover the opening pan");
+    run(late,1);
+    CHECK(mid.plan.calm == BT_CALM, "shortened a normal pause after an attempt");
+    run(early,BT_CALM);
+    CHECK(mid.attempted == 1 && !mid.plan.calm, "retried early after a real attempt");
+    run(early,1);
+    CHECK(mid.shown == 2 && !mid.delayed, "did not recover after the normal pause");
+
+    BEGIN();
+    run(late,3);
+    between_late(BETWEEN_CLOCK,3*MS,mid.phase,mid.sequence);
+    run(late,1);
+    CHECK(mid.clock && mid.plan.calm == BT_CALM && !mid.attempted, "shortened a clock recovery");
 }
 
 /* A step without room costs itself. */
@@ -2101,6 +2135,7 @@ int main(void)
     check_clock();
     check_display();
     check_room();
+    check_opening_recovery();
     check_untold();
     check_heavy();
     check_switches();

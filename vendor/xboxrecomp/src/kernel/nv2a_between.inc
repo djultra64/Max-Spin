@@ -69,6 +69,7 @@
 enum { BT_DRAWS = 2560, BT_VIEWS = 32, BT_WINDOW = 32, BT_NONE = 0xffff, BT_WORLDS = 12,
        BT_PAUSE = 16,                   /* most steps left out after failed attempts */
        BT_CALM = 6,                     /* steps left out after the title or the clock was late by itself */
+       BT_OPENING_CALM = 2,             /* punctual originals after loading, before the first attempt */
        BT_FORGIVEN = 3,                 /* a replay, where nobody plays, ends at this delay and not at the first */
        BT_TIMES = 8,
        BT_POSE_ROWS = 97 + 8,           /* bones, viewport, projection and world in a previous step */
@@ -432,7 +433,7 @@ static void between_screen(const float *vertices, uint32_t count, uint32_t used,
 }
 
 /* The first vertex where one of its bones puts it. w is 0 if that is unknown. */
-static void between_bone(const ProbeProgram *p, const float bank[NV2A_VSH_CONSTANTS][4], const float *v, uint32_t used,
+static void between_bone(const ProbeProgram *p, const float (*bank)[4], const float *v, uint32_t used,
                          float out[4])
 {
     const unsigned input = p->input[p->n_index - 1];
@@ -2522,7 +2523,14 @@ static void between_show(const PcFrameTag *tag)
             mid.why = why;
         } else if (!nv2a_flip_stalled()) {
             between_limit("title's image late");
-            mid.plan.calm = BT_CALM;
+            /* The untagged pan can start before loading finishes. A
+             * further late original restarts the wait. Never shorten
+             * recovery after an attempt or an actual timing incident. */
+            const int loading = now->phase == PC_TAG_PHASE_INTRO && now->sequence == UINT32_MAX &&
+                                !mid.past_pan && pc_frame_callbacks()->pan_source == PC_FRAME_PAN_MATCH &&
+                                !mid.attempted && !mid.clock && !mid.delayed && !mid.plan.ended &&
+                                mid.plan.calm <= BT_OPENING_CALM;
+            mid.plan.calm = loading ? BT_OPENING_CALM : BT_CALM;
         } else between_try(old, now);
         if (mid.surfaces) between_prepare();
         if (between_log) {
