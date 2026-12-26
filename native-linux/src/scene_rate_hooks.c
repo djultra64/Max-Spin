@@ -46,6 +46,11 @@ static double refresh = 60;             /* vertical blanks in a second */
  * the title itself counts them. Without a clock to watch it is unseen. */
 enum { STEP, PAUSED, HELD, UNSEEN, KINDS };
 
+/* A Game result can hold its final shot while its group still counts. */
+typedef struct {
+    uint32_t engine, group, elapsed, camera, shot, step, duration;
+} ResultShot;
+
 /* Only the guest update thread owns these objects. The loader thread must
  * never inherit its caller's match or intro scope. */
 static _Thread_local struct {
@@ -58,6 +63,8 @@ static _Thread_local struct {
     int64_t rest[KINDS];                /* time in which nothing was due */
     int kind;                           /* of the last update */
     int stepped, clock, seen;
+    uint32_t result_id, result_calls;
+    ResultShot result;
     float from, to, step;               /* replay cursor */
 } match;
 static _Thread_local struct {
@@ -126,6 +133,52 @@ static int application(uint32_t app)
 {
     return ready && object(app,0x647c,0x2366fc) && word(app+0x110) == 0x2366f8 &&
            ram(0x413530,4) && word(0x413530) == app;
+}
+
+/* 161FD0 selects the group. Its B0007 event is queued, so the event alone
+ * cannot identify a shot. Check the active group and its own shot array.
+ * The first tick may publish the shot inside 162830 (161BF0). */
+static int result_shot(uint32_t engine, ResultShot *out)
+{
+    const uint32_t app = match.app, id = match.result_id;
+    if ((id != 0x16 && id != 0x17) || !application(app)) return 0;
+    const uint32_t manager = word(app+0x6414);
+    if (!object(manager,0x10b4,0x236c48) || word(manager+4) != 0x236c44 ||
+        word(manager+0x10b0) != app+0x120 || engine != manager+0x10 ||
+        word(engine) != 0x2476c8 || word(engine+0xbc) != app ||
+        word(engine+0x74) != id || word(engine+0x90) != 0x1b || word(engine+0x1c4) != 0x2fdb30) return 0;
+    const uint32_t groups = word(engine+0x8c), group = word(engine+0x70);
+    const uint32_t camera = word(engine+0xb8), shot = word(engine+0x78);
+    if (!ram(groups,4*(id+1)) || word(groups+4*id) != group ||
+        !object(group,0x11,0x247440) || !*address(group+4) || !*address(group+0x10) ||
+        word(group+12) > INT32_MAX || !object(camera,0x21,0x247428) ||
+        word(camera+8) != engine+0x2f0 || word(camera+0x14) != engine || *address(camera+0x20)) return 0;
+    *out = (ResultShot){engine,group,word(group+12),camera,shot,0,0};
+    if (!shot) return 1;
+    const uint32_t first = word(engine+0x7c), count = word(engine+0x80);
+    if (!count || count > UINT32_MAX/0x164 || !ram(first,count*0x164) ||
+        shot < first || (shot-first)%0x164 || (shot-first)/0x164 >= count ||
+        word(shot) != 0x2473b4 || word(shot+0x14) != engine ||
+        !*address(shot+4) || !*address(shot+0x10) || *address(shot+0x130)) return 0;
+    out->step = word(shot+12);
+    out->duration = word(shot+8);
+    return out->duration > 1 && out->duration <= INT32_MAX && out->step < out->duration;
+}
+
+/* 1646F0 at the freeze rewinds the shot by one before 164AB0 increments
+ * it. Require the actual step, not the flag that describes its ending. */
+static int result_advanced(const ResultShot *before, ResultShot *after)
+{
+    if (!result_shot(before->engine,after) || !after->shot || before->group != after->group ||
+        before->elapsed+1 != after->elapsed || before->camera != after->camera) return 0;
+    if (before->shot != after->shot) {
+        if (after->step != 1) return 0;
+        topspin_motion_discontinuity();
+    } else {
+        if (before->duration != after->duration || before->step+1 != after->step) return 0;
+        if (memcmp(before,&match.result,sizeof *before)) topspin_motion_discontinuity();
+    }
+    return 1;
 }
 
 static int intro_active(void)
@@ -197,14 +250,26 @@ void topspin_scene_event(void)
         return;
     }
     uint32_t app = ctx-0x110, event = word(sp+4);
+    const uint32_t group = event == 0xb0007 ? word(sp+8) : 0;
     __real_sub_000EC950();
     if (g_esp != sp+16 || !application(app)) return;
     if (event == 0xb0000 || event == 0xb0007) {
         if (word(INTERVAL) != 2 || *address(app+0x11c) != 1) return;
         PcFramePhase phase = event == 0xb0000 ? PC_FRAME_REPLAY : PC_FRAME_SCENE;
-        if (phase == match.phase && app == match.app) return;
-        end_phase();
-        begin_phase(phase,app);
+        if (phase != match.phase || app != match.app) {
+            end_phase();
+            begin_phase(phase,app);
+        }
+        if (phase == PC_FRAME_SCENE && match.phase == phase && match.app == app) {
+            /* ECCA4 tests the low word. Require the complete index to match
+             * the active table before trusting either final scene. */
+            const uint32_t id = group & 0xffffu;
+            if (match.result_id || id == 0x16 || id == 0x17) {
+                match.result_id = id == 0x16 || id == 0x17 ? group : 0;
+                match.result.engine = match.result_calls = 0;
+                topspin_motion_discontinuity();
+            }
+        }
     } else if ((event == 0xb0001 || event == 0xb0008 || event == 0x80001) &&
                match.app == app && word(INTERVAL) == EVERY_VBLANK && !*address(app+0x11c)) {
         end_phase();
@@ -270,6 +335,7 @@ void topspin_scene_frame(void)
     const int rest = paused(app);
     const uint32_t sequence = match.sequence;
     match.stepped = match.clock = 0;
+    match.result_calls = 0;
     topspin_motion_update(app);
     __real_sub_000ED720();
     topspin_motion_updated();
@@ -289,11 +355,22 @@ void __wrap_sub_00162830(void)
     const int known = match.phase == PC_FRAME_SCENE && engine < UINT32_MAX-0x70 &&
                       topspin_motion_read(engine+0x70,&timeline) && timeline &&
                       timeline < UINT32_MAX-0xc && topspin_motion_read(timeline+0xc,&before);
+    const uint32_t result = match.result_id, sp = g_esp;
+    ResultShot shot;
+    const int observed = result && known && (caller(0xf58cc,8) || caller(0xf5a96,8)) &&
+                         word(sp+4) == match.app+0x120 && result_shot(engine,&shot);
+    if (result) ++match.result_calls;
     __real_sub_00162830();
     if (!known || match.sequence != sequence || !topspin_motion_read(engine+0x70,&same) ||
         same != timeline || !topspin_motion_read(timeline+0xc,&after)) return;
     match.clock = 1;
     if (after == before+1) match.stepped = 1;
+    if (result && result == match.result_id) {
+        ResultShot now;
+        if (observed && match.result_calls == 1 && g_esp == sp+8 && after == before+1 &&
+            result_advanced(&shot,&now)) match.result = now;
+        else match.result.engine = 0;
+    }
 }
 
 /* The scene is drawn first and the rules draw the first overlay. */
@@ -301,9 +378,20 @@ void topspin_scene_render(void)
 {
     const uint32_t app = g_ecx;
     const int known = application(app) && caller(0x86f24,4);
-    if (known)
-        topspin_motion_render_begin(app,current_phase(app),
-                                    match.phase && app == match.app && match.stepped ? PC_TAG_WHOLE : 0);
+    if (known) {
+        const uint32_t phase = current_phase(app);
+        int whole = match.phase && app == match.app && match.stepped;
+        if (match.result_id) {
+            ResultShot now;
+            if (!whole || phase != PC_TAG_PHASE_REACTION || match.result_calls != 1 ||
+                !match.result.engine || !result_shot(match.result.engine,&now) ||
+                memcmp(&now,&match.result,sizeof now)) {
+                match.result.engine = 0;
+                whole = 0;
+            }
+        }
+        topspin_motion_render_begin(app,phase,whole ? PC_TAG_WHOLE : 0);
+    }
     __real_sub_000EB620();
     if (known) topspin_motion_render_end();
 }
