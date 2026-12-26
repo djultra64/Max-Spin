@@ -154,6 +154,12 @@ Los descartes repetidos reducían ambos y un despertar tardío podía gastar
 el margen concedido. El nuevo cálculo exige que la reserva siga disponible
 al terminar la espera en la misma pantalla.
 
+**G08 · Destino de los pases.** Una ventana de 60 originales de una
+repetición anterior registró 263,5 pases por imagen y 2 357,4 dibujos.
+La selección de superficies, su verificación y la grabación volvían a
+recorrer las listas de color y profundidad. Esas listas son estables
+durante el intento. Se conserva cada resultado solo hasta que termine.
+
 **G08 · Originales sin tiempo de pantalla.** Los registros W1 y W2 suman
 96 y 21 resultados `no_time` respectivamente y cero sustituciones
 confirmadas en ambos. Si entre dos refrescos consecutivos falta un único

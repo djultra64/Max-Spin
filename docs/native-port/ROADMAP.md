@@ -19,6 +19,8 @@ puede tener que esperar al próximo corte.
 En repeticiones con más de dos mil dibujos por paso, contrastar el tiempo
 de búsqueda y los descartes con el número de mallas reasignadas (`again`),
 sin pareja (`lone`) y de jugadores inmóviles (`players`).
+Al comparar `record_us` entre tomas, comprobar también el número de
+pases, copias de color y conversiones de profundidad por original.
 Cuando haya registros de una victoria, una derrota o la entrega de copa,
 comprobar la llegada al último plano y su congelación. El cambio de lado
 pertenece a otro grupo y no acredita la cobertura del podio.

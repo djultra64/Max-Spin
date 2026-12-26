@@ -125,6 +125,9 @@ Antes de enviar una [imagen adicional](VALIDATION.md#cadencia-revisión-34),
 Vulkan comprueba que aún quepa al obtener la cola. Una espera incompleta
 no reduce el coste previsto. La búsqueda de copias de superficies usa
 el identificador completo de la imagen en una tabla de la grabación actual.
+La [identificación de los destinos](VALIDATION.md#cadencia-revisión-44)
+se hace una vez por pase y por intento, incluidas las copias que muestran
+lo dibujado sobre la propia superficie.
 
 En los [finales de partido](VALIDATION.md#cadencia-revisión-33) de Game
 USA, el movimiento de cada toma puede interpolarse hasta que se congela.

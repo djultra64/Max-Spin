@@ -2,6 +2,21 @@
 
 ## Versión 0.3.0
 
+### Cadencia, revisión 44
+
+Se ejecutó `second_picture_copies` una vez por sistema, sin ventana.
+En la RTX 2060 de Windows y la RX 9070 XT de Linux dio salida 0,
+`feedback=3` y `pack=3`. Las dos imágenes se diferenciaron en la posición
+esperada tanto en color como en profundidad. Los cuatro valores de
+esténcil conservaron `0x5A`. RADV 06802007 emitió el aviso de conformidad.
+
+En Windows se compararon en CPU las funciones anteriores y las nuevas
+con los mismos identificadores, distintos órdenes de las superficies y
+tres lecturas por caso. Coincidieron los 252 resultados. Los accesos a
+las listas de propietarios pasaron de 3 081 a 1 027. `HeldCommand`
+siguió midiendo 104 bytes en x64. El recuento corresponde al caso
+construido. Falta medir el coste por imagen en una repetición del juego.
+
 ### Cadencia, revisión 43
 
 `between_turns` reproducía el bloqueo que seguía a la salida anterior.

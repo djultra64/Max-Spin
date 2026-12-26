@@ -143,6 +143,13 @@ la ruta del original. Con la captura ya cerrada, `between_record` lee
 los comandos en su sitio y sustituye localmente el destino de un pase,
 el descriptor o el desplazamiento de sus constantes cuando cambian.
 
+La primera vuelta de `between_mark` resuelve el destino de cada pase,
+la profundidad empaquetada y las copias que coinciden en origen y destino.
+`between_prove` y `between_record` comparten esa identidad. Se comprueba
+de nuevo si la superficie se dibuja y si sus componentes están listos.
+`between_runs` busca su propio destino porque el diagnóstico puede seguir
+a un intento interrumpido antes de llegar a ese pase.
+
 `between_draw` toma el primer vértice del banco completo. Para guardar
 solo la pose conserva las filas 0 a 104, incluidas la ventana, la matriz
 de proyección y la matriz de mundo. Si el mismo banco se usa con otra base
