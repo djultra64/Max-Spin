@@ -35,6 +35,12 @@ asignación que ya no se consultaba. La búsqueda solo necesita saber si una
 malla se ha utilizado en ese intento. Las coincidencias de color, sombra y
 proyección siguen dependiendo de la misma vista y del mismo jugador.
 
+**G08 · Entrega rechazada.** La rotación de poses ocurre antes de que
+`pc_vk_present` conozca el resultado. Una llamada rechazada dejaba una hora
+de entrada a la cola y una pose anterior aparentemente válida. Tampoco se
+puede deducir un rechazo de la ausencia de reloj. Al salir, el cierre
+podía leer el último original retenido antes de terminar su registro.
+
 **G08 · Cámaras de repetición.** `EB620` dibuja la vista principal y
 `F0330` los recuadros. El tamaño de la superficie de profundidad de
 `70A60` puede superar al de la pantalla. Incluirla al ordenar las vistas

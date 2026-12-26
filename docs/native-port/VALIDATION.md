@@ -2,6 +2,28 @@
 
 ## Versión 0.3.0
 
+### Cadencia, revisión 36
+
+Antes del cambio, la comprobación de un original omitido, un fallo de
+presentación y la recuperación tras un corte dio ocho errores en Windows.
+Después, `between_turns` y `test_pc_present_owner.py` pasaron en Windows
+y Linux. Se comprobó también la aceptación sin hora, la entrega diferida,
+el cierre durante la adquisición del bloqueo y la captura fuera del bloqueo.
+
+`window-changes` usó una ventana SDL oculta por plataforma. Inyectó un
+rechazo de presentación, dos errores seguidos al renovar la superficie
+y un fallo de asignación de señal. Comprobó el identificador y el sello
+de la cola frente al resultado en cada intento.
+
+| Plataforma y GPU | Controlador | Cadenas | Adquisiciones | En cola | Fallos de comprobación |
+| --- | --- | ---: | ---: | ---: | ---: |
+| Windows, RTX 2060 `10de:1e89` | 98960000 | 11 | 28 | 27 | 0 |
+| Linux Wayland, RX 9070 XT `1002:7550` | 06802007 | 11 | 35 | 27 | 0 |
+
+Ambas rutas hicieron 28 entregas, 28 esperas y un cambio a espera en
+el host. RADV avisó de falta de conformidad. Se verificaron los cuatro
+parches del SDK de Windows y las 33 declaraciones. No se abrió el juego.
+
 ### Cadencia, revisión 35
 
 En Windows las condiciones nuevas reprodujeron siete fallos de

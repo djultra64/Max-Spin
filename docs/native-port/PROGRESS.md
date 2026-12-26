@@ -91,6 +91,11 @@ alguno perdió una pieza y se omite el repaso de sombras compartidas cuando
 todas las vistas dibujadas se mueven. Dos materiales pueden compartir
 la validación de cámara o luz si coinciden sus matrices en ambos pasos.
 
+Un [original rechazado](VALIDATION.md#cadencia-revisión-36) corta la
+pareja de interpolación. La escena se recupera con dos originales válidos.
+Si se perdió la retención de una repetición, el siguiente corte permite
+volver a iniciarla. El cierre espera la publicación del recuento final.
+
 En [repeticiones con recuadros](VALIDATION.md#cadencia-revisión-35),
 la vista principal debe tener una cámara confirmada. Un recuadro pequeño
 puede quedarse en el paso actual durante su corte si no comparte sombras

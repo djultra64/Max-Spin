@@ -31,6 +31,13 @@ Las parejas solo se escriben en la imagen actual. `nv2a_interp_probe.inc`
 incluye dimensiones y formato en todas las claves y calcula las direcciones
 de textura solo para la pelota y el diagnóstico.
 
+**G08 · Recepción del original.** `pc_vk_title_result` comprueba el
+identificador del original en el hilo que lo envió. `between_presented`
+invalida la referencia si el resultado inmediato es `SKIPPED` o `FAILED`.
+Un original retenido conserva su entrega diferida. En `main.c` el bloqueo
+de presentación cubre el registro del original y se libera antes de las
+capturas. El cierre cancela la identificación de nuevas intermedias.
+
 **G08 · Vistas de repetición.** `scene_rate_adapter.c` identifica la
 vista principal y hasta cinco cámaras adicionales. `nv2a_between.inc`
 reserva la última casilla de la máscara para vistas desconocidas. Mide
