@@ -131,6 +131,9 @@ La [revisión 23](VALIDATION.md#cadencia-revisión-23) mantiene juntas las
 diez copias de la estela normal de una repetición, la pelota y su sombra.
 Comprueba el orden temporal de las posiciones y evalúa cada copia sobre
 la trayectoria registrada. El orden de dibujo permanece intacto.
+La [revisión 28](VALIDATION.md#cadencia-revisión-28) distingue la sombra
+del saque que usa el modelo de la estela. Sigue cada fuente de luz al
+cambiar el orden de las proyecciones en una repetición.
 
 La [revisión 24](VALIDATION.md#cadencia-revisión-24) permite a Adaptive
 añadir imágenes durante la victoria o derrota en Training. Cada plano

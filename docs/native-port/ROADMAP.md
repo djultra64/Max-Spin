@@ -58,6 +58,9 @@ puntualidad de los originales.
 `projected` y `shadow_sent` permiten separar una llamada a la sombra
 de una proyección confirmada. Comparar `ball_shadows` y `ball_shadow_kept`
 en primeros planos y recuadros, con especial atención al bote y al saque.
+En la otra ruta del saque, `cast` cuenta solicitudes y `cast_sent` las
+copias confirmadas en origen. Comprobar la continuidad de las sombras al
+cambiar la luz dominante y al pasar del saque al intercambio de golpes.
 Para la estela normal, distinguir `trail_sent` de `ball_trails` y
 `ball_trail_kept`. Comprobar el cambio de dirección en el bote con
 varias cámaras y el inicio y final de los efectos especiales. Revisar

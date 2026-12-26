@@ -2,6 +2,24 @@
 
 ## Versión 0.3.0
 
+### Cadencia, revisión 28
+
+En Windows, antes de conectar la nueva ruta, el productor confundía la
+sombra con una estela. La comprobación de pares no identificaba el grupo.
+Con `7211105`, `replay_ball` y `between_turns` terminaron con salida 0 en
+Windows con Clang y en Linux con GCC 16.2.1. La primera usa memoria propia y la segunda un reloj de
+prueba, sin dibujo ni sesión de juego.
+
+En dobles se identificó al cuarto tenista, la segunda luz y la matriz
+oblicua. Se rechazaron 24 alteraciones de llamada, jugador, centro, plano
+y luz. Sin focos se descartó la matriz oblicua heredada y se aceptó la
+vertical confirmada. En el ejecutor se siguieron dos fuentes que cambiaban
+de orden con cámara y jugador en movimiento. El centro intermedio fue
+`(50, 4, 0)` y las coordenadas X homogéneas de las sombras resultaron
+519,2 y 536,8. Otros doce casos dejaron todo el grupo sin modificar.
+Paridad declarada de 33 capacidades. El alcance en una partida sigue
+pendiente de medición.
+
 ### Cadencia, revisión 27
 
 Con `397c500` se usaron las tablas de respuestas de

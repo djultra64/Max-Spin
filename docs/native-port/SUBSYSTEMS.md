@@ -110,7 +110,7 @@ tardía a la ventana mantiene su tratamiento independiente.
 **G08 · Pelota.** `scene_rate_adapter.c` comprueba el registro aplicado y la
 ruta de dibujo del modelo visible. `replay_ball.h` guarda hasta 16 pasos
 de seis vistas por proceso. El ejecutor lee una copia por secuencia, paso y
-vista mediante `PcFrameCallbacks` v6. `PcFrameTag` sigue ocupando 88 bytes.
+vista mediante `PcFrameCallbacks` v7. `PcFrameTag` sigue ocupando 88 bytes.
 `PcReplayBall` lleva la matriz del modelo, la de la cámara y el producto
 seleccionado. Cada vista conserva su conjunto para comprobar el programa
 que usó cada material.
@@ -120,6 +120,16 @@ el movimiento respecto de la pista e interpola el centro del grupo completo.
 La sombra de la pelota usa una segunda proyección por vista. Se contrasta
 con la cámara y el plano horizontal de la pista sin invertir una matriz
 singular. Ningún material del grupo se mueve antes de validar los demás.
+
+En el saque, la proyección alternativa guarda el número de tenista y las
+coordenadas del jugador, de la fuente y de la dirección de luz en el espacio
+reservado para la trayectoria. No se comparten punteros. Se conservan
+hasta ocho luces por vista. `nv2a_ball_shadow.h` coteja el plano con la
+cámara y el centro visible. Al moverse el tenista y la cámara se combinan
+las dos transformaciones intermedias antes de proyectar la pelota. Una
+luz sin pareja, un centro distinto o un jugador distinto dejan intactos
+todos los dibujos del grupo. Sin luces se exige un plano verticalmente
+proyectado y confirmado en ambos pasos.
 
 Cada copia de la estela normal lleva una instantánea de nueve posiciones
 recientes y el índice del anillo. `nv2a_ball_trail.h` coteja los dos

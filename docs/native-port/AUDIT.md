@@ -100,6 +100,15 @@ comprueba los recorridos repetidos y distingue el tiempo de cada copia
 de su orden de dibujo. La tira de `135550`, los cuadriláteros de `134900`
 y el destello de impacto en `F2428` siguen sus rutas originales.
 
+`F2BD0` elige una proyección distinta durante el saque. Con el indicador
+`+31` activo, `146950` recibe en `F2F5A` el mismo modelo que usa `135030`
+para la estela. Puede conservar la posición de la última copia dibujada.
+La revisión 28 distingue los retornos `1469B1` y `146B54` del retorno
+`13529A`. Contrasta la posición aplicada y el tenista elegido. `146C00`
+ordena las luces de nuevo para cada tenista, por lo que el índice de una
+luz en ese paso no demuestra que sea la misma en el siguiente. Los registros
+anteriores no permiten medir la frecuencia de esta proyección en repetición.
+
 **G08 · Preparación de superficies.** Un registro anterior de Windows contiene
 88 descartes por superficies ausentes. En 47 de ellos ocurrió lo mismo en el
 paso anterior. Los 65 casos de repetición suman 91 220 dibujos. Si quedaba
