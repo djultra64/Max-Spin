@@ -1166,23 +1166,26 @@ static int between_record(const RtColor *c, PcVkBetweenBank bank, const Twin **s
     int inside = 0, again = 0;           /* inside: the displayed target */
     uint32_t place = 0;
     for (size_t i = 0; i < kept.end; ++i) {
-        HeldCommand k = kept.list[i];
         if (!(i & 63u) && !between_continue(budget)) {
             if (target) vkCmdEndRenderPass(vk.cmd);
             return -1;
         }
+        /* Capture is off for this entire recording. Reuse the immutable
+         * command unless the second picture needs a different binding. */
+        const HeldCommand *k = &kept.list[i];
+        HeldCommand changed;
         RtColor *color_of;
         RtDepth *depth_of;
-        if (between_copied(&k, &color_of, &depth_of)) {
+        if (between_copied(k, &color_of, &depth_of)) {
             if (!between_copy(color_of, depth_of)) return -1;
             /* The rest of the title's own pass is not for the second picture. */
             target = NULL;
             inside = 0;
             continue;
         }
-        switch (k.kind) {
+        switch (k->kind) {
         case HELD_PASS:
-            target = between_target(k.u.pass.fb);
+            target = between_target(k->u.pass.fb);
             if (target && !between_again(&target->again)) target = NULL;
             if (!target) continue;
             inside = target == c;
@@ -1194,13 +1197,16 @@ static int between_record(const RtColor *c, PcVkBetweenBank bank, const Twin **s
                 vkCmdPipelineBarrier(vk.cmd, VK_PIPELINE_STAGE_ALL_GRAPHICS_BIT, VK_PIPELINE_STAGE_ALL_GRAPHICS_BIT,
                                      0, 1, &b, 0, NULL, 0, NULL);
             }
-            k.u.pass.fb = between_pass(i, target, budget);
-            if (!k.u.pass.fb) return -1;
+            changed.kind = HELD_PASS;
+            changed.u.pass = k->u.pass;
+            changed.u.pass.fb = between_pass(i, target, budget);
+            if (!changed.u.pass.fb) return -1;
+            k = &changed;
             break;
         case HELD_SET: {
             if (!target) continue;
-            k.u.set.set = between_set(k.u.set.use, k.u.set.set);
-            if (!k.u.set.set) {
+            const VkDescriptorSet set = between_set(k->u.set.use, k->u.set.set);
+            if (!set) {
                 vkCmdEndRenderPass(vk.cmd);
                 return -1;
             }
@@ -1208,16 +1214,21 @@ static int between_record(const RtColor *c, PcVkBetweenBank bank, const Twin **s
              * are, but for those into a shadow map. */
             const float *rows = NULL;
             const int light = target->depth_only;
-            const int how = (inside || light) && k.u.set.id ? bank(k.u.set.id, light, &rows) : 0;
+            const int how = (inside || light) && k->u.set.id ? bank(k->u.set.id, light, &rows) : 0;
             if (how == 1 && rows) {
                 const VkDeviceSize at = ring_take(&vk.work->ubo, 192 * 16, vk.ubo_align);
                 memcpy(vk.work->ubo.map + at, rows, 192 * 16);
                 place = (uint32_t)at;
             }
+            if (set == k->u.set.set && !(how && place)) break;
+            changed.kind = HELD_SET;
+            changed.u.set = k->u.set;
+            changed.u.set.set = set;
             if (how && place) {
-                k.u.set.offsets[1] = place;
+                changed.u.set.offsets[1] = place;
                 ++moved;
             }
+            k = &changed;
             break;
         }
         case HELD_COPY: case HELD_BLIT: case HELD_CLEAR_COLOR: case HELD_CLEAR_DEPTH:
@@ -1226,8 +1237,8 @@ static int between_record(const RtColor *c, PcVkBetweenBank bank, const Twin **s
         default:
             if (!target) continue;
         }
-        held_record(&k);
-        if (k.kind == HELD_PASS_END) target = NULL, inside = 0;
+        held_record(k);
+        if (k->kind == HELD_PASS_END) target = NULL, inside = 0;
     }
 
     /* As the title's picture reaches the canvas, if they differ. */

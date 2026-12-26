@@ -227,7 +227,9 @@ static struct {
     uint32_t id;                        /* PcVkMesh.replay_id of the draw being recorded */
 } kept;
 
-static void kept_add(const HeldCommand *c)
+/* The caller fills the active member in place. Failure abandons only the
+ * optional second picture. The original can still be submitted or held. */
+static HeldCommand *kept_slot(void)
 {
     if (kept.count == kept.cap) {
         const size_t cap = kept.cap ? kept.cap * 2 : 8192;
@@ -235,18 +237,12 @@ static void kept_add(const HeldCommand *c)
         if (!grown) {
             kept.on = 0;
             kept.broken = "no memory";
-            return;
+            return NULL;
         }
         kept.list = grown;
         kept.cap = cap;
     }
-    kept.list[kept.count] = *c;
-    if (c->kind == HELD_SET) {
-        kept.list[kept.count].u.set.use = kept.use;
-        kept.list[kept.count].u.set.state = kept.state;
-        kept.use = kept.state = 0;
-    }
-    ++kept.count;
+    return &kept.list[kept.count++];
 }
 
 /* Which surfaces the draw samples, for its set command. */
@@ -323,7 +319,7 @@ static VkCommandBuffer draw_cmd(void)
 
 /* The next free place, or NULL if the command goes straight to vk.cmd. Out of
  * memory the list is released early, which is only slower. */
-static HeldCommand *held_add(HeldKind kind)
+static HeldCommand *held_slot(void)
 {
     if (!held.active) return NULL;
     if (held.count == held.cap) {
@@ -336,9 +332,7 @@ static HeldCommand *held_add(HeldKind kind)
         held.list = grown;
         held.cap = cap;
     }
-    HeldCommand *c = &held.list[held.count++];
-    c->kind = kind;
-    return c;
+    return &held.list[held.count++];
 }
 
 static void held_record(const HeldCommand *c)
@@ -411,14 +405,23 @@ static void held_record(const HeldCommand *c)
     }
 }
 
-/* Every command that can follow a missing pipeline within a picture of a
- * match. Each one is held back or recorded at once, by the same code. */
+/* Write once, directly into the destination when possible. Only commands
+ * awaiting a pipeline and also needed for replay require two owned copies.
+ * The arguments are already evaluated by the put_* functions. */
 #define DRAW_PUT(name, ...) do {                                    \
-        HeldCommand now_, *c_ = held_add(name);                     \
-        const int held_ = c_ != NULL;                               \
-        if (!held_) { c_ = &now_; c_->kind = name; }                \
+        HeldCommand now_, *held_ = held_slot();                     \
+        HeldCommand *keep_ = kept.on ? kept_slot() : NULL;          \
+        HeldCommand *c_ = held_ ? held_ : keep_ ? keep_ : &now_;    \
+        c_->kind = name;                                            \
         __VA_ARGS__                                                 \
-        if (kept.on) kept_add(c_);                                  \
+        if (keep_) {                                                \
+            if (held_) *keep_ = *held_;                             \
+            if (name == HELD_SET) {                                 \
+                keep_->u.set.use = kept.use;                        \
+                keep_->u.set.state = kept.state;                    \
+                kept.use = kept.state = 0;                          \
+            }                                                       \
+        }                                                           \
         if (!held_) held_record(c_);                                \
     } while (0)
 
