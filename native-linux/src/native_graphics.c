@@ -9,10 +9,15 @@
 static const unsigned heights[]={TOPSPIN_RESOLUTION_HEIGHTS};
 static const char*const aa_labels[]={"GAME AA","OFF","MSAA 2X","MSAA 4X","MSAA 8X","SSAA 2X2"};
 static const char*const filter_labels[]={"ORIGINAL","SUPER-XBR 2X","SUPER-XBR 4X"};
+static const char*const interpolation_labels[]={"OFF","PAN ONLY","ADAPTIVE"};
 /* Under Gamescope the launcher forces fullscreen in the session copy only, so
  * a saved windowed mode is not a pending change. */
 static int window_mode_forced(void){const char*display=getenv("GAMESCOPE_WAYLAND_DISPLAY");return display&&*display;}
-static int same(const TopspinGraphicsSettings*a,const TopspinGraphicsSettings*b){return a->resolution_height==b->resolution_height&&a->aa==b->aa&&a->filter2d==b->filter2d&&a->frame_cap==b->frame_cap&&(a->window_mode==b->window_mode||window_mode_forced())&&a->language==b->language&&a->cinematic_fps==b->cinematic_fps;}
+static int same(const TopspinGraphicsSettings*a,const TopspinGraphicsSettings*b){
+ return a->resolution_height==b->resolution_height&&a->aa==b->aa&&a->filter2d==b->filter2d&&
+        a->frame_cap==b->frame_cap&&(a->window_mode==b->window_mode||window_mode_forced())&&
+        a->language==b->language&&a->cinematic_fps==b->cinematic_fps&&a->interpolation==b->interpolation;
+}
 /* render_config exported the language this session started with. */
 static TopspinLanguage running_language(void){
  const char*code=getenv("RECOMP_LANGUAGE");
@@ -23,7 +28,10 @@ static int available(TopspinNativeGraphics*m,const TopspinGraphicsSettings*s){re
 int topspin_native_graphics_configure(TopspinNativeGraphics*m,const char*path,TopspinNativeGraphicsReady ready,void*user,unsigned height,TopspinGraphicsAA aa,TopspinGraphicsFilter filter){
  if(!m||m->configured||!path||!*path||strlen(path)>=sizeof m->path||!topspin_graphics_resolution_width(height)||(unsigned)aa>=TOPSPIN_AA_COUNT||(unsigned)filter>=TOPSPIN_FILTER_COUNT)return 0;
  TopspinNativeGraphics v={0};strcpy(v.path,path);v.ready=ready;v.user=user;
- topspin_graphics_settings_defaults(&v.running);v.running.resolution_height=height;v.running.aa=aa;v.running.filter2d=filter;v.running.window_mode=topspin_graphics_session_window_mode();v.running.language=running_language();v.running.cinematic_fps=topspin_render_cinematic_fps();v.saved=v.running;
+ topspin_graphics_settings_defaults(&v.running);v.running.resolution_height=height;v.running.aa=aa;v.running.filter2d=filter;
+ v.running.window_mode=topspin_graphics_session_window_mode();v.running.language=running_language();
+ v.running.cinematic_fps=topspin_render_cinematic_fps();v.running.interpolation=topspin_render_interpolation();
+ v.saved=v.running;
  struct stat st;if(!lstat(path,&st)){
   if(!S_ISREG(st.st_mode)||!topspin_graphics_settings_load(path,&v.saved,NULL,0))strcpy(v.status,"INVALID PREFERENCES");
  }
@@ -54,7 +62,14 @@ void topspin_native_graphics_begin(TopspinNativeGraphics*m){
 }
 int topspin_native_graphics_adjust(TopspinNativeGraphics*m,unsigned row,int direction){
  if(!m||!m->configured||row>4||(direction!=1&&direction!=-1))return 0;
- if(row==3){strcpy(m->status,"NOT AVAILABLE");return 0;}
+ if(row==3){
+  /* Match the launcher order: adaptive, opening pan only, off. The cap
+   * remains fixed even though this row keeps the old FrameLimit widget ID. */
+  int next=((int)m->requested.interpolation+TOPSPIN_INTERPOLATION_COUNT-direction)%TOPSPIN_INTERPOLATION_COUNT;
+  m->requested.interpolation=(TopspinInterpolation)next;
+  strcpy(m->status,next==TOPSPIN_INTERPOLATION_ON?"UP TO 60 FPS - SAVE AND RESTART":"SAVE AND RESTART");
+  return 1;
+ }
  if(row==4){m->requested.window_mode=m->requested.window_mode==TOPSPIN_WINDOW_WINDOWED?TOPSPIN_WINDOW_FULLSCREEN:TOPSPIN_WINDOW_WINDOWED;strcpy(m->status,"SAVE AND RESTART");return 1;}
  unsigned count=row==0?6:row==1?TOPSPIN_AA_COUNT:TOPSPIN_FILTER_COUNT,index=0;
  if(row==0){while(index<count&&heights[index]!=m->requested.resolution_height)index++;}else index=row==1?(unsigned)m->requested.aa:(unsigned)m->requested.filter2d;
@@ -81,8 +96,7 @@ int topspin_native_graphics_value(const TopspinNativeGraphics*m,unsigned row,cha
  else if(row==1)used=snprintf(out,n,"%s",aa_labels[m->requested.aa]);
  else if(row==2)used=snprintf(out,n,"%s",filter_labels[m->requested.filter2d]);
  else if(row==4)used=snprintf(out,n,"%s",m->requested.window_mode==TOPSPIN_WINDOW_FULLSCREEN?"FULLSCREEN":"WINDOWED");
- else if(m->requested.frame_cap)used=snprintf(out,n,"%u FPS",m->requested.frame_cap);
- else used=snprintf(out,n,"UNLIMITED");
+ else used=snprintf(out,n,"%s",interpolation_labels[m->requested.interpolation]);
  return used>=0&&(size_t)used<n;
 }
 int topspin_native_graphics_save(TopspinNativeGraphics*m){

@@ -6,6 +6,7 @@
 #include "d3d/d3d8_present.h"
 #include "d3d/d3d8_vk_rt.h"
 #include "d3d/pc_vulkan.h"
+#include "kernel/pc_between_options.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -14,6 +15,8 @@ static unsigned active_height=720;
 static unsigned available_modes,requested_factor=1;
 static TopspinCinematicFps cinematic_fps;
 TopspinCinematicFps topspin_render_cinematic_fps(void){return cinematic_fps;}
+static TopspinInterpolation interpolation;
+TopspinInterpolation topspin_render_interpolation(void){return interpolation;}
 static TopspinGraphicsAA running_aa=TOPSPIN_AA_GUEST;
 static int known_height(const char *text,unsigned *height)
 {
@@ -84,7 +87,10 @@ int topspin_configure_render_scale(void)
  if(ini&&*ini){
   char error[256]={0};TopspinGraphicsSettings loaded;
   if(topspin_graphics_settings_load(ini,&loaded,error,sizeof error)){saved=loaded;loaded_preferences=1;}
-  else fprintf(stderr,"[RENDER-CONFIG] graphics.ini unavailable or invalid. Using 720p (%s)\n",error);
+  else {
+   saved.interpolation=TOPSPIN_INTERPOLATION_PAN;
+   fprintf(stderr,"[RENDER-CONFIG] graphics.ini unavailable or invalid. Using 720p and pan only (%s)\n",error);
+  }
  }
  height=saved.resolution_height;
 
@@ -131,7 +137,8 @@ int topspin_configure_render_scale(void)
   perror("[RENDER-CONFIG] video settings");return 0;
  }
  /* The variable wins over the saved choice, also to turn it off. */
- if(saved.interpolation!=TOPSPIN_INTERPOLATION_OFF&&
+ const int override=getenv("TOPSPIN_INTERP")!=NULL;
+ if(!override&&saved.interpolation!=TOPSPIN_INTERPOLATION_OFF&&
     setenv("TOPSPIN_INTERP",saved.interpolation==TOPSPIN_INTERPOLATION_PAN?"pan":"1",0)){
   perror("[RENDER-CONFIG] interpolation");return 0;
  }
@@ -148,6 +155,10 @@ int topspin_configure_render_scale(void)
  requested_factor=multiplier;
  running_aa=saved.aa;
  cinematic_fps=saved.cinematic_fps;
+ const PcBetweenOptions request=pc_between_requested();
+ interpolation=request.mode==2?TOPSPIN_INTERPOLATION_ON:request.mode==1?TOPSPIN_INTERPOLATION_PAN:TOPSPIN_INTERPOLATION_OFF;
+ fprintf(stderr,"[RENDER-CONFIG] interpolation=%s source=%s replays=%d\n",
+         request.mode==2?"on":request.mode==1?"pan":"off",override?"env":loaded_preferences?"ini":"default",request.replays);
  const char *source=session_height?"session":explicit_height||old_host_only?"env":loaded_preferences?"ini":"default";
  fprintf(stderr,"[RENDER-CONFIG] source=%s AA=%s; requested canvas raster %ux%u before presentation resolve\n",source,running_aa==TOPSPIN_AA_SSAA2X2?"SSAA2x2":"guest",output_width*multiplier,output_height*multiplier);
  fprintf(stderr,"[RENDER-CONFIG] title720p widescreen; requested internal/output %ux%u; %s; requires process restart\n",output_width,output_height,old_host_only?"legacy host-only scale, guest RT unchanged":"real guest RGBA raster density");

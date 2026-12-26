@@ -13,7 +13,7 @@ NATIVE = ROOT / 'native-linux/src'
 WINDOWS = ROOT / 'windows/native/src'
 PROFILE = json.loads((ROOT / 'recomplauncher.json').read_bytes())
 DEFAULTS = PROFILE['config'][0]['ensure']
-CINEMATIC = next(s for s in PROFILE['settings'] if s['id'] == 'cinematic_fps')
+INTERPOLATION = next(s for s in PROFILE['settings'] if s['id'] == 'interpolation')
 
 
 class VideoSettings(unittest.TestCase):
@@ -29,12 +29,11 @@ class VideoSettings(unittest.TestCase):
             adapter = ['-include', WINDOWS / 'host_windows.h', WINDOWS / 'graphics_settings_windows.c']
         else:
             adapter = [NATIVE / 'graphics_settings_posix.c']
-        if CINEMATIC['defaults']['cinematic_fps'] == 'original':
-            adapter.append('-DTOPSPIN_ORIGINAL_CINEMATICS=1')
         subprocess.run([compiler, '-std=gnu11', '-Wall', '-Wextra',
                         '-I', NATIVE, '-I', ROOT / 'vendor/xboxrecomp/src', *adapter,
                         ROOT / 'tests/pc_video_settings.c', NATIVE / 'render_config.c',
-                        NATIVE / 'graphics_settings.c', '-o', cls.binary], check=True)
+                        NATIVE / 'graphics_settings.c', NATIVE / 'native_graphics.c',
+                        '-o', cls.binary], check=True)
 
     def setUp(self):
         output = tempfile.TemporaryDirectory()
@@ -52,7 +51,10 @@ class VideoSettings(unittest.TestCase):
         self.assertEqual(list(map(int, result.stdout.split())), [height // 9 * 16, height, raster, factor, mode])
         self.assertEqual(self.ini.read_bytes(), text.encode('ascii'), 'startup must not overwrite preferences')
 
-    def test_interpolation_is_the_pan_unless_chosen(self):
+    def test_interpolation_legacy_choices_and_overrides(self):
+        self.assertEqual(INTERPOLATION['defaults'], {'interpolation': 'pan'})
+        self.assertEqual([s['set'] for s in INTERPOLATION['choices']],
+                         [{'interpolation': name} for name in ('on', 'pan', 'off')])
         for line, variable, expected in (('', None, 'pan'), ('interpolation=pan\n', None, 'pan'),
                                          ('interpolation=off\n', None, 'not set'), ('interpolation=on\n', None, '1'),
                                          ('', '0', '0'), ('interpolation=off\n', '1', '1')):
@@ -64,6 +66,22 @@ class VideoSettings(unittest.TestCase):
                     env['TOPSPIN_INTERP'] = variable
                 result = subprocess.run([self.binary, 'interpolation'], capture_output=True, text=True, cwd=self.base, env=env)
                 self.assertEqual((result.returncode, result.stdout.strip()), (0, expected), result.stderr)
+                self.assertEqual(self.ini.read_bytes(), text.encode('ascii'))
+
+    def test_menu_changes_only_the_next_session(self):
+        values = DEFAULTS | {'language': 'french', 'cinematic_fps': 'original'}
+        old = ''.join(f'{k}={v}\n' for k, v in values.items()).encode('ascii')
+        self.ini.write_bytes(old)
+        session = self.base / 'session.ini'
+        session.write_bytes(old + b'interpolation=on\n')
+        env = dict(self.environment, TOPSPIN_GRAPHICS_INI=str(self.ini),
+                   TOPSPIN_SESSION_RENDER_INI=str(session))
+        result = subprocess.run([self.binary, 'menu'], capture_output=True, text=True, cwd=self.base, env=env)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(session.read_bytes(), old + b'interpolation=on\n')
+        saved = dict(line.split('=', 1) for line in self.ini.read_text().splitlines()
+                     if line and not line.startswith('#'))
+        self.assertEqual(saved, values | {'interpolation': 'off'})
 
     def test_every_resolution_and_ssaa_pair_matches_the_profile(self):
         options = next(setting for setting in PROFILE['settings'] if 'resolution_height' in setting.get('defaults', {}))
@@ -152,10 +170,11 @@ class VideoSettings(unittest.TestCase):
                 self.assertTrue(i and lines[i - 1].startswith('# '), line)
                 key, value = line.split('=')
                 options[key] = value
-        # Keep both optional keys out of ensure for older workers.
+        # Keep optional keys out of ensure for older workers.
         self.assertNotIn('language', DEFAULTS)
         self.assertNotIn('cinematic_fps', DEFAULTS)
-        self.assertEqual(options, DEFAULTS | {'language': 'english'} | CINEMATIC['defaults'])
+        self.assertNotIn('interpolation', DEFAULTS)
+        self.assertEqual(options, DEFAULTS | {'language': 'english', 'cinematic_fps': '60', 'interpolation': 'on'})
         from portable.install import write_initial_graphics
         installed = self.base / 'installation'
         (installed / 'Settings').mkdir(parents=True)

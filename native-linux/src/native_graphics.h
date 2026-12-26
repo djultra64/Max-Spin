@@ -11,7 +11,7 @@ typedef struct {
 } TopspinNativeGraphics;
 int topspin_native_graphics_configure(TopspinNativeGraphics*,const char*,TopspinNativeGraphicsReady,void*,unsigned,TopspinGraphicsAA,TopspinGraphicsFilter);
 void topspin_native_graphics_begin(TopspinNativeGraphics*);
-/* Rows 0 resolution,1 AA,2 sprite filter,3 frame limit,4 window mode. Never writes files. */
+/* Rows 0 resolution,1 AA,2 sprite filter,3 interpolation,4 window mode. Never writes files. */
 int topspin_native_graphics_adjust(TopspinNativeGraphics*,unsigned,int);
 int topspin_native_graphics_value(const TopspinNativeGraphics*,unsigned,char*,size_t);
 int topspin_native_graphics_save(TopspinNativeGraphics*);

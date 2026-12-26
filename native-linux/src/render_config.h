@@ -19,6 +19,8 @@ int topspin_configure_render_scale(void);
  * Parent persistent-window owner must resize output to match, separately. */
 TopspinGraphicsAA topspin_render_antialiasing(void);
 TopspinCinematicFps topspin_render_cinematic_fps(void);
+/* Effective choice frozen at startup, including diagnostic overrides. */
+TopspinInterpolation topspin_render_interpolation(void);
 void topspin_render_output_size(unsigned *width,unsigned *height);
 /* Actual base resolution after device negotiation. Output stays pinned. */
 unsigned topspin_render_active_height(void);

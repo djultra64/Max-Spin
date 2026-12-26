@@ -35,7 +35,7 @@ static const char*graphics_label(uint32_t object,char value[40]){
  static const struct{const char*id,*label;} labels[]={
   {"pc_graphics_options","GRAPHICS OPTIONS"},{"pc_quit_game","QUIT GAME"},{"pc_graphics_title","GRAPHICS OPTIONS"},
   {"pc_graphics_window_mode","WINDOW MODE"},{"pc_graphics_resolution","RESOLUTION"},{"pc_graphics_antialiasing","ANTIALIASING"},{"pc_graphics_sprite_filter","SPRITE FILTER"},
-  {"pc_graphics_frame_limit","FRAME LIMIT"},{"pc_graphics_controller_prompts","CONTROLLER PROMPTS"},{"pc_graphics_save","SAVE"},{"pc_graphics_back","BACK"}
+  {"pc_graphics_frame_limit","INTERPOLATION"},{"pc_graphics_controller_prompts","CONTROLLER PROMPTS"},{"pc_graphics_save","SAVE"},{"pc_graphics_back","BACK"}
  };
  for(unsigned i=0;i<sizeof labels/sizeof*labels;i++)if(str_is(object,labels[i].id))return labels[i].label;
  static const char*ids[]={"pc_graphics_value_resolution","pc_graphics_value_antialiasing","pc_graphics_value_filter","pc_graphics_value_cap"};

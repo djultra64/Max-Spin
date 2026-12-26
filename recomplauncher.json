@@ -102,14 +102,15 @@
       ]
     },
     {
-      "id": "cinematic_fps",
-      "label": "Replays and cutscenes",
+      "id": "interpolation",
+      "label": "Frame interpolation",
       "group": "Video",
-      "help": "No visible effect in a match. Replays and scenes between points play at the original 30 images per second with either choice.",
-      "defaults": { "cinematic_fps": "60" },
+      "help": "Adaptive adds frames to the opening pan, player entrances, scenes between points and replays when timing and motion allow. Pan only keeps just the opening pan smooth. Live play keeps its 60 FPS limit. Restart the game to apply.",
+      "defaults": { "interpolation": "pan" },
       "choices": [
-        { "label": "60 (plays at 30)", "set": { "cinematic_fps": "60" } },
-        { "label": "Original", "set": { "cinematic_fps": "original" } }
+        { "label": "Adaptive (up to 60 FPS)", "set": { "interpolation": "on" } },
+        { "label": "Pan only", "set": { "interpolation": "pan" } },
+        { "label": "Off", "set": { "interpolation": "off" } }
       ]
     },
     {

@@ -149,12 +149,12 @@ class Launcher(unittest.TestCase):
         settings = self.data/'Settings/graphics.ini'
         self.assertIn('window_mode=windowed', settings.read_text())
         self.assertIn('language=english', settings.read_text())
-        profile = json.loads((ROOT/'recomplauncher.json').read_bytes())
-        rate = next(s['defaults']['cinematic_fps'] for s in profile['settings'] if s['id'] == 'cinematic_fps')
-        self.assertIn(f'cinematic_fps={rate}', settings.read_text())
+        self.assertIn('cinematic_fps=60', settings.read_text())
+        self.assertIn('interpolation=on', settings.read_text())
         with patch.object(subprocess, 'run', return_value=subprocess.CompletedProcess([], 0)):
             self.assertEqual(self.entry('--play'), 0, self.err.getvalue())
         self.assertIn('window_mode=fullscreen', settings.read_text())
+        self.assertIn('interpolation=on', settings.read_text())
         settings.write_bytes(b'window_mode=windowed\n')
         with patch.object(subprocess, 'run', return_value=subprocess.CompletedProcess([], 0)):
             self.assertEqual(self.entry('--play'), 0, self.err.getvalue())

@@ -3,7 +3,6 @@ project(MaxSpin LANGUAGES C CXX)
 set(CMAKE_C_STANDARD 11)
 set(CMAKE_C_STANDARD_REQUIRED ON)
 include("${CMAKE_CURRENT_SOURCE_DIR}/cmake/version.cmake")
-include("${CMAKE_CURRENT_SOURCE_DIR}/cmake/cinematic.cmake")
 # A newer build machine can link against the oldest supported host's libm.
 # Its SONAME remains libm.so.6; no extra library is shipped or loaded at runtime.
 set(TOPSPIN_MATH_LIBRARY m CACHE STRING "Math library matching the supported host ABI")
