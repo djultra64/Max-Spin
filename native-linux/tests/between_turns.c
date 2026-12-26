@@ -98,6 +98,9 @@ static struct {
     int skip_title, no_stamp;
     PcVkKept out;
     unsigned draws, submits, prepares, parts_on, waits, made, missing, inspections, replay_ids;
+    unsigned returns, attempts;
+    int repeating, refuse_part;
+    uint64_t part_ns;
     int parts, keeping, disabled;
     uint64_t title_ns, second_ns, prepare_ns;
     uint64_t rest_ns;                   /* of the title's picture that went in parts, once it is complete */
@@ -203,6 +206,15 @@ const char *pc_vk_between_check(char *s, uint32_t n) { ++v.inspections; if (n) *
 const char *pc_vk_between_detail(void) { return ""; }
 void pc_vk_between_rest(void) {}
 void pc_vk_between_parts(int on) { v.parts = on; v.parts_on += on != 0; v.went |= on != 0; }
+int pc_vk_live_part(uint32_t color, uint64_t latest, uint64_t display)
+{
+    ++v.attempts;
+    if (color != 1 || !latest || now >= latest || display != display_generation || v.repeating ||
+        v.keeping || v.waiting || v.parts || v.disabled || v.refuse_part) return 0;
+    now += v.part_ns;
+    ++v.returns;
+    return 1;
+}
 static uint64_t title_time(void) { return v.went && v.rest_ns ? v.rest_ns : v.title_ns; }
 void pc_vk_keep_draws(int on) { v.keeping = on; }
 uint64_t pc_vk_recent_gpu_ns(void) { return v.title_ns; }
@@ -263,7 +275,7 @@ PcVkBetweenResult pc_vk_draw_between(PcVkBetweenBank bank, uint64_t latest, PcVk
 int pgraph_d3d11_between_available(void) { return 1; }
 int pgraph_d3d11_between(int present)
 {
-    if (!present) return 1;
+    if (!present) return !v.repeating;
     if (!v.ready) return 0;
     if (v.reject_host) return v.reject_host < 0 ? -1 : 0;
     v.ready = 0;
@@ -410,9 +422,12 @@ static void picture(const Picture *asked)
     slot_of[id] = due;
     release_at = due > now ? due + (uint64_t)jitter : 0;
     tick = due > now ? due : due + (now - due) / R * R;
+    t.valid |= PC_TAG_HAS_FLIP;
+    t.flip = (uint32_t)id;
     staged = t;
     if (between_mode()) between_show(&t);
     between_later_wait(&t);
+    between_return(&t, 1);
     const int waited = nv2a_flip_stalled();
     if (now < release_at) now = release_at + 100000;
     release_at = 0;
@@ -1367,7 +1382,53 @@ static void check_prepare(void)
     CHECK(mid.overran == 1, "%u", mid.overran);
 }
 
-/* Live play costs nothing: no list, no parts, no work at the GPU. */
+/* The first live original after a replay deliberately reuses the canvas.
+ * Only its direct successors may start their drawing in an existing wait. */
+static void check_return(void)
+{
+    enum { NORMAL, NO_TIME, UNKNOWN, LOST, NO_HOLD, NO_GPU, LATE, STALE, REPLACED, BUSY,
+           BROKEN, CHANGED, SLACK, NO_CLOCK, RESTART, BLOCKED, UNTIMED, SLOW, ENDS };
+    for (int why = NORMAL; why < ENDS; ++why) {
+        BEGIN();
+        run(REPLAY(1, .cut = 1), 5);
+        const uint64_t first = id + 1;
+        phase = why == SLACK ? 8 * MS : 3 * MS;
+        tells = why != NO_CLOCK;
+        v.display = why == UNTIMED ? 2 : 1;
+        v.repeating = why != NO_HOLD;
+        v.skip_title = why == LOST;
+        v.no_stamp = why == STALE;
+        v.part_ns = why == SLOW ? MS : 50000;
+        if (why == LATE || why == REPLACED) {
+            v.feedback_ns = MS;
+            v.missed = first;
+            v.replaced = why == REPLACED;
+        }
+        run((Picture){ .phase = PC_TAG_PHASE_LIVE, .interval = 1, .cut = 1 }, 1);
+        CHECK(!v.attempts && !v.waiting, "return %d: repeated original", why);
+        v.repeating = v.skip_title = v.no_stamp = 0;
+        if (why == NO_GPU) v.title_ns = 0;
+        if (why == UNKNOWN) slot_known = 0;
+        if (why == CHANGED) ++display_generation;
+        if (why == RESTART) ++update;
+        v.refuse_part = why == BUSY;
+        v.disabled = why == BLOCKED;
+        run((Picture){ .phase = PC_TAG_PHASE_LIVE, .interval = 1, .cut = why == BROKEN,
+                       .work = why == NO_TIME ? R - MS : 9 * MS }, 1);
+        slot_known = 1;
+        v.refuse_part = v.disabled = 0;
+        run(LIVE(1), 32);
+        const unsigned expected = why == NORMAL ? 29 : why == SLOW ? 1 : why == UNTIMED ? 3 : 0;
+        CHECK(v.returns == expected && v.attempts == expected + (why == BUSY || why == BLOCKED),
+              "return %d: %u starts in %u attempts, expected %u", why, v.returns, v.attempts, expected);
+        EXPECT(first + 1, id, NOW);
+        const unsigned queries = slot_queries;
+        run(LIVE(1), 3);
+        CHECK(slot_queries == queries && !v.keeping, "return %d: more work", why);
+    }
+}
+
+/* Ordinary live play costs nothing: no list, no parts, no work at the GPU. */
 static void check_live(void)
 {
     BEGIN();
@@ -2366,6 +2427,7 @@ int main(void)
     check_switches();
     check_prepare();
     check_live();
+    check_return();
     check_views();
     check_view_sources();
     check_matching();

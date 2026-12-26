@@ -386,6 +386,8 @@ static RtColor *rt_presented;
 /* The PC canvas can already contain the completed frame. The active render
  * target and even its address can be reused before window presentation. */
 static int rt_display_resolved;
+static uint64_t rt_display_recording;
+static unsigned rt_display_draws;
 static uint32_t rt_missing_at_completion;
 void d3d8_SetScissorRect(UINT x,UINT y,UINT width,UINT height);
 
@@ -1486,7 +1488,7 @@ static void gpu_work_lines(void)
 
 static void textures_finish(void);
 static int frame_parts;                 /* pc_vk_between_parts */
-static void frame_part(void);
+static int frame_part(uint64_t latest, uint64_t display);
 
 static void frame_begin(void)
 {
@@ -1555,7 +1557,7 @@ static void pass_begin(void)
     frame_begin();
     if (!vk.frame_open || vk.in_pass)
         return;
-    frame_part();
+    if (frame_parts) (void)frame_part(0, 0);
     if (vk.device_failed) return;
     area.extent.width = rt_active ? rt_active->raster_width : vk.tw;
     area.extent.height = rt_active ? rt_active->raster_height : vk.th;
@@ -1782,26 +1784,36 @@ void pc_vk_shutdown(void)
 
 /* What is recorded so far goes to the GPU, and the recording goes on in other
  * command buffers. It stays one recording: its sets, buffers and fence are the
- * same, and so is what is kept for a second picture. Only before a render pass,
- * where nothing of the last one is still bound. For pictures that take long to
- * record, so that the GPU has done most of the work by their end. */
-static void frame_part(void)
+ * same, and so is what is kept for a second picture. Only outside a render
+ * pass. With a deadline the recording is already staged, and only an existing
+ * pair of command buffers and an immediately available queue will do. */
+static int frame_part(uint64_t latest, uint64_t display)
 {
     FrameSlot *slot = vk.work;
-    if (!frame_parts || slot->parts == FRAME_PARTS - 1 || held.active || slot->span_open >= 0 ||
-        gpu_work.draws - slot->part_draws < PART_DRAWS) return;
+    if (slot->parts == FRAME_PARTS - 1 || held.active || slot->span_open >= 0 ||
+        gpu_work.draws - slot->part_draws < PART_DRAWS) return 0;
     VkCommandBuffer *next = slot->part[slot->parts];
     if (!next[0]) {
+        if (latest) return 0;
         const VkCommandBufferAllocateInfo ai = { .sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO,
             .commandPool = slot->pool, .level = VK_COMMAND_BUFFER_LEVEL_PRIMARY, .commandBufferCount = 2 };
         if (vkAllocateCommandBuffers(vk.dev, &ai, next) != VK_SUCCESS) {
             next[0] = next[1] = VK_NULL_HANDLE;
             frame_parts = 0;
-            return;
+            return 0;
         }
     }
     textures_finish();
-    if (vk.device_failed) return;
+    if (vk.device_failed) return 0;
+    /* A refusal must leave both buffers open for the ordinary submit.
+     * After writing the final timestamps the split has to run to completion. */
+    if (latest) {
+        if (pthread_mutex_trylock(&submit_lock)) return 0;
+        if (submit_closed || pc_vk_stopping() || display != pc_vk_display_generation() || clock_ns() >= latest) {
+            pthread_mutex_unlock(&submit_lock);
+            return 0;
+        }
+    }
     const uint32_t query = GPU_PART_QUERIES + 2u * slot->parts;
     if (slot->stamped) {
         if (!slot->parts) {
@@ -1810,25 +1822,33 @@ static void frame_part(void)
         }
         vkCmdWriteTimestamp(vk.cmd, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, slot->queries, query);
     }
-    if (!device_ok(vkEndCommandBuffer(vk.cmd_up), "end uploads of a part") ||
-        !device_ok(vkEndCommandBuffer(vk.cmd), "end a part")) return;
+    const VkResult uploaded = vkEndCommandBuffer(vk.cmd_up);
+    const VkResult drawn = uploaded == VK_SUCCESS ? vkEndCommandBuffer(vk.cmd) : uploaded;
+    if (drawn != VK_SUCCESS) {
+        if (latest) pthread_mutex_unlock(&submit_lock);
+        device_ok(drawn, uploaded != VK_SUCCESS ? "end uploads of a part" : "end a part");
+        return 0;
+    }
     const VkCommandBuffer done[2] = { vk.cmd_up, vk.cmd };
     const VkSubmitInfo si = { .sType = VK_STRUCTURE_TYPE_SUBMIT_INFO, .commandBufferCount = 2, .pCommandBuffers = done };
-    pthread_mutex_lock(&submit_lock);
+    if (!latest) pthread_mutex_lock(&submit_lock);
     if (submit_closed || pc_vk_stopping()) {
         pthread_mutex_unlock(&submit_lock);
         vk.ready = vk.frame_open = 0;
         vk.device_failed = 1;
-        return;
+        return 0;
     }
     const VkResult result = vkQueueSubmit(vk.queue, 1, &si, VK_NULL_HANDLE);
-    if (result == VK_SUCCESS) submit_unfenced = 1;
+    if (result == VK_SUCCESS) {
+        submit_unfenced = 1;
+        last_picture_submitted();       /* a staged copy can overwrite the old canvas now */
+    }
     pthread_mutex_unlock(&submit_lock);
     gpu_work.submissions += result == VK_SUCCESS;
     const VkCommandBufferBeginInfo bi = { .sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO,
                                           .flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT };
     if (!device_ok(result, "submit a part") || !device_ok(vkBeginCommandBuffer(next[0], &bi), "begin a part") ||
-        !device_ok(vkBeginCommandBuffer(next[1], &bi), "begin uploads of a part")) return;
+        !device_ok(vkBeginCommandBuffer(next[1], &bi), "begin uploads of a part")) return 0;
     vk.cmd = next[0];
     vk.cmd_up = next[1];
     /* Its uploads come after draws now. */
@@ -1840,6 +1860,7 @@ static void frame_part(void)
         vkCmdWriteTimestamp(vk.cmd_up, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, slot->queries, query + 1u);
     ++slot->parts;
     slot->part_draws = gpu_work.draws;
+    return 1;
 }
 
 /* The semaphores of one image of the window, or of two; none is VK_NULL_HANDLE. */
@@ -6503,6 +6524,8 @@ void pc_vk_stage_display(uint32_t color)
     kept.end=kept.count;
     rt_present_copy();
     rt_display_resolved=1;
+    rt_display_recording=vk.frame;
+    rt_display_draws=gpu_work.draws;
     kept.staged=kept.count;
 }
 

@@ -129,6 +129,13 @@ typedef struct { uint64_t ns[BT_TIMES]; uint32_t n; } BetweenTimes;
 /* Beside the GPU's work, of the title's picture, and of the second one on the
  * GPU. guess: how often that was only assumed and too long, see between_unknown. */
 typedef struct { BetweenTimes cpu, title, second; unsigned guess; } BetweenCosts;
+/* The replay's last retained picture gave way to a live original. Follow
+ * only this hand-over, through at most the same 30 pictures as the passage. */
+typedef struct {
+    uint64_t id, display, confirm, worst;
+    PcFlipSlot slot;
+    uint32_t sequence, update, flip, count;
+} BetweenReturn;
 static struct {
     BetweenStep *step[2];               /* previous, current */
     BetweenSubject subject[BT_DRAWS + 1]; /* only the entries used in a step are initialized */
@@ -155,6 +162,7 @@ static struct {
     uint32_t ball_trails, ball_trail_kept;
     int placed, adrift;                 /* the last step named the shot; the camera is not known since then */
     BetweenHold hold;                   /* of a replay's pictures */
+    BetweenReturn home;
     uint64_t later;                     /* when the title's picture of a replay is due, or 0 */
     int leaving;                        /* successor known, its interval not known yet */
     int paired;                         /* this step's picture in between had the turn of the title's */
@@ -1927,6 +1935,9 @@ static void between_outcome(const PcFrameTag *next)
     ++mid.shot.left_out;
     const int over = next && (between_interval(next) == 1 || !(next->valid & PC_TAG_HAS_PHASE &&
                               next->phase == PC_TAG_PHASE_REPLAY && next->sequence == mid.turn.sequence));
+    if (over && between_replays && between_interval(next) == 1 && kept.present_id &&
+        mid.turn.phase == PC_TAG_PHASE_REPLAY && mid.turn.id == kept.present_id && !between_suspended())
+        mid.home = (BetweenReturn){ .id = kept.present_id, .display = mid.turn.display, .sequence = mid.turn.sequence };
     fprintf(stderr, "[BETWEEN] replay sequence=%u picture %llu left out: %s\n", mid.turn.sequence,
             (unsigned long long)kept.present_id, over ? "what follows the replay had its turn" :
             next ? "the next one had its turn" : "the window refused it");
@@ -2151,6 +2162,83 @@ static int between_deadline(PcFlipSlot *slot)
 {
     const PcFrameCallbacks *host = pc_frame_callbacks();
     return host->next_flip && host->next_flip(slot);
+}
+
+/* The display must still be showing the originals on their first available
+ * refresh. Keep a little room for asynchronous feedback, never for a queue
+ * that is already a full refresh behind. */
+static int between_return_grid(BetweenReturn *h, uint64_t due)
+{
+    PcVkResult result;
+    const uint64_t queued = pc_vk_title_queued_ns(), gpu = pc_vk_recent_gpu_ns();
+    uint64_t previous, next, period, step;
+    if (!pc_vk_title_result(h->id, &result) || result != PC_VK_QUEUED ||
+        !queued || queued == PC_VK_NS_UNKNOWN || queued < h->slot.due || queued >= due ||
+        !gpu || gpu > BT_REFRESH / 2 || !pc_vk_next_refresh(queued, &previous, &period) ||
+        period < BT_REFRESH - 50000 || period > BT_REFRESH + 50000 ||
+        !pc_vk_next_refresh(due, &next, &step) || step != period || next <= due ||
+        next - due > BT_LATE || next - due > gpu + BT_MARGIN ||
+        next <= previous || next - previous != period) return 0;
+    while (h->confirm <= h->id) {
+        uint64_t shown = 0;
+        const int known = pc_vk_title_shown(h->confirm, &shown);
+        if (!known) return h->id - h->confirm < 3;
+        const uint64_t target = previous - (h->id - h->confirm) * period;
+        if (known != 1 || (shown < target ? target - shown : shown - target) > BT_PRESENT) return 0;
+        ++h->confirm;
+    }
+    return 1;
+}
+
+/* An existing stall can hide some of the cost of returning to the court.
+ * Never acquire a window image, make another picture, or move the tick here.
+ * The first live original repeats the canvas and must go through unchanged. */
+static void between_return(const PcFrameTag *tag, uint32_t color)
+{
+    BetweenReturn *h = &mid.home;
+    if (!h->id) return;
+    const uint32_t need = PC_TAG_HAS_PRESENT | PC_TAG_HAS_PHASE | PC_TAG_HAS_INTERVAL |
+                          PC_TAG_HAS_FLIP | PC_TAG_HAS_UPDATE;
+    const int first = !h->count;
+    if (!color || (tag->valid & need) != need || tag->phase != PC_TAG_PHASE_LIVE ||
+        tag->present_id != h->id + 1 || tag->interval != 1 || !tag->update ||
+        (tag->flags & (PC_TAG_MIXED | PC_TAG_INTERMEDIATE)) ||
+        (!first && ((tag->flags & PC_TAG_DISCONTINUITY) || tag->update != h->update + 1 || tag->flip != h->flip + 1)) ||
+        !between_replays || mid.later || mid.recording || between_suspended() ||
+        pc_frame_callbacks()->pan_source != PC_FRAME_PAN_MATCH || h->display != pc_vk_display_generation() ||
+        !nv2a_flip_stalled() || !!pgraph_d3d11_between(0) == first) goto stop;
+    PcFlipSlot slot = mid.idle ? (PcFlipSlot){0} : between_turn;
+    if ((mid.idle && !between_deadline(&slot)) || !slot.epoch || slot.released || !slot.due) goto stop;
+    if (first) {
+        h->confirm = tag->present_id;
+    } else {
+        const uint64_t now = pc_commands_now();
+        if (slot.epoch != h->slot.epoch || slot.context != h->slot.context || slot.serial != h->slot.serial + 1 ||
+            slot.due <= now + BT_GRACE || slot.due > now + BT_REFRESH ||
+            !between_return_grid(h, slot.due) || !nv2a_flip_stalled()) goto stop;
+        const int left = guest_turn_leave();
+        const int sent = pc_vk_live_part(color, slot.due - BT_MARGIN, h->display);
+        guest_turn_return(left);
+        if (!sent) goto stop;
+        const uint64_t end = pc_commands_now();
+        if (end - now > h->worst) h->worst = end - now;
+        if (h->worst > BT_PRESENT / 2 || end + BT_MARGIN >= slot.due || !nv2a_flip_stalled() ||
+            h->count + 1 == BT_SILENT) {
+            ++h->count;
+            goto stop;
+        }
+    }
+    h->id = tag->present_id;
+    h->update = tag->update;
+    h->flip = tag->flip;
+    h->slot = slot;
+    ++h->count;
+    return;
+stop:
+    if (between_log && h->count > 1)
+        fprintf(stderr, "[BETWEEN-RETURN] sequence=%u originals_started=%u max_us=%llu\n",
+                h->sequence, h->count - 1, (unsigned long long)h->worst / 1000);
+    h->id = 0;
 }
 
 /* At a tick the timer can have published it while the matching queue serial is

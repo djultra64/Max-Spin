@@ -141,6 +141,9 @@ PcVkBetweenResult pc_vk_draw_between(PcVkBetweenBank bank, uint64_t latest_ns, P
  * known. pc_vk_between_title waits for its end and tells how long that took
  * since then, 0 if it had not ended by latest_ns. */
 void pc_vk_between_parts(int on);
+/* Start the already staged original only, using a spare pair of commands.
+ * Its final submission and presentation still belong to the title. */
+int pc_vk_live_part(uint32_t color, uint64_t latest_ns, uint64_t display);
 void pc_vk_between_submit(void);
 uint64_t pc_vk_between_title(uint64_t latest_ns);
 /* Shows it, once. Never waits: PC_VK_SKIPPED if the window cannot have it now. */

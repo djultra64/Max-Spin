@@ -4506,6 +4506,9 @@ void nv2a_pb_exec_method(uint32_t subch, uint32_t method, uint32_t param)
             flip_wait_enter();
             if (between_mode()) between_show(&staged);
             between_later_wait(&staged);
+            if (mid.home.id)
+                between_return(&staged, requested && completed && s_gpu.display_pending &&
+                               !have_draws && !have_indirect_draws && !s_gpu.prim ? s_gpu.completed_color : 0);
             const int waited = nv2a_flip_stalled();
             nv2a_flip_wait();
             if (between_use) between_released(&staged, waited);

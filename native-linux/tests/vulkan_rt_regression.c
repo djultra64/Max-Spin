@@ -1438,6 +1438,39 @@ static void second_picture_in_parts(void)
     }
     CHECK(!pc_vk_between_delayed(), "%u waits for it", pc_vk_between_delayed());
     pc_vk_keep_draws(0);
+    /* A staged live original can use the same command buffers, without
+     * another presentation, acquisition or retirement. Rejecting a split
+     * must leave the recording open and the staged canvas intact. */
+    PcVkFrameEvent events[32];
+    pc_vk_frame_events(events, 32, NULL);
+    const uint64_t display = pc_vk_display_generation();
+    for (unsigned i = 0; i < 2; ++i) {
+        moved_step(color, 13 + i, 40);
+        pc_vk_finish_draws();
+        CHECK(!pc_vk_live_part(color, 1, display), "expired");
+        CHECK(!pc_vk_live_part(color, UINT64_MAX, display + 1), "another display");
+        CHECK(!pc_vk_live_part(color + 4, UINT64_MAX, display), "another color");
+        if (i) quad(0, 0, 640, 480, 0, 0xFF00FF00u, 0, 0, 1, 1);
+        CHECK(pc_vk_live_part(color, UINT64_MAX, display) == !i, "%u: staged original", i);
+        CHECK(!pc_vk_live_part(color, UINT64_MAX, display), "no further part");
+        CHECK(pc_vk_select_display(color) == 1, "same canvas");
+        pc_vk_identify_present(13 + i);
+        CHECK(pc_vk_present(&frame) == PC_VK_OFFSCREEN, "original");
+        CHECK(canvas_pixel(&frame, 480, 240) == 0xFF0000u && canvas_pixel(&frame, 320, 240) == 0x000030u,
+              "%u: position and background", i);
+        CHECK(canvas_pixel(&frame, 4, 10) == small_color(0, 0) && canvas_pixel(&frame, 4, 30) == 0xFFFFFFu,
+              "%u: depth", i);
+    }
+    unsigned queued[2] = {0}, retired[2] = {0};
+    const unsigned n = pc_vk_frame_events(events, 32, NULL);
+    for (unsigned i = 0; i < n; ++i) {
+        const PcVkFrameEvent *e = &events[i];
+        if (e->present_id < 13 || e->present_id > 14) continue;
+        queued[e->present_id - 13] += e->kind == PC_VK_EVENT_QUEUED;
+        retired[e->present_id - 13] += e->kind == PC_VK_EVENT_RETIRED;
+    }
+    for (unsigned i = 0; i < 2; ++i)
+        CHECK(queued[i] == 1 && retired[i] == 1, "%u: %u queued, %u retired", i, queued[i], retired[i]);
 }
 
 static uint64_t now_ns(void)

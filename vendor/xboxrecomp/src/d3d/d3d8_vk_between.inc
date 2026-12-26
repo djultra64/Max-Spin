@@ -1393,6 +1393,20 @@ static int between_wait(VkFence fence, uint64_t latest_ns)
  * and nothing of it is left to wait for. */
 void pc_vk_between_parts(int on) { frame_parts = on && !sn_enabled && !vsj_backend_enabled(); }
 
+/* After a replay, give the GPU the live original's draws and canvas copy
+ * during an existing wait. A flush can reuse the same slot and a new pass
+ * can reuse the same color between the copy and the stall. Neither is ours.
+ * No texture waits, window images or fence changes on this path. */
+int pc_vk_live_part(uint32_t color, uint64_t latest_ns, uint64_t display)
+{
+    if (!latest_ns || !vk.ready || vk.device_failed || pc_vk_stopping() || !vk.frame_open || !vk.work ||
+        vk.slot_count != 1 || vk.work->parts || vk.work->capture || vk.in_pass || texture_jobs ||
+        frame_parts || kept.on || kept.wanted || later.waiting || between_slot || between.shown ||
+        !color || !rt_display_resolved || !rt_presented || rt_presented->desc.color != color ||
+        rt_display_recording != vk.frame || rt_display_draws != gpu_work.draws || between_config()) return 0;
+    return frame_part(latest_ns, display);
+}
+
 /* The rest of the title's picture goes to the GPU now, and what was kept of it
  * stays good for a second one. */
 void pc_vk_between_submit(void)
