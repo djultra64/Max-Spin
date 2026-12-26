@@ -416,20 +416,36 @@ static BetweenOwner between_owner(VkImage img)
     return (BetweenOwner){0};
 }
 
+/* Resolve each pass and copy on the first walk of THIS attempt. The
+ * original's targets are stable through prove and record. Never reuse
+ * owners from an earlier walk, even if its list or handles survived. */
+static void between_resolve(HeldCommand *k)
+{
+    if (k->kind == HELD_COPY) {
+        k->u.copy.feedback = NULL;
+        for (unsigned i = 0; i < rt_color_n; ++i)
+            if (rt_colors[i]->feedback.img && rt_colors[i]->feedback.img == k->u.copy.to &&
+                rt_colors[i]->tex.img == k->u.copy.from) {
+                k->u.copy.feedback = rt_colors[i];
+                break;
+            }
+    } else if (k->kind == HELD_PASS) {
+        k->u.pass.packed = NULL;
+        for (unsigned i = 0; i < rt_depth_n; ++i)
+            if (rt_depths[i]->packed && rt_depths[i]->packed->framebuffer == k->u.pass.fb) {
+                k->u.pass.packed = rt_depths[i];
+                break;
+            }
+        k->u.pass.target = k->u.pass.packed ? NULL : between_target(k->u.pass.fb);
+    }
+}
+
 /* Whether this command begins the copy of a surface that draws sample: its
- * color, or its depth as a color. */
+ * color, or its depth as a color. Only after resolving the command. */
 static int between_copied(const HeldCommand *k, RtColor **color, RtDepth **depth)
 {
-    *color = NULL;
-    *depth = NULL;
-    if (k->kind == HELD_COPY) {
-        for (unsigned i = 0; i < rt_color_n && !*color; ++i)
-            if (rt_colors[i]->feedback.img && rt_colors[i]->feedback.img == k->u.copy.to &&
-                rt_colors[i]->tex.img == k->u.copy.from) *color = rt_colors[i];
-    } else if (k->kind == HELD_PASS) {
-        for (unsigned i = 0; i < rt_depth_n && !*depth; ++i)
-            if (rt_depths[i]->packed && rt_depths[i]->packed->framebuffer == k->u.pass.fb) *depth = rt_depths[i];
-    }
+    *color = k->kind == HELD_COPY ? k->u.copy.feedback : NULL;
+    *depth = k->kind == HELD_PASS ? k->u.pass.packed : NULL;
     return *color || *depth;
 }
 
@@ -489,7 +505,7 @@ static void between_note(const char **first, const char *why, const RtColor *c, 
  * Each mark can ask for more, so this looks until nothing is added. */
 static const char *between_mark(RtColor *shown, BetweenBudget *budget)
 {
-    int added;
+    int added, first = 1;
 #define AGAIN(surface) do { (surface)->again.recording = vk.frame; ++between.redone; added = 1;                  \
         if ((surface)->depth) (surface)->depth->again.recording = vk.frame; } while (0)
     between.redone = 0;
@@ -508,7 +524,8 @@ static const char *between_mark(RtColor *shown, BetweenBudget *budget)
         added = 0;
         for (size_t i = 0; i < kept.end; ++i) {
             if (!(i & 255u) && !between_continue(budget)) return budget->stop;
-            const HeldCommand *k = &kept.list[i];
+            HeldCommand *k = &kept.list[i];
+            if (first && (k->kind == HELD_PASS || k->kind == HELD_COPY)) between_resolve(k);
             RtColor *color;
             RtDepth *depth;
             if (between_copied(k, &color, &depth)) {
@@ -524,7 +541,7 @@ static const char *between_mark(RtColor *shown, BetweenBudget *budget)
             }
             switch (k->kind) {
             case HELD_PASS:
-                c = between_target(k->u.pass.fb);
+                c = k->u.pass.target;
                 if (!c && k->u.pass.fb != vk.fb) return "surface replaced";
                 draws = 0;
                 /* The other passes into a shadow map that is drawn again. */
@@ -583,6 +600,7 @@ static const char *between_mark(RtColor *shown, BetweenBudget *budget)
             default: break;
             }
         }
+        first = 0;
     } while (added);
 #undef AGAIN
     return between.redone > TWIN_REDONE ? "too many surfaces" : NULL;
@@ -629,7 +647,7 @@ static const char *between_prove(RtColor *shown, unsigned *sets, BetweenBudget *
             continue;
         }
         if (k->kind == HELD_PASS) {
-            c = between_target(k->u.pass.fb);
+            c = k->u.pass.target;
             if (c && !between_again(&c->again)) c = NULL;
             passes += c == shown;
             draws = 0;
@@ -768,6 +786,7 @@ static void between_runs(char *out, uint32_t size)
     } while (0)
     for (size_t i = 0; i < kept.end; ++i) {
         const HeldCommand *k = &kept.list[i];
+        /* A diagnostic can follow an incomplete mark. */
         if (k->kind == HELD_PASS) c = between_target(k->u.pass.fb);
         else if (k->kind == HELD_PASS_END) c = NULL;
         else if (!c) continue;
@@ -1235,7 +1254,7 @@ static int between_record(const RtColor *c, PcVkBetweenBank bank, const Twin **s
         }
         switch (k->kind) {
         case HELD_PASS:
-            target = between_target(k->u.pass.fb);
+            target = k->u.pass.target;
             if (target && !between_again(&target->again)) target = NULL;
             if (!target) continue;
             inside = target == c;
@@ -1248,7 +1267,8 @@ static int between_record(const RtColor *c, PcVkBetweenBank bank, const Twin **s
                                      0, 1, &b, 0, NULL, 0, NULL);
             }
             changed.kind = HELD_PASS;
-            changed.u.pass = k->u.pass;
+            changed.u.pass.pass = k->u.pass.pass;
+            changed.u.pass.area = k->u.pass.area;
             changed.u.pass.fb = between_pass(i, target, budget);
             if (!changed.u.pass.fb) return -1;
             k = &changed;

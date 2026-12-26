@@ -172,7 +172,9 @@ typedef struct {
 typedef struct {
     HeldKind kind;
     union {
-        struct { VkRenderPass pass; VkFramebuffer fb; VkRect2D area; } pass;
+        /* Only between_mark writes the owners in the kept list. The
+         * original draw uses just the Vulkan arguments, as before. */
+        struct { VkRenderPass pass; VkFramebuffer fb; VkRect2D area; RtColor *target; RtDepth *packed; } pass;
         VkViewport viewport;
         VkRect2D scissor;
         HeldPipeline pipeline;
@@ -185,7 +187,7 @@ typedef struct {
         struct { uint32_t count; VkClearAttachment att[2]; VkClearRect rect; } clear;
         struct { VkImage image; VkClearColorValue value; } color;
         struct { VkImage image; VkClearDepthStencilValue value; } depth;
-        struct { VkImage from, to; VkImageCopy region; } copy;
+        struct { VkImage from, to; VkImageCopy region; RtColor *feedback; } copy;
         struct { VkImage from, to; VkImageBlit region; } blit;
         struct { VkPipelineStageFlags from, to; VkMemoryBarrier barrier; } memory;
         VkImageMemoryBarrier image;
