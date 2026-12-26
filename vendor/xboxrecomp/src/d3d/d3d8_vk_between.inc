@@ -62,7 +62,10 @@ typedef struct { uint32_t w, h; VkFormat format; VkImageAspectFlags aspect; } Tw
 typedef struct { VkImage title; TwinShape shape; } TwinNeed;
 static struct {
     Twin twin[TWINS];
-    uint16_t head[256], next[TWINS];    /* one-based, only while recording this picture */
+    /* One-based links. Build separate lists in order for requested images,
+     * free shapes and, only after all allocations, the title's images. */
+    uint16_t head[256], next[TWINS];
+    uint16_t frame_head[256], frame_next[TWIN_FRAMES]; /* until between_frames_drop */
     struct { VkRenderPass pass; VkImageView color, depth; uint32_t w, h; VkFramebuffer fb; } frame[TWIN_FRAMES];
     unsigned twins, frames, look;       /* look: through the commands, for RtAgain */
     VkDeviceSize bytes;                 /* of all twins */
@@ -125,6 +128,7 @@ static void between_frames_drop(void)
 {
     for (unsigned i = 0; i < between.frames; ++i) vkDestroyFramebuffer(vk.dev, between.frame[i].fb, NULL);
     between.frames = 0;
+    memset(between.frame_head, 0, sizeof between.frame_head);
 }
 
 /* Its framebuffers are gone already. */
@@ -287,9 +291,8 @@ static int twin_make(Twin *t, uint32_t w, uint32_t h, VkFormat format, VkImageAs
     return 1;
 }
 
-static unsigned twin_bucket(VkImage title)
+static unsigned twin_bucket(uintptr_t x)
 {
-    const uintptr_t x = (uintptr_t)title;
     return (unsigned)(x ^ (x >> 4) ^ (x >> 12) ^ (x >> 20)) & 255u;
 }
 
@@ -297,7 +300,7 @@ static unsigned twin_bucket(VkImage title)
 static Twin *twin_of(VkImage title)
 {
     if (!title) return NULL;
-    for (unsigned i = between.head[twin_bucket(title)]; i; i = between.next[i - 1])
+    for (unsigned i = between.head[twin_bucket((uintptr_t)title)]; i; i = between.next[i - 1])
         if (between.twin[i - 1].title == title) return &between.twin[i - 1];
     return NULL;
 }
@@ -857,9 +860,14 @@ static VkFramebuffer twin_frame(VkRenderPass pass, uint32_t w, uint32_t h, VkIma
 {
     const VkImageView views[2] = { color ? color : depth, depth };
     VkFramebufferCreateInfo fi = { .sType = VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO };
-    for (unsigned i = 0; i < between.frames; ++i)
+    /* Many small color surfaces share one depth. Start with the color
+     * where present, then compare the whole framebuffer description. */
+    const unsigned bucket = twin_bucket((uintptr_t)views[0]);
+    for (unsigned link = between.frame_head[bucket]; link; link = between.frame_next[link - 1]) {
+        const unsigned i = link - 1;
         if (between.frame[i].pass == pass && between.frame[i].color == color && between.frame[i].depth == depth &&
             between.frame[i].w == w && between.frame[i].h == h) return between.frame[i].fb;
+    }
     if (between.frames == TWIN_FRAMES) return VK_NULL_HANDLE;
     fi.renderPass = pass;
     fi.attachmentCount = color && depth ? 2 : 1;
@@ -874,15 +882,24 @@ static VkFramebuffer twin_frame(VkRenderPass pass, uint32_t w, uint32_t h, VkIma
     between.frame[between.frames].depth = depth;
     between.frame[between.frames].w = w;
     between.frame[between.frames].h = h;
-    return between.frame[between.frames++].fb = fb;
+    between.frame[between.frames].fb = fb;
+    between.frame_next[between.frames] = between.frame_head[bucket];
+    between.frame_head[bucket] = (uint16_t)++between.frames;
+    return fb;
 }
 
 static unsigned need_add(TwinNeed *need, unsigned n, VkImage title, uint32_t w, uint32_t h, VkFormat format,
                          VkImageAspectFlags aspect)
 {
     if (n > TWINS) return n;            /* too many already: the list ends at TWINS */
-    for (unsigned i = 0; i < n; ++i) if (need[i].title == title) return n;
-    if (n < TWINS) need[n] = (TwinNeed){ title, { w, h, format, aspect } };
+    const unsigned bucket = twin_bucket((uintptr_t)title);
+    for (unsigned i = between.head[bucket]; i; i = between.next[i - 1])
+        if (need[i - 1].title == title) return n;
+    if (n < TWINS) {
+        need[n] = (TwinNeed){ title, { w, h, format, aspect } };
+        between.next[n] = between.head[bucket];
+        between.head[bucket] = (uint16_t)(n + 1);
+    }
     return n + 1;
 }
 
@@ -891,6 +908,7 @@ static unsigned need_add(TwinNeed *need, unsigned n, VkImage title, uint32_t w, 
 static unsigned twin_needs(const RtColor *shown, TwinNeed need[TWINS])
 {
     unsigned n = 0;
+    memset(between.head, 0, sizeof between.head);
     for (unsigned i = 0; i < rt_color_n; ++i) {
         const RtColor *c = rt_colors[i];
         if (between_again(&c->again)) {
@@ -916,23 +934,40 @@ static unsigned twin_needs(const RtColor *shown, TwinNeed need[TWINS])
     return n;
 }
 
-/* Gives each its twin and reports just the shapes still missing. */
+static unsigned twin_shape_bucket(uint32_t w, uint32_t h, VkFormat format, VkImageAspectFlags aspect)
+{
+    return twin_bucket((w * 31u + h) * 31u + (uint32_t)format * 7u + aspect);
+}
+
+/* Give each request the first free match, just as in a forward search.
+ * Build in reverse so equal shapes come out in the original order. */
 static unsigned twin_match(TwinNeed *need, unsigned n, TwinShape missing[TWINS])
 {
-    for (unsigned i = 0; i < between.twins; ++i) between.twin[i].title = VK_NULL_HANDLE;
+    memset(between.head, 0, sizeof between.head);
+    for (unsigned i = between.twins; i-- > 0; ) {
+        Twin *t = &between.twin[i];
+        t->title = VK_NULL_HANDLE;
+        const unsigned bucket = twin_shape_bucket(t->w, t->h, t->format, t->aspect);
+        between.next[i] = between.head[bucket];
+        between.head[bucket] = (uint16_t)(i + 1);
+    }
     unsigned count = 0;
     for (unsigned j = 0; j < n; ++j) {
-        Twin *t = NULL;
         const TwinShape *shape = &need[j].shape;
-        for (unsigned i = 0; i < between.twins && !t; ++i) {
-            Twin *x = &between.twin[i];
-            if (!x->title && x->w == shape->w && x->h == shape->h && x->format == shape->format &&
-                x->aspect == shape->aspect) t = x;
+        uint16_t *link = &between.head[twin_shape_bucket(shape->w, shape->h, shape->format, shape->aspect)];
+        while (*link) {
+            const Twin *t = &between.twin[*link - 1];
+            if (t->w == shape->w && t->h == shape->h && t->format == shape->format && t->aspect == shape->aspect)
+                break;
+            link = &between.next[*link - 1];
         }
-        if (t) {
-            t->title = need[j].title;
+        if (!*link) missing[count++] = *shape;
+        else if (need[j].title) {
+            const unsigned i = *link - 1;
+            *link = between.next[i];
+            between.twin[i].title = need[j].title;
             need[j].title = VK_NULL_HANDLE;
-        } else missing[count++] = *shape;
+        }
     }
     return count;
 }
@@ -1024,7 +1059,7 @@ static const char *between_twins(const RtColor *shown, const BetweenBudget *budg
         if (!t->title) continue;
         t->used = rt_presents;
         t->fresh = 0;
-        const unsigned bucket = twin_bucket(t->title);
+        const unsigned bucket = twin_bucket((uintptr_t)t->title);
         between.next[i] = between.head[bucket];
         between.head[bucket] = (uint16_t)(i + 1);
     }
