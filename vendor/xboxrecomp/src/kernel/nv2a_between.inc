@@ -90,7 +90,7 @@ typedef struct {
     uint8_t ball;                       /* the visible model, never a camera reference */
 } BetweenDraw;
 typedef struct {
-    float world[4][4];                 /* copied from this update and view, by columns */
+    PcReplayBall pose;                 /* copied from this update and view, by columns */
     uint16_t first, count;
     int bad;
 } BetweenBall;
@@ -433,7 +433,7 @@ static void between_ball_part(BetweenStep *s, const PcFrameTag *t, const ProbePr
         const PcFrameCallbacks *cb = pc_frame_callbacks();
         s->ball_views |= 1u << view;
         *b = (BetweenBall){ .first = (uint16_t)s->n };
-        if (!cb->replay_ball || !cb->replay_ball(t, b->world)) b->bad = 1;
+        if (!cb->replay_ball || !cb->replay_ball(t, &b->pose)) b->bad = 1;
     }
     if (t->pass != PC_TAG_PASS_BALL || !p || p->kind != IP_RIGID || !(t->valid & PC_TAG_HAS_VIEW) ||
         (t->valid & PC_TAG_HAS_ACTOR) || view != t->view || !between_identified(t) ||
@@ -920,25 +920,42 @@ static int between_subjects(const BetweenStep *old, BetweenStep *now, BetweenSea
 
 static int between_world(const float (*bank)[4], unsigned first);
 
-/* The model supplied by the update thread must be a rotation and a
- * uniform scale. Take it out of the mesh's projection to recover the
- * camera, without relying on any unused shader registers. */
+/* 82070 and 7FFD0 can both write c[97..100]. Only the former uploads
+ * the model's projection. Check every component against the independently
+ * observed product and verify the camera and model that produced it. */
 static int between_ball_camera(const BetweenStep *step, const BetweenBall *ball, double camera[4][4])
 {
-    double w[4][4], inverse[4][4], clip[4][4], scale = 0;
-    if (!between_world(ball->world, 0)) return 0;
-    for (unsigned c = 0; c < 4; ++c)
-        for (unsigned r = 0; r < 4; ++r) w[r][c] = ball->world[c][r];
+    const PcReplayBall *pose = &ball->pose;
+    double w[4][4], clip[4][4], scale = 0;
+    if (!between_world(pose->world, 0)) return 0;
+    between_matrix(step, &step->draw[ball->first], clip);
+    if (!between_deep(clip) || !(clip[3][3] > 1e-6)) return 0;
+    for (unsigned c = 0; c < 4; ++c) for (unsigned r = 0; r < 4; ++r) {
+        if (clip[r][c] != pose->clip[c][r]) return 0;
+        w[r][c] = pose->world[c][r];
+        camera[r][c] = pose->camera[c][r];
+    }
     for (unsigned c = 0; c < 3; ++c) for (unsigned j = 0; j <= c; ++j) {
         double dot = 0;
         for (unsigned r = 0; r < 3; ++r) dot += w[r][c] * w[r][j];
         if (!c) scale = dot;
         if (!(fabs(dot - (j == c ? scale : 0)) <= 0.002 * scale)) return 0;
     }
-    between_matrix(step, &step->draw[ball->first], clip);
-    if (!between_deep(clip) || !(clip[3][3] > 1e-6) || !between_invert(w, inverse)) return 0;
-    between_multiply(clip, inverse, camera);
-    return between_finite(camera) && between_same(camera, w, clip);
+    /* The ordinary camera consensus tolerates two parts per thousand
+     * per column. At long range this can conceal a missing translation.
+     * Here all three inputs are available, so allow only roundoff of
+     * the four-term products, including terms that cancel. */
+    if (!between_finite(camera) || !between_finite(clip)) return 0;
+    for (unsigned r = 0; r < 4; ++r) for (unsigned c = 0; c < 4; ++c) {
+        double expected = 0, magnitude = 0;
+        for (unsigned k = 0; k < 4; ++k) {
+            const double term = camera[r][k] * w[k][c];
+            expected += term;
+            magnitude += fabs(term);
+        }
+        if (!(fabs(clip[r][c] - expected) <= 8 * FLT_EPSILON * (1 + magnitude))) return 0;
+    }
+    return 1;
 }
 
 /* One visible model per view, in one contiguous group of materials.
@@ -962,7 +979,7 @@ static int between_ball_pair(BetweenStep *old, BetweenStep *now, unsigned view)
     }
     double travel = 0;
     for (unsigned r = 0; r < 3; ++r) {
-        const double d = (double)b->world[3][r] - a->world[3][r];
+        const double d = (double)b->pose.world[3][r] - a->pose.world[3][r];
         travel += d * d;
     }
     if (!(travel <= BT_BALL_CM * BT_BALL_CM)) return 0;
@@ -975,8 +992,8 @@ static int between_ball_pair(BetweenStep *old, BetweenStep *now, unsigned view)
      * can flatten even a perfectly round ball during fast spin. */
     for (unsigned r = 0; r < 4; ++r) for (unsigned c = 0; c < 4; ++c) {
         ca[r][c] = 0.5 * (ca[r][c] + cb[r][c]);
-        w[r][c] = b->world[c][r];
-        if (c == 3) w[r][c] = 0.5 * (w[r][c] + a->world[c][r]);
+        w[r][c] = b->pose.world[c][r];
+        if (c == 3) w[r][c] = 0.5 * (w[r][c] + a->pose.world[c][r]);
     }
     between_multiply(ca, w, mid.ball_clip[view]);
     if (!(mid.ball_clip[view][3][3] > 1e-6) || !between_finite(mid.ball_clip[view])) return 0;
@@ -1168,7 +1185,7 @@ static int between_bank(uint32_t id, int light, const float **rows)
     /* Flat text: equal letters pair with their neighbour when a line changes. */
     if (d->shadow || !between_deep(b) || mid.still & (1u << d->view)) return 0;
     if (d->ball) {
-        const BetweenBall *was = &old->ball[d->view], *is = &now->ball[d->view];
+        const PcReplayBall *was = &old->ball[d->view].pose, *is = &now->ball[d->view].pose;
         mid.last_how = 0;
         memcpy(mid.out, now->bank[d->bank], sizeof mid.out);
         /* Some programs also use the world for lighting. Change it only

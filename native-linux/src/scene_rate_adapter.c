@@ -160,7 +160,7 @@ static _Thread_local struct {
     Applied shown;                      /* main camera of the last image */
     uint32_t excess, skipped, traversals, moved, other, altered;
     uint32_t records, samples, out_of_range, early_end, late_start, jumps;
-    uint32_t ball_samples, ball_model, ball_visible, ball_sent[VIEWS];
+    uint32_t ball_samples, ball_model, ball_visible, ball_matrices, ball_sent[VIEWS];
     float jump_max;                     /* squared */
     Camera camera[VIEWS];
     Presence presence[VIEWS][SLOTS];
@@ -247,9 +247,9 @@ void topspin_motion_connect(int detail)
     topspin_draw_observer = topspin_motion_draw;
 }
 
-int topspin_motion_ball(const PcFrameTag *tag, float world[4][4])
+int topspin_motion_ball(const PcFrameTag *tag, PcReplayBall *pose)
 {
-    return replay_ball_read(&replay_balls,tag,world);
+    return replay_ball_read(&replay_balls,tag,pose);
 }
 
 /* Each thread takes a number the first time it gets here. An address could be
@@ -1053,6 +1053,35 @@ static void mesh_end(ViewTrace *v)
     } else add(&v->carried[m.current]);
 }
 
+/* F14A0 compares coordinates numerically. Match both signs of zero
+ * without doing floating-point work on the guest thread. */
+static int ball_position(uint32_t at)
+{
+    for (unsigned c=0; c<3; ++c) {
+        const uint32_t a=m.now.ball[c], b=word(at+4*c);
+        if ((a & 0x7fffffff) >= 0x7f800000 || (a != b && ((a | b) & 0x7fffffff))) return 0;
+    }
+    return 1;
+}
+
+/* 708F0 selects the two addresses together. 746B0 copies the model
+ * to 30C290 and produces its projection. Check the source before
+ * recording anything, as programs can also upload the camera alone. */
+static int ball_matrices(uint32_t model)
+{
+    if (!ram(0x25049c,8) || !ram(0x30c250,0x140)) return 0;
+    const uint32_t clip=word(0x25049c), camera=word(0x2504a0);
+    if (!((clip == 0x30c2d0 && camera == 0x30c250) ||
+          (clip == 0x30c350 && camera == 0x30c310))) return 0;
+    PcReplayBall pose;
+    if (memcmp(address(0x30c290),address(model+0x170),sizeof pose.world)) return 0;
+    memcpy(pose.world,address(0x30c290),sizeof pose.world);
+    memcpy(pose.camera,address(camera),sizeof pose.camera);
+    memcpy(pose.clip,address(clip),sizeof pose.clip);
+    ++s.ball_matrices;
+    return replay_ball_publish(&replay_balls,&m.tag,&pose);
+}
+
 /* EA900 draws the visible model after the players. F1E50 can traverse
  * its materials twice. The shadow (F31C3) uses this very same model,
  * and the trail uses a different one. Never infer either from geometry. */
@@ -1077,10 +1106,8 @@ static void ball_mesh(uint32_t mesh, uint32_t esp)
      * camera search or be averaged as an ordinary slow rigid object. */
     const int known = m.now.ball_present && plain_scene() && word(model+0x11c) == 2 &&
         word(owner+0x10) == m.app+0x144 && *address(m.app+0x144) == 1 &&
-        !memcmp(m.now.ball,address(m.app+0x148),sizeof m.now.ball) &&
-        !memcmp(m.now.ball,address(model+0x130),sizeof m.now.ball) &&
-        !memcmp(m.now.ball,address(model+0x1a0),sizeof m.now.ball) &&
-        replay_ball_publish(&replay_balls,&m.tag,address(model+0x170));
+        ball_position(m.app+0x148) && ball_position(model+0x130) && ball_position(model+0x1a0) &&
+        ball_matrices(model);
     if (known) ++s.ball_sent[m.view];
     m.ball_depth = 1;
     m.tag.pass = known ? PC_TAG_PASS_BALL : PC_TAG_PASS_BALL_HELD;
@@ -1625,8 +1652,8 @@ static void report(void)
             (unsigned)atomic_load_explicit(&strangers,memory_order_relaxed),
             s.blinks,s.flashes,lost,s.reasons,detailed);
     if (watch_ball && s.phase == PC_TAG_PHASE_REPLAY && topspin_motion_line())
-        fprintf(stderr,"[REPLAY-BALL] sequence=%u applied=%u model=%u visible=%u sent=%u,%u,%u,%u,%u,%u\n",
-                s.id,s.ball_samples,s.ball_model,s.ball_visible,s.ball_sent[0],s.ball_sent[1],
+        fprintf(stderr,"[REPLAY-BALL] sequence=%u applied=%u model=%u visible=%u matrices=%u sent=%u,%u,%u,%u,%u,%u\n",
+                s.id,s.ball_samples,s.ball_model,s.ball_visible,s.ball_matrices,s.ball_sent[0],s.ball_sent[1],
                 s.ball_sent[2],s.ball_sent[3],s.ball_sent[4],s.ball_sent[5]);
     if (!detailed) return;
     /* A scene is quiet unless something in it was wrong. */

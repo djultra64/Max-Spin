@@ -16,7 +16,7 @@
 extern "C" {
 #endif
 
-#define PC_FRAME_TAG_VERSION 2u
+#define PC_FRAME_TAG_VERSION 3u
 #define PC_FRAME_NS_UNKNOWN UINT64_MAX  /* a time or duration that was not measured */
 
 /* Phase of the guest update that produced the work. Never inferred later. */
@@ -148,6 +148,12 @@ typedef struct PcFlipSlot {
     int released;
 } PcFlipSlot;
 
+/* Matrices selected by the title before the visible replay ball's material
+ * traversal. Keep model, view-projection and their product independent. */
+typedef struct PcReplayBall {
+    float world[4][4], camera[4][4], clip[4][4];
+} PcReplayBall;
+
 typedef struct PcFrameCallbacks {
     uint32_t version;                   /* PC_FRAME_TAG_VERSION */
     /* Executor thread. detail is the raw 0x0100 parameter for REQUESTED, else 0. */
@@ -164,7 +170,7 @@ typedef struct PcFrameCallbacks {
     int (*next_flip)(PcFlipSlot *slot);
     /* Executor only. A copy in the title's column order, keyed by replay,
      * original update and view. Zero means the sample is unavailable. */
-    int (*replay_ball)(const PcFrameTag *tag, float world[4][4]);
+    int (*replay_ball)(const PcFrameTag *tag, PcReplayBall *pose);
 } PcFrameCallbacks;
 
 /* Once per process, before the guest or the executor starts. Copies both

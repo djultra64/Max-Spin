@@ -8,7 +8,7 @@
 #include <stdlib.h>
 #include <string.h>
 
-static unsigned char memory[0x30000];
+static unsigned char memory[0x310000];
 ptrdiff_t g_xbox_mem_offset;
 size_t g_xbox_total_ram = sizeof memory;
 size_t xbox_GetMappedSize(void) { return sizeof memory; }
@@ -26,8 +26,10 @@ int main(void)
 {
     enum { app=0x10000, replay=0x18000, rec=0x19000, wipe=0x1a000, owner=0x1b000,
            model=0x1c000, esp=0x1d000, players=0x1e000 };
-    const float world[4][4]={{1},{0,1},{0,0,1},{150,20,-3,1}};
-    float copy[4][4];
+    const float world[4][4]={{1},{0,1},{0,0,1},{150,0,-3,1}};
+    const float camera[4][4]={{1},{0,1},{0,0,1,1},{0,0,990,1000}};
+    const float clip[4][4]={{1},{0,1},{0,0,1,1},{150,0,987,997}};
+    PcReplayBall copy;
     g_xbox_mem_offset=(ptrdiff_t)(uintptr_t)memory;
 #ifdef _WIN32
     _putenv("TOPSPIN_INTERP=1");
@@ -44,6 +46,11 @@ int main(void)
     put(app+0x144,1); put(model,0x222b9c); put(model+0x11c,2);
     memcpy(memory+app+0x148,world[3],12); memcpy(memory+model+0x130,world[3],12);
     memcpy(memory+model+0x170,world,sizeof world);
+    put(model+0x134,0x80000000u); /* negative zero after copying the position */
+    memcpy(memory+0x30c290,world,sizeof world);
+    memcpy(memory+0x30c250,camera,sizeof camera); memcpy(memory+0x30c2d0,clip,sizeof clip);
+    memcpy(memory+0x30c310,camera,sizeof camera); memcpy(memory+0x30c350,clip,sizeof clip);
+    put(0x25049c,0x30c2d0); put(0x2504a0,0x30c250);
     put(players,0xea941); put(players+12,0xeb664); put(esp,0x6bc4c);
     put(esp+0x30,0x6bcd2); put(esp+0x3c,0x6b9fc); put(esp+0x40,model+0x170);
     put(esp+0x44,owner); put(esp+0x48,0xf213d); put(esp+0x90,0xea98e);
@@ -56,9 +63,19 @@ int main(void)
     REQUIRE(last.pass==PC_TAG_PASS_SCENE);
     topspin_draw_observer(TOPSPIN_DRAW_MESH,model+4,esp);
     const PcFrameTag original=last;
-    REQUIRE(last.pass==PC_TAG_PASS_BALL && topspin_motion_ball(&last,copy) && !memcmp(copy,world,sizeof world));
+    REQUIRE(last.pass==PC_TAG_PASS_BALL && topspin_motion_ball(&last,&copy) &&
+            !memcmp(copy.world,world,sizeof world) && !memcmp(copy.camera,camera,sizeof camera) &&
+            !memcmp(copy.clip,clip,sizeof clip));
     topspin_draw_observer(TOPSPIN_DRAW_MESH_END,0,0);
     REQUIRE(last.pass==PC_TAG_PASS_SCENE && !(last.valid & PC_TAG_HAS_ACTOR));
+    put(0x25049c,0x30c350);
+    topspin_draw_observer(TOPSPIN_DRAW_MESH,model+4,esp);
+    REQUIRE(last.pass==PC_TAG_PASS_BALL_HELD);
+    topspin_draw_observer(TOPSPIN_DRAW_MESH_END,0,0);
+    put(0x2504a0,0x30c310); put(0x30c2d0,0);
+    topspin_draw_observer(TOPSPIN_DRAW_MESH,model+4,esp);
+    REQUIRE(last.pass==PC_TAG_PASS_BALL && topspin_motion_ball(&last,&copy) && !memcmp(copy.clip,clip,sizeof clip));
+    topspin_draw_observer(TOPSPIN_DRAW_MESH_END,0,0);
     put(esp+0x48,0xf31c3);
     topspin_draw_observer(TOPSPIN_DRAW_MESH,model+4,esp);
     REQUIRE(last.pass==PC_TAG_PASS_SCENE);
@@ -66,7 +83,7 @@ int main(void)
     put(esp+0x48,0xf213d); put(rec+0x54+0x12,0);
     topspin_motion_sample(replay,0,1);
     topspin_draw_observer(TOPSPIN_DRAW_MESH,model+4,esp);
-    REQUIRE(last.pass==PC_TAG_PASS_BALL_HELD && !topspin_motion_ball(&last,copy));
+    REQUIRE(last.pass==PC_TAG_PASS_BALL_HELD && !topspin_motion_ball(&last,&copy));
     topspin_draw_observer(TOPSPIN_DRAW_MESH_END,0,0);
     topspin_motion_sample(replay,0,0);
     put(model+0x130,0);
@@ -75,7 +92,11 @@ int main(void)
     topspin_draw_observer(TOPSPIN_DRAW_MESH_END,0,0);
     memcpy(memory+model+0x130,world[3],12); put(model+0x170,0);
     topspin_draw_observer(TOPSPIN_DRAW_MESH,model+4,esp);
-    REQUIRE(last.pass==PC_TAG_PASS_BALL_HELD && !topspin_motion_ball(&original,copy));
+    REQUIRE(last.pass==PC_TAG_PASS_BALL_HELD && topspin_motion_ball(&original,&copy));
+    topspin_draw_observer(TOPSPIN_DRAW_MESH_END,0,0);
+    put(0x30c290,0);
+    topspin_draw_observer(TOPSPIN_DRAW_MESH,model+4,esp);
+    REQUIRE(last.pass==PC_TAG_PASS_BALL_HELD && !topspin_motion_ball(&original,&copy));
     topspin_draw_observer(TOPSPIN_DRAW_MESH_END,0,0);
     puts("replay ball marks and samples ok");
     return 0;

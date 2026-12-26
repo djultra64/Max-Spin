@@ -12,7 +12,7 @@ typedef struct {
     atomic_bool busy;
     uint32_t sequence, update;
     unsigned seen, conflict;
-    float world[REPLAY_BALL_VIEWS][4][4];
+    PcReplayBall pose[REPLAY_BALL_VIEWS];
 } ReplayBallFrame;
 typedef struct { ReplayBallFrame frame[REPLAY_BALL_HISTORY]; } ReplayBallHistory;
 
@@ -29,7 +29,7 @@ static inline ReplayBallFrame *replay_ball_try(ReplayBallHistory *history, const
     return atomic_exchange_explicit(&f->busy, 1, memory_order_acquire) ? NULL : f;
 }
 
-static inline int replay_ball_publish(ReplayBallHistory *history, const PcFrameTag *t, const void *world)
+static inline int replay_ball_publish(ReplayBallHistory *history, const PcFrameTag *t, const PcReplayBall *pose)
 {
     ReplayBallFrame *f = replay_ball_try(history, t);
     if (!f) return 0;
@@ -40,22 +40,22 @@ static inline int replay_ball_publish(ReplayBallHistory *history, const PcFrameT
     }
     const unsigned bit = 1u << t->view;
     if (!(f->seen & bit)) {
-        memcpy(f->world[t->view], world, sizeof f->world[0]);
+        memcpy(&f->pose[t->view], pose, sizeof *pose);
         f->seen |= bit;
-    } else if (memcmp(f->world[t->view], world, sizeof f->world[0])) f->conflict |= bit;
+    } else if (memcmp(&f->pose[t->view], pose, sizeof *pose)) f->conflict |= bit;
     const int known = !(f->conflict & bit);
     atomic_store_explicit(&f->busy, 0, memory_order_release);
     return known;
 }
 
-static inline int replay_ball_read(ReplayBallHistory *history, const PcFrameTag *t, float world[4][4])
+static inline int replay_ball_read(ReplayBallHistory *history, const PcFrameTag *t, PcReplayBall *pose)
 {
     if (!(t->valid & PC_TAG_HAS_PASS) || t->pass != PC_TAG_PASS_BALL) return 0;
     ReplayBallFrame *f = replay_ball_try(history, t);
     if (!f) return 0;
     const int known = f->sequence == t->sequence && f->update == t->update &&
                       (f->seen & ~f->conflict & (1u << t->view));
-    if (known) memcpy(world, f->world[t->view], sizeof f->world[0]);
+    if (known) memcpy(pose, &f->pose[t->view], sizeof *pose);
     atomic_store_explicit(&f->busy, 0, memory_order_release);
     return known;
 }

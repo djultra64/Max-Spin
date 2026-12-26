@@ -56,7 +56,7 @@ static int next_flip(PcFlipSlot *s)
     return 1;
 }
 static ReplayBallHistory balls;
-static int read_ball(const PcFrameTag *t, float world[4][4]) { return replay_ball_read(&balls, t, world); }
+static int read_ball(const PcFrameTag *t, PcReplayBall *pose) { return replay_ball_read(&balls, t, pose); }
 static const PcFrameCallbacks host = { .version = PC_FRAME_TAG_VERSION, .next_flip = next_flip, .replay_ball = read_ball };
 const PcFrameCallbacks *pc_frame_callbacks(void) { return &host; }
 
@@ -1402,7 +1402,7 @@ static void check_ball(void)
 {
     const ProbeProgram saved = probe.program[1];
     enum { COLUMNS, DOTS, MISSING, PARTIAL, WRONG_VIEW, WRONG_PROJECTION, SEEK, LEAP, CUT, HELD,
-           STALE, SHADOW, MATERIAL, SINGULAR, UNSUPPORTED, FAULTS };
+           STALE, SHADOW, MATERIAL, SINGULAR, UNSUPPORTED, CAMERA_ONLY, PRODUCT, FAULTS };
     for (unsigned fault = 0; fault < FAULTS; ++fault) {
         BEGIN();
         const int dots = fault == DOTS;
@@ -1413,20 +1413,24 @@ static void check_ball(void)
             mid.step[1] = s ? b : a;
             /* Fault cases stay inside the generic 30 cm radius where possible. */
             const float spin = s && fault <= DOTS ? -1 : 1, zoom = s ? 1.2f : 1;
-            const float x = !s ? 0 : fault == LEAP ? 350 : fault <= DOTS ? 150 : 5;
+            const float x = !s ? 0 : fault == LEAP ? 350 : fault >= CAMERA_ONLY ? 1 : fault <= DOTS ? 150 : 5;
             float world[4][4] = { {spin}, {0,spin}, {0,0,1}, {x,0,0,1} };
             if (s && fault == SINGULAR) world[1][1] = 0;
             const float clip[4][4] = { {spin * zoom,0,0,x * zoom}, {0,spin}, {0,0,1,990}, {0,0,1,1000} };
+            PcReplayBall pose = { .camera = { {zoom}, {0,1}, {0,0,1,1}, {0,0,990,1000} } };
+            memcpy(pose.world, world, sizeof world);
+            for (unsigned r = 0; r < 4; ++r) for (unsigned c = 0; c < 4; ++c) pose.clip[c][r] = clip[r][c];
+            if (s && fault == PRODUCT) pose.clip[3][0] = 0;
             current = (PcFrameTag){ .version = PC_FRAME_TAG_VERSION, .phase = PC_TAG_PHASE_REPLAY, .sequence = 94 + fault,
                 .valid = PC_TAG_HAS_PHASE | PC_TAG_HAS_UPDATE | PC_TAG_HAS_SEQUENCE | PC_TAG_HAS_PASS | PC_TAG_HAS_VIEW,
                 .flags = PC_TAG_WHOLE, .pass = PC_TAG_PASS_BALL, .update = 1 + s + (s && fault == SEEK) };
             if (s && fault == CUT) current.flags |= PC_TAG_VIEW_CUT;
             if (s && fault == WRONG_VIEW) current.view = 1;
-            if (!(s && fault == MISSING)) CHECK(replay_ball_publish(&balls, &current, world), "publish");
+            if (!(s && fault == MISSING)) CHECK(replay_ball_publish(&balls, &current, &pose), "publish");
             if (s && fault == STALE) {
                 PcFrameTag later = current;
                 later.update += REPLAY_BALL_HISTORY;
-                CHECK(replay_ball_publish(&balls, &later, world) && !read_ball(&current, world), "stale world");
+                CHECK(replay_ball_publish(&balls, &later, &pose) && !read_ball(&current, &pose), "stale world");
             }
             current.view = 0;
             if (s && fault == HELD) current.pass = PC_TAG_PASS_BALL_HELD;
@@ -1435,6 +1439,7 @@ static void check_ball(void)
                 bank[96+r][c] = dots ? clip[r][c] : clip[c][r];
             memcpy(bank[100],world,sizeof world);
             if (s && fault == WRONG_PROJECTION) bank[99][0] += 30;
+            if (s && fault >= CAMERA_ONLY) bank[99][0] = 0;  /* VP instead of model times VP */
             ++bank_revision;
             for (unsigned i = 0; i < 2; ++i) {
                 const uint16_t tri[3] = {0,1,2};

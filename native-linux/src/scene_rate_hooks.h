@@ -18,7 +18,8 @@ void topspin_scene_render(void);
 void topspin_motion_connect(int detail);
 /* The executor can only read a copy published by the update thread. */
 struct PcFrameTag;
-int topspin_motion_ball(const struct PcFrameTag *tag, float world[4][4]);
+struct PcReplayBall;
+int topspin_motion_ball(const struct PcFrameTag *tag, struct PcReplayBall *pose);
 /* 1 if the worker may still write a line. The rest are counted. */
 int topspin_motion_line(void);
 /* One guest word, if all of it can be read. */
