@@ -251,6 +251,21 @@ int main(void)
     REQUIRE(last.pass==PC_TAG_PASS_BALL_CAST && topspin_motion_ball(&last,&copy) &&
             copy.light.actor==4 && !copy.light.count && !copy.ground);
     topspin_draw_observer(TOPSPIN_DRAW_MESH_END,0,0);
+    /* The list can be much longer than the set of tracked cameras. */
+    enum { director=0x33000, list=0x34000 };
+    put(app+0x499c,director); put(director,0x236774); put(director+4,app);
+    put(director+0x2c,64); put(director+0x30,list);
+    const unsigned places[]={0,4,5,31,63};
+    for (unsigned i=0; i<sizeof places/sizeof *places; ++i) {
+        const unsigned place=places[i], entry=list+place*0xa0;
+        put(entry,0x101);
+        put(esp,0xf0527); topspin_motion_view(esp,entry);
+        put(esp,0xf0716); topspin_motion_view(esp,entry);
+        if (place < 5) REQUIRE((last.valid & PC_TAG_HAS_VIEW) && last.view == place+1);
+        else REQUIRE(!(last.valid & PC_TAG_HAS_VIEW));
+    }
+    put(esp,0xf07a2); topspin_motion_view(esp,0);
+    REQUIRE((last.valid & PC_TAG_HAS_VIEW) && !last.view && last.pass==PC_TAG_PASS_OVERLAY);
     puts("replay ball marks and samples ok");
     return 0;
 }

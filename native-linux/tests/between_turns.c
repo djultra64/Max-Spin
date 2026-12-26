@@ -1498,9 +1498,59 @@ static void check_views(void)
         /* No players, no local shadows, both local shadows, only one,
          * or two flat draws into a color surface of the same format. */
         CHECK(ok == (shadow == 0 || shadow == 2), "shadow %u: %d, %s", shadow, ok, mid.why ? mid.why : "");
+        mid.still = 1;                 /* the moving body now borrows from the still view */
+        CHECK(between_shared_shadow(new) == (shadow != 0 && shadow != 2),
+              "shadow from the still view %u", shadow);
         new->cut_views = 1;
         CHECK(!between_camera(old, new, NULL) && !strcmp(mid.why, "cut"), "a cut of the first view");
     }
+    between_on = 0;
+}
+
+static void check_view_sources(void)
+{
+    BEGIN();
+    BetweenStep *a = mid.step[0], *b = mid.step[1];
+    between_on = 1;
+    for (unsigned s = 0; s < 2; ++s) {
+        BetweenStep *p = mid.step[1] = s ? b : a;
+        p->n = p->banks = p->revision = p->cut_views = p->ball_views = p->view_count = 0;
+        current = (PcFrameTag){ .valid = PC_TAG_HAS_PHASE | PC_TAG_HAS_VIEW_COUNT, .phase = PC_TAG_PHASE_REPLAY,
+                                .sequence = 1, .view_count = 2 };
+        draws(0, 2*s, 1, 0, 1, 0, 0);
+        draws(1, 2*s, 0.3, 0, 1, 0, 0);
+        /* A large depth target, flat text, projection and ball in the inset.
+         * None determines how much of the display its camera occupies. */
+        for (unsigned i = 76; i < 80; ++i) {
+            float (*k)[4] = p->bank[p->draw[i].bank];
+            k[58][0] = 255.5f;
+            k[58][1] = -511;
+        }
+        p->draw[76].shadow = 1;
+        memset(p->bank[p->draw[77].bank][99], 0, 3 * sizeof(float));
+        p->draw[78].projected = 1;
+        p->draw[79].ball = 1;
+    }
+    mid.step[0] = a;
+    between_pair(a, b, NULL);
+    b->cut_views = 2;
+    CHECK(between_camera(a, b, NULL) && (mid.still & 3u) == 2, "inset hid the main view");
+    float *viewport = b->bank[b->draw[40].bank][58];
+    viewport[0] = 320; viewport[1] = 240;
+    CHECK(!between_camera(a,b,NULL) && !strcmp(mid.why,"cut"), "missed a full-size cut");
+    viewport[0] = 96; viewport[1] = 72;
+    b->cut_views = 0;
+    for (unsigned i = 23; i < 40; ++i) a->draw[i].shadow = 1;
+    CHECK(!between_camera(a,b,NULL), "accepted a former depth pass as scenery");
+    for (unsigned i = 23; i < 40; ++i) b->draw[i].shadow = 1;
+    CHECK(!between_camera(a,b,NULL), "depth-only passes provided the main camera");
+    for (unsigned i = 0; i < 40; ++i) a->draw[i].view = b->draw[i].view = 1;
+    CHECK(!between_camera(a,b,NULL), "used an inset instead of a missing main view");
+    b->n = b->banks = b->revision = b->cut_views = 0;
+    draws(32, 4, 0.25, PC_TAG_VIEW_CUT, 1, 0, 0);
+    between_ball_part(b, &current, NULL, 0);
+    CHECK(b->n == 40 && b->draw[0].view == BT_VIEWS-1 && !(b->cut_views & 1u) && !(b->ball_views & 1u),
+          "camera 32 changed the main view");
     between_on = 0;
 }
 
@@ -1599,6 +1649,10 @@ static void check_camera_search(void)
     CHECK(!between_camera_of(a, b, 0, NULL) && !strcmp(mid.why, "cut"), "upper median at the cut");
     a->bank[0][96][3] = nextafterf(0.2f, 0.0f);
     CHECK(between_camera_of(a, b, 0, NULL), "motion below the cut");
+    b->draw[0].dots = 0;
+    CHECK(!between_scenery(b,&b->draw[0]), "flat transposed transform");
+    b->bank[0][98][3] = 1;
+    CHECK(between_scenery(b,&b->draw[0]), "perspective transposed transform");
 }
 
 static void check_actor_geometry(void)
@@ -2265,6 +2319,7 @@ int main(void)
     check_prepare();
     check_live();
     check_views();
+    check_view_sources();
     check_matching();
     check_camera_search();
     check_actor_geometry();

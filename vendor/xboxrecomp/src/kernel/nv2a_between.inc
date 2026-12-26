@@ -486,11 +486,18 @@ static uint64_t between_actor_key(uint64_t key, const ProbeProgram *program, con
     return key;
 }
 
+/* The director can name 64 cameras. An untracked one must never wrap
+ * onto the main view, its cut flag or its ball. */
+static unsigned between_view(const PcFrameTag *t)
+{
+    return (t->valid & PC_TAG_HAS_VIEW) && t->view < BT_VIEWS - 1 ? t->view : BT_VIEWS - 1;
+}
+
 /* Count even a material whose program we cannot move. One such member
  * rules out shifting any of the others in this view. */
 static void between_ball_part(BetweenStep *s, const PcFrameTag *t, const ProbeProgram *p, unsigned group)
 {
-    const unsigned view = t->view & 31u;
+    const unsigned view = between_view(t);
     if (!(s->ball_views & (1u << view))) {
         s->ball_views |= 1u << view;
         memset(s->ball[view], 0, sizeof s->ball[view]);
@@ -502,7 +509,7 @@ static void between_ball_part(BetweenStep *s, const PcFrameTag *t, const ProbePr
         if (!cb->replay_ball || !cb->replay_ball(t, &b->pose)) b->bad = 1;
     }
     if (pc_ball_held(t->pass) ||
-        !p || p->kind != IP_RIGID || !(t->valid & PC_TAG_HAS_VIEW) ||
+        !p || p->kind != IP_RIGID || view == BT_VIEWS - 1 ||
         (t->valid & PC_TAG_HAS_ACTOR) || view != t->view || !between_identified(t) ||
         !(t->flags & PC_TAG_WHOLE) || t->phase != PC_TAG_PHASE_REPLAY ||
         t->sequence != s->sequence || t->update != s->update ||
@@ -536,7 +543,7 @@ static void between_draw(const float *vertices, uint32_t count, uint32_t used, u
      * jump is marked as a cut at its own step. */
     s->placed |= (t->valid & PC_TAG_HAS_SHOT) != 0;
     if (t->valid & PC_TAG_HAS_VIEW_COUNT && t->view_count > s->view_count) s->view_count = t->view_count;
-    if (t->valid & PC_TAG_HAS_VIEW && t->flags & PC_TAG_VIEW_CUT) s->cut_views |= 1u << (t->view & 31u);
+    if (t->valid & PC_TAG_HAS_VIEW && t->flags & PC_TAG_VIEW_CUT) s->cut_views |= 1u << between_view(t);
     /* The renderer still repeats these commands with the original's
      * constants. Never use the HUD to estimate a camera or animate it. */
     if ((t->valid & PC_TAG_HAS_PASS) && t->pass == PC_TAG_PASS_OVERLAY) return;
@@ -577,7 +584,7 @@ static void between_draw(const float *vertices, uint32_t count, uint32_t used, u
         memcpy(s->bank[s->banks-1]+BT_POSE_ROWS, bank+BT_POSE_ROWS,
                (NV2A_VSH_CONSTANTS-BT_POSE_ROWS) * sizeof *bank);
     }
-    const unsigned view = t->valid & PC_TAG_HAS_VIEW ? t->view & 31u : 31u;
+    const unsigned view = between_view(t);
     /* A sorted copy can change slot. Its mesh key must be independent of
      * the slot. Light source and trail age are established separately. */
     const unsigned pass = ball && group >= PC_BALL_TRAIL ? PC_TAG_PASS_BALL_TRAIL :
@@ -735,6 +742,18 @@ static int between_order(const void *a, const void *b)
     return (x > y) - (x < y);
 }
 
+/* A depth target can exceed the size of the whole screen. Neither its
+ * viewport nor a flat overlay says anything about the camera. Read only
+ * the three coefficients of w used by between_deep, in either layout. */
+static int between_scenery(const BetweenStep *s, const BetweenDraw *d)
+{
+    if (d->kind != IP_RIGID || d->actor || d->ball || d->shadow || d->projected) return 0;
+    const float (*m)[4] = &s->bank[d->bank][d->base];
+    const double depth = d->dots ? fabs(m[3][0]) + fabs(m[3][1]) + fabs(m[3][2])
+                                 : fabs(m[0][3]) + fabs(m[1][3]) + fabs(m[2][3]);
+    return depth > 1e-9 && isfinite(depth);
+}
+
 /* The camera's half step in one view. Everything that stands still moves by the
  * same change of clip space, wherever it is and in view or not. So one matrix
  * must take the new matrix of most draws to the old one. Players do not count.
@@ -750,10 +769,10 @@ static int between_camera_of(const BetweenStep *old, const BetweenStep *now, uns
     for (uint32_t i = 0; i < now->n; ++i) {
         if (!(i & 255u) && !between_search_room(search)) return 0;
         const BetweenDraw *d = &now->draw[i];
-        double m[4][4];
-        if (d->view != view || d->pair == BT_NONE || d->kind != IP_RIGID || d->actor || d->ball) continue;
-        between_matrix(now, d, m);
-        if (between_deep(m)) tried[pairs] = 0, list[pairs++] = (uint16_t)i;
+        if (d->view != view || d->pair == BT_NONE || !between_scenery(now,d) ||
+            !between_scenery(old,&old->draw[d->pair])) continue;
+        tried[pairs] = 0;
+        list[pairs++] = (uint16_t)i;
     }
     mid.camera_of.pairs = pairs;
     if (pairs < 24) {
@@ -824,8 +843,8 @@ static double between_area(const BetweenStep *s, const BetweenDraw *d)
     return fabs((double)s->bank[d->bank][58][0] * s->bank[d->bank][58][1]);
 }
 
-/* A still view can borrow a shadow from a moving view. In doubles a local
- * shadow for one player does not account for the other player's shadow. */
+/* Either view can borrow the other's shadow. In doubles a local shadow
+ * for one player does not account for the other player's shadow. */
 static int between_shared_shadow(const BetweenStep *now)
 {
     uint32_t players[256] = {0}, shadows[256] = {0};
@@ -839,9 +858,12 @@ static int between_shared_shadow(const BetweenStep *now)
         views[d->actor] |= 1u << d->view;
         views[0] |= 1u << d->view;      /* also keep the whole-view veto */
     }
-    if (!(shadows[0] & ~mid.still) || !(players[0] & mid.still)) return 0;
-    for (unsigned a = 0; a < 256; ++a)
-        if ((shadows[a] & ~mid.still) && (players[a] & mid.still & ~shadows[a])) return 1;
+    if (!shadows[0] || !players[0]) return 0;
+    for (unsigned a = 0; a < 256; ++a) {
+        const uint32_t borrowed = players[a] & ~shadows[a];
+        if (((shadows[a] & ~mid.still) && (borrowed & mid.still)) ||
+            ((shadows[a] & mid.still) && (borrowed & ~mid.still))) return 1;
+    }
     return 0;
 }
 
@@ -861,8 +883,13 @@ static int between_camera(const BetweenStep *old, BetweenStep *now, BetweenSearc
     for (uint32_t i = 0; i < now->n; ++i) mid.views |= 1u << now->draw[i].view;
     const uint32_t drawn_views = mid.views;   /* including meshes without a named view */
     mid.views &= ~unnamed;
-    if (!now->view_count && now->phase == PC_TAG_PHASE_REPLAY) {
+    if (now->phase == PC_TAG_PHASE_REPLAY && (!now->view_count ||
+        (now->view_count == 1 ? (mid.views & ~1u) != 0 : !(mid.views & 1u)))) {
         mid.why = "views not known";
+        return 0;
+    }
+    if (now->cut_views & 1u) {
+        mid.why = "cut";
         return 0;
     }
     if (now->view_count <= 1 && !(mid.views & (mid.views - 1)) && (!now->ball_views || mid.views == 1)) {
@@ -875,23 +902,28 @@ static int between_camera(const BetweenStep *old, BetweenStep *now, BetweenSearc
     for (uint32_t i = 0; i < now->n; ++i) {
         const BetweenDraw *d = &now->draw[i];
         if (d->view == BT_VIEWS - 1) continue;
-        area[d->view] = fmax(area[d->view], between_area(now, d));
-        most = fmax(most, area[d->view]);
+        const double size = between_area(now, d);
+        if (!(size > area[d->view]) || !isfinite(size) || !between_scenery(now,d)) continue;
+        area[d->view] = size;
+        if (size > most) most = size;
     }
     int found = 0;
     for (unsigned v = 0; v < BT_VIEWS - 1; ++v) {
         if (!(mid.views & (1u << v))) continue;
+        /* EB620 draws the full scene in view zero. A large or equally
+         * sized inset cannot stand in for it. */
+        const int required = v == 0 || area[v] >= most;
         if (now->cut_views & (1u << v)) {
             mid.still |= 1u << v;
-            if (area[v] < most) continue;
+            if (!required) continue;
             mid.why = "cut";
             return 0;
         }
         if (!between_camera_of(old, now, v, search)) {
-            if (search && search->stop) return 0;
+            if (required || (search && search->stop)) return 0;
             mid.still |= 1u << v;
         }
-        else found |= area[v] >= most;
+        else found |= required;
     }
     if (!found) {
         if (!mid.views) mid.why = "views not known";

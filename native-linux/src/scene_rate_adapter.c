@@ -690,7 +690,7 @@ static void observe_insets(uint32_t app)
 static void enter(uint32_t view, uint32_t pass)
 {
     m.ball_depth = m.view_stack = 0;
-    const int known = pass && view != UNKNOWN_VIEW;
+    const int known = pass && view < VIEWS;
     m.view = view < VIEWS ? (int)view : -1;
     m.current = m.subject = -1;
     m.tag.view = known ? view : 0;
@@ -700,7 +700,7 @@ static void enter(uint32_t view, uint32_t pass)
     if (pass) m.tag.valid |= PC_TAG_HAS_PASS;
     if (known) m.tag.valid |= PC_TAG_HAS_VIEW;
     m.tag.flags &= ~(PC_TAG_VERIFIED_SCENE | PC_TAG_VIEW_CUT);
-    if (known && view && view < VIEWS && s.camera[view].cut_at == m.serial) m.tag.flags |= PC_TAG_VIEW_CUT;
+    if (known && view && s.camera[view].cut_at == m.serial) m.tag.flags |= PC_TAG_VIEW_CUT;
     mark();
 }
 
