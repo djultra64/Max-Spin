@@ -16,6 +16,7 @@ wsi_cflags= wsi_libs=
 if [ "$wsi" = 1 ]; then
     wsi_cflags="-DREPLAY_RASTER_WSI=1 $(pkg-config --cflags sdl3)"
     wsi_libs=$(pkg-config --libs sdl3)
+    wsi_libs="$wsi_libs -Wl,--wrap=vkCreateFramebuffer -Wl,--wrap=vkCmdBlitImage"
     wsi_libs="$wsi_libs -Wl,--wrap=vkCreateDevice -Wl,--wrap=vkGetPhysicalDeviceProperties"
     wsi_libs="$wsi_libs -Wl,--wrap=vkQueueSubmit -Wl,--wrap=vkWaitForFences -Wl,--wrap=vkCreateSemaphore -Wl,--wrap=vkDestroySemaphore"
     wsi_libs="$wsi_libs -Wl,--wrap=vkGetPhysicalDeviceSurfaceCapabilitiesKHR -Wl,--wrap=vkGetPhysicalDeviceSurfacePresentModesKHR"

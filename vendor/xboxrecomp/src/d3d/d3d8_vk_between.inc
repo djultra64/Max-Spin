@@ -1570,6 +1570,21 @@ static int between_keep_begin(int have)
     return 0;
 }
 
+/* Only the title may allocate the area filter or drain for a new size.
+ * Once reduce_make or reduce_image has remembered a failure, window_blit
+ * already uses a linear blit for that output. Both pictures can use it. */
+static int between_output_ready(void)
+{
+    VkOffset3D to[2];
+    present_rect(vk.swap_ext.width, vk.swap_ext.height, to);
+    const uint32_t width = (uint32_t)(to[1].x - to[0].x), height = (uint32_t)(to[1].y - to[0].y);
+    if (!width || !height || vk.device_failed) return 0;
+    if (output_choose(width, height) != OUTPUT_AREA) return 1;
+    if (!reduce.ready) return reduce.tried;
+    return (reduce.width == width && reduce.height == height) ||
+           (reduce.refused_width == width && reduce.refused_height == height);
+}
+
 /* Whether the window can take the picture in between as well. The title's has
  * an image already. The other one waits for nothing. */
 static int between_pair_begin(uint32_t *image)
@@ -1579,11 +1594,7 @@ static int between_pair_begin(uint32_t *image)
         between.refusal = "the last one is not finished";
         return 0;
     }
-    VkOffset3D to[2];
-    present_rect(vk.swap_ext.width, vk.swap_ext.height, to);
-    const uint32_t width = (uint32_t)(to[1].x - to[0].x), height = (uint32_t)(to[1].y - to[0].y);
-    if (output_choose(width, height) == OUTPUT_AREA &&
-        (!reduce.ready || reduce.width != width || reduce.height != height)) {
+    if (!between_output_ready()) {
         between.refusal = "window size";
         return 0;
     }
@@ -1771,12 +1782,7 @@ static PcVkResult between_present(PcVkFrame *frame)
     const FrameSlot *slot = vk.slot_count == 2 && vk.work->serial ? &vk.slots[vk.work == vk.slots] : vk.work;
     if (slot->serial && !between_fence_ready(slot->fence)) return between_skip("slot in use");
     if (!between_done(0)) return between_skip("the last one is not finished");
-    VkOffset3D to[2];
-    present_rect(vk.swap_ext.width, vk.swap_ext.height, to);
-    const uint32_t width = (uint32_t)(to[1].x - to[0].x), height = (uint32_t)(to[1].y - to[0].y);
-    if (output_choose(width, height) == OUTPUT_AREA &&
-        (!reduce.ready || reduce.width != width || reduce.height != height))
-        return between_skip("window size");
+    if (!between_output_ready()) return between_skip("window size");
     VkResult r = vkAcquireNextImageKHR(vk.dev, vk.swap, 0, between.acquired, VK_NULL_HANDLE, &image);
     if (r != VK_SUCCESS && r != VK_SUBOPTIMAL_KHR) {
         if (r == VK_ERROR_OUT_OF_DATE_KHR) vk.must_replace_swap = 1;

@@ -214,6 +214,7 @@ target_compile_definitions(topspin_vulkan_replay_raster PRIVATE REPLAY_RASTER_WS
 target_sources(topspin_vulkan_replay_raster PRIVATE src/frame_capture.c src/black_frame_watch.c)
 target_link_libraries(topspin_vulkan_replay_raster PRIVATE SDL3::SDL3)
 target_link_options(topspin_vulkan_replay_raster PRIVATE
+    -Wl,--wrap=vkCreateFramebuffer -Wl,--wrap=vkCmdBlitImage
     -Wl,--wrap=vkCreateDevice
     -Wl,--wrap=vkGetPhysicalDeviceProperties
     -Wl,--wrap=vkQueueSubmit -Wl,--wrap=vkWaitForFences -Wl,--wrap=vkCreateSemaphore -Wl,--wrap=vkDestroySemaphore

@@ -1,10 +1,13 @@
 /* Link-time WSI responses and real presentation on a hidden test window.
  * The real driver receives its supported modes and extents. Own work: djultra64. */
 #include <vulkan/vulkan.h>
+#include "pc_fixed_shaders.h"
 #include "kernel/pc_between_options.h"
 static struct {
     int active, minimized, report_only, acquisition, presentation, scripted_modes;
     unsigned chains, acquired, queued, clears, max_images, min_images;
+    int reject_filter;
+    unsigned filter_creates, linear;
     VkExtent2D actual;
     VkPresentModeKHR selected;
     unsigned images;
@@ -103,6 +106,26 @@ WSI_WRAP(void, vkCmdClearColorImage,
 {
     if (resize_test.active) ++resize_test.clears;
     __real_vkCmdClearColorImage(cmd, image, layout, color, count, range);
+}
+/* Fail only the first allocation of the output-sized area filter. Other
+ * framebuffers and all blits belong to the real driver. */
+WSI_WRAP(VkResult, vkCreateFramebuffer,
+         (VkDevice dev, const VkFramebufferCreateInfo *info, const VkAllocationCallbacks *alloc, VkFramebuffer *fb))
+{
+    if (resize_test.reject_filter && info->attachmentCount == 1 && info->width == resize_test.actual.width &&
+        info->height == resize_test.actual.height && !resize_test.filter_creates++)
+        return VK_ERROR_OUT_OF_DEVICE_MEMORY;
+    return __real_vkCreateFramebuffer(dev, info, alloc, fb);
+}
+WSI_WRAP(void, vkCmdBlitImage,
+         (VkCommandBuffer cmd, VkImage from, VkImageLayout src, VkImage to, VkImageLayout dst, uint32_t count,
+          const VkImageBlit *regions, VkFilter filter))
+{
+    if (resize_test.reject_filter && count == 1 && filter == VK_FILTER_LINEAR &&
+        regions[0].srcOffsets[1].x == 2560 && regions[0].srcOffsets[1].y == 1440 &&
+        regions[0].dstOffsets[1].x == (int32_t)resize_test.actual.width &&
+        regions[0].dstOffsets[1].y == (int32_t)resize_test.actual.height) ++resize_test.linear;
+    __real_vkCmdBlitImage(cmd, from, src, to, dst, count, regions, filter);
 }
 #undef WSI_WRAP
 
@@ -243,6 +266,74 @@ static int window_kept(void)
     SDL_Quit();
     printf("kept originals: %u chains, %u acquires, %u queued, %u checks failed\n",
            resize_test.chains, resize_test.acquired, resize_test.queued, failures);
+    return failures != 0;
+}
+
+static int filter_bank(uint32_t id, int light, const float **bank)
+{
+    static const float middle[192 * 4] = {0};
+    if (light || id != 1) return 0;
+    *bank = middle;
+    return 1;
+}
+
+/* Both ways of showing a picture in between must use the same fallback
+ * as the original. The test makes its own small, hidden SDL window. */
+static int window_filter(void)
+{
+    SDL_Window *window = change_window(0);
+    if (!window) return 2;
+    pc_vk_between_pairs(1);
+    if (!start_device(&modes[3])) return 2;
+    static const char shader[] = VS_OUT_DECL
+        "cbuffer C : register(b1) { float4 c[192]; };\n"
+        "VS_OUT main(float4 p : ATTR0) { VS_OUT o = (VS_OUT)0;\n"
+        "o.pos = float4(p.xy + c[97].xy, 0.25, 1); o.diffuse = float4(1,0,0,1); return o; }";
+    static const float right[192 * 4] = { [97 * 4] = 0.5f };
+    static const float vertices[] = {-0.2f,-0.2f,0,1, 0.2f,-0.2f,0,1, 0,0.2f,0,1};
+    static const uint16_t indices[] = {0,1,2};
+    PcVkMesh mesh = {PC_VK_TRIANGLES, 0xA5510020, 1, shader, right, 1, 1, {1,1}, vertices, 3, indices, 3, 1, NULL};
+    D3D8VkTarget target = surface(0x80100000u, 640, 480, 0);
+    target.zeta = 0x80500000u;
+    target.zeta_pitch = target.color_pitch;
+    pc_vk_keep_draws(1);
+    for (unsigned id = 1; id <= 4; ++id) {
+        CHECK(d3d8_vk_rt_select(&target) == 1, "target");
+        device->lpVtbl->Clear(device, 0, NULL, D3DCLEAR_TARGET | D3DCLEAR_ZBUFFER | D3DCLEAR_STENCIL,
+                              0xFF00FF00u, 1.0f, 0);
+        mesh.constant_revision = id;
+        CHECK(pc_vk_draw_mesh(&mesh) == PC_VK_MESH_DRAWN, "triangle");
+        pc_vk_stage_display(target.color);
+        pc_vk_finish_draws();
+        if (id >= 3) {
+            PcVkBetweenCost cost;
+            CHECK(pc_vk_draw_between(filter_bank, 0, &cost) == PC_VK_BETWEEN_DRAWN,
+                  "%u: draw refused: %s", id, pc_vk_between_refusal());
+            if (id == 3) {
+                pc_vk_identify_between(id - 1);
+                CHECK(pc_vk_present_between(NULL) == PC_VK_QUEUED, "standalone: %s", pc_vk_between_refusal());
+            } else pc_vk_between_keep(SDL_GetTicksNS() + 16666667u);
+        }
+        resize_test.reject_filter = 1;
+        pc_vk_identify_present(id);
+        CHECK(pc_vk_select_display(target.color) == 1, "original");
+        const PcVkResult result = pc_vk_present(NULL);
+        if (id == 4) {
+            CHECK(result == PC_VK_KEPT && pc_vk_between_took(), "paired: %s", pc_vk_between_refusal());
+            CHECK(pc_vk_show_later() == 1, "original after the pair");
+        } else CHECK(result == PC_VK_QUEUED, "original %u", id);
+        if (id == 1 && !pc_vk_can_keep()) {
+            fprintf(stderr, "Window cannot hold an original\n");
+            return 77;
+        }
+    }
+    CHECK(resize_test.filter_creates == 1, "area framebuffer attempted %u times", resize_test.filter_creates);
+    CHECK(resize_test.linear == 6 && resize_test.queued == 6, "expected four originals and two intermediates");
+    pc_vk_shutdown();
+    SDL_DestroyWindow(window);
+    SDL_Quit();
+    printf("filter recovery: %u creation attempts, %u linear blits, %u queued, %u checks failed\n",
+           resize_test.filter_creates, resize_test.linear, resize_test.queued, failures);
     return failures != 0;
 }
 

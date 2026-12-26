@@ -591,6 +591,7 @@ int main(int argc, char **argv)
     if (argc == 2 && !strcmp(argv[1], "limit-minimum")) return limited_device(6);
     if (argc == 2 && !strcmp(argv[1], "window-changes")) return window_changes(0,0);
     if (argc == 2 && !strcmp(argv[1], "window-kept")) return window_kept();
+    if (argc == 2 && !strcmp(argv[1], "window-filter")) return window_filter();
     if (argc == 2 && !strcmp(argv[1], "window-init-loss")) return window_changes(1,0);
     if (argc == 2 && !strcmp(argv[1], "window-host-wait")) return window_changes(0,1);
     if (argc == 2 && !strcmp(argv[1], "window-pacing")) return sample_pacing(1);
@@ -629,6 +630,7 @@ int main(int argc, char **argv)
     fprintf(stderr, "usage: %s guest720|guest900|guest1080|ssaa720|ssaa900|ssaa1080|guest1440|guest1800|guest2160|ssaa1440|ssaa1800|ssaa2160|fractional-clip|native-canvas"
 #ifdef REPLAY_RASTER_WSI
             "|window-fit|window-tiny|window-4x3|window-ssaa|window-changes|window-pacing|gpu-pacing"
+            "|window-kept|window-filter"
             "|window-init-loss|window-host-wait|window-scanout|window-scanout-covered|window-scanout-steered"
 #endif
             "\n", argv[0]);
