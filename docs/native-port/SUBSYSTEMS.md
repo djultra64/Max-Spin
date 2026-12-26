@@ -41,7 +41,10 @@ a `3E5E8` queda fuera de la estimación de movimiento.
 depende de la imagen verificada, la cola, el reloj y el envío de comandos.
 En `nv2a_between.inc` se cotejan la fase, la secuencia y la actualización
 del dibujo con las del original completo. El paneo inicial se reconoce por
-los cambios de búfer solo hasta la primera secuencia del partido. En
+los cambios de búfer solo hasta la primera secuencia del partido.
+`BT_OPENING_CALM` se aplica solo al inicio de `PC_FRAME_PAN_MATCH`, antes
+del primer intento y sin incidentes de reloj ni de presentación. Cada
+original atrasado reinicia la espera. En
 `d3d8_vk_between.inc` se comprueba la ventana en la entrega del original
 reservado. Si se retira la imagen, se reutiliza con su semáforo o se elimina
 junto con la cadena de presentación.

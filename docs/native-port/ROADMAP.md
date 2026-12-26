@@ -8,6 +8,9 @@ y las escenas entre puntos conservan los 30 pasos del original. Adaptive
 escenas y las repeticiones. Esta versión de desarrollo lo selecciona al
 crear un perfil. Una preferencia existente sin la clave conserva Pan only.
 La introducción con cambios de velocidad de simulación sigue en diagnóstico.
+En el paneo del estadio, distinguir el final de la carga, la preparación
+de superficies, el primer intento y el primer turno ocupado. Comparar
+cuántos pasos separan estos hitos en los registros de ambos sistemas.
 
 Antes de publicar con Adaptive en perfiles nuevos, contrastar los registros
 de las partidas del usuario en ambos sistemas. Comprobar también la fila de

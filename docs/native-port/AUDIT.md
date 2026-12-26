@@ -42,6 +42,14 @@ terminan en una pose fija. `12C7E0` vuelve a escribir el penúltimo paso
 antes del incremento común. El siguiente dibujo de esa pose ya no puede
 ser el segundo extremo de un par.
 
+**G08 · Paneo de entrada.** En W1 hubo 2585 imágenes intermedias para
+2645 pasos de cámara. La pausa tras la carga ocupó los pasos 62 a 67.
+Los dos primeros tenían −7339 y 2814 µs libres. Los cuatro restantes
+tenían entre 9142 y 9381 µs. El 68 necesitó preparar superficies y el
+69 añadió una imagen. En otros tres registros los cuatro últimos pasos
+de esta pausa también disponían de más de 8 ms. La revisión 30 permite
+evaluar la entrega antes sin omitir el control de cortes ni de plazos.
+
 **G08 · Giros de la raqueta.** El promedio de dos orientaciones de un
 objeto rígido acorta los ejes perpendiculares al giro. Con un cuarto de
 vuelta la longitud intermedia baja a 0,707 de la original. También se

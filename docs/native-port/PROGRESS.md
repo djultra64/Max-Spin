@@ -75,6 +75,11 @@ esa pausa. Una espera causada por la propia interpolación sigue deteniendo
 los intentos en la escena. Cada repetición vuelve a calcular el margen de
 entrega y cede el refresco al primer fotograma jugable si lo comparten.
 
+En el [paneo inicial](VALIDATION.md#cadencia-revisión-30), un retraso de
+carga anterior a todo intento deja pasar dos originales puntuales antes
+de volver a evaluar el presupuesto. Tras el primer intento se conserva
+la pausa habitual de seis. El reloj de simulación permanece igual.
+
 En repeticiones, si el original termina con margen y se descarta la imagen
 adicional por su coste previsto, la pausa posterior dura como máximo dos
 pasos. Los plazos vencidos mantienen la pausa progresiva. Al cambiar de

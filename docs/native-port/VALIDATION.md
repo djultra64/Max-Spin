@@ -2,6 +2,22 @@
 
 ## Versión 0.3.0
 
+### Cadencia, revisión 30
+
+En `5e6dcff`, `between_turns` terminó con cero errores en Windows con
+Clang y en Linux con GCC 16.2.1. Se representaron el paneo sin etiquetas
+de partido y varios originales que tardaban 34 ms. Un nuevo retraso antes
+de terminar los dos pasos puntuales reinició la espera. La primera imagen
+adicional se entregó en el tercero. Tras un intento de interpolación o
+una incidencia del reloj siguieron siendo necesarios seis pasos antes
+de reintentar. En Windows, antes del ajuste, el ensayo no recuperaba el
+paneo en el tercer paso. No se midió el tiempo real de carga.
+
+La declaración de `between_bone` recibe ahora un puntero a filas de cuatro
+componentes. GCC con `-O2` compiló sin la advertencia de la revisión 29.
+Se mantuvo la equivalencia de los ocho bancos. El comprobador de paridad
+aceptó las 33 capacidades declaradas.
+
 ### Cadencia, revisión 29
 
 En el objeto optimizado de Windows, la captura anterior pedía `0xc00`
