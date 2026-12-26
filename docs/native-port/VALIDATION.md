@@ -2,6 +2,28 @@
 
 ## Versión 0.3.0
 
+### Cadencia, revisión 42
+
+`topspin_vulkan_replay_raster window-filter` inyecta un rechazo al
+crear el framebuffer del filtro de área. El resto de las operaciones,
+incluidas las copias y las presentaciones, usa el dispositivo real.
+La ventana SDL oculta mide 320 × 180, el lienzo 2560 × 1440. MAILBOX
+dispone de cuatro imágenes.
+
+| Sistema | Intentos de reserva | Copias lineales | Presentaciones en cola | Fallos de comprobación |
+| --- | ---: | ---: | ---: | ---: |
+| Windows antes, GeForce RTX 2060 | 1 | 4 | 4 | 3 |
+| Windows después, GeForce RTX 2060 `98960000` | 1 | 6 | 6 | 0 |
+| Linux Wayland, Radeon RX 9070 XT RADV `06803002` | 1 | 6 | 6 | 0 |
+
+Antes, la presentación individual y la presentación en pareja devolvían
+`window size`. Después, los cuatro originales y las dos intermedias
+llegaron a la cola. `reduce_failed=6` cuenta imágenes que usaron el
+respaldo tras el único rechazo. RADV emitió su aviso de conformidad.
+Coincidieron las 33 declaraciones y los cuatro parches de Windows.
+El caso no mide la separación entre refrescos ni provoca pérdida de
+dispositivo o un fallo de creación del pipeline.
+
 ### Cadencia, revisión 41
 
 En Windows el caso reproducido en `between_turns` esperaba seis pasos

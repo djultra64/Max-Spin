@@ -241,6 +241,10 @@ estaban. Los bordes de los asientos y algunas flores conservan los escalones
 pintados en la textura. El nuevo contorno solo se aprecia en plantas vistas muy de
 cerca. A distancia normal o con salida de 1080p no hay cambio visible.
 
+Si falla el filtro de área, las [dos rutas intermedias](VALIDATION.md#cadencia-revisión-42)
+usan la misma copia lineal que el original. La preparación de un nuevo
+tamaño sigue correspondiendo a la presentación del original.
+
 **0.3.0 · Mapa de Carrera y ventanas de repetición.** Se corrigió la proyección
 del mapa a 16:9, la lámina negra de entrada cubre toda la pantalla y el título
 de la región recupera su ancho. La página de ayuda del mapa sigue clara y con

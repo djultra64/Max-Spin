@@ -213,8 +213,12 @@ Choose 720p, 900p, 1080p, 1440p, 1800p or 2160p. SSAA 2×2 doubles each
 dimension before presentation and is available at all six. In a 1080p SSAA
 session the primary canvas is 3840 × 2160, and in a 2160p session it is
 7680 × 4320. The size of the window and any letterboxing are separate from that
-canvas. When the canvas is larger than the picture on screen, an area filter
-reduces it, so every canvas pixel counts.
+canvas. An exact reduction by half uses a linear filter. Other reductions
+from canvases taller than 1080 lines use an area filter when available.
+If the driver cannot create it, original and interpolated frames use the
+same linear filter. The log reports the fallback under `[OUTPUT]`.
+`reduce_failed` counts images using that fallback. A single allocation
+failure can affect several images.
 
 At startup Max Spin checks the selected Vulkan adapter. It measures the
 storage required for the menu, scene and replay targets, including depth

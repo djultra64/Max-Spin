@@ -17,6 +17,11 @@ descartados. `nv2a_between_hold.h` limita la entrega al siguiente pulso real.
 predicciones si detecta frecuencia variable. El ritmo de simulación de E06
 se mantiene independiente de las imágenes añadidas por G08.
 
+`between_output_ready` consulta la decisión de `reduce_make` para el
+dispositivo y la de `reduce_image` para el tamaño de salida. La imagen
+intermedia, tanto por separado como en pareja, solo usa un filtro ya
+preparado o una ruta que `window_blit` puede ejecutar sin reservarlo.
+
 `between_return` sigue la salida de una repetición que cedió el turno
 al primer original de un partido. Comprueba el turno, la pantalla y la
 recepción del original previo. `pc_vk_live_part` aprovecha dos buffers

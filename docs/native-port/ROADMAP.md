@@ -44,6 +44,11 @@ primeros originales y los siguientes, incluido el final de las 30 imágenes
 de transición. Comprobar que un intervalo largo no se desplace al primer
 intercambio. Separar los monitores sin datos fiables.
 
+Si aparece `[OUTPUT]` con el filtro lineal de respaldo, contrastar
+`output=linear` y `reduce_failed` con las imágenes aceptadas. Al cambiar
+de tamaño comprobar por separado que la presentación del original puede
+preparar la reducción de área para la nueva ventana.
+
 Antes de publicar con Adaptive en perfiles nuevos, contrastar los registros
 de las partidas del usuario en ambos sistemas. Comprobar también la fila de
 interpolación con un menú ya preparado y con uno nuevo. En escenas, verificar que la

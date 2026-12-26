@@ -29,6 +29,12 @@ antes del refresco. La decisión usa la frecuencia activa del monitor,
 independiente de los 30 pasos de una repetición. Una frecuencia desconocida
 o el primer intervalo aislado del controlador no justifican el veto.
 
+**G08 · Reducción de ventana.** Tras fallar la reserva del filtro de
+área, el original usaba la copia lineal. La comprobación previa de
+ambas rutas intermedias exigía el filtro que el renderizador ya no
+volvería a reservar para ese tamaño. Esto producía un rechazo persistente
+por tamaño incluso sin cambiar de ventana.
+
 **G08 · Regreso a la cancha.** Diez de once salidas de una repetición
 en la traza W1 anterior dejaron dos refrescos entre los dos primeros
 originales, aunque la ventana los recibió con unos 17 ms de separación.
