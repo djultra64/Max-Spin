@@ -2,6 +2,18 @@
 
 ## Versión 0.3.0
 
+### Cadencia, revisión 15
+
+En `73a8c57`, `between_turns.c` terminó con `ok, 0 errors` y salida 0 en
+Windows (Clang UCRT64) y Linux (GCC 16.2.1). El caso de CPU comprueba los
+empates, colisiones de claves, candidatos ya asignados y límites de 30 y
+150 cm, además de la mediana de cámara junto al umbral de corte.
+Interrumpe un grupo de 400 dibujos al cambiar de pantalla. Durante
+una pausa conserva las 40 poses sin asignar identificadores de repetición.
+Al reanudar, vuelve a asignarlos y descarta la imagen al vencer el plazo.
+El registro indica `not searched` e `interrupted`, respectivamente, sin
+una segunda inspección de superficies. El caso no dibuja ni mide FPS.
+
 ### Cadencia, revisión 14
 
 En `08a0728`, el caso de CPU `between_turns.c` y la prueba de ventana

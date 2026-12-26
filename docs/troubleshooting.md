@@ -480,7 +480,7 @@ ones a bug report may ask for:
 | `TOPSPIN_INTERP_REPLAY` | `1` | With `TOPSPIN_INTERP=1`, `0` leaves replays at 30 images per second. |
 | `TOPSPIN_INTERP_ROOM_US` | not set | For tests, with `TOPSPIN_INTERP`: holds every step outside replays back until only this many microseconds, and up to 3000 more, are left for the picture in between. `1800-3400` sets the least and the most. `5000` is what a slower card has in close-ups. |
 | `TOPSPIN_INTERP_PHASE_US` | not set | For tests, with `TOPSPIN_INTERP=1`: replays take the display for one that refreshes this many microseconds after each beat of the game's clock, whatever the driver tells. `1400:1600` also hands their pictures over up to 1600 microseconds late. |
-| `TOPSPIN_INTERP_LOG` | `0` | With `TOPSPIN_INTERP`, `1` writes a `[BETWEEN-STEP]` line for every image of these passages and of replays: whether a picture was shown before it, everything that spoke against one, and the draw that did. |
+| `TOPSPIN_INTERP_LOG` | `0` | With interpolation enabled, `1` writes a `[BETWEEN-STEP]` line for each original in a passage. Read `done` for the outcome. A skipped camera search says `not searched`, a stopped one says `interrupted`, and an unexamined draw list says `not checked`. The log reports only work done for that step. |
 | `TOPSPIN_REPLAY_TRACE` | `0` | `1` adds the detailed lines about cameras and players in replays. |
 | `TOPSPIN_INPUT_STATUS` | `0` | `1` records focus, controllers and the first button press. |
 | `TOPSPIN_SCENE_TRACE` | `0` | `1` records the menu scene and the dialogs above it. |

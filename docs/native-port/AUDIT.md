@@ -32,6 +32,11 @@ En ambos casos la revisión 14 cancela la entrega intermedia. Al minimizar
 o redimensionar la ventana se conserva la señal de la imagen retirada para
 la siguiente copia. Un cambio de reloj por sí solo conserva el original.
 
+**G08 · Coste de diagnóstico.** En una repetición de dobles de 250 pasos
+del registro anterior de Windows, 225 búsquedas de cámara servían solo
+para completar el registro. La revisión 15 elimina ese trabajo. Se
+desconoce cuánto tiempo consumía y cuántos plazos se recuperan en juego.
+
 **Base 0.2.0.** Se priorizaron la instalación de la ISO USA, la
 entrada desde el menú, el reinicio, la persistencia de Carrera y el
 acceso a Exhibición. [Pruebas en juego de la base R26](PC-2026-12.md).

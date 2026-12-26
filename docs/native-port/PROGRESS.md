@@ -85,6 +85,11 @@ historia admite hasta 2560 cambios de constantes por imagen. Las vistas
 detenidas comprueban las sombras por jugador. La caché de matrices distingue
 la transformación adicional de la raqueta.
 
+En la [revisión 15](VALIDATION.md#cadencia-revisión-15) el planificador
+puede interrumpir la búsqueda de poses para dejar paso al original. El
+registro de pasos ya no vuelve a buscar la cámara ni a validar superficies
+solo para explicar por qué se omitió una imagen.
+
 **0.3.0 · Jugadores en los cambios de cámara.** En algunos cortes el título
 oculta o mueve a los jugadores una o dos imágenes antes de mover la cámara. El
 presentador repite la imagen anterior en las escenas entre puntos y al terminar

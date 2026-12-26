@@ -18,6 +18,13 @@ los cambios de búfer solo hasta la primera secuencia del partido. En
 reservado. Si se retira la imagen, se reutiliza con su semáforo o se elimina
 junto con la cadena de presentación.
 
+Durante la búsqueda de cámara y de poses, `BetweenSearch` reserva tiempo
+para la GPU y la entrega. Si se agota el plazo o cambia la pantalla,
+se descarta el cálculo de todas las vistas. `between_settle` agrupa los
+dibujos libres por clave y resuelve los empates por orden de emisión.
+El historial de poses sobrevive a una pausa del planificador. La grabación
+de comandos para repetir el dibujo se reanuda al terminar la pausa.
+
 **G02 / G08 · Cola de pantalla.** En `N/pc_frame_queue.c`, el hilo del
 temporizador observa los dos puntos de llamada a `topspin_complete_frames`.
 Asocia cada solicitud a su búfer, intervalo y posición en la cola. Cuando la
