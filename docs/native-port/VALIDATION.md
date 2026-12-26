@@ -2,6 +2,27 @@
 
 ## Versión 0.3.0
 
+### Cadencia, revisión 32
+
+El registro previo de Windows contiene 7.021.780 dibujos en pasos no
+retenidos, 4.903.546 de ellos en repeticiones. Ese es el número de
+asignaciones finales de pareja que habría evitado la revisión `837de19`
+en esa captura. Se contaron 31 jugadores sin movimiento propio en 3.141
+intentos de repetición y ninguno en los otros 5.016 intentos.
+
+- En Windows, la prueba del historial de solo lectura produjo 14 fallos
+  antes del cambio. `between_turns` terminó con cero errores tras la
+  corrección. En el objeto optimizado de Clang una rama omite las cuatro
+  mezclas de direcciones cuando no se pide esa clave.
+- En Linux, GCC 16.2.1 compiló `between_turns` sin avisos. La ejecución
+  terminó con cero errores.
+
+Se conservaron el desempate por orden, las distancias de 30 y 150 cm y la
+identidad de las vistas. Se interrumpió una búsqueda de 400 dibujos y se
+comprobó la siguiente. Diez casos cubrieron matrices iguales, ambiguas,
+planas o no finitas en ambos extremos. Cambiar solo la textura de una pieza
+de la pelota dejó el conjunto en su posición original. No se midieron FPS.
+
 ### Cadencia, revisión 31
 
 En `71da23d`, `between_turns` dio cero errores con Clang en Windows y

@@ -25,6 +25,12 @@ renderizador descarta nuevas parejas, incluso al recrear la cadena.
 conserva una ventana válida. La selección de MAILBOX, IMMEDIATE o FIFO
 se mantiene independiente.
 
+`nv2a_between.inc` utiliza un byte por dibujo anterior en `taken`. Lo
+reinicia al empezar cada búsqueda, aunque la anterior se interrumpiera.
+Las parejas solo se escriben en la imagen actual. `nv2a_interp_probe.inc`
+incluye dimensiones y formato en todas las claves y calcula las direcciones
+de textura solo para la pelota y el diagnóstico.
+
 **G08 · Panorámicas de Training.** `TrainingPan.cmake` coteja los cuerpos
 de `40CF0`, `3E470` y `1B9A00` antes de instrumentar las copias de compilación.
 `training_pan.c` marca la escena, el inicio de la interfaz y la vuelta al

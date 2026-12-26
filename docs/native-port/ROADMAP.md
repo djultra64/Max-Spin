@@ -14,6 +14,9 @@ cuántos pasos separan estos hitos en los registros de ambos sistemas.
 Si hay cambios de monitor en los registros del usuario, contrastar el
 valor `refresh` de `[DISPLAY]` con la entrega de originales y la vuelta
 de las imágenes intermedias en el siguiente plano de la repetición.
+En repeticiones con más de dos mil dibujos por paso, contrastar el tiempo
+de búsqueda y los descartes con el número de mallas reasignadas (`again`),
+sin pareja (`lone`) y de jugadores inmóviles (`players`).
 
 Antes de publicar con Adaptive en perfiles nuevos, contrastar los registros
 de las partidas del usuario en ambos sistemas. Comprobar también la fila de

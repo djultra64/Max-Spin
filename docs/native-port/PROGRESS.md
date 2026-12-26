@@ -85,6 +85,12 @@ Al volver a 59,94 Hz o más, Adaptive puede volver a trabajar. Si una
 repetición ya perdió su reserva, espera al siguiente corte para recuperarla.
 La preferencia guardada se conserva al mover la ventana.
 
+La búsqueda de [mallas de dos pasos consecutivos](VALIDATION.md#cadencia-revisión-32)
+ya no reescribe el historial. Solo se revisan los jugadores inmóviles si
+alguno perdió una pieza y se omite el repaso de sombras compartidas cuando
+todas las vistas dibujadas se mueven. Dos materiales pueden compartir
+la validación de cámara o luz si coinciden sus matrices en ambos pasos.
+
 En repeticiones, si el original termina con margen y se descarta la imagen
 adicional por su coste previsto, la pausa posterior dura como máximo dos
 pasos. Los plazos vencidos mantienen la pausa progresiva. Al cambiar de

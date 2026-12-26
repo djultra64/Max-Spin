@@ -29,6 +29,12 @@ antes del refresco. La decisión usa la frecuencia activa del monitor,
 independiente de los 30 pasos de una repetición. Una frecuencia desconocida
 o el primer intervalo aislado del controlador no justifican el veto.
 
+**G08 · Correspondencia entre mallas.** El paso anterior se recorría al
+terminar la captura y al comenzar la búsqueda siguiente para borrar una
+asignación que ya no se consultaba. La búsqueda solo necesita saber si una
+malla se ha utilizado en ese intento. Las coincidencias de color, sombra y
+proyección siguen dependiendo de la misma vista y del mismo jugador.
+
 **G08 · Cámara de Training.** El mismo movimiento de cámara (`745F0`)
 puede formar parte de la lección. Solo las dos llamadas de `40CF0`,
 con retornos `40EBA` y `40FDF`, identifican la carga y la espera. En
