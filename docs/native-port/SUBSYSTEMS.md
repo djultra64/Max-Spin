@@ -31,6 +31,13 @@ Las parejas solo se escriben en la imagen actual. `nv2a_interp_probe.inc`
 incluye dimensiones y formato en todas las claves y calcula las direcciones
 de textura solo para la pelota y el diagnóstico.
 
+**G08 · Vistas de repetición.** `scene_rate_adapter.c` identifica la
+vista principal y hasta cinco cámaras adicionales. `nv2a_between.inc`
+reserva la última casilla de la máscara para vistas desconocidas. Mide
+el tamaño de cada cámara con el escenario en perspectiva y confirma las
+parejas en ambos pasos. El cuerpo y su sombra deben corresponder al mismo
+instante también cuando la sombra procede de una vista fija.
+
 **G08 · Envío de Vulkan.** `pc_between_timing.h` comparte los cálculos
 de plazos y costes. `d3d8_vk_between.inc` indexa las imágenes tras asignar
 todas las superficies. Repite la comprobación del tiempo bajo `submit_lock`

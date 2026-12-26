@@ -2,6 +2,24 @@
 
 ## Versión 0.3.0
 
+### Cadencia, revisión 35
+
+En Windows las condiciones nuevas reprodujeron siete fallos de
+`between_turns` y un fallo de `replay_ball` antes de corregirlos.
+
+| Sistema | `between_turns` | `replay_ball` |
+| --- | --- | --- |
+| Windows, Clang | 0 errores | Marcas y muestras correctas |
+| Linux, GCC 16.2.1 | 0 errores | Marcas y muestras correctas |
+
+El escenario de CPU incluye una vista con 23 parejas válidas, una
+superficie de 511 × 1022, texto plano, proyección, pelota, cortes grandes
+y pequeños, matrices en los dos órdenes y sombras compartidas en ambos
+sentidos. Se recorrieron las posiciones 0, 4, 5, 31 y 63 de una lista
+de cámaras y el regreso a la superposición de la vista principal.
+No se usó el renderizador. Las 33 declaraciones coincidieron. Queda
+pendiente el contraste visual en partidas con vistas simultáneas.
+
 ### Cadencia, revisión 34
 
 `between_turns` comprobó que perder 700 µs al obtener la cola deja un

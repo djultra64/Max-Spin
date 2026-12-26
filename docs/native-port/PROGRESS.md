@@ -91,6 +91,11 @@ alguno perdió una pieza y se omite el repaso de sombras compartidas cuando
 todas las vistas dibujadas se mueven. Dos materiales pueden compartir
 la validación de cámara o luz si coinciden sus matrices en ambos pasos.
 
+En [repeticiones con recuadros](VALIDATION.md#cadencia-revisión-35),
+la vista principal debe tener una cámara confirmada. Un recuadro pequeño
+puede quedarse en el paso actual durante su corte si no comparte sombras
+con una vista que sigue en movimiento.
+
 Antes de enviar una [imagen adicional](VALIDATION.md#cadencia-revisión-34),
 Vulkan comprueba que aún quepa al obtener la cola. Una espera incompleta
 no reduce el coste previsto. La búsqueda de copias de superficies usa

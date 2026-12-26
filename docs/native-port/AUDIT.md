@@ -35,6 +35,14 @@ asignación que ya no se consultaba. La búsqueda solo necesita saber si una
 malla se ha utilizado en ese intento. Las coincidencias de color, sombra y
 proyección siguen dependiendo de la misma vista y del mismo jugador.
 
+**G08 · Cámaras de repetición.** `EB620` dibuja la vista principal y
+`F0330` los recuadros. El tamaño de la superficie de profundidad de
+`70A60` puede superar al de la pantalla. Incluirla al ordenar las vistas
+podía descartar un buen paneo o aceptar solo el movimiento del recuadro.
+Un número de cámara de la lista de 64 tampoco cabe siempre en una máscara
+de 32 bits. Una sombra prestada entre vistas puede quedar a destiempo en
+ambos sentidos.
+
 **G08 · Tiempo de la segunda imagen.** La espera del bloqueo de la cola
 puede consumir el margen calculado antes de enviar los comandos. Una
 espera de la señal que termina por plazo solo mide una parte del trabajo.
