@@ -200,7 +200,7 @@ static struct {
     } work;
     const char *why, *limit_why;
     const char *camera_status, *list_status;      /* only work done for this step */
-    struct { unsigned pairs, fit; double move; } camera_of;    /* of the last search */
+    struct { unsigned pairs, fit, measured; double move; float *samples; } camera_of;
 } mid;
 static int between_use;                 /* the setting: 0 off, 1 pan, 2 all */
 static int between_on;                  /* the current picture's draws are recorded */
@@ -750,6 +750,33 @@ static int between_order(const void *a, const void *b)
     return (x > y) - (x < y);
 }
 
+/* The upper median is within a fifth of half the width exactly when a
+ * strict majority is within it. Compare the original floats to a double:
+ * the float nearest 0.2 is already beyond the cut. */
+static int between_camera_motion(const float *moves, unsigned n)
+{
+    unsigned within = 0;
+    for (unsigned i = 0; i < n; ++i) {
+        if (!isfinite(moves[i])) return -1;
+        within += (double)moves[i] <= 0.2;
+    }
+    return within > n / 2;
+}
+
+/* Only a diagnostic needs the distance itself. The samples are static
+ * and belong to this view until the next search clears camera_of. */
+static double between_camera_distance(void)
+{
+    float *samples = mid.camera_of.samples;
+    if (samples) {
+        const unsigned n = mid.camera_of.measured;
+        qsort(samples, n, sizeof *samples, between_order);
+        mid.camera_of.move = samples[n / 2];
+        mid.camera_of.samples = NULL;
+    }
+    return mid.camera_of.move;
+}
+
 /* A depth target can exceed the size of the whole screen. Neither its
  * viewport nor a flat overlay says anything about the camera. Read only
  * the three coefficients of w used by between_deep, in either layout. */
@@ -810,6 +837,10 @@ static int between_camera_of(const BetweenStep *old, const BetweenStep *now, uns
             /* How far the picture moves at its distance, in view or not. */
             for (unsigned r = 0; r < 4; ++r)
                 at[r] = y[r][0] * e->point[0] + y[r][1] * e->point[1] + y[r][2] * e->point[2] + y[r][3] * e->point[3];
+            if (!isfinite(at[3])) {
+                mid.why = "invalid camera point";
+                return 0;
+            }
             if (!(at[3] > 1e-6)) continue;
             for (unsigned r = 0; r < 2; ++r) at[r] = fmax(-at[3], fmin(at[3], at[r]));
             for (unsigned r = 0; r < 4; ++r)
@@ -827,18 +858,24 @@ static int between_camera_of(const BetweenStep *old, const BetweenStep *now, uns
             for (unsigned c = 0; c < 4; ++c) mid.half[view][r][c] = 0.5 * (whole[r][c] + (r == c));
     }
     mid.camera_of.fit = best;
+    int motion = 0;
     if (measured) {
         if (!between_search_room(search)) return 0;
-        qsort(accepted, measured, sizeof *accepted, between_order);
+        motion = between_camera_motion(accepted, measured);
+        if (motion < 0) {
+            mid.why = "invalid camera motion";
+            return 0;
+        }
+        mid.camera_of.samples = accepted;
+        mid.camera_of.measured = measured;
+        if (between_log) (void)between_camera_distance();
         if (!between_search_room(search)) return 0;
-        mid.camera_of.move = accepted[measured / 2];
     }
     if (best < 12 || best * 2 < pairs || measured < 8) {
         mid.why = "camera";
         return 0;
     }
-    /* A fifth of half the width in one step is a cut, not a movement. */
-    if (mid.camera_of.move > 0.2) {
+    if (!motion) {
         mid.why = "cut";
         return 0;
     }
@@ -2423,7 +2460,7 @@ static void between_try(const BetweenStep *old, BetweenStep *now)
         mid.camera_status = mid.why;
         ++mid.other;
         if (!mid.failed++) fprintf(stderr, "[BETWEEN] update=%u %s pairs=%u fit=%u move=%.2f draws=%u\n", now->update,
-                                   mid.why, mid.camera_of.pairs, mid.camera_of.fit, mid.camera_of.move, now->n);
+                                   mid.why, mid.camera_of.pairs, mid.camera_of.fit, between_camera_distance(), now->n);
         guest_turn_return(left);
         return;
     }

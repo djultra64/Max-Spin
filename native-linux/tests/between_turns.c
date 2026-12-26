@@ -310,7 +310,10 @@ static unsigned pose_reads;
 const float *nv2a_vsh_constants(uint32_t *revision) { ++pose_reads; *revision = bank_revision; return bank[0]; }
 int nv2a_vsh_run_ready(const float in[NV2A_VSH_INPUTS][4], Nv2aVshOutput *out) { (void)in; (void)out; return 0; }
 void nv2a_pb_between_poll(void);
+static unsigned camera_sorts;
+#define qsort(...) (++camera_sorts, qsort(__VA_ARGS__))
 #include "kernel/nv2a_between.inc"
+#undef qsort
 
 /* ── The title ─────────────────────────────────────────────────────────── */
 enum { PAN = 1, PAN_OPEN, PAN_MIXED, RESULT };
@@ -1714,6 +1717,34 @@ static void check_matching(void)
     CHECK(between_settle(a, b, NULL) && b->draw[0].pair == 1, "claims survived a cancelled search");
 }
 
+static void check_camera_motion(void)
+{
+    static const unsigned sizes[] = {8, 9, 12, 23, 24, 35, 61, 165, 217, 219, 237, 302, 379, BT_DRAWS};
+    float points[BT_DRAWS], ordered[BT_DRAWS];
+    unsigned cases = 0;
+    for (unsigned k = 0; k < sizeof sizes / sizeof *sizes; ++k) {
+        const unsigned n = sizes[k], counts[] = {0, n / 2 - 1, n / 2, n / 2 + 1, n};
+        for (unsigned j = 0; j < sizeof counts / sizeof *counts; ++j) {
+            for (unsigned i = 0; i < n; ++i)
+                points[i] = i < counts[j] ? (i & 1 ? 0 : nextafterf(0.2f, 0.0f)) : (i & 1 ? 0.2f : 4);
+            for (unsigned i = 1; i < n; ++i) {
+                const unsigned other = (i * 127u + 41u) % (i + 1);
+                float x = points[i]; points[i] = points[other]; points[other] = x;
+            }
+            memcpy(ordered, points, n * sizeof *points);
+            qsort(ordered, n, sizeof *ordered, between_order);
+            CHECK(between_camera_motion(points, n) == ((double)ordered[n / 2] <= 0.2),
+                  "upper median with %u of %u within the limit", counts[j], n);
+            ++cases;
+        }
+    }
+    points[3] = NAN;
+    CHECK(between_camera_motion(points, 8) < 0, "NaN motion");
+    points[3] = INFINITY;
+    CHECK(between_camera_motion(points, 8) < 0, "infinite motion");
+    printf("camera motion: %u finite comparisons, 2 invalid samples\n", cases);
+}
+
 static void check_camera_search(void)
 {
     BEGIN();
@@ -1749,14 +1780,32 @@ static void check_camera_search(void)
         a->draw[i] = b->draw[i];
         a->draw[i].bank = i >= 12;
     }
-    CHECK(between_camera_of(a, b, 0, NULL) && mid.camera_of.fit == 12 && mid.camera_of.move == 0, "camera tie");
+    camera_sorts = 0;
+    CHECK(between_camera_of(a, b, 0, NULL) && mid.camera_of.fit == 12 && mid.camera_of.measured == 8, "camera tie");
     b->draw[7].point[2] = -2;
     CHECK(!between_camera_of(a, b, 0, NULL), "accepted seven visible points");
     b->draw[7].point[2] = 0;
     a->bank[0][96][3] = 0.2f;
     CHECK(!between_camera_of(a, b, 0, NULL) && !strcmp(mid.why, "cut"), "upper median at the cut");
+    CHECK(!camera_sorts && between_camera_distance() == (double)0.2f && camera_sorts == 1,
+          "exact value on the first cut diagnostic");
+    CHECK(between_camera_distance() == (double)0.2f && camera_sorts == 1, "same diagnostic sorted twice");
+    camera_sorts = 0;
     a->bank[0][96][3] = nextafterf(0.2f, 0.0f);
     CHECK(between_camera_of(a, b, 0, NULL), "motion below the cut");
+    CHECK(!camera_sorts, "%u sorts to decide camera motion without a log", camera_sorts);
+    between_log = 1;
+    CHECK(between_camera_of(a, b, 0, NULL) && mid.camera_of.move == (double)nextafterf(0.2f, 0.0f),
+          "exact movement in the step log");
+    CHECK(camera_sorts == 1, "%u sorts for one step log", camera_sorts);
+    between_log = 0;
+    /* Eight projected points remain usable, but an invalid ninth point
+     * cannot be put in any order relative to them. */
+    b->draw[8].point[2] = INFINITY;
+    b->draw[8].point[1] = INFINITY;
+    CHECK(!between_camera_of(a, b, 0, NULL), "invalid camera point");
+    b->draw[8].point[1] = 0;
+    b->draw[8].point[2] = -2;
     b->draw[0].dots = 0;
     CHECK(!between_scenery(b,&b->draw[0]), "flat transposed transform");
     b->bank[0][98][3] = 1;
@@ -2431,6 +2480,7 @@ int main(void)
     check_views();
     check_view_sources();
     check_matching();
+    check_camera_motion();
     check_camera_search();
     check_actor_geometry();
     check_grip();
