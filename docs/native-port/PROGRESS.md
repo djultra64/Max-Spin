@@ -111,6 +111,11 @@ la vista principal debe tener una cámara confirmada. Un recuadro pequeño
 puede quedarse en el paso actual durante su corte si no comparte sombras
 con una vista que sigue en movimiento.
 
+El [filtro de cámara](VALIDATION.md#cadencia-revisión-40) decide por
+mayoría estricta de los puntos delante de la cámara. Solo ordena las
+muestras para informar de la distancia exacta. Un divisor de perspectiva
+o un desplazamiento no finitos invalidan el cálculo de esa vista.
+
 Antes de enviar una [imagen adicional](VALIDATION.md#cadencia-revisión-34),
 Vulkan comprueba que aún quepa al obtener la cola. Una espera incompleta
 no reduce el coste previsto. La búsqueda de copias de superficies usa

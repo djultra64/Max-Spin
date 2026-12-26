@@ -43,6 +43,12 @@ asignación que ya no se consultaba. La búsqueda solo necesita saber si una
 malla se ha utilizado en ese intento. Las coincidencias de color, sombra y
 proyección siguen dependiendo de la misma vista y del mismo jugador.
 
+**G08 · Corte de cámara.** En una vista con un número par de puntos, el
+empate descarta la pareja. Para comparar la mediana superior con 0,2
+basta contar cuántos movimientos caben en ese límite. La constante
+`0.2f` lo supera por redondeo. Un punto con profundidad homogénea no
+finita tampoco puede aportar una referencia de movimiento.
+
 **G08 · Cambio de plano y velocímetro.** `164AB0` puede dejar la toma de
 la celebración justo en su duración. `164900` la da por terminada y
 `165B80` cambia de hijo al entrar en el siguiente paso. Rechazarla antes de

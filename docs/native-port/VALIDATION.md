@@ -2,6 +2,24 @@
 
 ## Versión 0.3.0
 
+### Cadencia, revisión 40
+
+En Windows, antes del cambio, el contador de `between_turns` registró
+cuatro ordenaciones al decidir cuatro vistas sin diagnóstico. La cámara
+también aceptaba un punto con divisor no finito. Tras el cambio se
+comparó la decisión con la mediana superior de una copia ordenada,
+incluidos el empate, `0.2f` y el valor representable anterior.
+
+| Sistema | Comparaciones de 8 a 2.560 muestras | Ordenaciones en las cuatro decisiones | Errores |
+| --- | ---: | ---: | ---: |
+| Windows, Clang | 70 | 0 | 0 |
+| Linux, GCC 16.2.1 | 70 | 0 | 0 |
+
+Se rechazaron un punto inválido y desplazamientos NaN e infinito.
+El primer aviso y el registro detallado conservaron la distancia exacta.
+Coincidieron las 33 declaraciones. Es una comprobación de CPU, sin
+medición de los milisegundos ni de los FPS recuperados en pantalla.
+
 ### Cadencia, revisión 39
 
 El regreso a Game se comprobó en `between_turns` con 18 escenarios de

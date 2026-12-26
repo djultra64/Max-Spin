@@ -25,6 +25,9 @@ de un archivo de cámara no confirma que se haya mostrado la secuencia.
 En repeticiones con muchos espectadores, contrastar `search_us` y
 `record_us` con `short_us` y `fence_timeouts`. Los tiempos de preparación
 pueden solaparse con el original. Comparar tramos del mismo plano.
+Para medir el ahorro del filtro de cámara, conservar desactivado el
+registro por paso en ambos tramos. Al solicitar `move` se calcula
+la mediana exacta.
 En los cambios de recuadro, distinguir una cámara secundaria detenida
 (`still`) de una pareja descartada por sombras compartidas. Contrastar
 con el movimiento de la vista principal y con los cortes a pantalla completa.

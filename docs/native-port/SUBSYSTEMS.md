@@ -59,6 +59,9 @@ reserva la última casilla de la máscara para vistas desconocidas. Mide
 el tamaño de cada cámara con el escenario en perspectiva y confirma las
 parejas en ambos pasos. El cuerpo y su sombra deben corresponder al mismo
 instante también cuando la sombra procede de una vista fija.
+`between_camera_motion` cuenta los desplazamientos dentro del umbral.
+`between_camera_distance` conserva la mediana para el primer aviso y
+el registro de cada paso, hasta que empiece la búsqueda de otra vista.
 
 **G08 · Envío de Vulkan.** `pc_between_timing.h` comparte los cálculos
 de plazos y costes. `d3d8_vk_between.inc` indexa las imágenes tras asignar
