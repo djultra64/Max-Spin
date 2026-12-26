@@ -53,6 +53,14 @@ dibujo. Si una secuencia ya solo admite originales y el diagnóstico detallado
 está apagado, `between_draw` conserva la marca del paso sin leer las matrices.
 Se siguen atendiendo los originales reservados y las notificaciones de pantalla.
 
+**G08 · Grabación de comandos.** En `d3d8_vk_helpers.inc`, `DRAW_PUT`
+escribe directamente en el destino disponible. Cuando se espera una
+tubería de Vulkan y a la vez se conserva el comando para otra imagen,
+cada lista recibe su copia. Si falla la reserva opcional queda disponible
+la ruta del original. Con la captura ya cerrada, `between_record` lee
+los comandos en su sitio y sustituye localmente el destino de un pase,
+el descriptor o el desplazamiento de sus constantes cuando cambian.
+
 Durante la búsqueda de cámara y de poses, `BetweenSearch` reserva tiempo
 para la GPU y la entrega. Si se agota el plazo o cambia la pantalla,
 se descarta el cálculo de todas las vistas. `between_settle` agrupa los

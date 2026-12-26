@@ -77,6 +77,14 @@ qué superficies faltaban. La revisión 18 conserva las dimensiones y formatos
 para esa espera. En una secuencia que ya solo puede mostrar originales se
 evitan además las copias de poses destinadas a la interpolación.
 
+**G08 · Comandos de Vulkan.** En el objeto de Windows con optimización
+`-O2`, `between_record` copiaba seis bloques de 16 bytes y otro de ocho
+a la pila antes de consultar el plazo y el tipo de comando. `put_vertices`
+y `put_draw` hacían otra copia completa al guardar las órdenes. En 13
+repeticiones históricas de W1 hubo 3141 intentos y 3 976 946 ajustes de
+constantes. Estos recuentos indican la frecuencia de la ruta. La duración
+de las copias no se midió en esas partidas.
+
 **G02 y G08 · Turnos de pantalla.** En una repetición de dobles en Windows,
 17 cálculos de coste descartaron la imagen extra antes del envío a la GPU.
 Las pausas posteriores ocuparon 198 de 250 pasos. En Linux, 78 de 1832 pasos

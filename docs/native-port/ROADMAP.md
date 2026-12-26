@@ -29,6 +29,9 @@ Para las repeticiones con muchas superficies pequeñas, contrastar las
 rachas de `no time for new surfaces` con `made` y la duración de cada espera.
 El ahorro de la segunda lectura de comandos no garantiza que el controlador
 pueda crear todas las imágenes en un turno.
+Al comparar el coste de envío, separar las primeras imágenes con tuberías
+pendientes de los tramos que ya tienen todo preparado. Conservar los
+recuentos de dibujos y las esperas del original al evaluar el cambio.
 
 En Training, cotejar `[TRAINING-PAN]` con `training-load` y `training-wait`
 de `[BETWEEN]` en ambos sistemas cuando haya una sesión del usuario.

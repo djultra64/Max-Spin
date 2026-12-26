@@ -2,6 +2,28 @@
 
 ## Versión 0.3.0
 
+### Envío de comandos, revisión 13
+
+En Windows, antes del cambio, `between_record` movía los 104 bytes de
+cada `HeldCommand` a la pila. El objeto optimizado de `fdfcd40` consulta
+primero el plazo cada 64 comandos y lee directamente el tipo en la lista.
+En `put_draw` la copia completa solo se alcanza cuando ambas listas
+necesitan conservar el comando. No se midió el ahorro de tiempo en juego.
+
+Cada proceso Vulkan se ejecutó una vez, sin ventana y con GPU física.
+
+| Sistema y adaptador registrado en ambos procesos | `second_picture` | `second_picture_surfaces` |
+| --- | --- | --- |
+| Windows · GeForce RTX 2060 · 10de/1e89 · 98960000 · Vulkan 1.4.341 | 0 | 0 |
+| Linux · Radeon RX 9070 XT · 1002/7550 · 06803002 · Vulkan 1.4.363 | 0 | 0 |
+
+En ambos sistemas se comprobaron el dibujo desplazado, el inmóvil y
+el original. Al cambiar la pantalla se interrumpió la grabación después
+de 15 de 82 dibujos. La segunda prueba verificó los contenidos sucesivos
+de dos superficies y rechazó la lectura previa a la escritura. En Linux,
+RADV GFX1201 avisó de que la implementación de Vulkan carece de conformidad.
+El comprobador de paridad aceptó las 33 capacidades declaradas.
+
 ### Cadencia, revisión 24
 
 En `9e1d29e`, Windows y Linux completaron `training_pan` y `between_turns`

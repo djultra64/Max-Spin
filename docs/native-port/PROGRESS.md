@@ -138,6 +138,11 @@ necesita dos pasos consecutivos, con los mismos tenistas y luces. Una
 pausa, otra vista o la pose fija cierran la secuencia. La lección activa
 conserva su ritmo y los avisos se dibujan con sus datos originales.
 
+La [revisión 13 del envío de comandos](VALIDATION.md#envío-de-comandos-revisión-13)
+elimina la copia completa de cada orden de Vulkan al preparar la imagen
+intermedia. Se conserva la lista del original para poder mostrarlo también
+si cambia la pantalla o se agota el tiempo.
+
 **0.3.0 · Jugadores en los cambios de cámara.** En algunos cortes el título
 oculta o mueve a los jugadores una o dos imágenes antes de mover la cámara. El
 presentador repite la imagen anterior en las escenas entre puntos y al terminar
