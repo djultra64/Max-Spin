@@ -35,6 +35,12 @@ Contrastar el traspaso de ventana entre modos tras una repetición.
 Si el último trabajo sigue en curso o se perdió el dispositivo, conservar
 la salida de respaldo sin leer recursos ocupados.
 
+En salidas de repetición hacia el partido, correlacionar `[BETWEEN-RETURN]`
+con los tiempos de salida a pantalla. Comparar el intervalo entre los dos
+primeros originales y los siguientes, incluido el final de las 30 imágenes
+de transición. Comprobar que un intervalo largo no se desplace al primer
+intercambio. Separar los monitores sin datos fiables.
+
 Antes de publicar con Adaptive en perfiles nuevos, contrastar los registros
 de las partidas del usuario en ambos sistemas. Comprobar también la fila de
 interpolación con un menú ya preparado y con uno nuevo. En escenas, verificar que la

@@ -29,6 +29,14 @@ antes del refresco. La decisión usa la frecuencia activa del monitor,
 independiente de los 30 pasos de una repetición. Una frecuencia desconocida
 o el primer intervalo aislado del controlador no justifican el veto.
 
+**G08 · Regreso a la cancha.** Diez de once salidas de una repetición
+en la traza W1 anterior dejaron dos refrescos entre los dos primeros
+originales, aunque la ventana los recibió con unos 17 ms de separación.
+El primero repite el lienzo por decisión de cámara. El siguiente tiene
+que volver a dibujar la cancha. Su copia ya está grabada al empezar la
+espera del juego. Un dibujo posterior o el reinicio de esa grabación
+invalida el adelanto aunque se reutilice la dirección de color.
+
 **G08 · Correspondencia entre mallas.** El paso anterior se recorría al
 terminar la captura y al comenzar la búsqueda siguiente para borrar una
 asignación que ya no se consultaba. La búsqueda solo necesita saber si una

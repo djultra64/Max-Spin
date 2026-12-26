@@ -418,6 +418,13 @@ An actual wait that times out can still lead to `pause after failures`.
 `slot unknown` means the scheduler could not confirm a display slot. The
 original image keeps its turn in all three cases.
 
+With `TOPSPIN_INTERP_LOG=1`, `[BETWEEN-RETURN]` reports whether the GPU
+started drawing any of the next 29 live originals during an existing wait
+after a replay. `originals_started` counts those early starts. `max_us`
+is the longest time the host spent checking and submitting one of them.
+The line appears only if a split occurred. Use display timing to check
+when those originals actually reached the screen.
+
 `search_us` and `record_us` are the mean times in microseconds spent matching
 draws and recording commands. `searches` and `recordings` give their sample
 counts. Both can overlap the original frame. `shortfalls` counts submissions

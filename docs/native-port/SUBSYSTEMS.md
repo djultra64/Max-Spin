@@ -17,6 +17,13 @@ descartados. `nv2a_between_hold.h` limita la entrega al siguiente pulso real.
 predicciones si detecta frecuencia variable. El ritmo de simulación de E06
 se mantiene independiente de las imágenes añadidas por G08.
 
+`between_return` sigue la salida de una repetición que cedió el turno
+al primer original de un partido. Comprueba el turno, la pantalla y la
+recepción del original previo. `pc_vk_live_part` aprovecha dos buffers
+de comandos de la repetición para enviar una vez el dibujo ya grabado.
+La adquisición de imagen, el semáforo de ventana y el fence final siguen
+en la presentación normal. No se conserva una lista de mallas en el partido.
+
 `main.c` publica en `pc_vk_display_mode` la fracción activa de SDL3 o
 de la ruta Win32. `pc_scanout_lock.h` comparte la tolerancia de 0,25 %
 del período de 60 Hz. Si el período conocido supera ese margen, el

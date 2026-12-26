@@ -2,6 +2,31 @@
 
 ## Versión 0.3.0
 
+### Cadencia, revisión 39
+
+El regreso a Game se comprobó en `between_turns` con 18 escenarios de
+reloj y en `second_picture_in_parts` con una escena sintética sin ventana.
+Cuatro casos de CPU fallaron en Windows antes del cambio.
+
+| Sistema | GPU física y controlador | CPU | Presentaciones medidas | Consultas y eventos perdidos |
+| --- | --- | --- | ---: | ---: |
+| Windows | GeForce RTX 2060, `98960000` | 0 errores | 14/14 | 0 |
+| Linux, Bazzite | Radeon RX 9070 XT, RADV `06803002` | 0 errores | 14/14 | 0 |
+
+La simulación permite hasta 29 adelantos después del primer original
+repetido. Comprueba el abandono ante un salto, una pantalla nueva,
+un recibo tardío, trabajo lento o un presupuesto insuficiente. Tras
+tres adelantos sin confirmación de pantalla deja de intentarlo. Fuera
+de la transición no consulta turnos adicionales.
+
+Las dos GPU conservaron posición, fondo y profundidad. Los originales 13
+y 14 se entregaron y retiraron una sola vez. Se rechazaron un plazo vencido,
+otra pantalla, un color distinto, otro dibujo y un segundo envío. Se
+cronometraron individualmente 128 pases y quedaron 185 fuera de ese contador
+en cada sistema. RADV emitió su aviso de conformidad. Coincidieron las 33
+declaraciones y se comprobaron los cuatro parches de Windows. Los tiempos
+de presentación visible después del cambio siguen sin medirse en el juego.
+
 ### Cadencia, revisión 38
 
 `scene_result` reprodujo 15 errores en Windows al extender la comprobación

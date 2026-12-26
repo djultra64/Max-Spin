@@ -121,6 +121,13 @@ USA, el movimiento de cada toma puede interpolarse hasta que se congela.
 El primer paso de una toma nueva sirve de referencia para la siguiente
 imagen. Una pausa, una cortinilla o un contador repetido descartan la pareja.
 
+Al [regresar de una repetición](VALIDATION.md#cadencia-revisión-39), la
+primera imagen conserva la repetición de lienzo prevista. En una pantalla
+fija próxima a 60 Hz, los originales siguientes pueden empezar a dibujarse
+en la GPU durante la espera que ya hace Game. Se mantienen el turno de la
+ventana, los controles y el reloj de la partida. El efecto sobre la
+cadencia visible en partidos sigue pendiente de medición.
+
 En repeticiones, si el original termina con margen y se descarta la imagen
 adicional por su coste previsto, la pausa posterior dura como máximo dos
 pasos. Los plazos vencidos mantienen la pausa progresiva. Al cambiar de
