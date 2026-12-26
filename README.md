@@ -6,6 +6,8 @@ https://github.com/user-attachments/assets/fa050e4f-2aa7-4cd5-9d32-646ec3d4edac
 
 **Top Spin for PC, rebuilt from the original Xbox game.** Max Spin is a native recompilation for **Windows and Linux**, maintained by **djultra64**, with modern graphics options and controls adapted to today's controllers.
 
+This project was created with AI assistance. If that's not your cup of tea, feel free to move along.
+
 ## How to play
 
 Use your own **Top Spin (USA) (En,Fr,De)** disc for the original Xbox,
