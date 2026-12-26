@@ -2736,12 +2736,15 @@ static void between_show(const PcFrameTag *tag)
             mid.why = why;
         } else if (!nv2a_flip_stalled()) {
             between_limit("title's image late");
-            /* The untagged pan can start before loading finishes. A
-             * further late original restarts the wait. Never shorten
-             * recovery after an attempt or an actual timing incident. */
-            const int loading = now->phase == PC_TAG_PHASE_INTRO && now->sequence == UINT32_MAX &&
-                                !mid.past_pan && pc_frame_callbacks()->pan_source == PC_FRAME_PAN_MATCH &&
-                                !mid.attempted && !mid.clock && !mid.delayed && !mid.plan.ended &&
+            /* The match pan and Training's marked load can both start
+             * before loading finishes. between_endpoint confirmed both
+             * overlays in Training. The input wait is already another
+             * sequence. A late original restarts the wait in either pan. */
+            const int opening = now->phase == PC_TAG_PHASE_INTRO && now->sequence == UINT32_MAX &&
+                                !mid.past_pan && pc_frame_callbacks()->pan_source == PC_FRAME_PAN_MATCH;
+            const int marked = between_training && now->phase == PC_TAG_PHASE_LOAD &&
+                               old->training_overlay && now->training_overlay;
+            const int loading = (opening || marked) && !mid.attempted && !mid.clock && !mid.delayed && !mid.plan.ended &&
                                 mid.plan.calm <= BT_OPENING_CALM;
             mid.plan.calm = loading ? BT_OPENING_CALM : BT_CALM;
         } else between_try(old, now);

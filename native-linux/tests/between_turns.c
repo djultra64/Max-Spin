@@ -977,6 +977,36 @@ static void check_training(void)
     run(pan, 1);
     CHECK(between_shown() == 8 && !mid.step[0]->n, "result crossed incomplete picture");
     EXPECT(2, id, NOW);
+
+    /* A confirmed load can start with unfinished work. A repeated stall
+     * restarts recovery, and the first real attempt ends this exception. */
+    BEGIN();
+    Picture load = { .phase = PC_TAG_PHASE_LOAD, .sequence = 21, .training = PAN, .late_interval = 1 };
+    Picture slow = load;
+    slow.work = 34 * MS;
+    run(slow, 3);
+    CHECK(mid.past_pan && !mid.attempted && mid.plan.calm == BT_OPENING_CALM,
+          "marked load took %u steps to recover", mid.plan.calm);
+    run(load, 1);
+    run(slow, 1);
+    run(load, 2);
+    CHECK(!mid.attempted && !mid.plan.calm, "need two consecutive punctual load originals");
+    run(load, 1);
+    CHECK(mid.attempted == 1 && mid.shown == 1 && !mid.delayed, "marked load did not resume");
+    run(slow, 1);
+    CHECK(mid.plan.calm == BT_CALM, "short Training pause after an actual attempt");
+    BEGIN();
+    run(slow, 3);
+    between_late(BETWEEN_CLOCK, 3 * MS, mid.phase, mid.sequence);
+    run(slow, 1);
+    CHECK(mid.plan.calm == BT_CALM && !mid.attempted, "load shortened a clock recovery");
+    for (unsigned i = 0; i < 2; ++i) {
+        BEGIN();
+        slow.phase = i ? PC_TAG_PHASE_REACTION : PC_TAG_PHASE_INPUT_WAIT;
+        slow.training = i ? RESULT : PAN;
+        run(slow, 3);
+        CHECK(!mid.attempted && mid.plan.calm == BT_CALM, "short pause in Training phase %u", slow.phase);
+    }
     between_training = 0;
     between_replays = saved;
 }
