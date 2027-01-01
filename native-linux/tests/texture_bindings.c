@@ -45,4 +45,24 @@ void fixture_binding_reset(void)
     restore_bindings(&baseline);
 }
 
+int fixture_scene_texture(unsigned stage,unsigned words,uint32_t offset,uint32_t format)
+{
+    FixtureBindings seen,expected;
+    capture_bindings(&seen);
+    restore_bindings(&baseline);
+    const unsigned reg=0x1b00+64*stage;
+    if (words==1) tex_stage_method(reg+12,0);
+    else {
+        tex_stage_method(reg,offset);
+        tex_stage_method(reg+4,format);
+        if (words==6) {
+            tex_stage_method(reg+16,128u<<16);
+            tex_stage_method(reg+28,(16u<<16)|8);
+        }
+    }
+    capture_bindings(&expected);
+    restore_bindings(&seen);
+    return !memcmp(&expected,&seen,sizeof seen);
+}
+
 #include "material_state.inc"

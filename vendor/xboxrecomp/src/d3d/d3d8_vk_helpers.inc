@@ -174,7 +174,8 @@ typedef struct {
     union {
         /* Only between_mark writes the owners in the kept list. The
          * original draw uses just the Vulkan arguments, as before. */
-        struct { VkRenderPass pass; VkFramebuffer fb; VkRect2D area; RtColor *target; RtDepth *packed; } pass;
+        struct { VkRenderPass pass; VkFramebuffer fb; VkRect2D area; RtColor *target; RtDepth *packed;
+                 VkImageView color, depth; } pass;
         VkViewport viewport;
         VkRect2D scissor;
         HeldPipeline pipeline;
@@ -183,7 +184,7 @@ typedef struct {
         float blend[4];
         uint32_t stencil[3];            /* reference, compare mask, write mask */
         struct { VkBuffer buf; VkDeviceSize at; } buffer;
-        struct { uint32_t count, instances; } draw;
+        struct { uint32_t count, instances, tags; } draw;
         struct { uint32_t count; VkClearAttachment att[2]; VkClearRect rect; } clear;
         struct { VkImage image; VkClearColorValue value; } color;
         struct { VkImage image; VkClearDepthStencilValue value; } depth;
@@ -337,8 +338,16 @@ static HeldCommand *held_slot(void)
     return &held.list[held.count++];
 }
 
+#include "pc_match_vk.inc"
+
 static void held_record(const HeldCommand *c)
 {
+    /* Transfer, synchronization and timing commands are shared. All
+     * graphics commands, including deferred and replay draws, go together. */
+    if (match_vk.enabled && c->kind <= HELD_CLEAR) {
+        match_record(c);
+        return;
+    }
     switch (c->kind) {
     case HELD_PASS: {
         VkRenderPassBeginInfo rp = { .sType = VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO };
@@ -427,8 +436,11 @@ static void held_record(const HeldCommand *c)
         if (!held_) held_record(c_);                                \
     } while (0)
 
-static void put_pass(VkRenderPass pass, VkFramebuffer fb, VkRect2D area)
-{ DRAW_PUT(HELD_PASS, c_->u.pass.pass = pass; c_->u.pass.fb = fb; c_->u.pass.area = area;); }
+static void put_pass(VkRenderPass pass, VkFramebuffer fb, VkRect2D area, VkImageView color, VkImageView depth)
+{
+    DRAW_PUT(HELD_PASS, c_->u.pass.pass = pass; c_->u.pass.fb = fb; c_->u.pass.area = area;
+             c_->u.pass.color = color; c_->u.pass.depth = depth;);
+}
 static void put_pass_end(void) { DRAW_PUT(HELD_PASS_END, ); }
 static void put_viewport(const VkViewport *v) { DRAW_PUT(HELD_VIEWPORT, c_->u.viewport = *v;); }
 static void put_scissor(const VkRect2D *r) { DRAW_PUT(HELD_SCISSOR, c_->u.scissor = *r;); }
@@ -449,8 +461,8 @@ static void put_vertices(VkBuffer buf, VkDeviceSize at)
 static void put_indices(VkBuffer buf, VkDeviceSize at)
 { DRAW_PUT(HELD_INDICES, c_->u.buffer.buf = buf; c_->u.buffer.at = at;); }
 static void put_draw(uint32_t vertices, uint32_t instances)
-{ DRAW_PUT(HELD_DRAW, c_->u.draw.count = vertices; c_->u.draw.instances = instances;); }
-static void put_draw_indexed(uint32_t indices) { DRAW_PUT(HELD_DRAW_INDEXED, c_->u.draw.count = indices;); }
+{ DRAW_PUT(HELD_DRAW, c_->u.draw.count = vertices; c_->u.draw.instances = instances; c_->u.draw.tags = match_tags(vk.rs[D3DRS_ALPHATESTENABLE]!=0);); }
+static void put_draw_indexed(uint32_t indices) { DRAW_PUT(HELD_DRAW_INDEXED, c_->u.draw.count = indices; c_->u.draw.tags = match_tags(vk.rs[D3DRS_ALPHATESTENABLE]!=0);); }
 static void put_clear(uint32_t count, const VkClearAttachment *att, const VkClearRect *rect)
 {
     DRAW_PUT(HELD_CLEAR, c_->u.clear.count = count; c_->u.clear.rect = *rect;

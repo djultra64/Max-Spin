@@ -52,8 +52,8 @@ int d3d8_vk_coherence_read(const RjpQuery*input,void*out,uint32_t bytes,D3D8VkCo
  CD_REQUIRE(c->desc.width==q.width,MCD_RT_WIDTH,0,&q);
  CD_REQUIRE(c->desc.height==q.height,MCD_RT_HEIGHT,0,&q);
  CD_REQUIRE(c->desc.color_pitch==q.pitch,MCD_RT_PITCH,0,&q);
- CD_REQUIRE(!(c->desc.format&0xf000u),MCD_RT_FORMAT_HIGH,0,&q);
- CD_REQUIRE((c->desc.format&255u)==0x28u,MCD_RT_FORMAT_LOW,0,&q);
+ CD_REQUIRE(c->desc.columns==1,MCD_RT_FORMAT_HIGH,0,&q);
+ CD_REQUIRE(c->desc.format==PC_TARGET_RGBA8,MCD_RT_FORMAT_LOW,0,&q);
  CD_REQUIRE(frame_submit(),MCD_READ_DEVICE,0,&q);
  VksSource*image=vkr_image(&sn_versions,c->tex.img);
  CD_REQUIRE(image,MCD_REGISTRY_MISSING,0,&q);

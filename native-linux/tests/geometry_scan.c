@@ -15,7 +15,8 @@ uint32_t vpli_read_argument_impl(uint32_t at,VpliRawRead read_word)
 { ++observed_words; return read_word(at); }
 
 void __real_nv2a_pb_exec_method(uint32_t,uint32_t,uint32_t);
-void __wrap_nv2a_pb_exec_method(uint32_t ch,uint32_t method,uint32_t value)
+#include "d3d/pc_vulkan.h"
+static void count_word(uint32_t ch,uint32_t method,uint32_t value)
 {
     if (ch==0 && (method==0x1800 || method==0x1808 || method==0x1810 || method==0x1818 ||
                   (method>=0xb00 && method<0xc00)))
@@ -23,7 +24,22 @@ void __wrap_nv2a_pb_exec_method(uint32_t ch,uint32_t method,uint32_t value)
     if (!ch && method>=0x1b00 && method<0x1c00) ++scalar_bindings;
     if (count_materials && !ch && pc_material_state_group(method)<PC_MATERIAL_STATE_GROUPS)
         ++scalar_materials;
+    (void)value;
+}
+void __wrap_nv2a_pb_exec_method(uint32_t ch,uint32_t method,uint32_t value)
+{
+    if (pc_vk_match_stats(NULL)) abort();
+    count_word(ch,method,value);
     __real_nv2a_pb_exec_method(ch,method,value);
+}
+static void fixture_match_word(uint32_t ch,uint32_t method,uint32_t value)
+{
+    count_word(ch,method,value);
+    pc_match_execute(ch,method,value);
+}
+void fixture_match_begin(void)
+{
+    pc_match_fifo_install(fixture_match_word);
 }
 
 static void set_env(const char *name,const char *value)

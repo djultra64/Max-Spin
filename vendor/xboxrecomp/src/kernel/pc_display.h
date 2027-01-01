@@ -10,6 +10,12 @@
 typedef int (*PcDisplayService)(uint32_t object, uint32_t handler, uint32_t context);
 void pc_display_connect(PcDisplayService service);
 void pc_display_acknowledge(uint32_t event_address);
+/* Verified Game only. Zero is a real clock pulse, nonzero is a request.
+ * A detached queue returns zero without consuming the request. */
+typedef int (*PcDisplayPump)(uint32_t data);
+void pc_display_attach(PcDisplayPump pump);
+int pc_display_post(uint32_t data);
+void pc_display_report(void);
 
 /* Submit one presentation on the same owner as the display tick. Returning
  * zero leaves ownership and all state with the compatibility dispatcher. */

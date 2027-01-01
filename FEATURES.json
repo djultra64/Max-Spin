@@ -2,14 +2,14 @@
   "schema": "maxspin-feature-parity-v1",
   "platforms": {
     "linux": {
-      "athlete-packages": 1,
+      "athlete-packages": 2,
       "widescreen-replays": 4,
       "controller-action-mapping": 3,
       "controller-family-glyphs": 4,
       "native-controller-feedback": 2,
       "native-controller-ports": 3,
       "graphics-options": 7,
-      "native-frame-pacing": 45,
+      "native-frame-pacing": 46,
       "native-command-submission": 20,
       "installed-music-streams": 1,
       "vulkan-screen-drawing": 10,
@@ -34,17 +34,20 @@
       "controls-settings-file": 1,
       "creator-memory-headroom": 1,
       "career-map-layout": 1,
-      "scene-image-hold": 1
+      "scene-image-hold": 1,
+      "vulkan-gameplay-prototype": 10,
+      "exhibition-player-lists": 1,
+      "exhibition-menu-edges": 1
     },
     "windows": {
-      "athlete-packages": 1,
+      "athlete-packages": 2,
       "widescreen-replays": 4,
       "controller-action-mapping": 3,
       "controller-family-glyphs": 4,
       "native-controller-feedback": 2,
       "native-controller-ports": 3,
       "graphics-options": 7,
-      "native-frame-pacing": 45,
+      "native-frame-pacing": 46,
       "native-command-submission": 20,
       "installed-music-streams": 1,
       "vulkan-screen-drawing": 10,
@@ -69,7 +72,10 @@
       "controls-settings-file": 1,
       "creator-memory-headroom": 1,
       "career-map-layout": 1,
-      "scene-image-hold": 1
+      "scene-image-hold": 1,
+      "vulkan-gameplay-prototype": 10,
+      "exhibition-player-lists": 1,
+      "exhibition-menu-edges": 1
     }
   }
 }

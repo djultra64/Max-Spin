@@ -1,6 +1,9 @@
 /* NV2A flip register synchronization. Own integration: djultra64. */
 #pragma once
 #include <stdint.h>
+/* Select before the first Game frame. No device surface is required. */
+void pc_flip_private(void);
+uint32_t pc_flip_index(int writing);
 void nv2a_flip_enable(int enabled);
 int nv2a_flip_enabled(void);
 uint32_t nv2a_flip_surface(void);

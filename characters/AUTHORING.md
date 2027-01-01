@@ -2,10 +2,11 @@
 
 Own work: **djultra64**.
 
-Each numbered folder replaces an existing athlete identity in the game. You can
-add a package without recompiling the executable. This system does not increase
-the number of roster slots or automatically convert PC models to Xbox formats.
-A portrait image alone does not create a playable model.
+Version 2 packages add a player to men's Exhibition singles. The 16 original
+men remain selectable alongside up to 16 imports. Version 1 retains the
+replacement behavior of earlier builds, including the provisional women's
+slots. Use one format per numbered folder. A portrait alone cannot provide
+a playable model.
 
 **Using an existing compatible package does not require a separate Python
 installation.** Both portable launchers include their preparation runtime.
@@ -25,6 +26,85 @@ privileges or filesystem links are required. Packages remain frozen through all
 mode transitions; restart the game to load later changes. For portable
 installations, keep packages in the `characters/` folder inside the selected
 installation directory.
+
+## ZIP layout for Open Mods Folder
+
+For a manual install, close the game, choose **Open Mods Folder** in
+RecompLauncher and extract the contents directly there. Each numbered
+folder holds its own `manifest.json`. Keep the numbers and avoid an extra
+`characters` or archive-name directory. A standalone installation uses
+`characters` under its own root. The game reads extracted folders on
+startup. Keeping a ZIP there has no effect. Move any existing package for the
+same number outside this directory before installing. To roll back, remove
+the new folder and restore the saved folder with its original number.
+
+Authors can validate and assemble local review archives with the following
+command. Choose a new output directory and list the exact slots to include.
+
+```sh
+python3 tools/pack_athletes.py --assets assets --characters characters --slots 9 10 --output review-zips
+```
+
+The tool builds individual ZIPs, a combined ZIP for multiple slots and
+`SHA256SUMS`. Each archive includes the validated manifest and payloads, plus
+the compatibility report when present. Do not commit the private ZIPs or
+include them in public game builds. Check the contents and redistribution
+rights separately, including both outfit archives, artwork and reports.
+
+The profile's folder button supports manual downloads. Extract one combined
+ZIP or the desired individual ZIPs. Check that a path looks like
+`9/manifest.json` relative to the opened folder. An extra folder will hide
+the packages. Removing a numbered folder takes effect on the next start.
+
+## Version 2 additive patches
+
+Use Python 3.10 or newer with **bsdiff4** on the authoring machine to convert
+a private, validated pair of outfits. The portable game uses its built-in
+reader. It does not need bsdiff4 at runtime.
+
+```sh
+python3 tools/pack_deltas.py --assets assets --characters characters --slots 9 10 --output additive-review
+```
+
+The manifest schema is `maxspin-athlete-delta-v2`. Both outfit descriptors
+point to SHA-256 bound `.msd` files. A patch names a member by index in the
+fixed list in `native-linux/tools/athlete_delta.py`. It can update an INI,
+a scoreboard name, the two models and the texture pack. Separate profile
+patches may change the two player INIs. The decoder rejects undeclared
+members, out-of-range spans and oversized expansion. Disc texture references
+are resolved only through `native-linux/config/athlete-textures.json`.
+Source fingerprints and reconstructed member fingerprints must match.
+The regular model and typed metadata validators run before composition.
+The authoring tool checks both reconstructed outfits against its input.
+
+The optional `--creator-head PATH` argument is for the matching creator
+workflow. Pass the neutral compressed high-detail model used before the
+sculpt. The tool checks that the neutral and installed heads cover identical
+UV triangles and matches the neutral rows to the disc by UV, position and
+weight count. This mode requires matching clothing and accessory layouts.
+A missing correspondence stops packaging. It is specific to the supported
+creator variants and slot assignments in `tools/creator_parts.py`.
+
+A model-only span with offset -4 names a local creator part by its SHA-256
+and byte range. Its edits apply to data from the player's own installation.
+The reader accepts parts from `native-linux/config/athlete-meshes.json`,
+checks both the parent archive and decompressed member, then checks the
+final model digest and geometry. No package specifies a filesystem path
+for these lookups. Author-created locks and headband extensions may be
+additional geometry. The neutral input, saves and creator archives must
+stay outside the ZIP.
+
+The shared roster cache lives outside the mod folder. It is rebuilt when
+the packages, local sources or reader change. Removing this disposable
+snapshot with the game closed also forces a rebuild. The imported archives
+are private to the installation. Never distribute a cache or frozen session.
+
+Check rights to **every** changed model, texture and other input before
+publishing. The patch format excludes whole WADs, audio and gallery photos.
+It can still carry changed geometry and artwork. A passing structural
+check does not establish permission to distribute those changes.
+
+The following sections describe the original v1 inputs and slot mapping.
 
 ## Choosing a slot
 

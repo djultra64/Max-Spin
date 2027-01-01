@@ -3,6 +3,7 @@
  * input copied before stale output removal, exclusive sibling + atomic replace.
  * No process execution, image choice, payload synthesis or save-game handling. */
 #include "image_handoff.h"
+#include "page_io_windows.h"
 #include "host_shutdown.h"
 #include "kernel/kernel.h"
 #include <windows.h>
@@ -54,8 +55,8 @@ static int capture_page(uint32_t routine,const void *page,size_t size)
         int n=swprintf(temporary,capacity,L"%ls.%08lx.%08lx.tmp",handoff_output,
             (unsigned long)GetCurrentProcessId(),(unsigned long)(uint32_t)serial);
         if(n<0 || (size_t)n>=capacity){error=ERROR_BUFFER_OVERFLOW;break;}
-        file=CreateFileW(temporary,GENERIC_WRITE,0,NULL,CREATE_NEW,
-            FILE_ATTRIBUTE_NORMAL|FILE_FLAG_WRITE_THROUGH|FILE_FLAG_OPEN_REPARSE_POINT,NULL);
+        file=page_open(temporary,GENERIC_WRITE,0,CREATE_NEW,
+            FILE_ATTRIBUTE_NORMAL|FILE_FLAG_WRITE_THROUGH|FILE_FLAG_OPEN_REPARSE_POINT);
         if(file!=INVALID_HANDLE_VALUE)break;
         error=GetLastError();if(error!=ERROR_FILE_EXISTS && error!=ERROR_ALREADY_EXISTS)break;
     }
@@ -68,11 +69,16 @@ static int capture_page(uint32_t routine,const void *page,size_t size)
         }
         if(ok && !FlushFileBuffers(file)){error=GetLastError();ok=0;}
         if(!CloseHandle(file)){error=GetLastError();ok=0;}
-        if(ok && !MoveFileExW(temporary,handoff_output,MOVEFILE_REPLACE_EXISTING|MOVEFILE_WRITE_THROUGH)){
-            error=GetLastError();ok=0;
+        for(unsigned attempt=0;ok;attempt++){
+            if(MoveFileExW(temporary,handoff_output,MOVEFILE_REPLACE_EXISTING|MOVEFILE_WRITE_THROUGH))break;
+            error=GetLastError();
+            /* A destination opened without FILE_SHARE_DELETE can also
+             * report ACCESS_DENIED for a replace on NTFS. */
+            if(error==ERROR_ACCESS_DENIED && attempt<12){Sleep(25);continue;}
+            if(!page_retry(error,attempt)){ok=0;break;}
         }
         /* Delete only the sibling this invocation successfully created. */
-        if(!ok)DeleteFileW(temporary);
+        if(!ok)page_remove(temporary);
     }
     if(ok){InterlockedExchange(&handoff_saved,1);fputs("[HANDOFF] saved exact 4096-byte launch page\n",stderr);}
     else fprintf(stderr,"[HANDOFF] failed to publish launch page: Win32 %lu\n",(unsigned long)error);
@@ -87,8 +93,8 @@ int topspin_image_handoff_init(void)
     if(!environment_path(L"TOPSPIN_LAUNCH_PAGE_IN",&input) ||
        !environment_path(L"TOPSPIN_LAUNCH_PAGE_OUT",&output))goto done;
     if(input){
-        HANDLE file=CreateFileW(input,GENERIC_READ,FILE_SHARE_READ,NULL,OPEN_EXISTING,
-            FILE_FLAG_OPEN_REPARSE_POINT,NULL);
+        HANDLE file=page_open(input,GENERIC_READ,FILE_SHARE_READ,OPEN_EXISTING,
+            FILE_FLAG_OPEN_REPARSE_POINT);
         if(file==INVALID_HANDLE_VALUE)goto done;
         BY_HANDLE_FILE_INFORMATION info;
         LARGE_INTEGER bytes;
@@ -108,7 +114,7 @@ int topspin_image_handoff_init(void)
         DWORD attributes=GetFileAttributesW(output);
         if(attributes!=INVALID_FILE_ATTRIBUTES){
             if(attributes&(FILE_ATTRIBUTE_DIRECTORY|FILE_ATTRIBUTE_REPARSE_POINT))goto done;
-            if(!DeleteFileW(output))goto done;
+            if(!page_remove(output))goto done;
         }else if(!absent_error(GetLastError()))goto done;
     }
     if(!xbox_SetInitialLaunchDataPage(input?page:NULL,input?sizeof page:0))goto done;

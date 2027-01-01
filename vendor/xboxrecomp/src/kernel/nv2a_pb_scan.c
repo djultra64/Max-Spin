@@ -152,7 +152,7 @@ int pc_material_state_install(PcMaterialStateSink sink)
 
 /* Skip scalar dispatch only for side-effect-free runs within one command
  * class. The observed parser always presents each original word. */
-static inline uint32_t consume_block(uint32_t va,uint32_t end,uint32_t subch,
+static inline uint32_t consume_span(const uint32_t *data,uint32_t va,uint32_t end,uint32_t subch,
                                         uint32_t method,uint32_t count,int noninc)
 {
     PcGeometryKind kind=PC_GEOMETRY_PAIRS;
@@ -186,7 +186,7 @@ static inline uint32_t consume_block(uint32_t va,uint32_t end,uint32_t subch,
     if (count>(end-va)/4u) count=(end-va)/4u;
     if (va-XBOX_CONTIG_BASE>=XBOX_CONTIG_WINDOW ||
         count>(XBOX_CONTIG_WINDOW-(va-XBOX_CONTIG_BASE))/4u) return 0;
-    const uint32_t *data=(const uint32_t *)((uintptr_t)xbox_GetMemoryOffset()+va);
+    if (!data) data=(const uint32_t *)((uintptr_t)xbox_GetMemoryOffset()+va);
     if (textures) {
         const PcTextureSink write=atomic_load_explicit(&texture_sink,memory_order_acquire);
         if (!write || !write((method-0x1b00u)/4u,data,count)) return 0;
@@ -210,6 +210,12 @@ static inline uint32_t consume_block(uint32_t va,uint32_t end,uint32_t subch,
         else for (uint32_t i=0;i<count;++i) note_many(subch,method+4u*i,1);
     }
     return count;
+}
+
+static inline uint32_t consume_block(uint32_t va,uint32_t end,uint32_t subch,
+                                     uint32_t method,uint32_t count,int noninc)
+{
+    return consume_span(NULL,va,end,subch,method,count,noninc);
 }
 
 /* NV097 (Kelvin 3D class) methods worth naming. The point of the survey is to
@@ -517,7 +523,9 @@ int nv2a_pb_publish_end(uint32_t at)
 #undef PB_SEGMENT_NAME
 #undef PB_READ_HEADER
 #undef PB_READ_ARGUMENT
+#include "pc_match_fifo.inc"
 static uint32_t pb_segment(uint32_t va,uint32_t end_va,uint32_t *jump_va){
+ if (match_sink && s_exec_enabled) return match_segment(va,end_va,jump_va);
  return vpli_enabled_bridge?pb_segment_observed(va,end_va,jump_va):pb_segment_plain(va,end_va,jump_va);
 }
 

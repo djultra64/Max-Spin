@@ -37,11 +37,14 @@
 #include "../nv2a/nv2a_pgraph_d3d11.h"   /* Vulkan command bridge */
 #include "nv2a_vsh_cpu.h"                 /* shared vertex-program HLSL adapter */
 #include "pc_geometry.h"
+#include "../d3d/pc_attachment_import.h"
 #include "pc_texture_bindings.h"
 #include "pc_commands.h"
 #include <stdatomic.h>
 #include "pc_material_state.h"
 #include "pc_vertex_upload.h"
+#include "pc_scene.h"
+#include "pc_match_commands.h"
 
 extern ptrdiff_t xbox_GetMemoryOffset(void);
 extern uint32_t g_xbox_image_lo, g_xbox_image_hi;
@@ -451,8 +454,8 @@ static struct JoinCounts {
 } joined, joined_seen;
 static int lost_tag;                    /* a draw of the current image named nothing */
 /* One state clock, independent of the periodic legacy stall counters.
- * Exclude the synchronous host presentation itself. Only the portion of a
- * command wait beyond its one-millisecond bound moves from idle to late. */
+ * Exclude the synchronous host presentation itself. Only the measured time
+ * from command publication to owner wake moves from idle to late. */
 static PcFrameCost frame_cost;
 static uint64_t state_start, late;
 static unsigned cost_state;
@@ -555,6 +558,26 @@ enum { COST_FREE, COST_ADDING, COST_CLOSED };
 static uint32_t previous_revision;
 static int rejected_reason;
 static uint32_t attempted_vertices;
+static uint32_t mesh_program_hash(void)
+{
+#ifdef XBOXRECOMP_VISUAL_EXPORT
+    if (pc_vk_match_stats(NULL)) {
+        uint32_t hash;
+        pc_match_vertex_info(&hash,NULL);
+        return hash;
+    }
+#endif
+    return nv2a_vsh_program_hash();
+}
+
+static int mesh_vertex_run(const float in[16][4],NvVshOutput *out)
+{
+#ifdef XBOXRECOMP_VISUAL_EXPORT
+    if (pc_vk_match_stats(NULL)) return pc_match_vertex_run(in,out);
+#endif
+    return nv2a_vsh_run_ready(in,out);
+}
+
 #include "nv2a_interp_probe.inc"
 #include "nv2a_between.inc"
 
@@ -1401,7 +1424,7 @@ static void history_record(uint32_t kind,uint32_t method,uint32_t param,int rout
     r->combiner=s_gpu.rc;
     if(kind==PB_HISTORY_DRAW) {
         const float *constants=nv2a_vsh_constants(&r->vsh_constant_version);
-        r->vsh_hash=nv2a_vsh_program_hash();
+        r->vsh_hash=mesh_program_hash();
         memcpy(r->viewport_scale,constants+58*4,sizeof r->viewport_scale);
         memcpy(r->viewport_offset,constants+59*4,sizeof r->viewport_offset);
     }
@@ -2357,15 +2380,15 @@ static void crowd_capture_payload(const float *vertices,uint32_t nverts,uint32_t
             in[a][3]=1;
             if((used>>a)&1u){memcpy(in[a],vertices+(size_t)i*per*4+o,4*sizeof(float));o+=4;}
         }
-        if(!nv2a_vsh_run((const float(*)[4])in,&oracle[i]))cpu_ok=0;
+        if(!(pc_vk_match_stats(NULL)?pc_match_vertex_full:nv2a_vsh_run)((const float(*)[4])in,&oracle[i]))cpu_ok=0;
     }
     ok&=crowd_capture_file(base,"cpu-outputs.f32",oracle,(size_t)nverts*sizeof *oracle);
-    {uint32_t emitted_used=0;int bytes=nv2a_vsh_emit_hlsl(hlsl,96*1024,&emitted_used);
+    {uint32_t emitted_used=0;int bytes=(pc_vk_match_stats(NULL)?pc_match_vertex_shader:nv2a_vsh_emit_hlsl)(hlsl,96*1024,&emitted_used);
      if(bytes>0&&emitted_used==used)ok&=crowd_capture_file(base,"vertex.hlsl",hlsl,(size_t)bytes);else ok=0;}
 #define CROWD_META(...) do { if(meta_ok) { int written=snprintf(metadata+meta_used,sizeof metadata-meta_used,__VA_ARGS__); if(written<0 || (size_t)written>=sizeof metadata-meta_used)meta_ok=0; else meta_used+=(size_t)written; } } while(0)
     {
         CROWD_META("crowd_capture_version=1\nauthor=djultra64\nflip=%u\ndraw=%u\nused=%08X\nnverts=%u\nnindices=%u\nvertex_stride_floats=%u\nprogram_hash=%08X\nprogram_start=%u\nprogram_revision=%u\nconstant_revision=%u\nproducer_readback=%d\ncpu_oracle_ok=%d\n",
-          s_gpu.flips,s_gpu.draws,used,nverts,nindices,per*4,nv2a_vsh_program_hash(),start,revision,version,readback,cpu_ok);
+          s_gpu.flips,s_gpu.draws,used,nverts,nindices,per*4,mesh_program_hash(),start,revision,version,readback,cpu_ok);
         CROWD_META("surface=%08X zeta=%08X format=%08X pitch=%u/%u clip=%u,%u,%u,%u\nxf_mode=%08X\ncombiner_control=%08X stage_program=%08X final=%08X/%08X\ndot_mapping=%08X other_stage_input=%08X control_words_known=%04X\n",
           s_gpu.color_offset,s_gpu.zeta_offset,s_gpu.format,s_gpu.pitch,s_gpu.zeta_pitch,s_gpu.clip_x,s_gpu.clip_y,s_gpu.clip_w,s_gpu.clip_h,s_gpu.xf_mode,
           s_gpu.rc.control,s_gpu.rc.stage_program,s_gpu.rc.final0,s_gpu.rc.final1,s_cmb_c[13],s_cmb_c[14],s_cmb_c_known);
@@ -2422,7 +2445,7 @@ static void stadium_capture_payload(const float *vertices,uint32_t nverts,uint32
        ||point_x+.5<s_gpu.clip_x||point_y+.5<s_gpu.clip_y
        ||point_x+.5>=s_gpu.clip_x+s_gpu.clip_w
        ||point_y+.5>=s_gpu.clip_y+s_gpu.clip_h))return;
-    {int writes=0;nv2a_vsh_inputs_used(&writes);if(writes)return;}
+    {int writes=0;if(pc_vk_match_stats(NULL))pc_match_vertex_info(NULL,&writes);else nv2a_vsh_inputs_used(&writes);if(writes)return;}
     capture_flip=s_gpu.flips;
     if(snprintf(base,sizeof base,"%s-%u",prefix,count)>=(int)sizeof base){count=limit;return;}
     for(unsigned i=0;i<16;i++)per+=(used>>i)&1u;if(!per)per=1;
@@ -2436,7 +2459,7 @@ static void stadium_capture_payload(const float *vertices,uint32_t nverts,uint32
             in[a][3]=1;
             if((used>>a)&1u){memcpy(in[a],vertices+(size_t)i*per*4+o,4*sizeof(float));o+=4;}
         }
-        if(!nv2a_vsh_run((const float(*)[4])in,&oracle[i]))cpu_ok=0;
+        if(!(pc_vk_match_stats(NULL)?pc_match_vertex_full:nv2a_vsh_run)((const float(*)[4])in,&oracle[i]))cpu_ok=0;
     }
     if(point_mode){
         /* Screen-space sample center. Excludes W-crossing triangles rather
@@ -2491,12 +2514,12 @@ static void stadium_capture_payload(const float *vertices,uint32_t nverts,uint32
     ok&=stadium_capture_file(base,"texture-registers.u32",s_tex_reg,sizeof s_tex_reg);
     ok&=stadium_capture_file(base,"texture-registers-known.u8",s_tex_set,sizeof s_tex_set);
     ok&=stadium_capture_file(base,"cpu-outputs.f32",oracle,(size_t)nverts*sizeof *oracle);
-    {uint32_t emitted_used=0;int bytes=nv2a_vsh_emit_hlsl(hlsl,96*1024,&emitted_used);
+    {uint32_t emitted_used=0;int bytes=(pc_vk_match_stats(NULL)?pc_match_vertex_shader:nv2a_vsh_emit_hlsl)(hlsl,96*1024,&emitted_used);
      if(bytes>0&&emitted_used==used)ok&=stadium_capture_file(base,"vertex.hlsl",hlsl,(size_t)bytes);else ok=0;}
 #define STADIUM_META(...) do { if(meta_ok) { int written=snprintf(metadata+meta_used,sizeof metadata-meta_used,__VA_ARGS__); if(written<0 || (size_t)written>=sizeof metadata-meta_used)meta_ok=0; else meta_used+=(size_t)written; } } while(0)
     {
         STADIUM_META("stadium_capture_version=1\nauthor=djultra64\nflip=%u\ndraw=%u\nused=%08X\nnverts=%u\nnindices=%u\nvertex_stride_floats=%u\nprogram_hash=%08X\nprogram_start=%u\nprogram_revision=%u\nconstant_revision=%u\ncpu_oracle_ok=%d\n",
-          s_gpu.flips,s_gpu.draws,used,nverts,nindices,per*4,nv2a_vsh_program_hash(),start,revision,version,cpu_ok);
+          s_gpu.flips,s_gpu.draws,used,nverts,nindices,per*4,mesh_program_hash(),start,revision,version,cpu_ok);
         STADIUM_META("surface=%08X zeta=%08X format=%08X pitch=%u/%u clip=%u,%u,%u,%u\nxf_mode=%08X\ncombiner_control=%08X stage_program=%08X final=%08X/%08X\ndot_mapping=%08X other_stage_input=%08X control_words_known=%04X\n",
           s_gpu.color_offset,s_gpu.zeta_offset,s_gpu.format,s_gpu.pitch,s_gpu.zeta_pitch,s_gpu.clip_x,s_gpu.clip_y,s_gpu.clip_w,s_gpu.clip_h,s_gpu.xf_mode,
           s_gpu.rc.control,s_gpu.rc.stage_program,s_gpu.rc.final0,s_gpu.rc.final1,s_cmb_c[13],s_cmb_c[14],s_cmb_c_known);
@@ -2616,13 +2639,13 @@ static void draw_capture_payload(PbDrawCapture*capture,int hair,const float*vert
     positions=malloc((size_t)nv*sizeof *positions);if(!positions){capture->unresolved[1]++;goto done;}
     if(program_mode){program=nv2a_vsh_program_data(&revision,&start);constants=nv2a_vsh_constants(&version);}
     if(gpu){
-        int writes=0;nv2a_vsh_inputs_used(&writes);if(writes){capture->unresolved[2]++;goto done;}
+        int writes=0;if(pc_vk_match_stats(NULL))pc_match_vertex_info(NULL,&writes);else nv2a_vsh_inputs_used(&writes);if(writes){capture->unresolved[2]++;goto done;}
         oracle=calloc(nv,sizeof *oracle);if(!oracle){capture->unresolved[1]++;goto done;}
         program=nv2a_vsh_program_data(&revision,&start);constants=nv2a_vsh_constants(&version);
         for(uint32_t i=0;i<nv;i++){
             float in[16][4]={{0}};unsigned off=0;
             for(unsigned a=0;a<16;a++){in[a][3]=1;if((used>>a)&1u){memcpy(in[a],vertices+(size_t)i*per*4+off,16);off+=4;}}
-            if(!nv2a_vsh_run((const float(*)[4])in,&oracle[i])){capture->unresolved[2]++;goto done;}
+            if(!(pc_vk_match_stats(NULL)?pc_match_vertex_full:nv2a_vsh_run)((const float(*)[4])in,&oracle[i])){capture->unresolved[2]++;goto done;}
             memcpy(positions[i],oracle[i].pos,16);
         }
     }else{
@@ -2664,7 +2687,7 @@ static void draw_capture_payload(PbDrawCapture*capture,int hair,const float*vert
         if(!fetch_attr(&s_gpu.attr[a],s_gpu.idx[i],raw[i][a]))nv2a_vsh_current((int)a,raw[i][a]);
     }
     int written=snprintf(metadata,sizeof metadata,"point_capture_version=2\nready_stride_bytes=32\nauthor=djultra64\nhit=%llu\nflip=%u\ndraw=%u\npath=%s\nprimitive=%u\nnverts=%u\nnindices=%u\nused=%08X\nvertex_stride_floats=%u\npoint_hits=%u first_triangle=%u sample_center=%g,%g\nsurface=%08X zeta=%08X format=%08X pitches=%u/%u clip=%u,%u,%u,%u\nxf_mode=%08X fixed_written=%04X\nprogram_hash=%08X program_start=%u program_revision=%u constant_revision=%u\ntexture_bytes_source=guest_CPU_not_live_GPU\npacked_rhw_rebase_exponent=%d\n",
-        (unsigned long long)hit,s_gpu.flips,s_gpu.draws,path,s_gpu.prim,nv,ni,used,per*4,hits,first,px,py,s_gpu.color_offset,s_gpu.zeta_offset,s_gpu.format,s_gpu.pitch,s_gpu.zeta_pitch,s_gpu.clip_x,s_gpu.clip_y,s_gpu.clip_w,s_gpu.clip_h,s_gpu.xf_mode,s_gpu.fixed_composite_written,program_mode?nv2a_vsh_program_hash():0,start,revision,version,rhw_rebase_exponent);
+        (unsigned long long)hit,s_gpu.flips,s_gpu.draws,path,s_gpu.prim,nv,ni,used,per*4,hits,first,px,py,s_gpu.color_offset,s_gpu.zeta_offset,s_gpu.format,s_gpu.pitch,s_gpu.zeta_pitch,s_gpu.clip_x,s_gpu.clip_y,s_gpu.clip_w,s_gpu.clip_h,s_gpu.xf_mode,s_gpu.fixed_composite_written,program_mode?mesh_program_hash():0,start,revision,version,rhw_rebase_exponent);
     if(written<0||(size_t)written>=sizeof metadata){capture->payload_failed++;goto done;}meta_bytes=(size_t)written;
     written=snprintf(metadata+meta_bytes,sizeof metadata-meta_bytes,"fog_enable=%u fog_mode=%X fog_color_abgr=%08X fog_bias=%a fog_multiplier=%a fog_gen=%u fog_plane=%a,%a,%a,%a\n",s_gpu.fog_enable,s_gpu.fog_mode,s_gpu.fog_color,(double)s_gpu.fog_param[0],(double)s_gpu.fog_param[1],s_gpu.fog_gen,(double)s_gpu.fog_plane[0],(double)s_gpu.fog_plane[1],(double)s_gpu.fog_plane[2],(double)s_gpu.fog_plane[3]);
     if(written<0||(size_t)written>=sizeof metadata-meta_bytes){capture->payload_failed++;goto done;}meta_bytes+=(size_t)written;
@@ -2735,7 +2758,7 @@ static void hair_capture_payload(const float*vertices,uint32_t nverts,uint32_t u
 {
     if(!hair_capture_on()||!program_mode)return;
     const Texture*t=&s_gpu.texs[0];
-    PbHairDrawState d={nv2a_vsh_program_hash(),s_gpu.color_offset,s_gpu.format,s_gpu.pitch,
+    PbHairDrawState d={mesh_program_hash(),s_gpu.color_offset,s_gpu.format,s_gpu.pitch,
         s_gpu.clip_x,s_gpu.clip_y,s_gpu.clip_w,s_gpu.clip_h,s_gpu.alpha_test,s_gpu.alpha_func,s_gpu.alpha_ref,
         (uint32_t)(t->valid&&!t->disabled),t->color,t->width,t->height};
     if(!pb_hair_draw_match(&d))return;
@@ -2747,6 +2770,7 @@ static void hair_capture_payload(const float*vertices,uint32_t nverts,uint32_t u
  * follow ascending active attribute numbers. Only independent programs use
  * this path, so changing the order of reads cannot change shader state.
  * Own work: djultra64. */
+static PcSceneVertices *scene_vertices;
 static void upload_vertex_stream(float *dst, const uint32_t *source, uint32_t count,
                                  uint32_t maximum, uint32_t mask, unsigned pitch)
 {
@@ -2756,6 +2780,26 @@ static void upload_vertex_stream(float *dst, const uint32_t *source, uint32_t co
         enabled = !(mode && !strcmp(mode, "0"));
     }
     unsigned column = 0;
+    PcSceneVertices *span=s_gpu.inline_active || !enabled ? NULL : scene_vertices;
+    static uint32_t local_indices[NV_MAX_INDICES];
+    if (span) {
+        /* A change in any active binding invalidates the whole snapshot.
+         * Never splice a new stream into an older interleaved buffer. */
+        for (unsigned a=0;a<NV_VERTEX_ATTRS;++a) {
+            const VertexAttr *v=s_gpu.attr+a;
+            if (!(mask&(1u<<a)) || !v->size || !v->stride) continue;
+            const uint32_t width=pc_vertex_bytes(v);
+            if (v->stride!=span->stride || !width || width>span->stride ||
+                v->offset<span->origin || v->offset-span->origin>span->stride-width) {
+                span=NULL;
+                break;
+            }
+        }
+        if (span) for (uint32_t i=0;i<count;++i) {
+            local_indices[i]=source[i]-span->first;
+            if (local_indices[i]>=span->vertices) { span=NULL; break; }
+        }
+    }
     const uint8_t *base = s_gpu.inline_active ? (const uint8_t *)s_gpu.inline_buf
                                              : (const uint8_t *)xbox_GetMemoryOffset();
     for (unsigned a = 0; a < NV_VERTEX_ATTRS; ++a) {
@@ -2763,7 +2807,12 @@ static void upload_vertex_stream(float *dst, const uint32_t *source, uint32_t co
             continue;
         const VertexAttr *attr = &s_gpu.attr[a];
         float *out = dst + column * 4;
-        if (enabled && pc_vertex_span(attr, maximum, s_gpu.inline_active,
+        if (span && attr->size && attr->stride) {
+            VertexAttr column_attr=*attr;
+            column_attr.offset-=span->origin;
+            pc_vertex_gather(&column_attr,span->bytes,local_indices,count,out,pitch,s_gpu.imm_attr[a]);
+            span->used=1;
+        } else if (enabled && pc_vertex_span(attr, maximum, s_gpu.inline_active,
                                       (size_t)s_gpu.inline_count * 4)) {
             pc_vertex_gather(attr, base, source, count, out, pitch, s_gpu.imm_attr[a]);
         } else {
@@ -2794,7 +2843,7 @@ static int compact_program_indices(void)
             && !point_capture_on() && !hair_capture_on();
     }
 #ifdef XBOXRECOMP_VISUAL_EXPORT
-    if(vsj_backend_enabled() || pb_visual_interested(nv2a_vsh_program_hash())) return 0;
+    if(vsj_backend_enabled() || pb_visual_interested(mesh_program_hash())) return 0;
 #endif
     return direct;
 }
@@ -2819,6 +2868,23 @@ static int route_guest_surface(void)
         const char*e=getenv("RECOMP_GUEST_AA1");
         aa1_enabled=e && !strcmp(e,"1");
     }
+#ifdef XBOXRECOMP_VISUAL_EXPORT
+    if (pc_vk_match_stats(NULL) && pc_vk_ready() && !vsj_backend_enabled()) {
+        /* Resolve the current allocation on every use. A DMA base can
+         * change independently of the surface descriptor. */
+        PcAttachment target={
+            .color=s_gpu.color_offset?dma_resolve(s_gpu.color_offset):0,
+            .zeta=s_gpu.zeta_offset?dma_resolve(s_gpu.zeta_offset):0,
+            .width=s_gpu.clip_x+s_gpu.clip_w, .height=s_gpu.clip_y+s_gpu.clip_h,
+            .color_pitch=s_gpu.pitch, .zeta_pitch=s_gpu.zeta_pitch,
+            .clip_x=s_gpu.clip_x, .clip_y=s_gpu.clip_y,
+            .clip_width=s_gpu.clip_w, .clip_height=s_gpu.clip_h, .extent_is_minimum=1
+        };
+        int isolated=pc_import_target(&target,s_gpu.format) &&
+            (target.color || target.format==PC_TARGET_DEPTH);
+        return pc_vk_select_attachment(isolated ? &target : NULL)==1;
+    }
+#endif
     if(!enabled) return 1;
     PgraphRenderSurface surface;
     const PgraphRenderSurface *selected=NULL;
@@ -3029,8 +3095,14 @@ static void draw_primitive(void)
             static int no_reuse = -1;
             uint32_t used = 0;
             int writes_constants = 0;
+#ifdef XBOXRECOMP_VISUAL_EXPORT
+            const int match_program = pc_vk_match_stats(NULL);
+#else
+            const int match_program = 0;
+#endif
             if (vsh)
-                used = nv2a_vsh_inputs_used(&writes_constants);
+                used = match_program ? pc_match_vertex_info(NULL,&writes_constants)
+                                     : nv2a_vsh_inputs_used(&writes_constants);
             const int independent = vsh && !writes_constants && !batch_dump_flip(s_gpu.flips);
             if (no_reuse < 0)
                 no_reuse = getenv("RECOMP_VSH_NO_REUSE") != NULL;
@@ -3169,7 +3241,7 @@ prepare_screen_vertices:
                             nv2a_vsh_current((int)a, in[a]);
                         }
                     }
-                    if (!nv2a_vsh_run_ready((const float (*)[4])in, &o))
+                    if (!mesh_vertex_run((const float (*)[4])in,&o))
                         break;
                     uv[0] = o.t0[0];
                     uv[1] = o.t0[1];
@@ -3429,8 +3501,8 @@ prepare_screen_vertices:
                     pgraph_d3d11_set_point_mode(s_gpu.prim == 1, s_point_size);
 #ifdef XBOXRECOMP_VISUAL_EXPORT
                     uint64_t visual_ticket = 0;
-                    if(pb_visual_interested(nv2a_vsh_program_hash()))
-                        visual_ticket=pb_visual_before(nv2a_vsh_program_hash());
+                    if(pb_visual_interested(mesh_program_hash()))
+                        visual_ticket=pb_visual_before(mesh_program_hash());
 #endif
                     int drawn = pgraph_d3d11_draw_program(primitive,gv,gnv,used,gtri,gnt,gsu,gsv);
                     if (drawn <= 0) {
@@ -3458,7 +3530,7 @@ prepare_screen_vertices:
                         VfpSource visual_source={0};
                         visual_source.version=VFP_VERSION;visual_source.primitive=s_gpu.prim==1?1u:5u;
                         visual_source.used=used;visual_source.nvertices=gnv;visual_source.nindices=gnt;
-                        visual_source.program_start=visual_start;visual_source.program_hash=nv2a_vsh_program_hash();
+                        visual_source.program_start=visual_start;visual_source.program_hash=mesh_program_hash();
                         visual_source.program_revision=visual_revision;visual_source.constant_revision=visual_constants_version;
                         visual_source.original_frame=s_gpu.flips;
                         uint32_t visual_per=0;for(uint32_t a=0;a<16;a++)visual_per+=(used>>a)&1u;
@@ -3900,10 +3972,10 @@ int pc_geometry_execute(PcGeometryKind kind,const uint32_t *data,uint32_t words)
  * supplied field for captures, including the words not yet used for drawing.
  * Partial writes must leave other fields unchanged. In particular a linear
  * FORMAT keeps the previous dimensions until an IMAGE_RECT arrives. */
-int pc_textures_execute(uint32_t first,const uint32_t *data,uint32_t count)
+static int apply_textures(uint32_t first,const uint32_t *data,uint32_t count)
 {
     _Static_assert(sizeof s_tex_set == PC_TEXTURE_WORDS, "texture table extent");
-    if (!method_initialized || s_ftrace==2 || !data || !count ||
+    if (!method_initialized || !data || !count ||
         first>=PC_TEXTURE_WORDS || count>PC_TEXTURE_WORDS-first) return 0;
     const uint32_t end=first+count;
     memcpy(s_tex_reg+first,data,count*sizeof(*data));
@@ -3949,13 +4021,18 @@ int pc_textures_execute(uint32_t first,const uint32_t *data,uint32_t count)
     return 1;
 }
 
+int pc_textures_execute(uint32_t first,const uint32_t *data,uint32_t count)
+{
+    return s_ftrace!=2 && apply_textures(first,data,count);
+}
+
 /* One material run from the PC command reader, stored where the scalar cases
  * put each word. The draw reads s_gpu.rc; captures and the batch dump also
  * read the 0x1E40.. words from s_cmb_c. */
-int pc_material_state_execute(PcMaterialStateGroup group,uint32_t first,
+static int apply_material_state(PcMaterialStateGroup group,uint32_t first,
                               const uint32_t *data,uint32_t count)
 {
-    if (!method_initialized || s_ftrace==2 || !data || !count ||
+    if (!method_initialized || !data || !count ||
         (uint32_t)group>=PC_MATERIAL_STATE_GROUPS ||
         first>=pc_material_state_ranges[group].words ||
         count>pc_material_state_ranges[group].words-first) return 0;
@@ -4003,6 +4080,12 @@ int pc_material_state_execute(PcMaterialStateGroup group,uint32_t first,
      * the lower registers count as ignored, as one call per word would. */
     pgraph_pc_geometry_stats(count,pc_material_state_ranges[group].method>=0x1D60);
     return 1;
+}
+
+int pc_material_state_execute(PcMaterialStateGroup group,uint32_t first,
+                              const uint32_t *data,uint32_t count)
+{
+    return s_ftrace!=2 && apply_material_state(group,first,data,count);
 }
 
 /* ── 2D copies ─────────────────────────────────────────────────────────
@@ -4120,7 +4203,7 @@ static int blit_method(uint32_t subch, uint32_t method, uint32_t param)
     return 0;
 }
 
-void nv2a_pb_exec_method(uint32_t subch, uint32_t method, uint32_t param)
+static void init_command_state(void)
 {
     if (!method_initialized) {
         method_initialized = 1;
@@ -4135,6 +4218,291 @@ void nv2a_pb_exec_method(uint32_t subch, uint32_t method, uint32_t param)
         s_gpu.min_x = s_gpu.min_y = 1e30f;
         s_gpu.max_x = s_gpu.max_y = -1e30f;
     }
+}
+
+static int command_boundary(void)
+{
+    nv2a_pb_texture_boundary();
+#ifdef XBOXRECOMP_VISUAL_EXPORT
+    /* RELEASE and PATT_COLOR0 publish the decoder's position. WAIT is
+     * ordered by the decoder, GET_REPORT uses the CPU z-pass counter,
+     * and software methods and flips have their own acknowledgements.
+     * None of these reads back a Vulkan image. */
+    if (!pc_vk_guest_complete()) {
+        ++pgraph_replay_counters()->count[PB_GUEST_FAILED];
+        return 0;
+    }
+#endif
+    return 1;
+}
+
+static PcMatchNotify match_notify;
+void pc_match_notifications(PcMatchNotify service) { match_notify=service; }
+
+static void notify_owner(uint32_t channel,uint32_t value)
+{
+    extern void nv2a_pb_stall(void);
+    int result=!channel && match_notify ? match_notify(value) : 0;
+    if (!result) kernel_nv2a_software_method(channel,0x100,value);
+    if (result!=2) nv2a_pb_stall();
+}
+
+static PcMatchTimeline match_timeline;
+void pc_match_timeline(PcMatchTimeline timeline) { match_timeline=timeline; }
+
+static void sync_marker(unsigned op,uint32_t value)
+{
+    if (match_timeline) match_timeline(op,value);
+    else if (op==PC_SYNC_POSITION) xbox_Nv2aRegWrite(0xfd400b10u,value);
+    else xbox_Nv2aSemaphoreRelease(value);
+}
+
+static int command_order(uint32_t subch,uint32_t method,uint32_t param)
+{
+    if ((!subch && (method == 0x1D70 || method == 0x0110 || method == 0x17D0 ||
+                    method == NV097_FLIP_INCREMENT_WRITE || method == NV097_FLIP_STALL)) ||
+        (subch == 5 && method == 0x0310) || (method == 0x0100 && param)) {
+        if (!command_boundary()) return 0;
+    }
+    if (subch == 0 && method == 0x1D70)
+        sync_marker(PC_SYNC_RELEASE,param);
+    if (subch == 5 && method == 0x0310)
+        sync_marker(PC_SYNC_POSITION,param);
+
+    if (subch == 0 && method == 0x043C)
+        s_point_size = (float)(param & 0x1FFu) / 8.0f;
+
+    if (method == 0x0100 && param != 0) {
+        if (!subch && (param & 31u) == 1u) {
+            frame_interval = (param >> 5) & 7u;
+            frame_stage(PC_FRAME_STAGE_REQUESTED, param);
+        }
+        notify_owner(subch,param);
+    }
+
+    return 1;
+}
+
+static void submit_primitive(uint32_t param)
+{
+    if (mid.later) between_later(0);
+    if (param) {
+        batch_tag = packet;
+        batch_indirect = packet_indirect;
+        s_gpu.prim = param;
+        s_draw_arrays = 0;
+        s_gpu.idx_count = 0;
+        s_gpu.inline_count = 0;
+        s_gpu.imm_count = 0;
+    } else {
+        PcReplay *r = pgraph_replay_counters();
+        uint64_t meshes = r->count[PB_MESH], accepted = meshes + r->count[PB_SCREEN];
+        uint64_t masked = r->count[PB_NO_WRITE], alias = r->count[PB_ALIAS_FAILED];
+        uint64_t stale = r->count[PB_SHADOW_MISMATCH];
+        uint32_t revision;
+        nv2a_vsh_constants(&revision);
+        tag_draw();
+        r->shadow = batch_tag.leg == 3 && batch_tag.phase == PC_TAG_PHASE_REPLAY;
+        ++r->count[PB_ATTEMPTS];
+        rejected_reason = PB_EMPTY;
+        attempted_vertices = 0;
+        probe_enter();
+        /* Three ways a batch can have arrived, and only one is in use at
+         * a time: vertices completed by SET_VERTEX4F, a payload written
+         * with INLINE_ARRAY, or indices into the title's own arrays. */
+        if (s_gpu.imm_count)
+            draw_immediate();
+        else if (s_gpu.inline_count)
+            draw_inline_array();
+        else
+            draw_primitive();
+        probe_leave(r->count[PB_MESH] + r->count[PB_SCREEN] != accepted);
+        observe_batch(r, accepted, meshes, masked, alias, stale, revision);
+#ifdef XBOXRECOMP_VISUAL_EXPORT
+        if (batch_tag.flags & PC_TAG_MIXED) pc_vk_tag_draws(&packet);
+#endif
+        s_gpu.prim = 0;
+        s_gpu.inline_count = 0;
+        s_gpu.imm_count = 0;
+    }
+}
+
+static void finish_frame(void)
+{
+    if(point_capture_on())draw_capture_finish(&s_point_capture,0);
+    if(hair_capture_on())draw_capture_finish(&s_hair_capture,1);
+    s_gpu.completed_color=s_gpu.color_offset?dma_resolve(s_gpu.color_offset):0;
+    s_gpu.display_pending=1;
+    pgraph_d3d11_stage_surface(s_gpu.completed_color);
+    s_gpu.flip_write = s_gpu.flip_modulo
+                     ? (s_gpu.flip_write + 1) % s_gpu.flip_modulo
+                     : s_gpu.flip_write + 1;
+    if(nv2a_flip_enabled()) {
+        nv2a_flip_increment_write();
+        s_gpu.flip_write=pc_flip_index(1);
+    }
+    s_gpu.flips++;
+    frame_stage(PC_FRAME_STAGE_COMPLETED, 0);
+    frame_trace_flip();
+    return;
+}
+
+static void present_frame(void)
+{
+    if(point_capture_on())draw_capture_finish(&s_point_capture,0);
+    if(hair_capture_on())draw_capture_finish(&s_hair_capture,1);
+    if (s_ftrace == 2)
+        fprintf(stderr, "[FTRACE] FLIP_STALL presenting %08X (color now %08X)%c",
+                s_gpu.display_pending?s_gpu.completed_color:s_gpu.color_offset,
+                s_gpu.color_offset, 10);
+    /* The stall ends when the buffer being read is the one just finished,
+     * which on the console is the next vertical blank: a title presenting
+     * with an interval of one runs at 60 frames a second because its GPU
+     * does. Ended at once, the executor flipped as fast as it could, and
+     * the title's frame clock with it -- an optimised build ran a fight's
+     * round clock 1.3 times real time. Paced to RECOMP_FLIP_HZ (60; 0 = no
+     * wait) on the host's performance counter. */
+    if(nv2a_flip_enabled()) {
+        /* The guest's vblank handler advances READ_3D via PGRAPH MMIO.
+         * A busy scanout buffer cannot be reused until that ack arrives.
+         * Publish releases already read before stopping the executor. */
+        xbox_Nv2aReleasePump(1);
+        /* Not after the wait: the image is due as soon as it ends. */
+        pc_vk_finish_draws();
+        frame_stage(PC_FRAME_STAGE_STALLED, 0);
+        flip_wait_enter();
+        if (between_mode()) between_show(&staged);
+        between_later_wait(&staged);
+        if (mid.home.id)
+            between_return(&staged, requested && completed && s_gpu.display_pending &&
+                           !have_draws && !have_indirect_draws && !s_gpu.prim ? s_gpu.completed_color : 0);
+        const int waited = nv2a_flip_stalled();
+        nv2a_flip_wait();
+        if (between_use) between_released(&staged, waited);
+        s_gpu.flip_read=pc_flip_index(0);
+    } else {
+        frame_stage(PC_FRAME_STAGE_STALLED, 0);
+        flip_wait_enter();
+        flip_pace();
+        s_gpu.flip_read = s_gpu.flip_write;
+    }
+    QueryPerformanceCounter(&flip_left);
+    frame_stage(PC_FRAME_STAGE_RELEASED, 0);
+    /* And this is a completed swap, which is what a title's own swap
+     * counter counts -- see xbox_Nv2aFrameCounterFlip. */
+    xbox_Nv2aFrameCounterFlip();
+
+    /* End of frame is where the translator presents what it batched. */
+    {
+        /* The host owns the swap chain, so it presents. Keep this
+         * history available through its synchronous post-Present
+         * callback; a black-frame trigger dumps this exact image. */
+        const uint32_t offset=s_gpu.color_offset;
+        const uint32_t completed_color=s_gpu.display_pending?s_gpu.completed_color:
+            (offset?dma_resolve(offset):0);
+        s_gpu.display_pending=0;
+#ifdef XBOXRECOMP_VISUAL_EXPORT
+        vsj_backend_boundary(VSJ_SCENE_COMPLETED_TARGET,s_gpu.flips,completed_color);
+#endif
+        pgraph_d3d11_present_surface(completed_color);
+        history_record(PB_HISTORY_PRESENT,NV097_FLIP_STALL,completed_color,1);
+        extern void pgraph_d3d11_frame_end_tagged(void (*before_present)(void));
+        pgraph_d3d11_frame_end_tagged(before_host_present);
+        if (between_use) between_presented(&staged);
+        nv2a_pb_cost_state(PC_EXEC_BUSY);
+        staged = (PcFrameTag){0};
+        completed = requested = 0;
+        history_present_complete();
+        s_hair_completed_pending=0;
+    }
+    if (pb_exec_verbose()) {
+        static unsigned n;
+        if (n++ < 8) {
+            fprintf(stderr, "  [GPU] flip %u: read=%u write=%u\n",
+                    s_gpu.flips, s_gpu.flip_read, s_gpu.flip_write);
+            fflush(stderr);
+        }
+    }
+    return;
+}
+
+static void write_report(uint32_t param)
+{
+    /* The GPU's answer to a visibility test: 16 bytes at the report
+     * DMA offset -- a timestamp, the pixel count, and 0 for "done".
+     * Never written, a title polling it (D3D's GetVisibilityTestResult
+     * starts the slot at 0xFFFFFFFF) sees every test incomplete. Burnout
+     * 3 culls its world with these, so the race's main view drew only
+     * the sky while the cube-map passes, which do not test, drew it all.
+     * The report DMA object starts at physical 0 here, as D3D sets it. */
+    uint8_t *mem = (uint8_t *)xbox_GetMemoryOffset();
+    uint32_t at = dma_resolve(param & 0x00FFFFFFu);
+    uint64_t stamp = (uint64_t)s_gpu.reports++ * 1000u;
+    static int trace_reports = -1;
+    if (trace_reports < 0) trace_reports = getenv("RECOMP_REPORT_TRACE") != NULL;
+    if (trace_reports) {
+        static unsigned shown;
+        if (shown++ < 32)
+            fprintf(stderr, "  [REPORT] param=%08X resolved=%08X count=%u\n",
+                    param, at, s_gpu.zpass_count);
+    }
+    memcpy(mem + at, &stamp, 8);
+    memcpy(mem + at + 8, &s_gpu.zpass_count, 4);
+    memset(mem + at + 12, 0, 4);
+}
+
+static void scene_color_offset(uint32_t param)
+{
+    if (s_ftrace == 2)
+        fprintf(stderr, "[FTRACE] color offset -> %08X%c", param, 10);
+    s_gpu.color_offset = param;
+    if(rjp_enabled()){
+        extern volatile uint32_t g_pb_live_va;
+        uint32_t resolved=param?dma_resolve(param):0,base,size;uint64_t epoch=0;
+        if(resolved)(void)xbox_ContiguousEpoch(resolved,1,&base,&size,&epoch);
+        (void)rjp_target(g_pb_live_va,resolved,epoch);
+    }
+    surf_note_target(dma_resolve(param));
+    if (batch_dump_flip(s_gpu.flips))
+        fprintf(stderr, "  [BATCH] f%u colour surface -> 0x%08X%c", s_gpu.flips,
+                dma_resolve(param), 10);
+}
+
+static void set_surface(uint32_t method,uint32_t param)
+{
+    switch (method) {
+    case NV097_SET_SURFACE_CLIP_HORIZONTAL:
+        s_gpu.clip_x = param & 0xFFFF;
+        s_gpu.clip_w = (param >> 16) & 0xFFFF;
+        break;
+    case NV097_SET_SURFACE_CLIP_VERTICAL:
+        s_gpu.clip_y = param & 0xFFFF;
+        s_gpu.clip_h = (param >> 16) & 0xFFFF;
+        if (batch_dump_flip(s_gpu.flips))
+            fprintf(stderr, "  [BATCH] f%u surface clip %ux%u+%u+%u\n", s_gpu.flips,
+                    s_gpu.clip_w, s_gpu.clip_h, s_gpu.clip_x, s_gpu.clip_y);
+        break;
+    case NV097_SET_SURFACE_FORMAT:
+        s_gpu.format = param;
+        break;
+    case NV097_SET_SURFACE_PITCH:
+        s_gpu.pitch = param & 0xFFFF;      /* colour pitch; zeta is the top half */
+        s_gpu.zeta_pitch = param >> 16;
+        break;
+    case NV097_SET_SURFACE_COLOR_OFFSET:
+        scene_color_offset(param);
+        break;
+    case 0x0214: s_gpu.zeta_offset=param; break;
+    }
+}
+
+#ifdef XBOXRECOMP_VISUAL_EXPORT
+#include "pc_match_execute.inc"
+#endif
+
+void nv2a_pb_exec_method(uint32_t subch, uint32_t method, uint32_t param)
+{
+    init_command_state();
     /* Bring-up: the first parameters each surface method carries. A wrong
      * pitch or clip is indistinguishable from a method never arriving unless
      * the values are visible. */
@@ -4194,39 +4562,7 @@ void nv2a_pb_exec_method(uint32_t subch, uint32_t method, uint32_t param)
      * the NV04 pattern colour it reads back from PATT_COLOR0. Run in order,
      * so a fence completes when the executor passes it, not when the title
      * submits it. */
-    if ((!subch && (method == 0x1D70 || method == 0x0110 || method == 0x17D0 ||
-                    method == NV097_FLIP_INCREMENT_WRITE || method == NV097_FLIP_STALL)) ||
-        (subch == 5 && method == 0x0310) || (method == 0x0100 && param)) {
-        nv2a_pb_texture_boundary();
-#ifdef XBOXRECOMP_VISUAL_EXPORT
-        /* RELEASE and PATT_COLOR0 publish the decoder's position. WAIT is
-         * ordered by the decoder, GET_REPORT uses the CPU z-pass counter,
-         * and software methods and flips have their own acknowledgements.
-         * None of these reads back a Vulkan image. */
-        if (!pc_vk_guest_complete()) {
-            ++pgraph_replay_counters()->count[PB_GUEST_FAILED];
-            return;
-        }
-#endif
-    }
-    if (subch == 0 && method == 0x1D70)
-        xbox_Nv2aSemaphoreRelease(param);
-    if (subch == 5 && method == 0x0310)
-        xbox_Nv2aRegWrite(0xFD400B10u, param);
-
-    if (subch == 0 && method == 0x043C)
-        s_point_size = (float)(param & 0x1FFu) / 8.0f;
-
-    if (method == 0x0100 && param != 0) {
-        extern void nv2a_pb_stall(void);
-        if (!subch && (param & 31u) == 1u) {
-            frame_interval = (param >> 5) & 7u;
-            frame_stage(PC_FRAME_STAGE_REQUESTED, param);
-        }
-        kernel_nv2a_software_method(subch, method, param);
-        nv2a_pb_stall();                   /* and wait for it, as the GPU does */
-    }
-
+    if (!command_order(subch,method,param)) return;
     if (subch == 0 && method >= NV_TEX_FIRST && method <= NV_TEX_LAST) {
         tex_stage_method(method, param);
         return;
@@ -4239,37 +4575,11 @@ void nv2a_pb_exec_method(uint32_t subch, uint32_t method, uint32_t param)
     /* Vertex programs, their constants and the transform mode. */
     switch (method) {
     case NV097_SET_SURFACE_CLIP_HORIZONTAL:
-        s_gpu.clip_x = param & 0xFFFF;
-        s_gpu.clip_w = (param >> 16) & 0xFFFF;
-        break;
     case NV097_SET_SURFACE_CLIP_VERTICAL:
-        s_gpu.clip_y = param & 0xFFFF;
-        s_gpu.clip_h = (param >> 16) & 0xFFFF;
-        if (batch_dump_flip(s_gpu.flips))
-            fprintf(stderr, "  [BATCH] f%u surface clip %ux%u+%u+%u\n", s_gpu.flips,
-                    s_gpu.clip_w, s_gpu.clip_h, s_gpu.clip_x, s_gpu.clip_y);
-        break;
     case NV097_SET_SURFACE_FORMAT:
-        s_gpu.format = param;
-        break;
     case NV097_SET_SURFACE_PITCH:
-        s_gpu.pitch = param & 0xFFFF;      /* colour pitch; zeta is the top half */
-        s_gpu.zeta_pitch = param >> 16;
-        break;
     case NV097_SET_SURFACE_COLOR_OFFSET:
-        if (s_ftrace == 2)
-            fprintf(stderr, "[FTRACE] color offset -> %08X%c", param, 10);
-        s_gpu.color_offset = param;
-        if(rjp_enabled()){
-            extern volatile uint32_t g_pb_live_va;
-            uint32_t resolved=param?dma_resolve(param):0,base,size;uint64_t epoch=0;
-            if(resolved)(void)xbox_ContiguousEpoch(resolved,1,&base,&size,&epoch);
-            (void)rjp_target(g_pb_live_va,resolved,epoch);
-        }
-        surf_note_target(dma_resolve(param));
-        if (batch_dump_flip(s_gpu.flips))
-            fprintf(stderr, "  [BATCH] f%u colour surface -> 0x%08X%c", s_gpu.flips,
-                    dma_resolve(param), 10);
+        set_surface(method,param);
         break;
     case NV097_SET_COLOR_CLEAR_VALUE:
         s_gpu.clear_color = param;
@@ -4313,27 +4623,7 @@ void nv2a_pb_exec_method(uint32_t subch, uint32_t method, uint32_t param)
         s_gpu.zpass_enable = param;
         break;
     case 0x17D0: {                                /* GET_REPORT */
-        /* The GPU's answer to a visibility test: 16 bytes at the report
-         * DMA offset -- a timestamp, the pixel count, and 0 for "done".
-         * Never written, a title polling it (D3D's GetVisibilityTestResult
-         * starts the slot at 0xFFFFFFFF) sees every test incomplete. Burnout
-         * 3 culls its world with these, so the race's main view drew only
-         * the sky while the cube-map passes, which do not test, drew it all.
-         * The report DMA object starts at physical 0 here, as D3D sets it. */
-        uint8_t *mem = (uint8_t *)xbox_GetMemoryOffset();
-        uint32_t at = dma_resolve(param & 0x00FFFFFFu);
-        uint64_t stamp = (uint64_t)s_gpu.reports++ * 1000u;
-        static int trace_reports = -1;
-        if (trace_reports < 0) trace_reports = getenv("RECOMP_REPORT_TRACE") != NULL;
-        if (trace_reports) {
-            static unsigned shown;
-            if (shown++ < 32)
-                fprintf(stderr, "  [REPORT] param=%08X resolved=%08X count=%u\n",
-                        param, at, s_gpu.zpass_count);
-        }
-        memcpy(mem + at, &stamp, 8);
-        memcpy(mem + at + 8, &s_gpu.zpass_count, 4);
-        memset(mem + at + 12, 0, 4);
+        write_report(param);
         break;
     }
     case NV097_SET_BLEND_COLOR:
@@ -4358,48 +4648,8 @@ void nv2a_pb_exec_method(uint32_t subch, uint32_t method, uint32_t param)
         break;
 
     case NV097_SET_BEGIN_END:
-        if (mid.later) between_later(0);
-        if (param) {
-            batch_tag = packet;
-            batch_indirect = packet_indirect;
-            s_gpu.prim = param;
-            s_draw_arrays = 0;
-            s_gpu.idx_count = 0;
-            s_gpu.inline_count = 0;
-            s_gpu.imm_count = 0;
-        } else {
-            PcReplay *r = pgraph_replay_counters();
-            uint64_t meshes = r->count[PB_MESH], accepted = meshes + r->count[PB_SCREEN];
-            uint64_t masked = r->count[PB_NO_WRITE], alias = r->count[PB_ALIAS_FAILED];
-            uint64_t stale = r->count[PB_SHADOW_MISMATCH];
-            uint32_t revision;
-            nv2a_vsh_constants(&revision);
-            tag_draw();
-            r->shadow = batch_tag.leg == 3 && batch_tag.phase == PC_TAG_PHASE_REPLAY;
-            ++r->count[PB_ATTEMPTS];
-            rejected_reason = PB_EMPTY;
-            attempted_vertices = 0;
-            probe_enter();
-            /* Three ways a batch can have arrived, and only one is in use at
-             * a time: vertices completed by SET_VERTEX4F, a payload written
-             * with INLINE_ARRAY, or indices into the title's own arrays. */
-            if (s_gpu.imm_count)
-                draw_immediate();
-            else if (s_gpu.inline_count)
-                draw_inline_array();
-            else
-                draw_primitive();
-            probe_leave(r->count[PB_MESH] + r->count[PB_SCREEN] != accepted);
-            observe_batch(r, accepted, meshes, masked, alias, stale, revision);
-#ifdef XBOXRECOMP_VISUAL_EXPORT
-            if (batch_tag.flags & PC_TAG_MIXED) pc_vk_tag_draws(&packet);
-#endif
-            s_gpu.prim = 0;
-            s_gpu.inline_count = 0;
-            s_gpu.imm_count = 0;
-        }
+        submit_primitive(param);
         break;
-
     case NV097_INLINE_ARRAY:
         /* Vertex data, not a pointer to it. Buffered rather than decoded here
          * because the format is only fully known at END. */
@@ -4464,100 +4714,11 @@ void nv2a_pb_exec_method(uint32_t subch, uint32_t method, uint32_t param)
         return;
 
     case NV097_FLIP_INCREMENT_WRITE:
-        if(point_capture_on())draw_capture_finish(&s_point_capture,0);
-        if(hair_capture_on())draw_capture_finish(&s_hair_capture,1);
-        s_gpu.completed_color=s_gpu.color_offset?dma_resolve(s_gpu.color_offset):0;
-        s_gpu.display_pending=1;
-        pgraph_d3d11_stage_surface(s_gpu.completed_color);
-        s_gpu.flip_write = s_gpu.flip_modulo
-                         ? (s_gpu.flip_write + 1) % s_gpu.flip_modulo
-                         : s_gpu.flip_write + 1;
-        if(nv2a_flip_enabled()) {
-            nv2a_flip_increment_write();
-            s_gpu.flip_write=(nv2a_flip_surface()>>20)&7u;
-        }
-        s_gpu.flips++;
-        frame_stage(PC_FRAME_STAGE_COMPLETED, 0);
-        frame_trace_flip();
+        finish_frame();
         return;
-
     case NV097_FLIP_STALL:
-        if(point_capture_on())draw_capture_finish(&s_point_capture,0);
-        if(hair_capture_on())draw_capture_finish(&s_hair_capture,1);
-        if (s_ftrace == 2)
-            fprintf(stderr, "[FTRACE] FLIP_STALL presenting %08X (color now %08X)%c",
-                    s_gpu.display_pending?s_gpu.completed_color:s_gpu.color_offset,
-                    s_gpu.color_offset, 10);
-        /* The stall ends when the buffer being read is the one just finished,
-         * which on the console is the next vertical blank: a title presenting
-         * with an interval of one runs at 60 frames a second because its GPU
-         * does. Ended at once, the executor flipped as fast as it could, and
-         * the title's frame clock with it -- an optimised build ran a fight's
-         * round clock 1.3 times real time. Paced to RECOMP_FLIP_HZ (60; 0 = no
-         * wait) on the host's performance counter. */
-        if(nv2a_flip_enabled()) {
-            /* The guest's vblank handler advances READ_3D via PGRAPH MMIO.
-             * A busy scanout buffer cannot be reused until that ack arrives.
-             * Publish releases already read before stopping the executor. */
-            xbox_Nv2aReleasePump(1);
-            /* Not after the wait: the image is due as soon as it ends. */
-            pc_vk_finish_draws();
-            frame_stage(PC_FRAME_STAGE_STALLED, 0);
-            flip_wait_enter();
-            if (between_mode()) between_show(&staged);
-            between_later_wait(&staged);
-            if (mid.home.id)
-                between_return(&staged, requested && completed && s_gpu.display_pending &&
-                               !have_draws && !have_indirect_draws && !s_gpu.prim ? s_gpu.completed_color : 0);
-            const int waited = nv2a_flip_stalled();
-            nv2a_flip_wait();
-            if (between_use) between_released(&staged, waited);
-            s_gpu.flip_read=(nv2a_flip_surface()>>24)&7u;
-        } else {
-            frame_stage(PC_FRAME_STAGE_STALLED, 0);
-            flip_wait_enter();
-            flip_pace();
-            s_gpu.flip_read = s_gpu.flip_write;
-        }
-        QueryPerformanceCounter(&flip_left);
-        frame_stage(PC_FRAME_STAGE_RELEASED, 0);
-        /* And this is a completed swap, which is what a title's own swap
-         * counter counts -- see xbox_Nv2aFrameCounterFlip. */
-        xbox_Nv2aFrameCounterFlip();
-
-        /* End of frame is where the translator presents what it batched. */
-        {
-            /* The host owns the swap chain, so it presents. Keep this
-             * history available through its synchronous post-Present
-             * callback; a black-frame trigger dumps this exact image. */
-            const uint32_t offset=s_gpu.color_offset;
-            const uint32_t completed_color=s_gpu.display_pending?s_gpu.completed_color:
-                (offset?dma_resolve(offset):0);
-            s_gpu.display_pending=0;
-#ifdef XBOXRECOMP_VISUAL_EXPORT
-            vsj_backend_boundary(VSJ_SCENE_COMPLETED_TARGET,s_gpu.flips,completed_color);
-#endif
-            pgraph_d3d11_present_surface(completed_color);
-            history_record(PB_HISTORY_PRESENT,NV097_FLIP_STALL,completed_color,1);
-            extern void pgraph_d3d11_frame_end_tagged(void (*before_present)(void));
-            pgraph_d3d11_frame_end_tagged(before_host_present);
-            if (between_use) between_presented(&staged);
-            nv2a_pb_cost_state(PC_EXEC_BUSY);
-            staged = (PcFrameTag){0};
-            completed = requested = 0;
-            history_present_complete();
-            s_hair_completed_pending=0;
-        }
-        if (pb_exec_verbose()) {
-            static unsigned n;
-            if (n++ < 8) {
-                fprintf(stderr, "  [GPU] flip %u: read=%u write=%u\n",
-                        s_gpu.flips, s_gpu.flip_read, s_gpu.flip_write);
-                fflush(stderr);
-            }
-        }
+        present_frame();
         return;
-
 
     /* Vertex programs and their constants: forwarded as they arrive. */
     case 0x1E94:                                  /* TRANSFORM_EXECUTION_MODE */

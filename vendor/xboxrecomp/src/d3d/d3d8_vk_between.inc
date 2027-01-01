@@ -1214,7 +1214,7 @@ static int between_copy(const RtColor *color, const RtDepth *depth)
     packed_depth_set(set, from->sample, from->stencil);
     twin_layout(from, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
     twin_layout(to, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
-    packed_depth_pass(fb, set, to->w, to->h);
+    packed_depth_pass(fb, to->view, set, to->w, to->h);
     return 1;
 }
 
@@ -1235,7 +1235,7 @@ static VkDescriptorSet between_set(uint32_t use, VkDescriptorSet own)
 
 /* Before the pass that begins at `i`: what it samples can be sampled, and
  * what it draws into is ready for it. 0 if there is no framebuffer. */
-static VkFramebuffer between_pass(size_t i, const RtColor *c, BetweenBudget *budget)
+static VkFramebuffer between_pass(size_t i, const RtColor *c, BetweenBudget *budget, HeldCommand *out)
 {
     Twin *color = c->depth_only ? NULL : twin_of(c->tex.img), *depth = c->depth ? twin_of(c->depth->img) : NULL;
     if ((!color && !c->depth_only) || (!depth && c->depth)) return VK_NULL_HANDLE;
@@ -1250,8 +1250,9 @@ static VkFramebuffer between_pass(size_t i, const RtColor *c, BetweenBudget *bud
     }
     if (color) twin_layout(color, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
     if (depth) twin_layout(depth, VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL);
-    return twin_frame(c->pass, c->raster_width, c->raster_height, color ? color->view : VK_NULL_HANDLE,
-                      depth ? depth->view : VK_NULL_HANDLE);
+    out->u.pass.color = color ? color->view : VK_NULL_HANDLE;
+    out->u.pass.depth = depth ? depth->view : VK_NULL_HANDLE;
+    return twin_frame(c->pass, c->raster_width, c->raster_height, out->u.pass.color, out->u.pass.depth);
 }
 
 /* The draws once more, into vk.cmd. How many got another bank, or -1. */
@@ -1274,7 +1275,7 @@ static int between_record(const RtColor *c, PcVkBetweenBank bank, const Twin **s
     uint32_t place = 0;
     for (size_t i = 0; i < kept.end; ++i) {
         if (!(i & 63u) && !between_continue(budget)) {
-            if (target) vkCmdEndRenderPass(vk.cmd);
+            if (target) scene_pass_end();
             return -1;
         }
         /* Capture is off for this entire recording. Reuse the immutable
@@ -1307,7 +1308,7 @@ static int between_record(const RtColor *c, PcVkBetweenBank bank, const Twin **s
             changed.kind = HELD_PASS;
             changed.u.pass.pass = k->u.pass.pass;
             changed.u.pass.area = k->u.pass.area;
-            changed.u.pass.fb = between_pass(i, target, budget);
+            changed.u.pass.fb = between_pass(i, target, budget, &changed);
             if (!changed.u.pass.fb) return -1;
             k = &changed;
             break;
@@ -1315,7 +1316,7 @@ static int between_record(const RtColor *c, PcVkBetweenBank bank, const Twin **s
             if (!target) continue;
             const VkDescriptorSet set = between_set(k->u.set.use, k->u.set.set);
             if (!set) {
-                vkCmdEndRenderPass(vk.cmd);
+                scene_pass_end();
                 return -1;
             }
             /* Another surface has a view of its own: its draws stay as they
@@ -1454,11 +1455,13 @@ void pc_vk_between_parts(int on) { frame_parts = on && !sn_enabled && !vsj_backe
 /* After a replay, give the GPU the live original's draws and canvas copy
  * during an existing wait. A flush can reuse the same slot and a new pass
  * can reuse the same color between the copy and the stall. Neither is ours.
- * No texture waits, window images or fence changes on this path. */
+ * No texture waits, window images or fence changes on this path. Each
+ * frame slot owns its spare command buffers. frame_begin already waits
+ * for this slot and orders its uploads after the other slot's writes. */
 int pc_vk_live_part(uint32_t color, uint64_t latest_ns, uint64_t display)
 {
     if (!latest_ns || !vk.ready || vk.device_failed || pc_vk_stopping() || !vk.frame_open || !vk.work ||
-        vk.slot_count != 1 || vk.work->parts || vk.work->capture || vk.in_pass || texture_jobs ||
+        vk.work->serial || vk.work->parts || vk.work->capture || vk.in_pass || texture_jobs ||
         frame_parts || kept.on || kept.wanted || later.waiting || between_slot || between.shown ||
         !color || !rt_display_resolved || !rt_presented || rt_presented->desc.color != color ||
         rt_display_recording != vk.frame || rt_display_draws != gpu_work.draws || between_config()) return 0;
@@ -1526,7 +1529,9 @@ PcVkBetweenResult pc_vk_draw_between(PcVkBetweenBank bank, uint64_t latest_ns, P
     const Twin *shown = NULL;
     const VkDeviceSize at = slot->ubo.at;
     vk.cmd = between.cmd;
+    match_vk.second = 1;
     const int moved = between_record(c, bank, &shown, &budget);
+    match_vk.second = 0;
     vk.cmd = title;
     vk.bound_pipe = VK_NULL_HANDLE;
     vk.bound_set = VK_NULL_HANDLE;

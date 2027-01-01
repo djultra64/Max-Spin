@@ -18,6 +18,8 @@ void fixture_material_begin(void);
 /* NULL when the executor state and method counters equal individual dispatch
  * of the same words from the same start; otherwise the first difference. */
 const char *fixture_material_check(const FixtureWrite *writes, unsigned count);
+/* Account for the reference executor's duplicate sampling diagnostics. */
+int fixture_surface_diagnostics(void);
 /* Calls the reader never makes. None may change anything. */
 int fixture_material_refusals(void);
 /* Arm the batch dump for the following draws. */

@@ -19,7 +19,15 @@ package, see [Getting started](#getting-started).
 
 *Captured from our Linux build at 3840 × 2160. Click the image for full resolution.*
 
-## What's new in v0.3.1
+## What's new in v0.4.0
+
+- Men's Exhibition singles has two scrolling lists. Compare Serve, Forehand,
+  Backhand and Volley using Mastery, Power, Accuracy or Angle.
+- New additive mods keep all 16 original men selectable. Custom jumps to the
+  first import. Career and Random stay in the list.
+- The menu stripes and court introduction bar reach the screen edges.
+
+## Highlights from v0.3.1
 
 The Windows and Linux packages now tell RecompLauncher that Max Spin supports
 **Straight to Game**. After Easy Setup, press **Play** once to start the game
@@ -116,7 +124,7 @@ See [controls](docs/controls.md), [graphics settings](docs/graphics.md) and [tro
 
 ## Athlete packages
 
-You can replace existing roster players with compatible local packages without rebuilding the game. Put each package in its numbered folder under `characters/` (1–16 for men, 17–32 for women) and restart Max Spin. Empty or invalid folders keep the original athlete, and your game files and saves stay unchanged. The download includes the tools and empty folders, but no athlete art. The [authoring guide](characters/AUTHORING.md) covers the folder structure, required files, validation and removal.
+Use **Open Mods Folder** in RecompLauncher and extract your mod directly there. Version 2 packages add players to men's Exhibition singles. Version 1 packages keep their replacement behavior. Put each package in its numbered folder under `characters/` (1–16 for men, 17–32 for women) and restart Max Spin. Empty or invalid folders keep the original athlete, and your game files and saves stay unchanged. The download includes the tools and empty folders, but no athlete art. The [authoring guide](characters/AUTHORING.md) covers the folder structure, required files, validation and removal.
 
 ## Bringing the Xbox game to PC
 

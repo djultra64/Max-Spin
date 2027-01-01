@@ -38,7 +38,7 @@ PRIVATE_DIRECTORY_NAMES = frozenset(('userdata', 'udata', 'titledata', 'tdata', 
                                      '.ruff_cache', 'portable-runtime'))
 BUILD_METADATA_NAMES = frozenset(('build.ninja', 'rules.ninja', 'compile_commands.json', 'cmakecache.txt'))
 FORBIDDEN_SUFFIXES = frozenset(('.xbe', '.iso', '.xiso', '.xpr', '.abc', '.rui', '.ruirr', '.pml', '.spv',
-                                '.xmv', '.xwb', '.xsb', '.wad', '.img', '.chd', '.cci', '.cso',
+                                '.xmv', '.xwb', '.xsb', '.wad', '.msd', '.img', '.chd', '.cci', '.cso',
                                 '.log', '.pyc', '.exe', '.dll', '.o', '.obj', '.a', '.lib', '.rsp', '.pdb'))
 ARTIFACT_SUFFIXES = ('.o', '.obj', '.a', '.lib', '.def', '.res')
 # A packaged document must not name anyone's home folder; placeholders and
@@ -608,6 +608,29 @@ def check_graphics_backend(exe):
             raise ValueError(f"{exe.name}: obsolete graphics path {obsolete.decode()}")
 
 
+def check_glibc(root, declared):
+    """Reject a frontend, bundled library or game requiring newer glibc."""
+    if not isinstance(declared, str) or not re.fullmatch(r'[0-9]+\.[0-9]+', declared):
+        raise ValueError('Missing or invalid minimum glibc in RecompLauncher profile')
+    limit = tuple(map(int, declared.split('.')))
+    for folder in ('bin', 'portable-runtime'):
+        for path in sorted((root/folder).rglob('*')):
+            if not path.is_file():
+                continue
+            with path.open('rb') as stream:
+                if stream.read(4) != b'\x7fELF':
+                    continue
+            result = subprocess.run(['readelf', '-WV', str(path)], capture_output=True,
+                                    env={**os.environ, 'LC_ALL': 'C'})
+            if result.returncode:
+                raise ValueError(f'Cannot inspect ELF versions in {path.relative_to(root)}')
+            needs = re.findall(rb'\bName: GLIBC_([0-9]+)\.([0-9]+)\b', result.stdout)
+            required = max(((int(a), int(b)) for a, b in needs), default=(0, 0))
+            if required > limit:
+                raise ValueError(f'{path.relative_to(root)} requires glibc {required[0]}.{required[1]}'
+                                 f' but RecompLauncher declares {declared}')
+
+
 def check_launcher(root, platform):
     """Check the public profile against the actual staged program and switches."""
     try:
@@ -692,7 +715,9 @@ def package(args):
         dlls = collect_dlls(binaries, [build, *args.dll_dir], bin_dir, args.system_dll) if args.platform == 'windows' else {}
         linux_libraries = collect_linux_libraries(binaries, bin_dir) if args.platform == 'linux' else {}
         copy_portable_runtime(args.portable_runtime, temporary, args.platform)
-        check_launcher(temporary, args.platform)
+        profile = check_launcher(temporary, args.platform)
+        if args.platform == 'linux':
+            check_glibc(temporary, profile.get('system', {}).get('linux', {}).get('glibc'))
         for name in dlls:
             ensure_no_private_paths(bin_dir / name, prefixes)
         relink = temporary / 'relink'

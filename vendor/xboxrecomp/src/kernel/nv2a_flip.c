@@ -15,6 +15,20 @@
 #include "platform/win32_compat.h"
 #endif
 static volatile LONG surface, enabled;
+
+/* The match queue belongs to the renderer and display thread. Device
+ * register reads or writes cannot acknowledge a queued PC frame. */
+static _Atomic uint32_t private_frames, frame_read, frame_write, frame_count;
+void pc_flip_private(void)
+{
+    atomic_store_explicit(&private_frames,1,memory_order_release);
+}
+uint32_t pc_flip_index(int writing)
+{
+    if (atomic_load(&private_frames))
+        return writing ? atomic_load(&frame_write) : atomic_load(&frame_read);
+    return (nv2a_flip_surface()>>(writing?20:24))&7u;
+}
 /* Wait for a change, including disable/reset. A monotonically increasing
  * sequence also covers an update between testing the predicate and sleeping.
  * Only the executor waits. A spurious or timed wake rechecks the predicate. */
@@ -44,6 +58,12 @@ int nv2a_flip_enabled(void) {
     return InterlockedCompareExchange(&enabled,0,0)!=0;
 }
 static void set_field(unsigned shift,uint32_t value) {
+    if (atomic_load(&private_frames)) {
+        _Atomic uint32_t *at=shift==24 ? &frame_read : shift==20 ? &frame_write : &frame_count;
+        atomic_store(at,value&7u);
+        signal_change();
+        return;
+    }
     uint32_t before,after;
     do {
         before=nv2a_flip_surface();
@@ -55,6 +75,13 @@ void nv2a_flip_set_read(uint32_t v) { set_field(24,v); }
 void nv2a_flip_set_write(uint32_t v) { set_field(20,v); }
 void nv2a_flip_set_modulo(uint32_t v) { set_field(28,v); }
 static void advance(unsigned shift) {
+    if (atomic_load(&private_frames)) {
+        _Atomic uint32_t *at=shift==24 ? &frame_read : &frame_write;
+        uint32_t current=atomic_load(at), count=atomic_load(&frame_count);
+        while (!atomic_compare_exchange_weak(at,&current,(current+1u)%(count?count:8u))) {}
+        signal_change();
+        return;
+    }
     uint32_t before,after,value,modulo;
     do {
         before=nv2a_flip_surface();
@@ -68,6 +95,9 @@ static void advance(unsigned shift) {
 void nv2a_flip_increment_read(void) { advance(24); }
 void nv2a_flip_increment_write(void) { advance(20); }
 int nv2a_flip_stalled(void) {
+    if (atomic_load(&private_frames))
+        return nv2a_flip_enabled() && atomic_load(&frame_count) &&
+               atomic_load(&frame_read)==atomic_load(&frame_write);
     uint32_t s=nv2a_flip_surface();
     return nv2a_flip_enabled() && ((s>>28)&7u) && (((s>>24)&7u)==((s>>20)&7u));
 }

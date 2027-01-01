@@ -10,6 +10,14 @@
  * frame tag and the idle/cost helpers together. The earlier command stub
  * still needs the standalone tag declarations for host registration. */
 #include "kernel/pc_commands.h"
+#include "kernel/pc_match_commands.h"
+#ifdef TOPSPIN_MATCH_SCENE
+#include "match_scene.h"
+static const uint32_t *match_batch_view(uint32_t at,uint32_t *limit)
+{
+    return topspin_scene_can_snapshot() ? pc_commands_view(at,limit) : NULL;
+}
+#endif
 #ifdef PC_FRAME_TAG_VERSION
 #define TOPSPIN_TAGGED_EXECUTOR 1
 #include "kernel/pc_between_options.h"
@@ -605,6 +613,11 @@ static void report_frame_stats(int leaving) {
     }
     uint64_t shutdown=pc_frame_clock_ns();
     pc_vk_shutdown();
+#ifdef TOPSPIN_MATCH_SCENE
+    topspin_scene_delivery_report();
+    pc_display_report();
+    pc_commands_batch_report();
+#endif
     uint64_t vk_done=pc_frame_clock_ns();
     for(unsigned retry=0; pthread_mutex_trylock(&present_lock); ++retry) {
         if(retry==50) {
@@ -780,13 +793,25 @@ static void *run_guest(void *unused) {
     fclose(file);
     fprintf(stderr,"[HOST] Loading %s (%ld bytes)\n",xbe_path,length);
     const ImageProfile *profile=image_profile();
+    int private_port=0;
+#if defined(TOPSPIN_MATCH_SCENE) && defined(TOPSPIN_PC_COMMANDS) && defined(TOPSPIN_NATIVE_INPUT)
+    const char *submit=getenv("TOPSPIN_NATIVE_SUBMIT");
+    if (profile && topspin_scene_can_snapshot() && !(submit && *submit=='0') &&
+        menu_pc_sha_is(bytes,(size_t)length,TOPSPIN_INPUT_SHA256)) {
+        pc_port_enable();
+        pc_match_timeline(topspin_scene_timeline);
+        private_port=1;
+        fputs("[PC-PORT] private cursors and completion timeline enabled\n",stderr);
+    }
+#endif
     if(profile) {
         /* Three independently matched XDK fence/get-reference functions per
          * image agree on this device global and the +2C/+30 layout. See
          * tools/image_profiles.py. Register before starting the GPU worker. */
-        xbox_Nv2aMirrorFence(profile->device,0x2cu,0x30u);
-        /* SetFence 1AA290 and read-position wait 1AA0B0 use bits 4:0. */
-        xbox_Nv2aSetFencePatternShift(0);
+        if (!private_port) {
+            xbox_Nv2aMirrorFence(profile->device,0x2cu,0x30u);
+            xbox_Nv2aSetFencePatternShift(0);
+        }
         const char *flip_sync=getenv("TOPSPIN_FLIP_SYNC");
         nv2a_flip_enable(!(flip_sync && !strcmp(flip_sync,"0")));
     }
@@ -808,6 +833,14 @@ static void *run_guest(void *unused) {
 #endif
     const int pc_queue = topspin_frame_queue_init(pc_image && nv2a_flip_enabled());
     const int pc_tick = pc_queue && topspin_display_init(profile->device);
+#if defined(TOPSPIN_MATCH_SCENE) && defined(TOPSPIN_PC_COMMANDS)
+    const char *requests=getenv("TOPSPIN_NATIVE_FRAME_REQUESTS");
+    if (private_port && pc_tick && !(requests && !strcmp(requests,"0"))) {
+        pc_flip_private();
+        pc_display_attach(topspin_frame_pump);
+        pc_match_notifications(pc_display_post);
+    }
+#endif
     fprintf(stderr,"[DISPLAY] %s queue=%s clock=%s\n", TOPSPIN_XBE_NAME,
             pc_queue ? "PC" : "compatibility", pc_tick ? "PC" : "compatibility");
     usb_gamepad_set_native_reads(pc_input);
@@ -839,10 +872,17 @@ static void *run_guest(void *unused) {
     ac97_bm_init(g_xbox_mem_offset);
     nv2a_regs_init(g_xbox_mem_offset);
 #if defined(TOPSPIN_NATIVE_INPUT) && defined(TOPSPIN_PC_COMMANDS)
-    const int pc_submit = pc_image && nv2a_regs_owns_address(0xfd100410u) &&
+    const int pc_submit = pc_image && (private_port || nv2a_regs_owns_address(0xfd100410u)) &&
         pc_commands_start(xbox_Nv2aRegRead, host_timer_ready);
     fprintf(stderr, "[DISPLAY] %s command submission=%s\n", TOPSPIN_XBE_NAME,
             pc_submit ? "PC" : "compatibility");
+#ifdef TOPSPIN_MATCH_SCENE
+    if (pc_submit && topspin_scene_can_snapshot() && pc_commands_tagging() &&
+        pc_commands_enable_batches((const void *)((uintptr_t)g_xbox_mem_offset+0x80000000u))) {
+        pc_match_batch_source(match_batch_view);
+        if (private_port) pc_match_packet_source(pc_commands_copy);
+    }
+#endif
     if (pc_image && pc_geometry_install(pc_geometry_execute))
         fprintf(stderr, "[DISPLAY] %s PC geometry spans available\n", TOPSPIN_XBE_NAME);
     if (pc_image && pc_textures_install(pc_textures_execute))
@@ -948,6 +988,16 @@ int main(int argc,char **argv) {
         printf("{\"width\":%u,\"height\":%u}\n",width,height);return 0;
     }
     if(argc!=4) { fprintf(stderr,"Usage: %s game-directory image.xbe save-directory\n",argv[0]); return 2; }
+    if (!strcmp(TOPSPIN_XBE_NAME,"TopSpin(Game).xbe")) {
+        pc_vk_select_match();
+        if (pc_vk_match_stats(NULL)) {
+            pc_match_fifo_install(pc_match_execute);
+#ifdef TOPSPIN_MATCH_SCENE
+            topspin_scene_start();
+            topspin_scene_delivery();
+#endif
+        }
+    }
     pc_vk_clock_connect(pc_display_generation);
     uint64_t worker_start=pc_frame_clock_ns();
     game_dir=argv[1]; xbe_path=argv[2]; save_dir=argv[3];

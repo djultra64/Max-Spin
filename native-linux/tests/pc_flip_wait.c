@@ -72,6 +72,12 @@ int main(void)
 {
     nv2a_flip_enable(1);
     nv2a_flip_set_modulo(3);
+    nv2a_flip_increment_write();
+    assert(pc_flip_index(1)==1 && pc_flip_index(0)==0);
+    pc_flip_private();
+    nv2a_flip_surface_write(0x2f100000u);
+    assert(!pc_flip_index(1) && !pc_flip_index(0));
+    nv2a_flip_set_modulo(3);
 #ifdef _WIN32
     timeBeginPeriod(1);
     HANDLE thread = CreateThread(NULL,0,consumer,NULL,0,NULL);
@@ -99,6 +105,8 @@ int main(void)
     atomic_store(&start, ROUNDS + 1);
     nv2a_flip_wait();
     assert(!nv2a_flip_enabled());
+    assert(nv2a_flip_surface()==0x2f100000u && pc_flip_index(0)==ROUNDS%3 &&
+           pc_flip_index(1)==ROUNDS%3);
 #ifdef _WIN32
     assert(WaitForSingleObject(thread,5000)==WAIT_OBJECT_0);
     CloseHandle(thread);

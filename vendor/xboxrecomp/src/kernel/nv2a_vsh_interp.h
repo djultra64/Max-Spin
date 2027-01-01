@@ -36,6 +36,7 @@ typedef struct {
     float fog[4];
     float tex[4][4];
 } Nv2aVshOutput;
+int pc_match_vertex_full(const float in[16][4],Nv2aVshOutput *out);
 
 void nv2a_vsh_set_load_slot(uint32_t slot);           /* _PROGRAM_LOAD      */
 void nv2a_vsh_program_word(uint32_t word);            /* _PROGRAM(i)        */

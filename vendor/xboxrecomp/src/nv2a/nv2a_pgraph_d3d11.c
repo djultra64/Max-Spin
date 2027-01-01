@@ -20,6 +20,7 @@ PcReplay *pgraph_replay_counters(void) { return &replay; }
 #if defined(XBOXRECOMP_HAVE_VULKAN)
 #include "d3d/d3d8_sprite_xbr.h"
 #include "../kernel/nv2a_vsh_interp.h"
+#include "../kernel/nv2a_vsh_cpu.h"
 #include "../kernel/resource_epoch_api.h"
 static PgraphUiTextureAdmissionCallback s_ui_texture_admission;
 void pgraph_d3d11_set_ui_texture_admission_callback(PgraphUiTextureAdmissionCallback callback){s_ui_texture_admission=callback;}
@@ -33,6 +34,7 @@ void pgraph_d3d11_set_ui_texture_admission_callback(PgraphUiTextureAdmissionCall
 
 /* D3D8 device — we include the full header for COM vtable access */
 #include "../d3d/d3d8_xbox.h"
+#include "../d3d/pc_view_import.h"
 #include "../d3d/d3d8_combiners.h"
 #include "../d3d/d3d8_swizzle.h"   /* unswizzle and the format predicates */
 extern IDirect3DDevice8 *xbox_GetD3DDevice(void);
@@ -656,15 +658,41 @@ void pgraph_pc_geometry_stats(uint32_t words,int recognized)
     if (!recognized) g_pg.stats.methods_ignored+=words;
 }
 
-int pgraph_d3d11_method(int subchannel, uint32_t method, uint32_t param)
+/* Keep compatibility statistics comparable across both readers. */
+int pgraph_pc_register_known(uint32_t method)
 {
-    if (!g_pg.initialized)
-        return 0;
+    return (method >= 0x0B80 && method < 0x0C00) ||  /* Transform program */
+            (method >= 0x0E00 && method < 0x1000) ||  /* Transform constants */
+            (method >= 0x1680 && method < 0x1780) ||  /* Vertex array format/offset */
+            (method >= 0x1B00 && method < 0x1C00) ||  /* Texture registers */
+            (method >= 0x1D60 && method < 0x1EA0) ||  /* Combiners */
+            method == 0x0100 ||                        /* NOP */
+            method == 0x0180 ||                        /* SET_OBJECT */
+            method == 0x0394 ||                        /* TRANSFORM_EXECUTION_MODE */
+            method == 0x0398 ||                        /* TRANSFORM_PROGRAM_CXT_WRITE_EN */
+            method == 0x039C ||                        /* TRANSFORM_PROGRAM_LOAD */
+            method == 0x01E0 ||                        /* SHADER_STAGE_PROGRAM */
+            method == NV097_SET_FLIP_READ ||           /* 0x0120 */
+            method == NV097_SET_FLIP_WRITE ||          /* 0x0124 */
+            method == NV097_SET_FLIP_MODULO ||         /* 0x0128 */
+            method == NV097_FLIP_INCREMENT_WRITE ||    /* 0x012C */
+            method == NV097_FLIP_STALL;
+}
 
-    g_pg.stats.methods_handled++;
+/* A complete material supplies both dependencies atomically. */
+void pgraph_pc_sampling(uint32_t mapping,uint32_t input)
+{
+    g_pg.texture_dot_mapping=mapping;
+    g_pg.texture_other_input=input;
+    g_pg.texture_controls_known=3;
+    if (texture_shader_control_callback) texture_shader_control_callback(mapping,input);
+}
 
+/* Shared raster state and device operations. No command stream ownership. */
+int pgraph_pc_raster(int subchannel, uint32_t method, uint32_t param)
+{
+    if (!g_pg.initialized) return 0;
     switch (method) {
-
     case 0x1E6C: /* NV097_SET_SHADOW_DEPTH_FUNC: preserve guest encoding. */
         if(subchannel==0 && shadow_func_callback) shadow_func_callback(param);
         return subchannel==0;
@@ -684,31 +712,6 @@ int pgraph_d3d11_method(int subchannel, uint32_t method, uint32_t param)
                                             g_pg.texture_other_input);
         return 1;
 
-    /* ── Draw Begin/End ── */
-    case NV097_SET_BEGIN_END:
-        if (param == 0) {
-            /* END: submit accumulated vertices */
-            if (g_pg.in_draw) {
-                submit_draw();
-                g_pg.in_draw = 0;
-            }
-        } else {
-            /* BEGIN: start new draw */
-            g_pg.in_draw = 1;
-            g_pg.draw_mode = param;
-            g_pg.d3d_prim_type = nv2a_draw_mode_to_d3d(param);
-            g_pg.inline_count = 0;
-        }
-        return 1;
-
-    /* ── Inline Vertex Data ── */
-    case NV097_INLINE_ARRAY:
-        if (g_pg.in_draw && g_pg.inline_count < MAX_INLINE_VERTS * INLINE_VERT_DWORDS) {
-            g_pg.inline_data[g_pg.inline_count++] = param;
-        }
-        return 1;
-
-    /* ── Clear ── */
     case NV097_SET_COLOR_CLEAR_VALUE:
         g_pg.clear_color = param;
         return 1;
@@ -722,76 +725,6 @@ int pgraph_d3d11_method(int subchannel, uint32_t method, uint32_t param)
         g_pg.clear_rect_v = param;
         g_pg.clear_rect_known |= 2;
         return 1;
-
-    case NV097_CLEAR_SURFACE:
-    {
-#if defined(XBOXRECOMP_HAVE_VULKAN)
-        if (pc_vk_ready()) {
-#else
-        IDirect3DDevice8 *dev = xbox_GetD3DDevice();
-        if (dev) {
-#endif
-            uint32_t flags = 0;
-            if (param & 0xF0) flags |= 1;  /* D3DCLEAR_TARGET */
-            if (param & 0x01) flags |= 2;  /* D3DCLEAR_ZBUFFER */
-            if (param & 0x02) flags |= 4;  /* D3DCLEAR_STENCIL */
-            /* Depth and stencil clear to the title's value, packed as the
-             * zeta format stores it (Z24S8: depth in the top 24 bits). */
-            int z16 = g_pg.zmax < 65536.0f;
-            float zc = (float)(z16 ? (g_pg.zstencil_clear & 0xFFFFu)
-                                   : (g_pg.zstencil_clear >> 8)) / g_pg.zmax;
-            DWORD sc = z16 ? 0 : (g_pg.zstencil_clear & 0xFFu);
-#if defined(XBOXRECOMP_HAVE_VULKAN)
-            PcVkRect rect;
-#else
-            D3DRECT rect;
-#endif
-            DWORD rect_count=0;
-            /* NV097 endpoints are inclusive and already use physical AA
-             * pixels. They are independent of surface clip/scissor.
-             * Own correction: djultra64. */
-            if(g_pg.clear_rect_known==3) {
-                rect.x1=(LONG)(g_pg.clear_rect_h&0xFFFFu);
-                rect.y1=(LONG)(g_pg.clear_rect_v&0xFFFFu);
-                rect.x2=(LONG)(g_pg.clear_rect_h>>16)+1;
-                rect.y2=(LONG)(g_pg.clear_rect_v>>16)+1;
-                rect_count=1;
-            } else if(g_pg.clear_rect_known) {
-                static unsigned reported;
-                if(reported++<4)fprintf(stderr,"[PGRAPH-D3D11] partial clear rectangle known=%u raw=%08X/%08X; retaining legacy full clear\n",
-                    g_pg.clear_rect_known,g_pg.clear_rect_h,g_pg.clear_rect_v);
-            }
-#if defined(XBOXRECOMP_HAVE_VULKAN)
-            int chr = pc_vk_clear(rect_count?&rect:NULL,flags,g_pg.clear_color,
-                                  zc>1.0f?1.0f:zc,sc) ? 0 : -1;
-#else
-            HRESULT chr = dev->lpVtbl->Clear(dev, rect_count, rect_count?&rect:NULL, flags,
-                                             g_pg.clear_color, zc > 1.0f ? 1.0f : zc, sc);
-#endif
-            {
-                /* RECOMP_CLEAR_TRACE=N: the first N clears with their depth. */
-                static long trace = -1;
-                static long traced;
-                if (trace < 0) {
-                    const char *e = getenv("RECOMP_CLEAR_TRACE");
-                    trace = e ? strtol(e, NULL, 0) : 0;
-                }
-                if (traced < trace && (param & 0x03)) {
-                    traced++;
-                    fprintf(stderr, "[PGRAPH-D3D11] clear 0x%X: depth value 0x%08X -> %.6f (zmax %.0f),"
-                                    " stencil %lu%c", param, g_pg.zstencil_clear, zc, g_pg.zmax,
-                            (unsigned long)sc, 10);
-                }
-            }
-            if (g_pg.stats.clears < 3)
-                fprintf(stderr, "[PGRAPH-D3D11] clear #%u flags 0x%X colour "
-                                "0x%08X -> 0x%08lX\n",
-                        g_pg.stats.clears, flags, g_pg.clear_color,
-                        (unsigned long)chr);
-        }
-        g_pg.stats.clears++;
-        return 1;
-    }
 
     /* ── Render State ── */
     case NV097_SET_DEPTH_TEST_ENABLE:
@@ -910,6 +843,143 @@ int pgraph_d3d11_method(int subchannel, uint32_t method, uint32_t param)
         g_pg.surface_clip_v = param;
         return 1;
 
+    default: return 0;
+    }
+}
+
+void pgraph_pc_clip(uint32_t horizontal,uint32_t vertical)
+{
+    g_pg.surface_clip_h=horizontal;
+    g_pg.surface_clip_v=vertical;
+}
+
+void pgraph_pc_depth_range(int short_depth)
+{
+    g_pg.zmax=short_depth ? 65535.0f : 16777215.0f;
+}
+
+void pgraph_pc_clear_area(uint32_t horizontal,uint32_t vertical)
+{
+    g_pg.clear_rect_h=horizontal;
+    g_pg.clear_rect_v=vertical;
+    g_pg.clear_rect_known=3;
+}
+
+void pgraph_pc_clear_values(uint32_t depth,uint32_t color)
+{
+    g_pg.zstencil_clear=depth;
+    g_pg.clear_color=color;
+}
+
+int pgraph_pc_clear(uint32_t param)
+{
+    if (!g_pg.initialized) return 0;
+    {
+#if defined(XBOXRECOMP_HAVE_VULKAN)
+        if (pc_vk_ready()) {
+#else
+        IDirect3DDevice8 *dev = xbox_GetD3DDevice();
+        if (dev) {
+#endif
+            uint32_t flags = 0;
+            if (param & 0xF0) flags |= 1;  /* D3DCLEAR_TARGET */
+            if (param & 0x01) flags |= 2;  /* D3DCLEAR_ZBUFFER */
+            if (param & 0x02) flags |= 4;  /* D3DCLEAR_STENCIL */
+            /* Depth and stencil clear to the title's value, packed as the
+             * zeta format stores it (Z24S8: depth in the top 24 bits). */
+            int z16 = g_pg.zmax < 65536.0f;
+            float zc = (float)(z16 ? (g_pg.zstencil_clear & 0xFFFFu)
+                                   : (g_pg.zstencil_clear >> 8)) / g_pg.zmax;
+            DWORD sc = z16 ? 0 : (g_pg.zstencil_clear & 0xFFu);
+#if defined(XBOXRECOMP_HAVE_VULKAN)
+            PcVkRect rect;
+#else
+            D3DRECT rect;
+#endif
+            DWORD rect_count=0;
+            /* NV097 endpoints are inclusive and already use physical AA
+             * pixels. They are independent of surface clip/scissor.
+             * Own correction: djultra64. */
+            if(g_pg.clear_rect_known==3) {
+                rect.x1=(LONG)(g_pg.clear_rect_h&0xFFFFu);
+                rect.y1=(LONG)(g_pg.clear_rect_v&0xFFFFu);
+                rect.x2=(LONG)(g_pg.clear_rect_h>>16)+1;
+                rect.y2=(LONG)(g_pg.clear_rect_v>>16)+1;
+                rect_count=1;
+            } else if(g_pg.clear_rect_known) {
+                static unsigned reported;
+                if(reported++<4)fprintf(stderr,"[PGRAPH-D3D11] partial clear rectangle known=%u raw=%08X/%08X; retaining legacy full clear\n",
+                    g_pg.clear_rect_known,g_pg.clear_rect_h,g_pg.clear_rect_v);
+            }
+#if defined(XBOXRECOMP_HAVE_VULKAN)
+            int chr = pc_vk_clear(rect_count?&rect:NULL,flags,g_pg.clear_color,
+                                  zc>1.0f?1.0f:zc,sc) ? 0 : -1;
+#else
+            HRESULT chr = dev->lpVtbl->Clear(dev, rect_count, rect_count?&rect:NULL, flags,
+                                             g_pg.clear_color, zc > 1.0f ? 1.0f : zc, sc);
+#endif
+            {
+                /* RECOMP_CLEAR_TRACE=N: the first N clears with their depth. */
+                static long trace = -1;
+                static long traced;
+                if (trace < 0) {
+                    const char *e = getenv("RECOMP_CLEAR_TRACE");
+                    trace = e ? strtol(e, NULL, 0) : 0;
+                }
+                if (traced < trace && (param & 0x03)) {
+                    traced++;
+                    fprintf(stderr, "[PGRAPH-D3D11] clear 0x%X: depth value 0x%08X -> %.6f (zmax %.0f),"
+                                    " stencil %lu%c", param, g_pg.zstencil_clear, zc, g_pg.zmax,
+                            (unsigned long)sc, 10);
+                }
+            }
+            if (g_pg.stats.clears < 3)
+                fprintf(stderr, "[PGRAPH-D3D11] clear #%u flags 0x%X colour "
+                                "0x%08X -> 0x%08lX\n",
+                        g_pg.stats.clears, flags, g_pg.clear_color,
+                        (unsigned long)chr);
+        }
+        g_pg.stats.clears++;
+        return 1;
+    }
+}
+
+int pgraph_d3d11_method(int subchannel, uint32_t method, uint32_t param)
+{
+    if (!g_pg.initialized)
+        return 0;
+
+    g_pg.stats.methods_handled++;
+    if (pgraph_pc_raster(subchannel,method,param)) return 1;
+
+    switch (method) {
+
+    /* ── Draw Begin/End ── */
+    case NV097_SET_BEGIN_END:
+        if (param == 0) {
+            /* END: submit accumulated vertices */
+            if (g_pg.in_draw) {
+                submit_draw();
+                g_pg.in_draw = 0;
+            }
+        } else {
+            /* BEGIN: start new draw */
+            g_pg.in_draw = 1;
+            g_pg.draw_mode = param;
+            g_pg.d3d_prim_type = nv2a_draw_mode_to_d3d(param);
+            g_pg.inline_count = 0;
+        }
+        return 1;
+
+    /* ── Inline Vertex Data ── */
+    case NV097_INLINE_ARRAY:
+        if (g_pg.in_draw && g_pg.inline_count < MAX_INLINE_VERTS * INLINE_VERT_DWORDS) {
+            g_pg.inline_data[g_pg.inline_count++] = param;
+        }
+        return 1;
+
+    /* ── Clear ── */
+    case NV097_CLEAR_SURFACE: return pgraph_pc_clear(param);
     /* ── Texture state tracking (4 stages, 0x40 stride) ── */
     case NV097_SET_TEXTURE_OFFSET:
     case NV097_SET_TEXTURE_OFFSET + 0x40:
@@ -941,27 +1011,7 @@ int pgraph_d3d11_method(int subchannel, uint32_t method, uint32_t param)
     }
 
     default:
-        /* Check if it's in a known range we can safely ignore */
-        if ((method >= 0x0B80 && method < 0x0C00) ||  /* Transform program */
-            (method >= 0x0E00 && method < 0x1000) ||  /* Transform constants */
-            (method >= 0x1680 && method < 0x1780) ||  /* Vertex array format/offset */
-            (method >= 0x1B00 && method < 0x1C00) ||  /* Texture registers */
-            (method >= 0x1D60 && method < 0x1EA0) ||  /* Combiners */
-            method == 0x0100 ||                        /* NOP */
-            method == 0x0180 ||                        /* SET_OBJECT */
-            method == 0x0394 ||                        /* TRANSFORM_EXECUTION_MODE */
-            method == 0x0398 ||                        /* TRANSFORM_PROGRAM_CXT_WRITE_EN */
-            method == 0x039C ||                        /* TRANSFORM_PROGRAM_LOAD */
-            method == 0x01E0 ||                        /* SHADER_STAGE_PROGRAM */
-            method == NV097_SET_FLIP_READ ||           /* 0x0120 */
-            method == NV097_SET_FLIP_WRITE ||          /* 0x0124 */
-            method == NV097_SET_FLIP_MODULO ||         /* 0x0128 */
-            method == NV097_FLIP_INCREMENT_WRITE ||    /* 0x012C */
-            method == NV097_FLIP_STALL)                /* 0x0130 */
-        {
-            return 1;  /* Silently handled (ignored but acknowledged) */
-        }
-
+        if (pgraph_pc_register_known(method)) return 1;
         g_pg.stats.methods_ignored++;
         return 0;  /* Truly unhandled */
     }
@@ -985,15 +1035,27 @@ int pgraph_probe_texture(uint32_t addr,uint32_t w,uint32_t h,uint32_t fmt,uint32
 {
     if (probe) *probe = (PcAliasProbe){0};
     static int guest_targets = -1;
-    if (!texture_alias_callback || !w || !h) return 0;
-    if (guest_targets < 0) guest_targets = getenv("RECOMP_GUEST_TARGETS") != NULL;
-    if (!guest_targets) return 0;
+    if (!w || !h) return 0;
+    int native_view=0;
+#if defined(XBOXRECOMP_HAVE_VULKAN)
+    native_view=pc_vk_match_stats(NULL) && pc_vk_ready();
+#endif
+    if (!native_view) {
+        if (guest_targets < 0) guest_targets = getenv("RECOMP_GUEST_TARGETS") != NULL;
+        if (!texture_alias_callback || !guest_targets) return 0;
+    }
     /* Only the PB path can hand back a proof, and only for pitch zero.
      * All target binding, packing and alias selection runs on this owner. */
     if (probe && !pitch && sample_allocations)
         *probe = (PcAliasProbe){sample_allocations(),alias_routing,(uint32_t)g_bind_stage,addr,w,h,fmt};
     ++replay.count[PB_ALIAS_PROBES];
-    int result=texture_alias_callback((unsigned)g_bind_stage,addr,w,h,fmt,pitch);
+    int result;
+#if defined(XBOXRECOMP_HAVE_VULKAN)
+    if (native_view)
+        result=pc_vk_sample_attachment((unsigned)g_bind_stage,pc_import_view(addr,w,h,fmt,pitch));
+    else
+#endif
+        result=texture_alias_callback((unsigned)g_bind_stage,addr,w,h,fmt,pitch);
     if(result) {
         if (probe) probe->serial = 0;
         ++replay.count[result>0 ? PB_ALIAS_OK : PB_ALIAS_FAILED];
@@ -2297,7 +2359,13 @@ static int unsupported_program(uint32_t hash,uint32_t used,int points)
  * affects this batch only. A translator rejection belongs to this variant. */
 int pgraph_d3d11_program_usable(uint32_t used,int points)
 {
-    uint32_t hash=nv2a_vsh_program_hash();
+    uint32_t hash;
+#if defined(XBOXRECOMP_HAVE_VULKAN)
+    const int match = pc_vk_match_stats(NULL);
+    if (match) pc_match_vertex_info(&hash,NULL);
+    else
+#endif
+        hash=nv2a_vsh_program_hash();
     for(int k=0;k<s_bad_prog_n;k++){
         const UnsupportedProgram *bad=s_bad_prog+k;
         if(bad->hash==hash && bad->used==used && bad->points==points) return 0;
@@ -2312,7 +2380,10 @@ int pgraph_d3d11_program_usable(uint32_t used,int points)
     }
     if(r==PC_VK_MESH_NEEDS_SOURCE){
         uint32_t inputs=0;
-        if(nv2a_vsh_emit_hlsl(program_source,sizeof program_source,&inputs)<0 || inputs!=used)
+        int generated = match ? pc_match_vertex_shader(program_source,sizeof program_source,&inputs)
+                              : nv2a_vsh_emit_hlsl(program_source,sizeof program_source,&inputs);
+        if (match) pc_vk_match_shader(generated>=0 && inputs==used ? 1 : 0);
+        if(generated<0 || inputs!=used)
             return unsupported_program(hash,used,points);
         r=pc_vk_prepare_program(hash,used,points,program_source);
     }
@@ -2354,7 +2425,11 @@ int pgraph_d3d11_draw_program(uint32_t primitive,const float *verts, uint32_t nv
     if (!g_pg.initialized || !(dev=xbox_GetD3DDevice()))
 #endif
         return -1;
-    hash = nv2a_vsh_program_hash();
+#if defined(XBOXRECOMP_HAVE_VULKAN)
+    if (pc_vk_match_stats(NULL)) pc_match_vertex_info(&hash,NULL);
+    else
+#endif
+        hash = nv2a_vsh_program_hash();
     if (!primitive || nidx<pgraph_primitive_minimum(primitive)) return -1;
     if (!ready_state(&zscale, primitive>=5)) {
         ++replay.count[PB_NO_WRITE];

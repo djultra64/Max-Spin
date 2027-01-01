@@ -97,6 +97,23 @@ class ShaderSetup(unittest.TestCase):
     def prepare(self, *args):
         return cache.prepare(self.root, PLATFORM, self.files, self.assets, self.shaders, *args)
 
+    @patch.dict(os.environ, MAXSPIN_VK_MATCH='1')
+    @patch('subprocess.run')
+    def test_match_index_published_only_after_complete_preparation(self, run):
+        index = self.shaders / 'match-programs.bin'
+        run.return_value = subprocess.CompletedProcess([], 0, stdout=b'compiled=0 reused=0 skipped=1')
+        self.assertEqual(self.prepare(), (0, 0, 1))
+        self.assertFalse(index.exists())
+        run.return_value = subprocess.CompletedProcess([], 0, stdout=b'compiled=1 reused=0 skipped=0')
+        self.assertEqual(self.prepare(), (1, 0, 0))
+        expected = struct.pack('<8sII', b'MSPROG01', 1, 2) + SYNTHETIC
+        self.assertEqual(index.read_bytes(), expected)
+        self.assertEqual(run.call_args.args[0], [str(self.helper), '--prepare-match'])
+        self.set_image(BLOCK * 2)
+        run.return_value = subprocess.CompletedProcess([], 1, stdout=b'')
+        self.assertIsNone(self.prepare())
+        self.assertEqual(index.read_bytes(), expected)
+
     def test_filters_and_deduplicates_by_exact_instructions(self):
         self.assertEqual(cache.programs(BLOCK * 3), [SYNTHETIC])
         for bad in (b'X'+BLOCK, BLOCK[:-1], BLOCK[:2]+b'\x89\x00'+BLOCK[4:],
@@ -259,9 +276,10 @@ class ShaderSetup(unittest.TestCase):
         subprocess.run([helper, '--prepare-vertices'], cwd=self.shaders, input=payload, check=True)
         entry, = (self.shaders/'spirv').glob('*.vs.spv')
         previous = entry.read_bytes()
-        def draw(mode, expected):
+        def draw(mode, expected, match=False):
             result = subprocess.run([probe, mode], cwd=self.root, capture_output=True, timeout=60,
-                                    env=dict(os.environ, RECOMP_SHADER_CACHE=str(self.shaders), RECOMP_HEADLESS='1'))
+                                    env=dict(os.environ, MAXSPIN_VK_MATCH=str(int(match)),
+                                             RECOMP_SHADER_CACHE=str(self.shaders), RECOMP_HEADLESS='1'))
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
             print(hardware(mode, (result.stdout + result.stderr).decode(errors='replace'))[0])
             self.assertIn(f'Vertex translations={expected} meshes=2'.encode(), result.stdout)
@@ -270,6 +288,14 @@ class ShaderSetup(unittest.TestCase):
         entry.write_bytes(previous[:-1] + bytes([previous[-1] ^ 1]))
         draw('--dynamic', 2)
         subprocess.run([helper, '--prepare-vertices'], cwd=self.shaders, input=payload, check=True)
+        self.assertEqual(previous, entry.read_bytes())
+        draw('--prepared', 0)
+        # A prepared reference entry must not bypass the match frontend.
+        draw('--dynamic', 2, True)
+        env = dict(os.environ, MAXSPIN_VK_MATCH='1')
+        self.assertEqual(cache._compile(helper, self.shaders, [SYNTHETIC], env), (1, 0, 0))
+        self.assertEqual(cache._compile(helper, self.shaders, [SYNTHETIC], env), (0, 1, 0))
+        draw('--prepared', 0, True)
         self.assertEqual(previous, entry.read_bytes())
         draw('--prepared', 0)
 

@@ -54,4 +54,8 @@ uint32_t nv2a_vsh_program_hash(void);
 /* The 192 constant registers; *version changes whenever one is written. */
 const float *nv2a_vsh_constants(uint32_t *version);
 
+/* Match frontend. Uses the upload bank, independent of the legacy compiler. */
+uint32_t pc_match_vertex_info(uint32_t *hash, int *writes_constants);
+int pc_match_vertex_shader(char *buffer, int capacity, uint32_t *inputs);
+int pc_match_vertex_run(const float in[16][4], NvVshOutput *out);
 #endif

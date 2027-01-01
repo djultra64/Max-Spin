@@ -581,6 +581,7 @@ static int window_case(const char *name)
 
 int main(int argc, char **argv)
 {
+    pc_vk_select_match();
 #ifdef REPLAY_RASTER_WSI
     if (argc == 2 && !strcmp(argv[1], "limit-width")) return limited_device(0);
     if (argc == 2 && !strcmp(argv[1], "limit-ssaa")) return limited_device(1);

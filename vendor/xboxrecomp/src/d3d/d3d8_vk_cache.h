@@ -55,12 +55,21 @@ typedef struct VkcDevice {
 int  vkc_open(const char *dir, uint64_t seed);
 /* Read the wide Win32 environment as UTF-8. NULL means no override. */
 const char *vkc_environment_dir(void);
+/* Caller owns the bounded installation-local identity table. */
+void *vkc_match_index(size_t *bytes);
 void vkc_close(void);
 int  vkc_enabled(void);
 
 /* SPIR-V for `len` bytes of HLSL or a tagged binary key; 1 vertex, 0 pixel. Returns
  * the words (free() them) and their size in bytes, or NULL on a miss or an
  * entry that does not check out. */
+/* Device-independent shader identity shared by the disk and resident caches. */
+typedef struct { uint64_t key, check; uint32_t length, vertex; } VkcShaderId;
+VkcShaderId vkc_shader_id(const char *src, size_t len, int stage);
+uint32_t *vkc_spirv_by_id(VkcShaderId id, size_t *bytes);
+int vkc_match_path(char *out,size_t capacity);
+void *vkc_match_load(size_t limit,size_t *bytes);
+int vkc_match_store_at(const char *path,const void *data,size_t size);
 uint32_t *vkc_spirv_load(const char *src, size_t len, int stage, size_t *bytes);
 /* Keep it. Returns 1 when written. */
 int vkc_spirv_store(const char *src, size_t len, int stage, const uint32_t *code, size_t bytes);

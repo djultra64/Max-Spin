@@ -146,7 +146,7 @@ def unpack_zlb(raw):
     return b''.join(output)
 
 
-def pack_zlb(raw, template=None):
+def pack_zlb(raw, template=None, *, level=9):
     if template is not None and not template.startswith(b'PAM-ZLB\0'):
         return raw
     if not raw or len(raw) > MAX_RESOURCE:
@@ -155,7 +155,7 @@ def pack_zlb(raw, template=None):
     blocks = []
     for at in range(0, len(raw), chunk):
         data = raw[at:at + chunk]
-        compressed = zlib.compress(data, 9)
+        compressed = zlib.compress(data, level)
         blocks.append(compressed if len(compressed) < len(data) else data)
     offset = 36 + len(blocks) * 8
     offsets = []
@@ -349,7 +349,7 @@ def _finite(values):
         raise ValueError('Nonfinite native model value')
 
 
-def parse_model(raw):
+def parse_model(raw, *, original_source=False, creator_source=False):
     """Consume the Xbox root, rigid/skin records and every typed geometry byte."""
     if not 16 <= len(raw) <= MAX_RESOURCE:
         raise ValueError('Invalid native model size')
@@ -390,7 +390,13 @@ def parse_model(raw):
             raise ValueError('Invalid model texture reference count')
         resources = ['%08x%08x' % (hi, lo) for lo, hi in (c.values('<II') for _ in range(nr))]
         resource_offsets = [c.at - nr * 8 + i * 8 for i in range(nr)]
-        if any(int(t[:8], 16) not in (0x10000001, 0x10000003, 0x10000006) and t != '00000001fcd68a40' for t in resources):
+        namespaces = {0x10000001, 0x10000003, 0x10000006}
+        if original_source:
+            namespaces.update((6, 0x10000007))
+        if creator_source:
+            # Only the offline authoring tool parses these unbound material slots.
+            namespaces.update((1, 3, 5, 6, 7))
+        if any(int(t[:8], 16) not in namespaces and t != '00000001fcd68a40' for t in resources):
             raise ValueError('Unsupported native texture reference type')
         # Exact built-in eye resource also occurs in the Xbox creator originals.
         # It is a global material resource, not a missing Tex.pak texture.
@@ -445,14 +451,17 @@ def parse_model(raw):
             # Xbox rigid bump-mapped geometry appends three tangent vectors.
             # This is a real 68-byte format, not an encoded skin-weight count.
             stride = {0: 32, 65536: 68, 14: 40, 15: 48, 16: 52}.get(fmt)
+            if original_source and fmt in (65550, 65551, 65552):
+                # Disc players with skinning and the same tangent suffix as 65536.
+                stride = {65550: 76, 65551: 84, 65552: 88}[fmt]
             if stride is None or fmt in streams or not 0 < nv <= 65535:
                 raise ValueError('Unsupported native vertex stream')
             at = c.at
             data = c.take(nv * stride)
             for v in range(nv):
                 _finite(struct.unpack_from('<8f', data, v * stride))
-                if fmt == 65536:
-                    _finite(struct.unpack_from('<9f', data, v * stride + 32))
+                if fmt & 65536:
+                    _finite(struct.unpack_from('<9f', data, (v + 1) * stride - 36))
             streams[fmt] = {'count': nv, 'offset': at, 'stride': stride,
                             'sha256': sha(data), 'skin_uv_sha256': sha(b''.join(data[v * stride + 24:(v + 1) * stride] for v in range(nv)))}
             vertices += nv
@@ -472,7 +481,7 @@ def parse_model(raw):
                 continue
             if kind != 0x1234569b or not palette:
                 raise ValueError('Skinned vertex stream lacks native bone palette')
-            weights = fmt - 13
+            weights = (fmt & 65535) - 13
             for i in range(stream['count']):
                 at = stream['offset'] + i * stream['stride'] + 32
                 values = struct.unpack_from('<' + 'f' * weights, raw, at)

@@ -157,8 +157,10 @@ void topspin_character_platform_remove(const wchar_t *owned)
    CloseHandle(files);
   }
  }
- n=swprintf(path,PATH_CAP,L"%ls/manifest.bin",owned);
+ for(unsigned entry=0;entry<2;entry++){
+ n=swprintf(path,PATH_CAP,L"%ls/%ls",owned,entry?L"manifest.bin":L"lists.bin");
  if(n>0&&n<PATH_CAP){HANDLE file=CreateFileW(path,GENERIC_READ|DELETE,FILE_SHARE_READ,NULL,OPEN_EXISTING,FILE_FLAG_OPEN_REPARSE_POINT,NULL);
   if(file!=INVALID_HANDLE_VALUE){(void)erase(file,0);CloseHandle(file);}}
+ }
  (void)erase(directory,1);release(&root);
 }

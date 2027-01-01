@@ -315,7 +315,7 @@ static uint64_t probe_signature(unsigned list, unsigned actor, unsigned inlined,
 }
 static unsigned pose_reads;
 const float *nv2a_vsh_constants(uint32_t *revision) { ++pose_reads; *revision = bank_revision; return bank[0]; }
-int nv2a_vsh_run_ready(const float in[NV2A_VSH_INPUTS][4], Nv2aVshOutput *out) { (void)in; (void)out; return 0; }
+static int mesh_vertex_run(const float in[NV2A_VSH_INPUTS][4], Nv2aVshOutput *out) { (void)in; (void)out; return 0; }
 void nv2a_pb_between_poll(void);
 static unsigned camera_sorts;
 #define qsort(...) (++camera_sorts, qsort(__VA_ARGS__))
@@ -743,6 +743,29 @@ static void check_delays(void)
     settle(R);
     v.window_refuses = 0;
     CHECK(mid.left_out == 1 && mid.delayed == 1, "%u left out, %u delays", mid.left_out, mid.delayed);
+
+    /* A successor repeatedly wins the slot. Once interpolation stops,
+     * do not keep sacrificing originals for the remainder of the shot. */
+    BEGIN();
+    run(REPLAY(1, .cut = 1), 6);
+    const PcFrameTag next = { .valid = PC_TAG_HAS_INTERVAL | PC_TAG_HAS_PHASE,
+                              .interval = 2, .phase = PC_TAG_PHASE_REPLAY, .sequence = 1 };
+    for (unsigned i = 0; i < 3; ++i) {
+        if (i) run(REPLAY(1), 1);
+        CHECK(v.waiting && mid.later, "missing pending picture %u", i);
+        pc_vk_drop_later();
+        between_outcome(&next);
+    }
+    CHECK(mid.plan.ended && mid.left_out == 3, "did not see replay losses");
+    from = id + 1;
+    run(REPLAY(1), 64);
+    EXPECT(from, id, NOW);
+    CHECK(!mid.later && mid.left_out == 3 && mid.hold.state == HOLD_REFUSED,
+          "kept delaying originals with interpolation stopped");
+    from = id + 1;
+    run(REPLAY(2, .cut = 1), 8);
+    settle(R);
+    EXPECT(from, id, LATER);
 
     /* A scene: at its own time, one before it. The first delay ends it. */
     BEGIN();

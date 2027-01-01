@@ -115,6 +115,7 @@ void pc_frame_held(void);
 int topspin_frame_queue_init(int verified);
 #ifdef TOPSPIN_DISPLAY_HANDLER
 int topspin_display_init(uint32_t device_pointer);
+int topspin_frame_pump(uint32_t request);
 #endif
 /* Returns zero without consuming a slot when the call is not recognized. */
 int topspin_complete_frames(uint32_t displayed_address);

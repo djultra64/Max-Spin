@@ -9,6 +9,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 spec = importlib.util.spec_from_file_location('pack_release', Path(__file__).resolve().parents[1]/'tools/pack_release.py')
 pack = importlib.util.module_from_spec(spec)
@@ -16,6 +17,26 @@ spec.loader.exec_module(pack)
 
 
 class Contracts(unittest.TestCase):
+    def test_minimum_glibc_applies_to_game_and_nested_setup_libraries(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            for location in ('bin/topspin_game', 'portable-runtime/_internal/libpython.so'):
+                elf = root/location
+                elf.parent.mkdir(parents=True, exist_ok=True)
+                elf.write_bytes(b'\x7fELFfixture')
+                with patch.object(pack.subprocess, 'run') as readelf:
+                    readelf.return_value = subprocess.CompletedProcess([], 0,
+                        b'Name: GLIBC_2.9  Name: GLIBC_2.35  Name: GLIBCXX_3.4.30')
+                    pack.check_glibc(root, '2.35')
+                    with self.assertRaisesRegex(ValueError, 'requires glibc 2.35'):
+                        pack.check_glibc(root, '2.34')
+                    readelf.return_value = subprocess.CompletedProcess([], 1)
+                    with self.assertRaisesRegex(ValueError, 'Cannot inspect'):
+                        pack.check_glibc(root, '2.35')
+                elf.unlink()
+            with self.assertRaisesRegex(ValueError, 'minimum glibc'):
+                pack.check_glibc(root, None)
+
     def test_gpu_backend_requires_hardware_selection_in_pe_and_elf(self):
         marker = b'[PC-GPU] %s adapter=%s vendor=%04x'
         with tempfile.TemporaryDirectory() as tmp:
@@ -66,7 +87,7 @@ class Contracts(unittest.TestCase):
                    'native-linux/cache/original.xpr', 'build/private.rsp',
                    'recompdata/game/123/player.ini', 'Settings/graphics.ini', 'Saves/slot',
                    'Cache/file', 'Logs/name.txt', '.pytest_cache/users', 'disc.xiso',
-                   'characters/1/private.png', 'characters/8/manifest.json',
+                   'characters/1/private.png', 'characters/8/manifest.json', 'extra/outfit-00.msd',
                    'native-linux/assets/controller-prompts-xelu/art.png')
             for name in files:
                 path=source/name;path.parent.mkdir(parents=True,exist_ok=True);path.write_bytes(b'fixture')
@@ -282,7 +303,7 @@ class Contracts(unittest.TestCase):
             link=root/'links.json';link.write_text(json.dumps(dict(commands=commands,toolchain={'compiler':'fixture cc'})))
             bundle=root/'third-party-sources';bundle.mkdir();(bundle/'SOURCE_MANIFEST.json').write_text('{"fixture":true}\n')
             runtime=root/'frontend';(runtime/'_internal').mkdir(parents=True)
-            (runtime/'MaxSpin-Setup').write_bytes(b'\x7fELFfixture')
+            shutil.copy2('/bin/true',runtime/'MaxSpin-Setup')
             (runtime/'_internal/libpython.so').write_bytes(b'fixture')
             (source/'portable').mkdir()
             for module in ('app', 'recomplauncher'):

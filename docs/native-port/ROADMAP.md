@@ -1,5 +1,198 @@
 # Roadmap de conversión nativa
 
+## 2027-01-01 · Candidata 0.4.0 de Exhibición y paquetes v2
+
+Conservar la prueba de regresión de los archivos RUI en Windows y el montaje
+con y sin paquetes en ambas plataformas. Para publicar un paquete de terceros,
+comprobar la procedencia de cada aporte. La pantalla de individuales masculinos
+es el único selector ampliado en este cambio.
+
+Conservar la prueba con el directorio de tenistas fijado durante el cambio
+de modo. Verificar el mínimo de glibc también al actualizar Qt o el asistente.
+Medir el tiempo de transición y la regularidad de los fotogramas por separado
+de la aceptación del formato de los paquetes.
+
+Mantener la comparación de modelos y texturas reconstruidos al incorporar
+variantes del creador. Revisar por separado las aportaciones originales de cada
+tenista.
+
+## 2027-01-01 · Tenistas y presentación de la pista, prueba 06
+
+Verificar la distribución de los recursos de los tenistas antes de publicar.
+Comprobar en Windows el selector ampliado y la franja de presentación.
+La acción Open Mods Folder admite la extracción manual en carpetas numeradas.
+Una tienda con descarga automática requeriría resolver el nombre que el
+launcher asigna a cada mod antes de activar esa función.
+
+## 2027-01-01 · Selector A de Exhibición, prueba 05
+
+La opción A ya es jugable en la copia privada de Linux. Queda comprobar
+Career con una partida de prueba, Random, los dos mandos físicos, los textos
+en francés y alemán y los cambios de atuendo. Evaluar dobles y la selección
+femenina por separado. Antes de distribuir, implementar y validar la misma
+función en Windows y comprobar la paridad.
+
+## 2027-01-01 · Bordes de los menús de Exhibición, prueba 04
+
+Queda por elegir la composición del selector antes de cambiar los retratos y la
+presentación de estadísticas en el juego. Ampliar la verificación de bordes a
+las otras modalidades, resoluciones y a Windows antes de una publicación.
+La integración de la vista de recursos solo se ha habilitado en el prototipo.
+
+## 2027-01-01 · Selección de tenistas B, prueba local de Linux
+
+Pendientes la opción equivalente en Windows, la adaptación de dobles y del cuadro
+femenino y la comprobación con una carrera guardada. Antes de publicar se deben
+probar las dos plataformas y sus mandos, comprobar la transición de vuelta y
+validar las modalidades pendientes. La prueba Linux es privada y el contrato de
+publicación bloquea la diferencia de prestaciones.
+
+## 2027-01-01 · Condiciones pendientes para retirar el dispositivo gráfico
+
+1. Registrar y sustituir las escrituras que todavía producen métodos de bajo
+   nivel, incluidas las listas indirectas. Un registro sin métodos desconocidos
+   todavía puede contener millones de métodos reconocidos.
+2. Demostrar que el partido completo, las repeticiones y su salida funcionan
+   sin registrar páginas de GPU y sin recurrir a la biblioteca de instrucciones
+   original para identificar programas ni completar cargas parciales.
+3. Medir la preparación de la escena anterior a la primera cámara. El intervalo
+   de entrada sigue excediendo dos pulsos con los programas precargados.
+   Separar el tiempo que espera el consumidor del tiempo de GPU y de compilación.
+   Comparar la carga de archivos y descompresión del cuadro 25 con y sin
+   lectura anticipada. Comprobar los desajustes de posición y las aperturas
+   fallidas de la HTPC. La caché fría y caliente se ha verificado por separado.
+4. Verificar una repetición de principio a fin en ambos sistemas. Las pruebas
+   sintéticas de composición y una reacción tras el punto no cubren esa ruta.
+
+## 2027-01-01 · Tramos indirectos y entrada, revisión 9
+
+Separar el progreso del consumidor de los cursores del dispositivo. Registrar
+la reserva inicial, los desvíos indirectos, las modificaciones y su cancelación
+antes de eliminar el reflejo de GET/PUT. Verificar el caso de una pausa en
+una llamada indirecta y el cambio de asignación al volver al inicio.
+
+Para el primer cuadro de la escena, separar el tiempo de lectura, la
+descompresión restante, la preparación de mallas y la carga de niveles
+de textura. Medir con caché fría y caliente en ambas plataformas, incluida
+una repetición completa. Distinguir los tiempos entre encolados de los
+tiempos informados por la pantalla.
+
+## 2027-01-01 · Entrada al partido y cola mixta, revisión 8
+
+Localizar el intervalo inicial de 116,26 ms por separado del cambio a reacción.
+Correlacionar la preparación de escena en el productor con los tiempos del
+consumidor y distinguir la carga inicial de las transiciones dentro del partido.
+Repetir con caché fría y caliente en ambas plataformas e incluir la entrada
+y salida de una repetición completa antes de dar por resueltos los tirones.
+
+El siguiente paso de la cola es registrar por separado cada reserva,
+confirmación y descarte, incluidas las escrituras directas y las listas
+indirectas. Comprobar el orden con publicación parcial y vuelta del cursor
+antes de retirar GET/PUT y el reflejo de avisos del dispositivo. Quedan
+también los epílogos de animación, las excepciones de jerarquía, los dibujos
+con varios flujos y los alias de recursos.
+
+## 2027-01-01 · Retirada de la cola mixta, revisión 7
+
+El siguiente cambio de arquitectura requiere tener un registro explícito
+de las reservas que Game confirma, vuelve a escribir o descarta. Separar
+las señales de sincronización y los saltos de los comandos de dibujo
+antes de retirar la lectura de la cola compartida. Ampliar la captura a
+varios flujos y las dependencias de textura y destino con alias.
+
+Para localizar el coste restante de los cortes, correlacionar la preparación
+del primer paso de animación, el comienzo del envío y las esperas de hilos
+con los tiempos de archivo por cuadro. Repetir las medidas en distintas
+canchas y en una repetición completa antes de certificar continuidad en
+Windows y Linux. Mantener separadas las pruebas sintéticas y de partido.
+
+## 2027-01-01 · Publicación de escena y cambios de cámara
+
+La selección de imágenes y los borrados ya disponen de comandos de escena.
+Para retirar la cola original hay que preservar el orden entre escrituras
+parciales, cambios de memoria, copias y presentación. Medir por separado el
+coste de preparar la animación, la espera de datos del productor y el
+tiempo del dispositivo. Verificar la reutilización del índice en otras
+canchas y en una repetición completa antes de ampliar la cobertura.
+La prueba sintética de la Ally no mide una partida en esa máquina.
+
+## 2027-01-01 · Separar los recursos y la entrega de comandos
+
+La revisión 5 confirma el enlace por identificador, la pose y las pasadas
+de color y profundidad en una partida corta de Windows. Separar el tiempo
+de transición de la cámara de las mediciones de juego estable. En la prueba
+con capturas hubo un intervalo superior a 100 ms en juego.
+
+Para retirar la cola compartida hacen falta descriptores propios para las
+vistas de textura, los destinos de renderizado y las copias que reutilizan
+una misma zona de memoria. Auditar los escritores restantes de estado y las
+actualizaciones parciales de programa antes de retirar el lector de paquetes.
+Comparar una repetición completa, el HUD y los cambios de cámara en ambos
+sistemas. Verificar también el coste de SSAA en una sesión de juego en la Ally.
+
+## 2027-01-01 · Comprobación del recorrido completo de Game
+
+Revisar los registros de la revisión 4 tras una partida del usuario. Identificar
+qué controladores usan la jerarquía directa y cuáles siguen trabajando en
+las variantes de animación. Comparar manos, raqueta, cara, pelo y sombra en
+la presentación, el saque, la repetición y el cambio de cámara. Medir por
+separado el tiempo de GPU y el de pantalla. No desactivar el recorrido
+anterior sin identificar los casos que lo necesitan.
+
+Para separar los recursos de la cola del juego siguen pendientes los
+programas originales de entrada, el estado de mezcla y profundidad y los
+materiales no cubiertos. Hacer explícito el ciclo de vida de los recursos
+de escena y comprobar las copias de render targets antes de retirar su
+dependencia de la memoria compartida.
+
+Contrastar los aciertos de la caché durante el partido y las repeticiones
+con los tiempos de creación de pipelines. Quedan por separar las variantes
+de puntos y las entradas generadas durante el partido.
+
+## 2027-01-01 · Cobertura de la escena y regularidad en pantalla
+
+Comparar la misma cancha y la misma repetición en las revisiones 2 y 3,
+sin captura durante la medición. Revisar la fase de juego, el cambio de
+cámara, la repetición y el regreso al saque. Separar el intervalo de pantalla
+del tiempo de GPU y contar las omisiones antes y después de soltar la cola.
+Registrar la frecuencia real de la pantalla y el modo de presentación.
+
+Priorizar los dibujos que aún siguen la vía previa según su frecuencia.
+Ampliar los lotes de índices con una reserva segura para grupos grandes.
+Vincular las declaraciones de vértices y las poses a recursos de PC.
+Verificar las matrices de vista y proyección contra la cámara identificada
+antes de sustituir su cálculo. Validar pelo, red, sombra y superposiciones
+con las mismas condiciones de mezcla, profundidad y orden de dibujo.
+
+## 2027-01-01 · Sustitución del formato de entrada
+
+Mantener la revisión 2 opcional. Investigar primero las 62 presentaciones
+omitidas durante la última repetición. Registrar la entrega a la cola de
+presentación y los tiempos de pantalla con la misma toma y sin captura,
+incluido el modo de referencia. El siguiente punto de intervención es donde
+Game prepara la malla del tenista, sus matrices, el material y la cámara, justo
+antes de escribir el paquete. Comparar esas entradas con los dibujos que ya
+vemos en Vulkan durante el saque y la repetición. Comprobar las dependencias
+con profundidad, sombras, ropa transparente, público, marcador y superficies
+intermedias antes de retirar una fuente de órdenes.
+
+Para prescindir de los programas codificados hay que identificar por separado
+los que modifican constantes y los que solo transforman vértices. Exigir la
+misma pose y el mismo orden de composición en ambas cámaras. Solo retirar el
+lector cuando la entrada directa cubra todo el partido y quede validada en
+pantalla en Windows y Linux.
+
+## 2027-01-01 · Decisión sobre Vulkan para Game
+
+Mantener el prototipo opcional. Antes de activarlo por defecto, comparar en
+el mismo equipo y con la misma pista los dos modos de Exhibición, en frío y
+con la caché preparada. Revisar al tenista a ambos lados de la red, las
+sombras, el marcador, la pausa, la repetición y el regreso al saque.
+Medir por separado los tiempos de juego, reacción y repetición sin capturas.
+Comprobar el cambio de resolución y la reducción con SSAA en pantalla física.
+Queda pendiente probar el partido en Linux y atribuir los picos de las
+transiciones antes de valorar la sustitución del renderizador estable.
+
 ## Versión 0.3.0
 
 El objetivo del juego en vivo es de 60 imágenes por segundo. Las repeticiones

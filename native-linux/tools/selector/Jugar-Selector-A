@@ -1,0 +1,25 @@
+#!/usr/bin/python3 -I
+"""Launch the private two-list exhibition build. Own work by djultra64."""
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+
+root = Path(__file__).resolve().parent
+sys.dont_write_bytecode = True
+sys.path.insert(0, str(root/'native-linux/tools/selector'))
+from lists import ensure_index
+
+try:
+    ensure_index(root)
+except Exception as error:
+    message = 'No se pudo preparar la lista de tenistas. ' + str(error)
+    print(message, file=sys.stderr)
+    dialog = shutil.which('kdialog')
+    if dialog and (os.getenv('DISPLAY') or os.getenv('WAYLAND_DISPLAY')):
+        subprocess.run([dialog, '--title', 'Max Spin', '--error', message], check=False)
+    sys.exit(1)
+os.environ['MAXSPIN_SELECTOR_A'] = '1'
+launcher = str(root/'Jugar-Vulkan')
+os.execv(launcher, [launcher, *sys.argv[1:]])

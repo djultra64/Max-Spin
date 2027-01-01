@@ -1,0 +1,45 @@
+{
+  "Wads/PlayerCreatorMaleCloth.wad": {
+    "models": {
+      "0f06e760caef30391e715a9a0e55a72772dfe431ec3e9d87b43961875bf9c389": "media/playercreatorpart/male/cloth/short/short_02/short_lod01.ooo",
+      "10c0373a37670ff686d5d94fa8b6c5541ca6c630d02c8c898025e2b6667b0807": "media/playercreatorpart/male/cloth/short/short_03/short_lod02.ooo",
+      "1fb5591693f1ddc617db11d92725772e99a3fbe07bed3081642627565c2b97b0": "media/playercreatorpart/male/cloth/short/short_03/short_lod01.ooo",
+      "62ecb593410592166f6a7f6fa2d071b79b34d01c4f636c442ce0379446dbff20": "media/playercreatorpart/male/cloth/top/top_00/top_lod02.ooo",
+      "6f1082e64e72ee1080706dbf4769d0fdb8e95ee39e3bb5552f6bee1b6116efb4": "media/playercreatorpart/male/cloth/shoes/shoes_01/shoes_lod01.ooo",
+      "8bea52feda96b4fd0c0bfd189dd4a05d35488714da1fbc6935efbffa758519db": "media/playercreatorpart/male/cloth/short/short_02/short_lod02.ooo",
+      "9cf07ec7959663e54cdfec69622d73558b40b7e9bcf77c46b82eb3728ab0ef1f": "media/playercreatorpart/male/cloth/socks/socks_00/socks_lod01.ooo",
+      "a55d2544800d74ca0d452b71f7908e268508113bc842a2572c66a908b8a0992d": "media/playercreatorpart/male/cloth/top/top_01/top_lod01.ooo",
+      "c6e6300b1bfe316519f1cfafaba01bb4cb8f15fc72d00716742bd41e2412d38e": "media/playercreatorpart/male/cloth/top/top_01/top_lod02.ooo",
+      "ddb1cde4207fa258c5a447eaf2ae59ca08bf057d4aa012b685476ca12f2b3c59": "media/playercreatorpart/male/cloth/shoes/shoes_01/shoes_lod02.ooo",
+      "e03ddcdae8a4f2a0c17fa2cc9c70600ec705ce29f2c255bd7608cba0bdc78a09": "media/playercreatorpart/male/cloth/socks/socks_00/socks_lod02.ooo",
+      "ede2c46be1d2800643d2aabe6af372c81547edf245f0c20fd122bb89e29c78e9": "media/playercreatorpart/male/cloth/top/top_00/top_lod01.ooo"
+    },
+    "sha256": "120712918865ecee5b98328aa637aedf8f4ee303451eeaf4a3b8bc78b3b614a5"
+  },
+  "Wads/PlayerCreatorMaleHairCut.wad": {
+    "models": {
+      "00efbf9072da253772715e6f8da85e24d8bd4570b77dc7387d281930aff8cf5c": "media/playercreatorpart/male/haircut/haircut_08/haircut_lod01.ooo",
+      "0c577df28fad8c5d16775f6eb33ea464b76a44cb562c89a07d0292150d31fcf8": "media/playercreatorpart/male/haircut/haircut_03/haircut_lod02.ooo",
+      "29914907a49a0e43a1393699fb8d0cfaab15aa17e39acc8621d9d0b7fb406453": "media/playercreatorpart/male/haircut/haircut_08/haircut_lod02.ooo",
+      "4e08bea8c0282424a8d05a695f9df4b00042b1914176075a8e060efd07850cbe": "media/playercreatorpart/male/haircut/haircut_10/haircut_lod01.ooo",
+      "73d5c2876c8dafd29ab7de6ca8c79184958d3070c71b6778a1a8f94ba1f774be": "media/playercreatorpart/male/haircut/haircut_05/haircut_lod01.ooo",
+      "77111c8d0fffcbcba9a2ec07d65b024593c22770f2bc79cc92df1e395afe74c9": "media/playercreatorpart/male/haircut/haircut_05/haircut_lod02.ooo",
+      "980af8835a4ecabe9b359f15dc5f19852e8bfb38023e57b6d840d36984f8210f": "media/playercreatorpart/male/haircut/haircut_11/haircut_lod01.ooo",
+      "b6b2256f96fc78e80ff7ecaaf8f64354536c498d89e423d4d6def9146e3f2d51": "media/playercreatorpart/male/haircut/haircut_11/haircut_lod02.ooo",
+      "ea0950f85874a29b246dad722e6ee3268002ca8d9c281fc00778b2e00b5f93d4": "media/playercreatorpart/male/haircut/haircut_03/haircut_lod01.ooo",
+      "f804c5a4d74b3aafd2d8a92971d97e832e07693f223d7e5ed9211b9b5e4d209d": "media/playercreatorpart/male/haircut/haircut_10/haircut_lod02.ooo"
+    },
+    "sha256": "f2b2c8bfd27616d756f009fc5967cb29723be222764fd8bcece46c1861f7b0da"
+  },
+  "Wads/PlayerCreatorPart.wad": {
+    "models": {
+      "064a71459bb0dff0c4e749443f946fb002673836ffff874192a9a49a8d42dbfb": "media/playercreatorpart/male/accessories/racket/racket_00/racket_lod01.ooo",
+      "797e7dcc7e1df714860cae9a80f747c6d1c1a9af9bcf104001938c14576f2c93": "media/playercreatorpart/male/player/head/eyes/eyes_00/eyes_lod01.ooo",
+      "7fa0a72ddd3010fe2ce0c42dbd84cd89ee7cd79386052f4eb1df33f42bcd295c": "media/playercreatorpart/male/player/head/eyes/eyes_00/eyes_lod02.ooo",
+      "863d5cfb943e73c75b10f8ab169d84a6922941bef6d577556ebc9ed8f34defad": "media/playercreatorpart/male/player/player_lod01.ooo",
+      "ae224a7111edd4c6847e00af26f708d34c1678fab868992b0ba2a51b04c8be5b": "media/playercreatorpart/male/player/player_lod02.ooo",
+      "e3a8aa9dbe368e7cd9dcb577a9f18fbc061d2addfe34428c79ef183b9d43a6b6": "media/playercreatorpart/male/accessories/racket/racket_00/racket_lod02.ooo"
+    },
+    "sha256": "f4765fe6b5b69a3ae98b33510bc71befb8fab048d661c132aa820a304ddc4c28"
+  }
+}

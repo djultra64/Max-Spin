@@ -1,5 +1,265 @@
 # Auditoría de Max Spin
 
+## 2027-01-01 · Candidata 0.4.0 de Exhibición y paquetes v2
+
+Ambos arranques preparan una sesión de Exhibición con los archivos locales.
+Los parches v2 se limitan a las dos equipaciones del atleta y las propiedades
+permitidas. El lector v1 mantiene el reemplazo. Ningún paquete del usuario se
+incluye en los archivos de código. La auditoría de imágenes, geometría y
+autorización de cada paquete es independiente de la verificación técnica.
+
+En Windows, la validación de los tenistas fija los directorios antecesores
+sin compartir escritura. Una sustitución atómica de archivos dentro del mismo
+directorio fallaba con el error 32. La página de 4096 bytes ahora se escribe
+en un subdirectorio independiente y se mantienen los bloqueos de los tenistas.
+El empaquetador comprueba la versión de glibc de los ejecutables y bibliotecas
+ELF tanto del juego como del asistente. También excluye los parches .msd de
+la distribución del programa.
+
+La exportación por partes identifica las mallas del creador por huella en la
+instalación local. Los datos nuevos de pelo y cinta siguen siendo aportes de
+autoría. El archivo neutro usado para la correspondencia queda fuera del
+paquete.
+
+## 2027-01-01 · Tenistas y presentación de la pista, prueba 06
+
+La franja gris de EXHIBITION en MatchIntro.ruirr comenzaba dentro de la
+pantalla. IntroHud escala el conjunto a 0,923 y la textura tiene un margen
+transparente. La geometría privada prolonga solo el lado izquierdo, desde la
+cuarta columna de textura, manteniendo el bisel y la animación. Los paquetes
+de revisión contienen archivos de vestuario completos derivados del disco.
+No incluirlos en la fuente ni en una publicación sin revisar sus componentes.
+
+## 2027-01-01 · Selector A de Exhibición, prueba 05
+
+La pantalla anterior incrustaba un rectángulo con el fondo de la ficha antigua.
+La nueva composición Vulkan lee por separado los números de cada perfil, las
+métricas de NovaBlack y las estrellas. Del fotograma previo solo toma las bandas
+con el título y las indicaciones de mando. La escena del juego aún administra
+confirmación, audio, diálogos y paso al partido. Los recursos se extraen de la
+instalación privada. Esta prueba no completa la migración gráfica.
+
+## 2027-01-01 · Bordes de los menús de Exhibición, prueba 04
+
+El menú principal y Ajustes comparten el video de la derecha. Su matriz original
+dejaba el límite en 319,916 en un lienzo de 640. La generación de la copia
+privada conserva el extremo izquierdo y le da dos unidades más de anchura.
+En la selección de estadio había una segunda causa. La posición horizontal
+del video era -1,91045, independiente de la foto y de las franjas del título.
+Se centra sin alterar la escala de 640 × 350 ni el recorte vertical de Vulkan.
+
+## 2027-01-01 · Selección de tenistas B, prueba local de Linux
+
+El menú de exhibición individual masculina toma las acciones ya resueltas por el
+juego. El carrusel guarda las dos elecciones y cada variante de pose. Los retratos
+proceden de mallas del usuario con piel, ropa y raqueta, renderizadas de antemano
+por Vulkan. El paso de presentación de Vulkan conserva el título, los glifos y los
+atributos de la escena. Siguen activos el gestor original de jugadores, su lógica
+de confirmación y los diálogos originales. La migración del juego completo sigue
+abierta.
+
+## 2027-01-01 · Control del partido y compilación de vértices, revisión 10
+
+Para Game USA se comprueban 60 funciones en Linux. La versión anterior de
+53 funciones es la última comprobada en Windows. Las siete incorporaciones
+cubren el formato de vértices (1B2850), modo e inicio (1AB610 y 1B5B40),
+constantes por bloques (1AAC50) y orden de cuadro (1AC5D0, 1ABD40 y 1B6060).
+Se actualizó también 1B6250. Los registros de posición 32 a 35 mantienen su
+validación específica al ampliar los tipos hasta 42.
+
+Cuatro funciones que consultan el progreso
+del lector usan los cursores de PC una vez verificada la imagen. El canal ficticio
+sigue siendo memoria normal. Las señales de finalización se publican en la referencia
+que espera el juego. Se comprueban el intervalo emitido y los cinco bits de posición
+incluso cuando el contador vuelve a cero.
+
+El propietario del reloj procesa los pulsos, las presentaciones y los avisos de espera.
+Las operaciones 8 y 9 solo afectaban a registros del dispositivo anterior. Vulkan
+conserva el orden sin generar una interrupción. Se contabilizan por separado las
+notificaciones rechazadas y las que vuelven al despachador de compatibilidad.
+
+La independencia es parcial. El productor recompilado sigue creando paquetes con
+métodos y direcciones del dispositivo. El lector de partido procesa sus cabeceras,
+saltos y llamadas. Los programas preparados se convierten en planes de vértices al
+cargar el catálogo. Su identificación y las ediciones parciales aún requieren
+datos originales. El arranque configura páginas de registros. Las cifras de
+compatibilidad del reloj solo describen ese servicio.
+
+## 2027-01-01 · Publicación de comandos y carga, revisión 9
+
+La compilación comprueba 49 funciones de Game USA. La ruta de carga
+0x1808F0 conserva la gestión del flujo, el cierre de bloque y los errores.
+El motor consume literales y coincidencias completas en ventanas válidas.
+El lote se detiene antes de consumir un símbolo que no pueda resolver.
+
+La ruta directa del partido puede ejecutar una copia de PC de las palabras
+publicadas. GET y PUT todavía coordinan la reserva y el progreso con Game.
+La captura exige una asignación vigente y una publicación continua. Un
+cambio de asignación, un salto sin validar o la falta de espacio conservan
+el lector anterior. Las llamadas indirectas y el observador mantienen su
+vista original. Las pausas permiten que Game cambie comandos aún pendientes.
+Esta dependencia obliga a validar de nuevo el tramo antes de reanudar.
+
+Quedan activos los avisos del dispositivo, los registros de compatibilidad,
+las referencias a recursos compartidos, los comandos escritos en sitio,
+los flujos de vértices múltiples y otras imágenes del título.
+
+## 2027-01-01 · Dependencias de Game USA, revisión 8
+
+La compilación verifica 48 funciones de la imagen de partido. Los puntos
+nuevos son la descompresión de rotaciones (0x5C3B0), su mezcla (0x5C4A0),
+la paleta doble (0x645A0) y la emisión de señales (0x1AA290). La última
+iteración conserva el epílogo de Game para reproducir registros y estado
+de coma flotante. Una jerarquía especial puede terminar el lote antes.
+
+La ruta nativa de señales evita modificar los métodos publicados. Sigue
+reservando 32 bytes con cuatro posiciones de lectura visibles para Game.
+El consumidor refleja el progreso, el semáforo y los avisos en el dispositivo
+de compatibilidad. Una ranura ocupada o el puente VPLI conservan la ruta
+previa. Siguen pendientes las reservas y los cursores GET/PUT, las escrituras
+directas y los saltos a bloques indirectos. La independencia del dispositivo
+exige también resolver las vistas de memoria compartida, las texturas, los
+dibujos con varios flujos y las demás imágenes del juego.
+
+## 2027-01-01 · Límites de la cola de PC, revisión 7
+
+El motor es dueño del contenido de los envíos por clave y de los vértices
+que puede validar. Sigue dependiendo del orden de publicación de Game.
+Las señales que el productor puede reescribir después de publicar obligan
+a conservar el cursor compartido. Una copia indiscriminada del flujo
+congelaría esas señales y podría bloquear una espera.
+
+La migración aún requiere sustituir la reserva y las señales del juego,
+los comandos pequeños escritos en sitio, los bloques indirectos y las
+referencias a asignaciones de imágenes. La captura de geometría se limita
+a un flujo intercalado. Los formatos incompatibles, los accesos dispersos,
+las combinaciones de varios flujos y las rutas de CPU conservan la lectura
+validada anterior. Quedan también las cargas de texturas y las copias con
+alias. Los demás ejecutables conservan su ruta gráfica.
+
+El contador de despertar anterior sumaba el exceso del temporizador aunque
+no hubiera datos disponibles. Desde esta revisión mide el tiempo entre la
+primera publicación detectada durante el reposo y la vuelta del lector.
+Los valores antiguos y nuevos de ese contador no son comparables. Los
+intervalos de presentación siguen medidos con el mismo reloj.
+
+## 2027-01-01 · Entrada de imágenes y recursos de transición, revisión 6
+
+El renderizador de partido trabaja con una descripción de almacenamiento
+y una vista de muestreo por uso. El tamaño de un recorte no redefine una
+imagen mayor ya existente. Las vistas de color que leen la propia imagen
+en escritura conservan una copia independiente. La identidad de una
+asignación se vuelve a comprobar para no leer una generación anterior.
+Las pasadas de Game ya no necesitan el callback de selección de superficie
+ni el callback de alias del adaptador anterior en la ruta de PC.
+
+La entrada mantiene una frontera de compatibilidad. Los productores
+interceptados aún reservan memoria y publican sus registros en la cola del
+juego. El importador lee formatos de origen, direcciones y programas de la
+instalación local. Siguen existiendo escrituras parciales de estado y rutas
+de diagnóstico. Las demás imágenes del juego conservan su renderizador.
+La precarga reduce la compilación de escenas conocidas. No reemplaza
+la carga de animaciones ni la planificación de la simulación.
+
+## 2027-01-01 · Qué se ha separado de Game en la revisión 5
+
+El partido usa renderizado dinámico de Vulkan, un compilador de materiales
+con operaciones tipadas y estados nativos de rasterización. La biblioteca
+local evita volver a interpretar un programa de vértices conocido en cada
+dibujo. Las mallas, poses, materiales y grupos de comandos interceptados
+tienen entradas directas con validación de tamaño y límites.
+
+Todavía hay dependencias del formato original. Los recursos y la identidad de
+los programas se importan de la copia del usuario. Las escrituras de estado
+no interceptadas, los cambios parciales de programa y los alias de destinos
+dependen de memoria, posiciones de publicación y formatos del juego. El
+lector de PC conserva compatibilidad con esos paquetes. El menú y las demás
+imágenes conservan su ruta actual. Cero paquetes desconocidos y cero caídas a
+CPU en una muestra no prueban independencia total ni cobertura de cada efecto.
+
+## 2027-01-01 · Pose y transformaciones de vértices, revisión 4
+
+Game USA entrega poses al renderizador de PC. La ruta cubierta resuelve la
+jerarquía de articulaciones, la relación con la pose de referencia, el orden
+de los huesos de cada malla y la transformación al espacio de dibujo. El
+controlador de animación conserva la selección del gesto y el movimiento de
+la raíz. Los controladores especializados pueden seguir haciendo parte del
+trabajo en las rutinas recompiladas.
+
+La ruta de PC resuelve las declaraciones de atributos, el desplazamiento
+del primer vértice y la selección del programa. Reconoce las acumulaciones
+afines y la proyección por flujo de datos. No requiere una tabla de números
+de programa por tenista. Los restantes cálculos de material e iluminación
+siguen usando la traducción de instrucciones y estados del juego.
+
+La independencia completa sigue pendiente. Game conserva el formato de
+recursos, código de entrada de los shaders, parte de los comandos y estados
+de rasterización, la memoria y publicación de la cola, el controlador de
+animación y la simulación. Las rutas de diagnóstico y las entradas fuera de
+los límites conservan su comportamiento anterior. Las mediciones de GPU
+en superficies fuera de pantalla no acreditan estabilidad de presentación.
+
+La preparación local tiene una clave de SPIR-V propia para el compilador
+de partido. La identidad incluye los atributos y el código hasta la marca
+de fin. No depende de la posición de carga ni de las constantes de pose.
+El juego todavía identifica los programas por la subida original y lee los
+atributos requeridos. Los puntos, los fallos de caché y los programas
+modificados se resuelven durante la ejecución.
+
+## 2027-01-01 · Productores de escena y entrega de repeticiones, revisión 3
+
+En Game USA se verifican las tres funciones recompiladas antes de derivarlas.
+La ruta Vulkan experimental sustituye la escritura de índices de triángulos
+y tiras que caben en la reserva, las cargas de una a cuatro filas completas
+y los enlaces de textura cubiertos. La ruta comparte la cola y su orden de
+publicación. Cada registro de PC contiene los datos necesarios para sobrevivir
+a una publicación parcial. La prueba de memoria modifica la fuente antes
+de terminar de leer la orden.
+
+La cámara conserva objeto, ojo y objetivo como información del dibujo.
+La pose son matrices de la paleta ya calculada. Quedan pendientes el árbol
+de huesos, el cálculo de la vista y de la proyección, las declaraciones y
+los datos de vértices, los programas originales y parte de los estados de
+material, mezcla y profundidad. Se mantienen las instrucciones originales
+para dibujos grandes o tipos no cubiertos. Aún hay dependencias de Xbox.
+
+La temporización abandona el retardo adicional en una toma cuando ya ha
+terminado el plan de interpolación y se han perdido originales. Se conservan
+las pausas breves, el ritmo de la simulación y la prioridad del regreso a juego.
+
+## 2027-01-01 · Lector y shaders del partido, revisión 2
+
+El juego recompilado sigue produciendo órdenes, direcciones, constantes y
+programas en formato Xbox. En el modo experimental el lector de Game interpreta
+esa entrada y elige las operaciones de dibujo. Genera los shaders de vértices
+y de materiales dinámicos y los compila con shaderc para Vulkan. Las nueve
+familias de materiales de PC siguen disponibles. El modo de referencia permite
+volver a probar los mismos datos con el lector y los traductores anteriores.
+
+La revisión conserva la memoria del juego, los bancos de programas y constantes,
+las operaciones matemáticas del evaluador, el estado de rasterización, las
+subidas de recursos y la sincronización. También conserva el procesado de
+superficies, las etiquetas de escena y la presentación. Eliminar el formato
+Xbox de la entrada exige obtener mallas, poses y materiales antes de su
+codificación. El trabajo actual no demuestra que todas las variantes de esos
+datos estén cubiertas. Las secciones de la revisión 1 describen su estado previo.
+
+## 2027-01-01 · Prueba del partido en Vulkan 1.3
+
+El proceso de `TopSpin(Game).xbe` elige el renderizador una vez, antes de
+abrir el dispositivo. Con `MAXSPIN_VK_MATCH=1` todas las órdenes de dibujo
+del partido pasan por `pc_match_vk.inc`, incluidas las que esperan la
+compilación y las que producen otra imagen para la repetición. No hay
+selección por objeto. Sin esa variable se conserva la ruta Vulkan 1.1.
+Si la GPU no admite renderizado dinámico en Vulkan 1.3 la prueba falla y
+lo indica en el registro.
+
+Se conservan la interpretación de comandos Xbox, la traducción de programas
+de vértices y píxeles, la carga de recursos, el control temporal y la ventana.
+Un error anterior al envío del dibujo puede afectar a ambos modos. El recuento
+de dibujos omitidos solo detecta fallos al enlazar un pipeline en esta etapa.
+La prueba es local y sigue pendiente la validación de juego en Linux.
+
 **Versión 0.3.0.** Añade idioma del juego (inglés, francés o alemán),
 `Settings/controls.ini`, límite de las reservas del montón invitado para el
 fallo del Creador de jugadores y un resumen de tiempos de fotograma por

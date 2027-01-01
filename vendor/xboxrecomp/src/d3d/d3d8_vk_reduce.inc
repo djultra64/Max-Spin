@@ -71,7 +71,7 @@ static int reduce_objects_make(void)
         .attachmentCount = 1, .pAttachments = &attachment,
         .subpassCount = 1, .pSubpasses = &subpass,
         .dependencyCount = 2, .pDependencies = order };
-    if (vkCreateRenderPass(vk.dev, &rpci, NULL, &reduce.pass) != VK_SUCCESS)
+    if (!match_vk.enabled && vkCreateRenderPass(vk.dev, &rpci, NULL, &reduce.pass) != VK_SUCCESS)
         return REDUCE_FAIL(reduce.pass, "render pass");
 
     /* b0 at binding 0, t0 at binding 8, as shaderc is told to place them. */
@@ -143,6 +143,7 @@ static int reduce_objects_make(void)
         .pInputAssemblyState = &assembly, .pViewportState = &viewport,
         .pRasterizationState = &raster, .pMultisampleState = &samples,
         .pColorBlendState = &blend, .pDynamicState = &dynamics,
+        .pNext = match_vk.enabled ? &match_output_format : NULL,
         .layout = reduce.layout, .renderPass = reduce.pass };
     const VkResult result = create_cached_pipeline(&ci, &reduce.pipeline);
     if (result == VK_ERROR_DEVICE_LOST) return device_ok(result, "create reduction pipeline");
@@ -206,7 +207,7 @@ static int reduce_image(uint32_t width, uint32_t height)
             .sType = VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO,
             .renderPass = reduce.pass, .attachmentCount = 1, .pAttachments = &reduce.view,
             .width = width, .height = height, .layers = 1 };
-        if (vkCreateFramebuffer(vk.dev, &fbci, NULL, &reduce.framebuffer) == VK_SUCCESS) {
+        if (match_vk.enabled || vkCreateFramebuffer(vk.dev, &fbci, NULL, &reduce.framebuffer) == VK_SUCCESS) {
             reduce.width = width;
             reduce.height = height;
             return 1;
@@ -273,16 +274,20 @@ static int reduce_draw(VkImage from, VkImageView view, uint32_t width, uint32_t 
         .sType = VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO,
         .renderPass = reduce.pass, .framebuffer = reduce.framebuffer,
         .renderArea = { .extent = { width, height } } };
-    const VkViewport viewport = { 0, 0, (float)width, (float)height, 0, 1 };
-    vkCmdBeginRenderPass(draw_cmd(), &begin, VK_SUBPASS_CONTENTS_INLINE);
-    vkCmdSetViewport(draw_cmd(), 0, 1, &viewport);
-    vkCmdSetScissor(draw_cmd(), 0, 1, &begin.renderArea);
-    vkCmdBindPipeline(draw_cmd(), VK_PIPELINE_BIND_POINT_GRAPHICS, reduce.pipeline);
-    vkCmdBindDescriptorSets(draw_cmd(), VK_PIPELINE_BIND_POINT_GRAPHICS, reduce.layout, 0, 1,
-                            &reduce.slot[at].set, 0, NULL);
-    vkCmdDraw(draw_cmd(), 3, 1, 0, 0);
-    sn_touch(reduce.image);
-    vkCmdEndRenderPass(draw_cmd());
+    if (match_vk.enabled) {
+        match_output(reduce.image,reduce.view,begin.renderArea,reduce.pipeline,reduce.layout,reduce.slot[at].set);
+    } else {
+        const VkViewport viewport = { 0, 0, (float)width, (float)height, 0, 1 };
+        vkCmdBeginRenderPass(draw_cmd(), &begin, VK_SUBPASS_CONTENTS_INLINE);
+        vkCmdSetViewport(draw_cmd(), 0, 1, &viewport);
+        vkCmdSetScissor(draw_cmd(), 0, 1, &begin.renderArea);
+        vkCmdBindPipeline(draw_cmd(), VK_PIPELINE_BIND_POINT_GRAPHICS, reduce.pipeline);
+        vkCmdBindDescriptorSets(draw_cmd(), VK_PIPELINE_BIND_POINT_GRAPHICS, reduce.layout, 0, 1,
+                                &reduce.slot[at].set, 0, NULL);
+        vkCmdDraw(draw_cmd(), 3, 1, 0, 0);
+        sn_touch(reduce.image);
+        vkCmdEndRenderPass(draw_cmd());
+    }
     image_layout(draw_cmd(), from, VK_IMAGE_ASPECT_COLOR_BIT,
                  VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
     return 1;

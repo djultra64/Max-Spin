@@ -1,0 +1,7 @@
+#!/usr/bin/python3 -I
+# Private local Linux build. Own work by djultra64.
+import os
+from pathlib import Path
+import sys
+launcher = Path(__file__).resolve().parent/'native-linux/tools/selector/launch.py'
+os.execv(sys.executable,[sys.executable,'-I','-B',str(launcher),*sys.argv[1:]])

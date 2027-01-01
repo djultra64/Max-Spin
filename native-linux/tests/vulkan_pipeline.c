@@ -383,6 +383,28 @@ static int kinds_picture(uint32_t first, uint32_t *out)
     return drawn;
 }
 
+/* Exactly the same workloads with either renderer. Only the immutable
+ * blend/shader variants should survive in the dynamic pipeline cache. */
+static void match_variants(void)
+{
+    static uint32_t first[64 * 32], next[64 * 32];
+    const int dynamic = pc_vk_match_stats(NULL);
+    verify(kinds_picture(0,first),"material variants");
+    const unsigned pipelines = created;
+    verify(pipelines == (dynamic ? PROGRAMS : KINDS) && compiles == PROGRAMS,
+           "immutable state count");
+    verify(kinds_picture(0,next) && !memcmp(first,next,sizeof first) && created == pipelines,
+           "delayed and immediate draws give the same picture");
+    unsigned painted = 0;
+    uint32_t hash = 2166136261u;
+    for (unsigned i=0; i<64*32; ++i) {
+        painted += first[i] != 0xff332211u;
+        hash = (hash ^ first[i]) * 16777619u;
+    }
+    verify(painted > 1000,"expected synthetic geometry");
+    printf("variants=%u pipelines=%u painted=%u pixels=%08x\n", KINDS,pipelines,painted,hash);
+}
+
 static void helpers(void)
 {
     static uint32_t made[64 * 32], known[64 * 32], failed[64 * 32], clear;
@@ -448,6 +470,7 @@ static void helpers_loss(void)
 
 int main(int argc,char **argv)
 {
+    pc_vk_select_match();
     if (argc != 2) return 2;
     /* The other cases count calls draw by draw. */
 #ifdef _WIN32
@@ -493,6 +516,7 @@ int main(int argc,char **argv)
                pc_vk_prepare_program(123,1,0,vs)!=PC_VK_MESH_FAILED &&
                compiler_calls==1 && compiles==1,"dynamic compiler initialized exactly once, program reused");
     }
+    else if (!strcmp(argv[1], "helpers-match")) match_variants();
     else if (!strcmp(argv[1], "helpers")) helpers();
     else if (!strcmp(argv[1], "helpers-loss")) helpers_loss();
     else if (!strcmp(argv[1], "helpers-refusal")) helpers_refusal();

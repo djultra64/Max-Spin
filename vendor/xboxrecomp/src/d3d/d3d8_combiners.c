@@ -1224,6 +1224,12 @@ static void expand_operations(NV2ACombinerState *s, const DWORD *color_icw,
     }
 }
 
+static PcMaterialDecoder decode_operations=expand_operations;
+void pc_material_decoder(PcMaterialDecoder decode)
+{
+    decode_operations=decode ? decode : expand_operations;
+}
+
 void d3d8_combiners_set_nv2a(const DWORD color_icw[8], const DWORD alpha_icw[8],
                              const DWORD color_ocw[8], const DWORD alpha_ocw[8],
                              const DWORD factor0[8], const DWORD factor1[8],
@@ -1275,7 +1281,7 @@ void d3d8_combiners_set_nv2a(const DWORD color_icw[8], const DWORD alpha_icw[8],
 #endif
         surface.pending = surface.program != PC_MAT_DYNAMIC;
         if (!surface.pending)
-            expand_operations(s, color_icw, alpha_icw, color_ocw, alpha_ocw, final_cw0, final_cw1);
+            decode_operations(s, color_icw, alpha_icw, color_ocw, alpha_ocw, final_cw0, final_cw1);
     }
     for (i = 0; i < NV2A_MAX_COMBINER_STAGES; i++) {
         /* One factor for every stage unless the control word says each
@@ -1372,7 +1378,7 @@ const NV2ACombinerState *d3d8_combiners_binding(PcMaterialProgram *program)
 const NV2ACombinerState *d3d8_combiners_nv2a_state(void)
 {
     if (g_nv2a_mode && surface.pending) {
-        expand_operations(&g_combiner_state, surface.color_in, surface.alpha_in,
+        decode_operations(&g_combiner_state, surface.color_in, surface.alpha_in,
                           surface.color_out, surface.alpha_out, surface.final0, surface.final1);
         surface.pending = 0;
     }

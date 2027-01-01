@@ -35,6 +35,19 @@
 #include <string.h>
 
 static uint32_t s_program[NV2A_VSH_SLOTS][4];
+/* Immutable Game bindings stay in the PC catalog. Materialize only for
+ * raw edits, legacy program readers or a mixed span. Own work: djultra64. */
+static const uint32_t *pc_rows[NV2A_VSH_SLOTS];
+static int pc_rows_pending;
+static void pc_resolve_rows(void)
+{
+    if (!pc_rows_pending) return;
+    for (unsigned i=0;i<NV2A_VSH_SLOTS;++i) if (pc_rows[i]) {
+        memcpy(s_program[i],pc_rows[i],16);
+        pc_rows[i]=NULL;
+    }
+    pc_rows_pending=0;
+}
 static float    s_const[NV2A_VSH_CONSTANTS][4];
 static uint32_t s_load_slot, s_load_word, s_start_slot;
 static uint32_t s_const_load, s_const_word;
@@ -63,6 +76,7 @@ static int s_snapshot_requested;
 
 const Nv2aVshInstruction *nv2a_vsh_program_data(uint32_t *revision, uint32_t *start)
 {
+    pc_resolve_rows();
     if (revision) *revision = s_program_revision;
     if (start) *start = s_start_slot;
     return s_program;
@@ -95,6 +109,7 @@ void nv2a_vsh_set_load_slot(uint32_t slot)
 void nv2a_vsh_program_word(uint32_t word)
 {
     if (s_load_slot < NV2A_VSH_SLOTS) {
+        pc_resolve_rows();
         s_program[s_load_slot][s_load_word] = word;
         ++s_program_revision;
         s_loaded = 1;
@@ -120,6 +135,7 @@ static int write_span(void *storage,uint32_t rows,uint32_t *row,uint32_t *compon
 
 int pc_vsh_write_program(const uint32_t *data,uint32_t words)
 {
+    pc_resolve_rows();
     if (!write_span(s_program,NV2A_VSH_SLOTS,&s_load_slot,&s_load_word,data,words)) return 0;
     s_program_revision+=words;
     s_loaded=1;
@@ -178,6 +194,7 @@ void nv2a_vsh_set_constant(uint32_t index, const float v[4])
 void nv2a_vsh_set_instruction(uint32_t slot, const uint32_t words[4])
 {
     if (slot < NV2A_VSH_SLOTS) {
+        pc_rows[slot]=NULL;
         memcpy(s_program[slot], words, sizeof s_program[slot]);
         ++s_program_revision;
         s_loaded = 1;
@@ -455,6 +472,7 @@ int nv2a_vsh_run(const float in[NV2A_VSH_INPUTS][4], Nv2aVshOutput *out)
     float outregs[13][4];
     int a0 = 0;
     uint32_t s;
+    pc_resolve_rows();
     uint32_t snapshot = snapshot_vertex(in);
     static int trace_env_checked;
     if (!trace_env_checked) {
@@ -573,3 +591,5 @@ int nv2a_vsh_run(const float in[NV2A_VSH_INPUTS][4], Nv2aVshOutput *out)
         fprintf(stderr, "[VSNAP] end %u missing-final\n", snapshot);
     return 0;
 }
+
+#include "pc_match_vertex.inc"

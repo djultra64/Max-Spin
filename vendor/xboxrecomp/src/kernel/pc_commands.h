@@ -4,10 +4,25 @@
 #include <stdint.h>
 #include "pc_frame_tag.h"
 
+/* Select a private timeline before the owner is created. */
+void pc_port_enable(void);
+int pc_port_active(void);
+volatile uint32_t *pc_port_writer(void);
+volatile uint32_t *pc_port_reader(void);
+uint32_t pc_port_consumed(void);
+uint32_t pc_port_record(void);
+int pc_port_complete(volatile uint32_t *done, uint32_t issued,
+                     uint32_t record, uint32_t value);
+
 /* Internal executor handoff. The allocation query is installed before the
  * first owner starts. Standalone command-wake clients need no memory map. */
 typedef int (*PcAllocationQuery)(uint32_t, uint32_t, uint32_t *, uint32_t *, uint64_t *);
 int pc_commands_tagging(void);
+int pc_commands_enable_batches(const void *memory);
+const uint32_t *pc_commands_view(uint32_t at,uint32_t *limit);
+int pc_commands_copy(uint32_t at,uint32_t *dst,uint32_t words);
+uint32_t pc_commands_pending_bytes(void);
+void pc_commands_batch_report(void);
 void pc_commands_mark_losses(uint64_t *refused, uint64_t *discarded);
 void pc_commands_track(PcAllocationQuery query);
 uint32_t pc_commands_snapshot(const volatile uint32_t *put, uint32_t get);
@@ -120,4 +135,6 @@ uint32_t pc_commands_position(const volatile uint32_t *word);
 uint32_t pc_commands_ticket(void);
 void pc_commands_notify(void);
 int pc_commands_wait(uint32_t ticket);
+/* First command publication while the owner was parked, or zero on timeout. */
+int pc_commands_wait_timed(uint32_t ticket, uint64_t *published_ns);
 #endif

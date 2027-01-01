@@ -317,6 +317,7 @@ void pc_frame_omitted(const PcFrameTag *tag, PcFrameOmission reason)
 
 typedef struct {
     uint64_t id, requested, completed, stalled, released;
+    uint64_t opens_ns, reads_ns;
     uint32_t detail;
 } Stages;
 typedef struct {
@@ -360,8 +361,23 @@ void pc_frame_visible(int visible) { atomic_store(&hidden, !visible); }
 static struct {
     _Atomic uint64_t id, tick;
     _Atomic int64_t shift;
-    _Atomic uint32_t detail;
+    _Atomic uint32_t detail, cut;
 } requests[IN_FLIGHT];
+static _Atomic uint64_t recovered_cuts;
+
+/* Only a complete first picture of a known non-interactive sequence.
+ * Never shorten an ordinary display interval or predict a new picture. */
+static int transition_cut(const PcFrameTag *t)
+{
+    const unsigned need=PC_TAG_HAS_PHASE|PC_TAG_HAS_UPDATE|PC_TAG_HAS_SEQUENCE|
+                        PC_TAG_HAS_INTERVAL|PC_TAG_HAS_VIEW_COUNT;
+    const unsigned flags=PC_TAG_WHOLE|PC_TAG_DISCONTINUITY;
+    return (t->valid&need)==need && t->sequence && t->sequence!=UINT32_MAX && t->update &&
+           t->interval==2 && t->view_count==1 &&
+           (t->flags&(flags|PC_TAG_MIXED|PC_TAG_INTERMEDIATE))==flags &&
+           (t->phase==PC_TAG_PHASE_REACTION || t->phase==PC_TAG_PHASE_WIPE ||
+            t->phase==PC_TAG_PHASE_INTRO || t->phase==PC_TAG_PHASE_REPLAY);
+}
 static _Atomic uint64_t dispatch_id;
 static struct { _Atomic uint64_t count, elapsed, bytes; } spans[SPAN_BUCKETS];
 
@@ -412,11 +428,21 @@ static void frame_stage(const PcFrameTag *tag, uint32_t stage, uint32_t detail, 
     }
     switch (stage) {
     case PC_FRAME_STAGE_REQUESTED: {
+        /* Completed process-wide operations since the previous request.
+         * Overlaps with rendering and other threads are possible. */
+        static _Thread_local uint64_t last_opens, last_reads;
+        uint64_t opens=atomic_load_explicit(&spans[PC_FRAME_SPAN_FILE_OPEN].elapsed,memory_order_relaxed);
+        uint64_t reads=atomic_load_explicit(&spans[PC_FRAME_SPAN_FILE_READ].elapsed,memory_order_relaxed);
+        s->opens_ns=opens-last_opens;
+        s->reads_ns=reads-last_reads;
+        last_opens=opens;
+        last_reads=reads;
         s->requested=now;
         s->detail=detail;
         unsigned i=id%IN_FLIGHT;
         atomic_store(&requests[i].tick,0);
         atomic_store(&requests[i].detail,detail);
+        atomic_store(&requests[i].cut,!hold_requested && transition_cut(tag));
         atomic_store(&requests[i].id,id);
         atomic_store_explicit(&dispatch_id,id,memory_order_release);
         break;
@@ -592,6 +618,10 @@ typedef struct {
     unsigned next, count, following, triggered;
 } OutlierRing;
 static OutlierRing played_ring, replay_ring;
+/* Keep the worst entry independently. A loading gap must not consume
+ * the diagnostic slots for the first live or replay transition. */
+static JoinedFrame entry_peak;
+static int entered_play;
 static struct {
     uint64_t origin, ticks;
     int64_t shift;
@@ -945,6 +975,10 @@ static void observe_retirement(JoinedFrame *f)
     int anomaly=p->result!=PC_VK_QUEUED || (p->missed & PC_FRAME_MISS_SERVICE) ||
         (f->queue_gap!=UINT64_MAX && f->queue_gap>limit) ||
         (f->post_gap!=UINT64_MAX && f->post_gap>limit);
+    if (played || replay) entered_play=1;
+    if (!entered_play && p->interval==2 && p->result==PC_VK_QUEUED &&
+        f->queue_gap!=UINT64_MAX && f->queue_gap>limit &&
+        f->queue_gap>entry_peak.queue_gap) entry_peak=*f;
     anomalies+=anomaly && (played || replay);
     remember_frame(&played_ring,f,played && anomaly);
     remember_frame(&replay_ring,f,replay && anomaly);
@@ -1137,6 +1171,7 @@ static void print_outlier(const JoinedFrame *f, const char *ring)
             " exec_ns=%"PRIu64" busy_ns=%"PRIu64" idle_ns=%"PRIu64" wait_ns=%"PRIu64
             " software_ns=%"PRIu64" wake_ns=%"PRIu64" acquire_ns=%"PRIu64" present_ns=%"PRIu64
             " compile_ns=%"PRIu64" fence_ns=%"PRIu64" gpu_ns=%"PRIu64" retire_ns=%"PRIu64
+            " opens_ns=%"PRIu64" reads_ns=%"PRIu64
             " recording=%"PRIu64" submission=%"PRIu64" slot=%u ring=%s\n",
             worker_image,generation,leg,t->sequence,phase_names[p->phase],t->view_count,p->update,
             p->present_id,p->result,p->interval,p->flags,f->queue_gap,f->post_gap,
@@ -1145,7 +1180,8 @@ static void print_outlier(const JoinedFrame *f, const char *ring)
             f->host.exec,c->busy_ns,c->idle_ns,c->stall_ns,c->software_ns,c->wake_late_ns,
             f->queue.acquire_ns,f->queue.queue_ns,f->queue.compile_ns,
             f->retire.kind?f->retire.fence_ns:UINT64_MAX,p->gpu_ns,
-            f->retire.kind?f->retire.time_ns:UINT64_MAX,f->queue.recording,f->queue.submission,f->queue.slot,ring);
+            f->retire.kind?f->retire.time_ns:UINT64_MAX,f->host.stages.opens_ns,f->host.stages.reads_ns,
+            f->queue.recording,f->queue.submission,f->queue.slot,ring);
 }
 
 static void print_context(const OutlierRing *ring, const char *name)
@@ -1164,8 +1200,10 @@ void pc_frame_stats_report(const char *image)
     print_pacing(&totals,"all",0,0,0,"worker");
     for (unsigned i=0; i<PC_TAG_PHASES; ++i) for (unsigned j=0; j<8; ++j)
         if (phases[i][j].count) print_pacing(&phases[i][j],phase_names[i],j,0,0,"phase");
+    fprintf(stderr,"[FRAME-CUT] recovered=%"PRIu64"\n",atomic_load(&recovered_cuts));
     print_context(&played_ring,"played");
     print_context(&replay_ring,"replay");
+    if (entry_peak.queue_gap) print_outlier(&entry_peak,"entry");
     for (unsigned i=1; i<SPAN_BUCKETS; ++i) {
         uint64_t n=atomic_load(&spans[i].count);
         if (n) fprintf(stderr,"[FRAME-PACING] gen=%u span=%u stage=%u n=%"PRIu64
@@ -1262,6 +1300,9 @@ enum {
     QUEUE_BYTES = 0x7e4, CURVE_BYTES = 768
 };
 static int direct;
+/* Local to the clock owner. An unrelated phase can still be delivered
+ * through the compatibility service on another thread. */
+static _Thread_local int private_tick;
 static pthread_mutex_t curve_lock = PTHREAD_MUTEX_INITIALIZER;
 static atomic_int pending;
 static uint8_t curve[CURVE_BYTES];
@@ -1328,7 +1369,7 @@ static FrameCompletion consume(volatile uint32_t *queue, volatile uint32_t *disp
         slot[0] = 0;
         const uint32_t address = slot[2];
         *displayed = address;
-        if (!queue[DISABLE_OUTPUT])
+        if (!private_tick && !queue[DISABLE_OUTPUT])
             xbox_Nv2aRegWrite(0xfd600800u, display_start(queue, address));
         if (queue[UPDATE_PALETTE + index] == 1) {
             publish_curve(queue + PALETTE + index * (CURVE_BYTES/4));
@@ -1510,20 +1551,42 @@ static volatile uint32_t *ready_queue(uint32_t object, uint32_t handler, uint32_
         ALARM_LO = 0x820/4, ALARM_HI = 0x824/4
     };
     if (!direct || !nv2a_flip_enabled() || !g_xbox_mem_offset ||
-        handler != TOPSPIN_DISPLAY_HANDLER - 0x120u ||
-        !mapped(context, 0x828) || object != context + IRQ ||
+        (!private_tick && (handler != TOPSPIN_DISPLAY_HANDLER - 0x120u || object != context + IRQ)) ||
+        !mapped(context, 0x828) ||
         context < 0x1c18u || *words(device_owner) != context - 0x1c18u)
         return 0;
     volatile uint32_t *q = words(context);
     /* Extra callbacks, timer-driven retraces, a DPC already in flight or a
      * device changing state must stay on the full dispatcher. */
-    if (q[0] != 0xfd000000u || !q[READY] || q[EARLY] || q[ENABLE] != 1 ||
+    if ((!private_tick && q[0] != 0xfd000000u) || !q[READY] || q[EARLY] || q[ENABLE] != 1 ||
         (q[DPC] & 0x00ff00ffu) != 0x13 || q[DPC+3] != TOPSPIN_DISPLAY_HANDLER + 0x890u ||
         q[DPC+4] != context || q[DISPLAY_CALLBACK] || q[ALARM_LO] || q[ALARM_HI] ||
         (q[EVENT/4] & 0x00ff00ffu) != 0x00040000u)
         return 0;
     return q;
 }
+
+#ifdef TOPSPIN_PC_COMMANDS
+/* A missed cut can use the most recent REAL pulse, at most 3/4 of a refresh
+ * late. The next target remains two pulses from that serial. Require an
+ * empty queue and the same clock generation, context, request and buffer.
+ * No synthetic pulse, dropped entry or extra simulation step. */
+static int recover_cut(const volatile uint32_t *q,uint32_t context,uint32_t request)
+{
+    if (!display_owner || !tick_time || !tick_epoch || tick_context!=context ||
+        tick_serial!=q[SERIAL] || q[WRITER]!=q[READ_INDEX] || q[FIRST_SLOT] ||
+        q[FIRST_SLOT+SLOT_WORDS] || q[DISABLE_OUTPUT] || atomic_load(&hidden)) return 0;
+    uint64_t id=atomic_load_explicit(&dispatch_id,memory_order_acquire);
+    unsigned i=id%IN_FLIGHT;
+    if (!id || atomic_load(&requests[i].id)!=id || !atomic_load(&requests[i].cut) ||
+        atomic_load(&requests[i].detail)!=request) return 0;
+    PcDisplayClock clock;
+    pc_display_clock(&clock);
+    uint64_t now=pc_frame_clock_ns();
+    return clock.epoch==tick_epoch && clock.ticks==tick_index &&
+           now!=PC_FRAME_NS_UNKNOWN && now>=tick_time && now-tick_time<=12500000;
+}
+#endif
 
 /* USA display requests share one consumer with the clock. A callback would
  * also observe the missed interval and the sample time. Keep that case on
@@ -1546,7 +1609,17 @@ static int display_submit(uint32_t object, uint32_t handler,
     /* Compare in the wrapping 32-bit serial domain. A due request can be
      * consumed now only if the producer explicitly allows it. */
     const uint32_t delta = target - serial;
-    if (!delta || (delta & 0x80000000u)) target = serial + !(request & 0x100u);
+    if (!delta || (delta & 0x80000000u)) {
+        target = serial + !(request & 0x100u);
+#ifdef TOPSPIN_PC_COMMANDS
+        const uint32_t overdue=serial-(q[SCHEDULED]+interval);
+        if (interval==2 && target!=serial && overdue>=1 && overdue<=3 &&
+            recover_cut(q,context,request)) {
+            target=serial;
+            ++recovered_cuts;
+        }
+#endif
+    }
     q[DPC+5] = q[DPC+6] = 0;
     q[EXPECTED] = target + interval;
     q[SCHEDULED] = target;
@@ -1585,12 +1658,12 @@ static int display_tick(uint32_t object, uint32_t handler, uint32_t context)
         q[EARLY] = 1;
         const uint32_t at = FIRST_SLOT + (q[READ_INDEX] & 1u) * SLOT_WORDS;
         if (q[at] && q[at+1] == q[SERIAL]+1u) *displayed = q[at+2];
-        if (!q[DISABLE_OUTPUT])
+        if (!private_tick && !q[DISABLE_OUTPUT])
             xbox_Nv2aRegWrite(0xfd600800u, display_start(q, *displayed));
     }
     /* Mirror the busy interval and the two empty deferred arguments for
      * remaining readers. No guest stack, interrupt or DPC is dispatched. */
-    xbox_Nv2aRegWrite(0xfd000140u, 0);
+    if (!private_tick) xbox_Nv2aRegWrite(0xfd000140u, 0);
     q[DPC+5] = q[DPC+6] = 0;
     const uint32_t now = (uint32_t)xbox_ReadTimeStampCounter();
     if (q[LAST_TICK]) q[PERIOD] = now - q[LAST_TICK];
@@ -1612,8 +1685,28 @@ static int display_tick(uint32_t object, uint32_t handler, uint32_t context)
     if (!(mode & 0x01000000u)) q[FIELD] = field;
     pc_display_acknowledge(context + EVENT);
     q[EARLY] = 0;
-    xbox_Nv2aRegWrite(0xfd000140u, q[ENABLE]);
+    if (!private_tick) xbox_Nv2aRegWrite(0xfd000140u, q[ENABLE]);
     return 1;
+}
+
+/* Derive the queue directly from the verified owner. No interrupt
+ * object lookup, interrupt mask or scanout register is consumed. */
+int topspin_frame_pump(uint32_t request)
+{
+    if (!device_owner || !g_xbox_mem_offset || !mapped(device_owner,4)) return 0;
+    uint32_t owner=*words(device_owner);
+    if (!owner || owner>UINT32_MAX-0x2440u || !mapped(owner,0x2440)) return 0;
+    uint32_t context=owner+0x1c18u;
+    private_tick=1;
+    int handled;
+    if ((request&31u)==5) {
+        const uint32_t wake=context+0x1a4u;
+        handled=(*words(wake)&0x00ff00ffu)==0x00040000u;
+        if (handled) pc_display_acknowledge(wake);
+    } else if (request) handled=display_submit(0,0,context,request);
+    else handled=display_tick(0,0,context);
+    private_tick=0;
+    return handled;
 }
 
 int topspin_display_init(uint32_t device_pointer)

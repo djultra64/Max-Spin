@@ -465,6 +465,7 @@ static int window_capture(int curve_only)
 
 int main(int argc, char **argv)
 {
+    pc_vk_select_match();
     make_movie();
     d3d8_present_enable_scaling(1);
     d3d8_present_set_render_scale(1);

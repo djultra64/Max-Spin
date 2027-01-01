@@ -38,6 +38,14 @@ int pgraph_d3d11_try_texture_pack(const RecompTextureSource *source,
 
 /* Process an NV2A PGRAPH method call. Called from push buffer parser.
  * Returns 1 if handled, 0 if unhandled (caller should log/ignore). */
+int pgraph_pc_register_known(uint32_t method);
+void pgraph_pc_sampling(uint32_t mapping,uint32_t input);
+int pgraph_pc_raster(int subchannel, uint32_t method, uint32_t param);
+void pgraph_pc_clip(uint32_t horizontal,uint32_t vertical);
+void pgraph_pc_depth_range(int short_depth);
+void pgraph_pc_clear_area(uint32_t horizontal,uint32_t vertical);
+void pgraph_pc_clear_values(uint32_t depth,uint32_t color);
+int pgraph_pc_clear(uint32_t param);
 int pgraph_d3d11_method(int subchannel, uint32_t method, uint32_t param);
 
 /* Flush any pending draw commands (call at end of frame). */

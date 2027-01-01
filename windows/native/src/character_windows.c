@@ -34,7 +34,7 @@ static atomic_flag mutex=ATOMIC_FLAG_INIT;
 #define MAX_RECORDS 96u
 #define MAX_HELD 8192u
 #define MAX_BYTES (128u*1024u*1024u)
-#define MAX_MANIFEST (12u+MAX_RECORDS*(2u+240u+8u+64u))
+#define MAX_MANIFEST (44u+MAX_RECORDS*(2u+240u+8u+64u))
 struct Record {char path[241];};
 static struct {
  int state;unsigned records,held_count;
@@ -140,10 +140,20 @@ static int hash_file(File f,unsigned char digest[32],unsigned char *capture,unsi
  return ok;
 }
 static void digest_text(const unsigned char bytes[32],char out[65]){static const char h[]="0123456789abcdef";for(unsigned i=0;i<32;i++){out[2*i]=h[bytes[i]>>4];out[2*i+1]=h[bytes[i]&15];}out[64]=0;}
-static int supported(const char *path){
+/* Only these extra leaves can be introduced by the shared composer. Bind
+ * each added outfit to its authenticated source slot on the local disc. */
+static const char *source_name(const char *path,int exhibition,char alias[128]){
  static const char *names[]={"Sampras","HewittX","Gambill","GrosJea","Kuerten","ChangXX","BlakeXX","Robredo","TukurXX","Houston","WangXXX","KoenigX","GideXXX","Riosxxx","Emoryxx","NashXXX","HingisX","AnnaXXX","Barbara","Daniela","Dementi","Coetzer","Harkler","Shaughn","Yamanix","Baretto","Tellawi","Abercro","Auyeung","Hammond","sergeye","Hillxxx"};
- if(equal(path,"Media/Wads/Db.wad")||equal(path,"Media/Wads/GameIni.wad"))return 1;
- for(unsigned i=0;i<32;i++)for(unsigned outfit=0;outfit<2;outfit++){char expected[128];snprintf(expected,sizeof expected,"Media/Wads/Players/%s%02u.wad",names[i],outfit);if(equal(path,expected))return 1;}
+ if(equal(path,"Media/Wads/Db.wad")||equal(path,"Media/Wads/GameIni.wad"))return path;
+ if(exhibition){
+  if(equal(path,"Media/MenuPart/Rui/MainMenu.ruirr")||equal(path,"Media/MenuPart/Rui/MainMenu.rui")||
+     equal(path,"Media/Rui/MatchIntro.ruirr"))return path;
+  for(unsigned i=0;i<16;i++)for(unsigned o=0;o<2;o++){
+   char expected[128];snprintf(expected,sizeof expected,"Media/Wads/Players/MSPIN%02u%02u.wad",i+1,o);
+   if(equal(path,expected)){snprintf(alias,128,"Media/Wads/Players/%s%02u.wad",names[i],o);return alias;}
+  }
+ }
+ for(unsigned i=0;i<32;i++)for(unsigned outfit=0;outfit<2;outfit++){char expected[128];snprintf(expected,sizeof expected,"Media/Wads/Players/%s%02u.wad",names[i],outfit);if(equal(path,expected))return path;}
  return 0;
 }
 static uint64_t little(const unsigned char *p,unsigned bytes){uint64_t result=0;for(unsigned i=0;i<bytes;i++)result|=(uint64_t)p[i]<<(8*i);return result;}
@@ -159,19 +169,27 @@ static int validate(const wchar_t *assets,const wchar_t *session,const char *pin
  File file=secure_file(path,MAX_MANIFEST,&size,&remaining);if(file==BAD_FILE||size<12||!hash_file(file,sha,manifest,sizeof manifest,size))goto fail;
  char actual[65];digest_text(sha,actual);if(pin&&(!equal(pin,actual)||strlen(pin)!=64))goto fail;
  const uint64_t manifest_size=size;
- if(memcmp(manifest,"MSCHAR1\0",8))goto fail;
+ int exhibition=!memcmp(manifest,"MSCHAR2\0",8);
+ if(!exhibition&&memcmp(manifest,"MSCHAR1\0",8))goto fail;
  unsigned records=(unsigned)little(manifest+8,4);if(records>MAX_RECORDS)goto fail;
  size_t offset=12;
+ if(exhibition){
+  if(manifest_size<44||!joined(path,current.session,"lists.bin"))goto fail;
+  file=secure_file(path,4201808,&size,&remaining);
+  if(file==BAD_FILE||size!=4201808||!hash_file(file,sha,NULL,0,size)||memcmp(sha,manifest+offset,32))goto fail;
+  offset+=32;
+ }
  for(unsigned i=0;i<records;i++){
   if(offset+2>manifest_size)goto fail;
   unsigned length=(unsigned)little(manifest+offset,2);offset+=2;
   if(!length||length>240||offset+length+72>manifest_size)goto fail;
   for(unsigned j=0;j<length;j++)if(manifest[offset+j]<32||manifest[offset+j]>126)goto fail;
   memcpy(current.record[i].path,manifest+offset,length);current.record[i].path[length]=0;offset+=length;
-  if(!supported(current.record[i].path))goto fail;
+  char alias[128];const char *original=source_name(current.record[i].path,exhibition,alias);
+  if(!original)goto fail;
   for(unsigned j=0;j<i;j++)if(equal(current.record[j].path,current.record[i].path))goto fail;
   uint64_t replacement_size=little(manifest+offset,8);offset+=8;if(replacement_size>MAX_BYTES)goto fail;
-  if(!joined(path,current.assets,current.record[i].path))goto fail;
+  if(!joined(path,current.assets,original))goto fail;
   file=secure_file(path,MAX_BYTES,&size,&remaining);if(file==BAD_FILE||!hash_file(file,sha,NULL,0,size)||memcmp(sha,manifest+offset,32))goto fail;offset+=32;
   char leaf[32];snprintf(leaf,sizeof leaf,"files/%04u.wad",i);if(!joined(path,current.session,leaf))goto fail;
   file=secure_file(path,MAX_BYTES,&size,&remaining);if(file==BAD_FILE||size!=replacement_size||!hash_file(file,sha,NULL,0,size)||memcmp(sha,manifest+offset,32))goto fail;offset+=32;
@@ -216,7 +234,7 @@ static int route(const char *guest,wchar_t *host,unsigned count){
  char resource[241];unsigned n=0;while(*p&&n<240){unsigned c=(unsigned char)*p++;resource[n++]=c=='\\'?'/':(char)c;}resource[n]=0;
  if(prefix(resource,"Media/Wads/")&&(*p||malformed(resource))){if(!current.state)lazy();return current.state==2?0:-1;}
  if(*p)return 0;
- if(!supported(resource))return 0;
+ char alias[128];if(!source_name(resource,1,alias))return 0;
  if(!current.state)lazy();
  if(current.state==2)return 0;
  if(current.state!=1)return -1;

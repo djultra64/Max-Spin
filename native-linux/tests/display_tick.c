@@ -31,6 +31,7 @@ enum { BASE = 0x00400000u, CONTEXT = BASE+0x1c18, OWNER = BASE-8,
        NOW = TOPSPIN_DISPLAY_ADDRESS };
 static uint32_t memory[RAM/4], mask, summary, start, status, io, unused;
 static uint32_t *const device = memory+CONTEXT/4;
+static unsigned testing_private;
 static unsigned trials, errors, imports, touches, flips, posts, events, writes;
 static int enabled = 1;
 #define Q(offset) device[(offset)/4]
@@ -61,7 +62,10 @@ static void signal_event(uint32_t event)
 
 void pc_display_acknowledge(uint32_t event)
 {
-    CHECK(status == 1 && summary == (1u<<24));
+    if (testing_private) {
+        CHECK(!status && !summary && !mask);
+        if (event==CONTEXT+0x1a4) { ++events; return; }
+    } else CHECK(status == 1 && summary == (1u<<24));
     status = summary = 0;
     signal_event(event);
 }
@@ -277,6 +281,37 @@ static void complete_at(uint32_t caller)
     g_esp = STACK-4;
     memory[g_esp/4] = TOPSPIN_DISPLAY_HANDLER + caller;
     CHECK(topspin_complete_frames(NOW) && g_esp == STACK);
+}
+
+static void check_transition_cut(void)
+{
+    const PcFrameCallbacks *cb=pc_frame_host_callbacks();
+    const uint32_t request=0x10180041u;
+    for (unsigned i=0;i<11;++i) {
+        ++epoch;
+        ++ticks;
+        prepare(0,0,i==1 ? 0xffffffffu : 50,0);
+        Q(0x1cc)=Q(0x1bc);
+        CHECK(service(CONTEXT+0x14,ISR,CONTEXT));
+        const uint32_t serial=Q(0x1c0);
+        Q(0x1c8)=serial-3;
+        PcFrameTag tag={.version=PC_FRAME_TAG_VERSION,.present_id=880+i,
+            .valid=PC_TAG_HAS_PRESENT|PC_TAG_HAS_UPDATE|PC_TAG_HAS_SEQUENCE|
+                PC_TAG_HAS_PHASE|PC_TAG_HAS_VIEW_COUNT|PC_TAG_HAS_INTERVAL,
+            .interval=2,.view_count=1,.update=9,.sequence=3,.phase=PC_TAG_PHASE_REACTION,
+            .flags=PC_TAG_WHOLE|PC_TAG_DISCONTINUITY};
+        if (i==2) tag.flags=PC_TAG_WHOLE;
+        if (i==3) tag.flags|=PC_TAG_MIXED;
+        if (i==4) tag.phase=PC_TAG_PHASE_LIVE;
+        if (i==5) tag.view_count=2;
+        if (i==6) ++epoch;
+        if (i==7) Q(0x1c8)=serial-2;
+        if (i==8) Q(0x1c8)=serial-6;
+        if (i==9) tag.valid&=~PC_TAG_HAS_UPDATE;
+        cb->stage(&tag,PC_FRAME_STAGE_REQUESTED,request,pc_frame_clock_ns());
+        CHECK(submit(CONTEXT+0x14,ISR,CONTEXT,request+(i==10 ? 0x200 : 0)));
+        CHECK(flips==(i<2) && Q(0x1c8)==serial+(i>=2) && Q(0x1c4)==Q(0x1c8)+2);
+    }
 }
 
 static void check_full_queue(void)
@@ -514,8 +549,25 @@ int main(int argc, char **argv)
     CHECK(topspin_frame_queue_init(1));
     if (!topspin_display_init(OWNER) || !service) return 2;
     check_next_flip();
+    prepare(0,0,7,0);
+    testing_private=1;
+    mask=status=summary=0;
+    Q(0)=0; /* No mapped scanout register block. */
+    Q(0x1c8)=7;
+    CHECK(topspin_frame_pump(0x10180121u));
+    CHECK(Q(0x1cc)==1 && !flips && !events && !writes);
+    CHECK(topspin_frame_pump(0));
+    CHECK(Q(0x1c0)==8 && flips==1 && events==1 && !writes && !mask);
+    CHECK(!topspin_frame_pump(5));
+    Q(0x1a4)=0x00040000;
+    CHECK(topspin_frame_pump(5) && events==2);
+    Q(0x190)=1;
+    CHECK(!topspin_frame_pump(0) && !topspin_frame_pump(0x10180121u));
+    CHECK(events==2 && !writes && Q(0x1c0)==8);
+    testing_private=0;
 #ifdef TOPSPIN_PC_COMMANDS
     check_full_queue();
+    check_transition_cut();
     if (argc == 2 && !strcmp(argv[1],"--slots")) {
         printf("%s display queue, %u errors\n", errors ? "FAIL" : "PASS", errors);
         return errors != 0;

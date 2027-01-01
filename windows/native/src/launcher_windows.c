@@ -10,6 +10,7 @@
 #include <string.h>
 #include "graphics_settings.h"
 #include "image_handoff.h"
+#include "page_io_windows.h"
 #include "window_geometry.h"
 #include "display_dpi.h"
 #include "ui_layout_windows.h"
@@ -393,8 +394,8 @@ static int run_portable(const wchar_t *root,int argc,wchar_t **argv)
  return (int)code;
 }
 static int destination(const unsigned char*page){char field[521];size_t i;for(i=0;i<520&&page[8+i];i++){if(page[8+i]<32||page[8+i]>127)return -1;field[i]=(char)page[8+i];}if(!i||i==520)return -1;field[i]=0;const char*name=field;if(!_strnicmp(name,"\\Device\\CdRom0;",15))name+=15;else if(!_strnicmp(name,"\\Device\\CdRom0\\",15))name+=15;else if(!_strnicmp(name,"d:\\",3))name+=3;if(strpbrk(name,"\\/:;"))return -1;wchar_t wide[521];if(!MultiByteToWideChar(CP_UTF8,MB_ERR_INVALID_CHARS,name,-1,wide,521))return -1;for(int k=0;k<9;k++)if(!_wcsicmp(wide,files[k]))return k;return -1;}
-static int page_read(const wchar_t*p,unsigned char*out){HANDLE f=CreateFileW(p,GENERIC_READ,FILE_SHARE_READ,NULL,OPEN_EXISTING,FILE_FLAG_OPEN_REPARSE_POINT,NULL);if(f==INVALID_HANDLE_VALUE)return 0;LARGE_INTEGER length;BY_HANDLE_FILE_INFORMATION info;DWORD got=0;int ok=GetFileInformationByHandle(f,&info)&&!(info.dwFileAttributes&(FILE_ATTRIBUTE_DIRECTORY|FILE_ATTRIBUTE_REPARSE_POINT))&&GetFileSizeEx(f,&length)&&length.QuadPart==4096&&ReadFile(f,out,4096,&got,NULL)&&got==4096;CloseHandle(f);return ok;}
-static int page_write(const wchar_t*p,const unsigned char*page){HANDLE f=CreateFileW(p,GENERIC_WRITE,0,NULL,CREATE_ALWAYS,FILE_ATTRIBUTE_NORMAL,NULL);if(f==INVALID_HANDLE_VALUE)return 0;DWORD n=0;int ok=WriteFile(f,page,4096,&n,NULL)&&n==4096&&FlushFileBuffers(f);CloseHandle(f);return ok;}
+static int page_read(const wchar_t*p,unsigned char*out){HANDLE f=page_open(p,GENERIC_READ,FILE_SHARE_READ,OPEN_EXISTING,FILE_FLAG_OPEN_REPARSE_POINT);if(f==INVALID_HANDLE_VALUE)return 0;LARGE_INTEGER length;BY_HANDLE_FILE_INFORMATION info;DWORD got=0;int ok=GetFileInformationByHandle(f,&info)&&!(info.dwFileAttributes&(FILE_ATTRIBUTE_DIRECTORY|FILE_ATTRIBUTE_REPARSE_POINT))&&GetFileSizeEx(f,&length)&&length.QuadPart==4096&&ReadFile(f,out,4096,&got,NULL)&&got==4096;CloseHandle(f);return ok;}
+static int page_write(const wchar_t*p,const unsigned char*page){HANDLE f=page_open(p,GENERIC_WRITE,0,CREATE_ALWAYS,FILE_ATTRIBUTE_NORMAL);if(f==INVALID_HANDLE_VALUE)return 0;DWORD n=0;int ok=WriteFile(f,page,4096,&n,NULL)&&n==4096&&FlushFileBuffers(f);CloseHandle(f);return ok;}
 int WINAPI wWinMain(HINSTANCE instance,HINSTANCE previous,PWSTR command,int show){
  (void)previous;(void)command;int argc;wchar_t**argv=CommandLineToArgvW(GetCommandLineW(),&argc);wchar_t assets[32768]={0},saves[32768]={0},root[32768],resources[32768]={0},graphics[32768]={0},characters[32768]={0},sessions[32768],temporary[32768],input[32768],output[32768],event_name[96];int image=1;
  DWORD module_length=GetModuleFileNameW(NULL,root,32768);if(!module_length||module_length>=32768)return error(L"Cannot locate Max Spin");
@@ -447,7 +448,17 @@ int WINAPI wWinMain(HINSTANCE instance,HINSTANCE previous,PWSTR command,int show
   if(!SetEnvironmentVariableW(L"MAX_SPIN_PORTABLE_ROOT",root))return error(L"Cannot configure portable installation root.");
  }
  SetEnvironmentVariableW(L"TOPSPIN_GRAPHICS_INI",graphics);SetEnvironmentVariableW(L"TOPSPIN_CAREER_SAVE_VERSION",L"1");SetEnvironmentVariableW(L"TOPSPIN_CREATOR_MATERIAL_COHERENCE",L"1");SetEnvironmentVariableW(L"RECOMP_SYNTHETIC_PHYSICAL_NAMESPACE",L"1");
- wchar_t session[32768];int session_length=swprintf(session,32768,L"%ls/MaxSpin-%lu-%llu",sessions,(unsigned long)GetCurrentProcessId(),(unsigned long long)GetTickCount64());if(session_length<=0||session_length>=32768||!CreateDirectoryW(session,NULL))return error(L"Cannot create private session directory");path(input,32768,session,L"launch-in.bin");path(output,32768,session,L"launch-out.bin");
+ wchar_t session[32768];int session_length=swprintf(session,32768,L"%ls/MaxSpin-%lu-%llu",sessions,(unsigned long)GetCurrentProcessId(),(unsigned long long)GetTickCount64());if(session_length<=0||session_length>=32768||!CreateDirectoryW(session,NULL))return error(L"Cannot create private session directory");
+ /* Athlete validation pins the session directory without write sharing.
+  * NTFS needs write sharing on the direct parent of a rename destination.
+  * Give the launch pages their own sibling of the frozen roster. */
+ wchar_t pages[32768];
+ if(!path(pages,32768,session,L"handoff")||
+    !path(input,32768,pages,L"launch-in.bin")||!path(output,32768,pages,L"launch-out.bin")||
+    !CreateDirectoryW(pages,NULL)){
+  RemoveDirectoryW(session);
+  return error(L"Cannot create private mode transfer directory.");
+ }
  int result=0,preserve_session=0;HANDLE log=INVALID_HANDLE_VALUE;
 #define SESSION_ERROR(text) do{result=error(text);goto cleanup;}while(0)
  HANDLE clock_page=NULL;
@@ -455,7 +466,9 @@ int WINAPI wWinMain(HINSTANCE instance,HINSTANCE previous,PWSTR command,int show
  wchar_t frozen[32768],family_path[32768],family[32]=L"auto";path(frozen,32768,session,L"render-startup.ini");path(family_path,32768,session,L"controller-family");
  HANDLE source=CreateFileW(graphics,GENERIC_READ,FILE_SHARE_READ,NULL,OPEN_EXISTING,FILE_FLAG_OPEN_REPARSE_POINT,NULL);unsigned char preferences[4096];DWORD preference_bytes=0;if(source!=INVALID_HANDLE_VALUE){LARGE_INTEGER bytes;BY_HANDLE_FILE_INFORMATION info;if(!GetFileInformationByHandle(source,&info)||(info.dwFileAttributes&(FILE_ATTRIBUTE_DIRECTORY|FILE_ATTRIBUTE_REPARSE_POINT))||!GetFileSizeEx(source,&bytes)||bytes.QuadPart>4096||!ReadFile(source,preferences,(DWORD)bytes.QuadPart,&preference_bytes,NULL)||preference_bytes!=bytes.QuadPart){CloseHandle(source);SESSION_ERROR(L"Cannot freeze graphics preferences");}CloseHandle(source);}HANDLE frozen_file=CreateFileW(frozen,GENERIC_WRITE,0,NULL,CREATE_NEW,FILE_ATTRIBUTE_NORMAL,NULL);DWORD frozen_bytes;if(frozen_file==INVALID_HANDLE_VALUE)SESSION_ERROR(L"Cannot freeze graphics preferences");int frozen_ok=WriteFile(frozen_file,preferences,preference_bytes,&frozen_bytes,NULL)&&frozen_bytes==preference_bytes;CloseHandle(frozen_file);if(!frozen_ok)SESSION_ERROR(L"Cannot freeze graphics preferences");SetEnvironmentVariableW(L"TOPSPIN_SESSION_RENDER_INI",frozen);
  if(GetEnvironmentVariableW(L"TOPSPIN_CONTROLLER_FAMILY",family,32)>=32)SESSION_ERROR(L"Invalid controller family");if(!wcscmp(family,L"switch"))wcscpy(family,L"nintendo");if(wcscmp(family,L"auto")&&wcscmp(family,L"xbox")&&wcscmp(family,L"playstation")&&wcscmp(family,L"nintendo"))SESSION_ERROR(L"Invalid controller family");char family_text[32];int family_bytes=WideCharToMultiByte(CP_UTF8,0,family,-1,family_text,31,NULL,NULL)-1;family_text[family_bytes++]='\n';HANDLE family_file=CreateFileW(family_path,GENERIC_WRITE,0,NULL,CREATE_NEW,FILE_ATTRIBUTE_NORMAL,NULL);DWORD family_written;if(family_file==INVALID_HANDLE_VALUE)SESSION_ERROR(L"Cannot create controller preference");int family_ok=WriteFile(family_file,family_text,(DWORD)family_bytes,&family_written,NULL)&&family_written==(DWORD)family_bytes;CloseHandle(family_file);if(!family_ok)SESSION_ERROR(L"Cannot create controller preference");SetEnvironmentVariableW(L"TOPSPIN_CONTROLLER_SESSION_FILE",family_path);
- wchar_t character_message[2048];int character_ok=topspin_windows_characters_begin(root,assets,characters,session,character_message,2048);
+ wchar_t character_message[2048],layout_patches[32768];
+ if(!path(layout_patches,32768,resources,L"ui-layout-v1/patches"))SESSION_ERROR(L"Invalid layout path.");
+ int character_ok=topspin_windows_exhibition_begin(root,assets,characters,session,character_message,2048,layout_patches);
  if(managed){
   HANDLE process=GetCurrentProcess();
   if(!DuplicateHandle(process,GetStdHandle(STD_ERROR_HANDLE),process,&log,0,TRUE,DUPLICATE_SAME_ACCESS))
@@ -491,7 +504,7 @@ int WINAPI wWinMain(HINSTANCE instance,HINSTANCE previous,PWSTR command,int show
   if(!trace_worker(transitions,image,portable)){result=error(L"Cannot set diagnostic output for the next mode.");break;}
   wchar_t exe[32768],name[64],original[32768],cmd[65536];swprintf(name,64,L"topspin_%ls.exe",keys[image]);if(!path(exe,32768,root,name)||!path(original,32768,assets,files[image])){result=error(L"Game path too long");break;}
   int n=swprintf(cmd,65536,L"\"%ls\" \"%ls\" \"%ls\" \"%ls\"",exe,assets,original,saves);if(n<0||n>=65536){result=error(L"Game path too long");break;}
-  if(!DeleteFileW(output)&&GetLastError()!=ERROR_FILE_NOT_FOUND){
+  if(!page_remove(output)&&GetLastError()!=ERROR_FILE_NOT_FOUND){
    result=error(L"Cannot clear the previous mode request. Check access to the session folder.");break;
   }
   if(!SetEnvironmentVariableW(L"TOPSPIN_LAUNCH_PAGE_IN",has_input?input:NULL)&&
@@ -598,7 +611,7 @@ cleanup:
  session_picture_close();
  for(size_t i=0;i<sizeof outputs/sizeof outputs[0];i++)free(outputs[i].base);
  session_log_end(&session_log);if(window)DestroyWindow(window);if(quit_event)CloseHandle(quit_event);
- if(!preserve_session){topspin_windows_characters_end(session);DeleteFileW(input);DeleteFileW(output);DeleteFileW(frozen);DeleteFileW(family_path);RemoveDirectoryW(session);}
+ if(!preserve_session){topspin_windows_characters_end(session);page_remove(input);page_remove(output);RemoveDirectoryW(pages);DeleteFileW(frozen);DeleteFileW(family_path);RemoveDirectoryW(session);}
 #undef SESSION_ERROR
  return result;
 }

@@ -104,6 +104,7 @@ static const char s_ps_court[] =
 
 #undef PC_TEX
 #undef PC_SAMPLE
+static const char pc_match_surface_inputs[] = PC_SURFACE_INPUTS;
 #undef PC_SURFACE_INPUTS
 #undef PC_LIGHT
 #undef PC_REFLECTION

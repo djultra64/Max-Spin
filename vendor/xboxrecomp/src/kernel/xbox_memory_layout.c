@@ -1436,6 +1436,9 @@ static volatile LONGLONG s_probe_wait_t0;
  * pace and this stays small; Direct3D's space checks assume it does. */
 uint32_t xbox_Nv2aBacklog(void)
 {
+    /* Limit the producer by the work waiting in the next PC bank. An
+     * indirect call or a wrap does not imply a whole ring of pending data. */
+    if (pc_port_active()) return pc_commands_pending_bytes();
     uint32_t dev, base, limit, put, at;
 
     if (!g_fence_mirror_count || !s_run_pos || !s_put_reg
@@ -1502,10 +1505,14 @@ int xbox_nv2a_probe_json(char *out, size_t size)
 static DWORD WINAPI nv2a_ack_thread(LPVOID param)
 {
     volatile uint32_t *regs = (volatile uint32_t *)param;
-    s_put_reg = (volatile uint32_t *)((char *)regs + NV2A_USER_DMA_PUT);
+    volatile uint32_t *put = pc_port_active() ? pc_port_writer() :
+        (volatile uint32_t *)((char *)regs + NV2A_USER_DMA_PUT);
+    volatile uint32_t *get = pc_port_active() ? pc_port_reader() :
+        (volatile uint32_t *)((char *)regs + NV2A_USER_DMA_GET);
+    s_put_reg = put;
     {
         extern void nv2a_pb_publish_get(volatile uint32_t *reg);
-        nv2a_pb_publish_get((volatile uint32_t *)((char *)regs + NV2A_USER_DMA_GET));
+        nv2a_pb_publish_get(get);
     }
     nv2a_executor_jobs_start();
     nv2a_visual_start();
@@ -1550,20 +1557,21 @@ static DWORD WINAPI nv2a_ack_thread(LPVOID param)
             }
         }
         {
-            volatile uint32_t *put =
-                (volatile uint32_t *)((char *)regs + NV2A_USER_DMA_PUT);
-            volatile uint32_t *get =
-                (volatile uint32_t *)((char *)regs + NV2A_USER_DMA_GET);
             extern uint32_t nv2a_pb_run(uint32_t, uint32_t, int *);
             extern int kernel_nv2a_swm_busy(void);
             int lineage_initial = !s_run_pos ? vpli_ack_begin_hook() : 0;
-            uint32_t p = pc_commands_snapshot(put, s_run_pos);
+            /* Do not exchange banks while a software method may still be
+             * editing the unread suffix. The next run takes a fresh view. */
+            static int s_waiting;
+            uint32_t p = pc_commands_position(put) & 0x0fffffffu;
+            const uint32_t published_end=p;
+            int held = s_waiting && s_run_pos!=p && kernel_nv2a_swm_busy();
+            if (!held && s_run_pos!=p) p = pc_commands_snapshot(put, s_run_pos);
 
             /* Run the push buffer from where the executor stopped, unless it
              * stopped at a software method the title has not handled yet.
              * Every tick, not only when PUT moves: the stall ends when the
              * title acknowledges, whether or not it has submitted more. */
-            static int s_waiting;
             static LARGE_INTEGER s_stall_t0, s_freq;
             static double s_stall_ms;
             static unsigned s_stalls, s_passes;
@@ -1586,9 +1594,9 @@ static DWORD WINAPI nv2a_ack_thread(LPVOID param)
                  * newly kicked range [last PUT, PUT) covers the executor's
                  * position while the executor is still a lap behind. It only
                  * does that if the fence says the GPU is past them. */
-                if (s_last_put && s_run_pos && p != s_last_put
-                        && ((p > s_last_put && s_last_put < s_run_pos && s_run_pos < p)
-                            || (p < s_last_put && s_run_pos < p))) {
+                if (s_last_put && s_run_pos && published_end != s_last_put
+                        && ((published_end > s_last_put && s_last_put < s_run_pos && s_run_pos < published_end)
+                            || (published_end < s_last_put && s_run_pos < published_end))) {
                     static unsigned overruns;
                     uint32_t latest = 0;
                     volatile uint32_t *f = g_fence_mirror_count ? fence_location(0, &latest) : NULL;
@@ -1599,17 +1607,17 @@ static DWORD WINAPI nv2a_ack_thread(LPVOID param)
                         fprintf(stderr, "  [PB] D3D overran the executor: PUT 0x%08X -> 0x%08X"
                                         " over executor 0x%08X; fence 0x%X, latest 0x%X,"
                                         " last release 0x%X; fence last moved by %s, to 0x%X (#%u)\n",
-                                s_last_put, p, s_run_pos, f ? *f : 0, latest,
+                                s_last_put, published_end, s_run_pos, f ? *f : 0, latest,
                                 s_last_release, s_fence_by, s_fence_by_val, overruns);
                 }
-                if (s_last_put && p < s_last_put) {
+                if (s_last_put && published_end < s_last_put) {
                     s_put_back++;
                     if (s_put_back <= 20 || s_put_back % 500 == 0)
                         fprintf(stderr, "  [PB] PUT moved back 0x%08X -> 0x%08X, executor at 0x%08X"
                                         " GET 0x%08X (#%u)\n",
-                                s_last_put, p, s_run_pos, g, s_put_back);
+                                s_last_put, published_end, s_run_pos, g, s_put_back);
                 }
-                s_last_put = p;
+                s_last_put = published_end;
             }
             s_passes++;
             if (g_fence_mirror_count) {
@@ -1623,7 +1631,7 @@ static DWORD WINAPI nv2a_ack_thread(LPVOID param)
             if (!s_run_pos) {
                 s_run_pos = p;
                 if (lineage_initial) vpli_ack_commit_hook(p);
-            } else if (s_run_pos != p && !(s_waiting && kernel_nv2a_swm_busy())) {
+            } else if (s_run_pos != p && !held) {
                 int stalled;
                 uint32_t at;
                 if (s_waiting) {                 /* resuming: how long it waited */
@@ -1744,7 +1752,7 @@ static DWORD WINAPI nv2a_ack_thread(LPVOID param)
             s_get_written = pc_commands_position(get) & 0x0FFFFFFFu;
             if(moved)xbox_Nv2aProgressNotify();
 
-            {
+            if (!pc_port_active()) {
                 static int on_submit = -1;
                 if (on_submit < 0)
                     on_submit = getenv("RECOMP_FENCE_ON_SUBMIT") != NULL;
@@ -1848,8 +1856,8 @@ static DWORD WINAPI nv2a_ack_thread(LPVOID param)
             static DWORD  last_put_ms;
             static uint32_t last_put;
             DWORD now_ms = GetTickCount();
-            uint32_t put = pc_commands_position(s_put_reg);
-            if (put != last_put || (now_ms - last_put_ms) > 2000) {
+            uint32_t trace_put = pc_commands_position(s_put_reg);
+            if (trace_put != last_put || (now_ms - last_put_ms) > 2000) {
                 /* Survey the segment the title just submitted, once. */
                 {
                     extern void nv2a_pb_scan(uint32_t, uint32_t);
@@ -1888,7 +1896,7 @@ static DWORD WINAPI nv2a_ack_thread(LPVOID param)
                     }
                 }
                 /* GET is advanced by the resumable walker above, including stalls. */
-                last_put = put; last_put_ms = now_ms;
+                last_put = trace_put; last_put_ms = now_ms;
                 /* GET as well as PUT. A title that stops submitting has either
                  * finished or is spinning on the GPU catching up, and only GET
                  * tells those apart -- D3D waits for GET to reach PUT before it
@@ -1899,11 +1907,10 @@ static DWORD WINAPI nv2a_ack_thread(LPVOID param)
                  * mirroring the wrong block leaves it spinning on a GET that
                  * never moves. */
                 if (s_nv2a_trace) {
-                    uint32_t g = *(volatile uint32_t *)
-                                 ((char *)regs + NV2A_USER_DMA_GET);
+                    uint32_t g = pc_commands_position(get);
                     fprintf(stderr, "  [NV2A] DMA_PUT = 0x%08X  DMA_GET = "
-                            "0x%08X%s\n", put, g,
-                            g == put ? "" : "  (GPU behind)");
+                            "0x%08X%s\n", trace_put, g,
+                            g == trace_put ? "" : "  (GPU behind)");
                 }
                 fflush(stderr);
             }
@@ -2011,12 +2018,12 @@ static DWORD WINAPI nv2a_ack_thread(LPVOID param)
                 nv2a_visual_enabled()) {
             Sleep(0);
         } else {
-            uint64_t begin = pc_commands_now();
-            if (!pc_commands_wait(ticket)) Sleep(0);
-            else {
+            uint64_t ready;
+            if (!pc_commands_wait_timed(ticket, &ready)) Sleep(0);
+            else if (ready) {
                 uint64_t end = pc_commands_now();
-                if (end != PC_FRAME_NS_UNKNOWN && end > begin && end - begin > 1000000)
-                    nv2a_pb_cost_late(end - begin - 1000000);
+                if (end != PC_FRAME_NS_UNKNOWN && end > ready)
+                    nv2a_pb_cost_late(end - ready);
             }
         }
     }

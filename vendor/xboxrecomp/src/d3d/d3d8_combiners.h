@@ -400,6 +400,11 @@ const NV2ACombinerState *d3d8_combiners_nv2a_state(void);
 /* Binding view of constants, texture facts and modes. Call the full-state
  * accessor above to inspect stages or final inputs, including in captures. */
 const NV2ACombinerState *d3d8_combiners_binding(PcMaterialProgram *program);
+/* Set once at worker startup. Both eager and deferred material creation
+ * must use the selected command reader. */
+typedef void (*PcMaterialDecoder)(NV2ACombinerState *,const DWORD *,const DWORD *,
+                                  const DWORD *,const DWORD *,DWORD,DWORD);
+void pc_material_decoder(PcMaterialDecoder decode);
 /* Host texture binding facts. Call before shader selection for each stage.
  * width/height describe the sampled image, not its guest-memory row pitch.
  * linear stages 1..3 carry texel-space coordinates; stage zero is already

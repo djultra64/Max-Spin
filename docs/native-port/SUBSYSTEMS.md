@@ -1,5 +1,269 @@
 # Inventario de subsistemas
 
+## 2027-01-01 · Candidata 0.4.0 de Exhibición y paquetes v2
+
+La ruta compartida pasa por exhibition.py, character_packages.py, athlete_delta.py,
+local_textures.py, selector_roster.py y selector/lists.py. roster_cache.py
+mantiene una instantánea local. Linux construye una vista temporal sobre la
+interfaz preparada. Windows autentica el índice y los archivos MSCHAR2 en cada
+proceso y permite lectores simultáneos de archivos RUI del disco. El listado
+se dibuja con Vulkan. Las posiciones y los glifos conservan las acciones
+lógicas del sistema de controles.
+
+El supervisor de Windows crea handoff junto a characters. page_io_windows.h
+acota la espera ante bloqueos de archivos. image_handoff_windows.c mantiene
+la escritura exclusiva y la sustitución atómica dentro de handoff.
+tools/pack_release.py comprueba las versiones GLIBC de bin y portable-runtime
+con readelf antes de emitir el manifiesto de Linux.
+
+creator_parts.py relaciona el modelo neutro y el local por coordenadas UV.
+local_meshes.py resuelve las huellas en tres archivos del creador. El lector
+solo admite el tramo de tipo -4 en los dos niveles de geometría.
+
+## 2027-01-01 · Tenistas y presentación de la pista, prueba 06
+
+menu_edges.intro_bar modifica únicamente Scenes/InGameIntro.geom dentro de la
+vista temporal de MatchIntro.ruirr. El perfil de RecompLauncher abre
+{data}/characters. tools/pack_athletes.py usa la carga y composición compartidas
+para generar archivos individuales y un conjunto con las carpetas numeradas
+en la raíz. La activación se produce al iniciar una sesión nueva.
+
+## 2027-01-01 · Selector A de Exhibición, prueba 05
+
+lists.py prepara un índice privado con los recursos RUI, los atributos de cada
+perfil y los paquetes del validador común. selector_roster.py verifica su
+identidad antes de abrir la vista temporal. menu_selector.c resuelve las
+acciones de cada lado y transmite la selección a pc_selector.inc. El pase
+Vulkan usa pc_selector_shaders.h para el fondo y ambas listas, con una
+categoría común de comparación. Al abrir un diálogo se oculta el pase.
+
+## 2027-01-01 · Bordes de los menús de Exhibición, prueba 04
+
+menu_graphics_scene.py prepara el video del menú principal junto a su cabecera
+de recursos verificada. menu_edges.py ajusta 34 franjas de título, 17 planos de
+fondo y la posición del video de estadio. selector_roster.py aplica ambos archivos
+RUI a la vista temporal de la prueba de Linux antes de iniciar el menú.
+El shader de la selección deja de duplicar los extremos de las franjas.
+
+## 2027-01-01 · Selección de tenistas B, prueba local de Linux
+
+`menu_selector.c` adapta los cambios de selección y la confirmación.
+`selector_roster.py` conserva los registros originales del catálogo y añade
+nombres, carpetas, trajes y entradas de base de datos en una vista temporal. El
+directorio `native-linux/tools/selector` contiene el esqueleto de poses, la
+preparación de la biblioteca y el renderizador Vulkan de retratos.
+`pc_selector.inc` recibe una instantánea del menú, precarga las texturas iniciales
+y compone la fila, las placas y los bordes en el lienzo de presentación.
+
+## 2027-01-01 · Cola, señales y presentaciones de Game, revisión 10
+
+- `native-linux/tools/launch_match.py` comprueba el índice local, recupera
+  módulos de fragmentos desde el material privado de la instalación y prepara
+  los vértices antes de lanzar el menú. El índice de combinaciones aprendidas
+  se conserva mientras coincidan formato, versión y suma de comprobación.
+- `MatchScene.cmake` y `pc_match_execute.inc` emiten y consumen barreras,
+  avisos, cierre y presentación, cambios de fila y bloques de constantes.
+- `pc_commands.c` y `pc_command_batch.inc` guardan avance, referencia y trabajo
+  pendiente en PC. La reanudación respeta el límite de la publicación en curso,
+  incluso al perder un banco o volver exactamente al comienzo del anillo.
+- `pc_match_fifo.inc` copia cabeceras y argumentos de las listas indirectas en
+  el momento de usarlos. La lectura directa del observador se conserva para diagnóstico.
+- `pc_frame_dispatch.inc` y `pc_frame_queue.c` entregan peticiones al hilo del
+  reloj. El modo privado de `nv2a_flip.c` separa los índices de presentación del
+  registro de superficie y mantiene las esperas nativas de cada sistema.
+- `pc_program_catalog.inc` prepara los planes al importar la biblioteca. Solo
+  las cargas parciales y los lectores que solicitan instrucciones materializan filas.
+- `d3d8_vk.c` admite dos cuadros en vuelo por defecto para el partido. El
+  segundo juego de búferes requiere 132 MiB adicionales. Cada cuadro dispone
+  de comandos de reserva para adelantar el renderizado durante una espera.
+  `RECOMP_FRAMES_IN_FLIGHT=1` mantiene disponible la comparación con un cuadro.
+  La reserva de geometría pasa de 1.024 a 2.048 entradas de 32 KiB.
+
+## 2027-01-01 · Lotes de PC y texturas Vulkan, revisión 9
+
+- `pc_command_batch.inc` alterna dos bancos de 2 MiB. Los productores
+  consolidan tramos bajo el bloqueo de publicación. El consumidor conserva
+  el banco de lectura hasta la siguiente adquisición. El salto al inicio
+  separa dos tramos. `MAXSPIN_NATIVE_BATCH=0` desactiva la copia.
+- `pc_match_fifo.inc` y `nv2a_pb_scan.c` usan el mismo origen para
+  cabeceras, valores escalares, registros de escena y bloques de atributos.
+  `xbox_memory_layout.c` espera el acuse antes de cambiar de banco.
+- `match_assets.inc` usa las tablas DEFLATE del flujo de Game, resuelve
+  distancias solapadas y conserva los bits pendientes al volver al lector.
+- `pc_texture_pages.inc` comparte hasta 16 bloques de 2 MiB entre imágenes
+  de muestreo óptimas de hasta 512 KiB. Respeta el tipo y la alineación de
+  memoria y las asignaciones dedicadas del controlador. Solo se libera un
+  bloque al retirar su última imagen. Los destinos de renderizado conservan
+  su propio presupuesto.
+- `pc_frame_queue.c` informa del pico de entrada de intervalo 2 en
+  `ring=entry`, sin desplazar el primer corte de juego ni el de repetición.
+
+## 2027-01-01 · Pistas de animación y señales, revisión 8
+
+- `match_tracks.inc` reconstruye el cuarto componente de cada cuaternión
+  desde tres enteros de 16 bits. Interpola por el arco corto y respeta la
+  precisión indicada por el llamador. Valida límites, alineación, solapamientos
+  y orden de padres. Ambas paletas parten de la matriz base del padre.
+  La traslación hereda su escala y la paleta ajustada aplica los factores del actor.
+- `match_signals.inc` mantiene 4.096 entradas atómicas. El identificador,
+  la dirección inicial y el paso distinguen las generaciones y el orden de
+  consumo. Cada paso se publica por separado para que una espera tardía
+  siga siendo visible. `fence_guest_hooks.c` dirige los cambios al estado
+  de PC mientras la señal pertenezca a esa entrega.
+- `pc_match_fifo.inc` y `pc_match_execute.inc` reconocen los cuatro pasos.
+  `pc_scene_sync` concentra la interacción con los consumidores que aún
+  observan el dispositivo compatible. Una entrega parcial conserva el orden
+  de lectura y los cambios posteriores a la publicación.
+
+## 2027-01-01 · Cola y reloj de partido, revisión 7
+
+- `match_delivery.inc` administra cuatro grupos acotados de memoria de PC.
+  El productor adquiere una entrada libre, termina la copia y publica su
+  generación. Solo el consumidor de esa generación puede ejecutar y liberar
+  la entrada. La clave no contiene punteros. La capacidad total de datos es
+  de unos 52 MiB. La presión de la cola conserva la entrega en línea dentro
+  de la reserva comprobada. `MAXSPIN_NATIVE_QUEUE=0` permite comparar las rutas.
+- `match_scene.c` captura el tramo intercalado del primer flujo cuando
+  coincide el objeto, el paso y la reserva. `pc_match_execute.inc` limita
+  la vida de la copia al dibujo. Antes de leerla, `upload_vertex_stream`
+  verifica la disposición activa completa y todos los índices. Las entradas
+  inmediatas conservan sus valores actuales. `[PC-VERTICES]` mide el uso.
+- `pc_match_fifo.inc` conserva el orden de las claves entre las señales
+  y comandos anteriores. Las entregas parciales esperan ambas palabras.
+  `[PC-QUEUE]` registra la carga útil, los bytes de control, la presión,
+  las referencias vencidas y las entradas pendientes al cierre. `behind`
+  separa las anteriores a la última generación leída de su grupo.
+- `pc_commands.c` vuelve a mirar el contador con pausas breves al terminar
+  una ráfaga en x64. Un límite de iteraciones y otro de 24 µs acotan esa
+  fase. El reposo periódico no vuelve a activarla. El aviso del sistema
+  se conserva en Windows y Linux.
+- `pc_frame_queue.c` admite una imagen íntegra en el primer corte marcado
+  de una reacción, cortinilla, entrada o repetición de una sola vista.
+  Exige intervalo dos, cola vacía, pantalla visible, solicitud y reloj
+  confirmados, de uno a tres pulsos de retraso y un pulso real de hasta
+  12,5 ms de antigüedad. No modifica el contador de pulsos. El siguiente
+  objetivo permanece dos pulsos por delante. Excluye el juego en vivo,
+  cuadros retenidos y etiquetas mixtas. `[FRAME-CUT]` cuenta aplicaciones.
+  Los campos `opens_ns` y `reads_ns` suman las operaciones de todo el proceso
+  completadas entre peticiones y pueden solaparse con el renderizado.
+
+## 2027-01-01 · Imágenes y caché de pipelines, revisión 6
+
+- `MatchScene.cmake` comprueba 44 funciones de Game USA. Se añadieron
+  `001A8800`, `001A8A80`, `001A9660`, `001AC6A0`, `001AF570` y `001B6250`.
+  Los comandos de imágenes, recortes y borrados se ejecutan solo al recibir
+  todos sus datos. Se reflejan en `attachments` y `clears` de `[PC-SCENE]`.
+- `pc_attachments.h` define los destinos y las vistas. `pc_attachment_import.h`
+  y `pc_view_import.h` convierten los formatos de entrada. El destino de
+  profundidad de 16 bits y las vistas de 24 bits con stencil se distinguen
+  de los destinos RGB565 y RGBA8. La densidad del raster se decide aparte.
+- `pc_match_prepare.inc` publica hasta 256 combinaciones inmutables de estado
+  y de identidad de shaders. La escritura utiliza el trabajador de caché
+  y un reemplazo atómico. El índice comprueba versión, tamaño, semilla,
+  integridad y campos de estado. Cada módulo se valida por separado.
+  La caché binaria del controlador permanece local a la GPU y al driver.
+  `MAXSPIN_VK_PREWARM=0` desactiva el aprendizaje y la lectura del índice
+  para comparar. `[PC-WARM]` indica la carga y el guardado.
+
+## 2027-01-01 · Productores y materiales de PC, revisión 5
+
+- `MatchScene.cmake` comprueba la identidad de 38 funciones antes de insertar
+  los interceptores de Game USA. `match_scene.c` valida rangos, bloques,
+  límites de primitiva, materiales, capas y estados de muestreo.
+- `pc_match_fifo.inc` retiene publicaciones incompletas. `pc_match_execute.inc`
+  aplica cada grupo de escena en orden. Los contadores de `[PC-SCENE]`
+  distinguen enlaces por ID y cargas de código, superficies, capas y samplers.
+- `portable/shader_cache.py` prepara el índice privado de programas junto con
+  SPIR-V. `pc_program_catalog.inc` compara el contenido completo y comprueba
+  los cambios de base y las sustituciones parciales al enlazar los programas.
+- `pc_surface_import.inc` adapta el estado al plan de `pc_surface_plan.h`.
+  `pc_match_fragment.inc` genera el shader a partir de las operaciones
+  tipadas. `pc_match_vk.inc` controla las pasadas y los estados dinámicos de
+  Vulkan. El filtro de contornos conserva la exclusión de los tenistas.
+- El SSAA 2×2 cubre la escena completa. La mejora adicional de transparencias
+  con recorte de alfa requiere una reducción exacta a la mitad y materiales
+  compatibles. Super xBR sigue limitado a los sprites seleccionados del menú.
+
+## 2027-01-01 · Cálculo de pose y entrada de vértices, revisión 4
+
+- `MatchScene.cmake` verifica las funciones originales de Game USA antes de
+  introducir las ramas en los derivados privados. Las entradas no se editan.
+- `match_scene.c` resuelve los padres en orden, con transformación de escena
+  en la fila cero y raíz en la primera. Conserva las ramas de la jerarquía,
+  las asignaciones vacías y la última escritura de un destino repetido.
+  `000643E0` compone la pose normal y `00060190` vincula los controladores.
+  `000793D0` y `000797F0` preparan la paleta completa. `000735D0` calcula
+  puntos ponderados y `00074520` entrega la paleta de la malla.
+- `001B26B0` resuelve hasta 16 atributos. La reserva de `001B4CD0` tiene
+  en cuenta el tamaño de los índices y el límite del asignador. Los programas
+  de `001AB230`, `001AB290`, `001AB300` y `001AB4C0` se publican por
+  registros de PC en los casos reconocidos.
+- `pc_vertex_transform.h` valida que cada fila acumulada proceda de la
+  influencia correcta antes de sustituir los accesos relativos. Rechaza la
+  fusión si se modifica un componente que ya consumió la proyección.
+  `pc_match_vertex.inc` mantiene 256 entradas con comparación del programa
+  completo y de su posición de inicio antes de reutilizarlo.
+
+- `MaxSpin-ShaderPrep --prepare-match` compila la ruta de PC a SPIR-V sin
+  abrir el juego. La preparación compartida lo elige al instalar con
+  `MAXSPIN_VK_MATCH=1`. La caché de referencia se mantiene separada por una
+  etiqueta de compilador. El proceso de dibujo puede reutilizar la misma
+  entrada en distintos slots. Las variantes de puntos usan otro prólogo.
+
+## 2027-01-01 · Interceptores compartidos de Game, revisión 3
+
+- `MatchScene.cmake` comprueba las funciones USA por SHA-256 y trabaja en
+  la carpeta de compilación. Los originales privados permanecen intactos.
+- `match_scene.c` recoge actor y malla por hilo, cámara aplicada, flujo cero
+  y cuatro objetos de textura antes de la preparación del dibujo. Conserva
+  el dispositivo, la reserva y la publicación de Game.
+- `001B4CD0` entrega hasta 1004 índices de 16 bits, con relleno para el
+  último índice impar. `001AB010` envía bloques de 4, 8, 12 o 16 palabras.
+  El retorno `00074581` identifica una matriz de hueso de tres filas.
+  `001A91C0` entrega enlaces lineales, enlaces sin tamaño lineal y bajas
+  de textura en las cuatro etapas.
+- `pc_scene.h`, `pc_match_fifo.inc` y `pc_match_execute.inc` separan los
+  registros de escena de los métodos restantes. El lector espera el final
+  de cada registro y descarta un fragmento pendiente si cambia el cursor.
+- `nv2a_between.inc` deja de diferir los originales de una toma que ya
+  perdió imágenes y dejó de interpolar. `between_turns.c` reproduce esa
+  secuencia y comprueba la recuperación de la siguiente repetición.
+
+## 2027-01-01 · Entrada del renderizador experimental, revisión 2
+
+- `pc_match_fifo.inc` lee cabeceras y argumentos, conserva paquetes partidos
+  por PUT, limita las lecturas a la ventana contigua y sigue saltos, llamada y
+  retorno. Una espera solicitada en mitad de un paquete se aplica al terminarlo.
+  Sigue vigente el límite de saltos y se respeta la observación de cada palabra.
+- `pc_match_execute.inc` escribe los registros del partido, las mallas, los
+  materiales y los destinos. Comparte con el envío por bloques las tablas de
+  texturas y materiales. Los registros sin consumidor se anotan en el inventario.
+  Los efectos de inicio y fin de dibujo, informe, copia y presentación son comunes.
+- `pc_match_vertex.inc` analiza las dos operaciones por instrucción y las
+  máscaras de escritura. Una carga nueva o un cambio de inicio invalida el
+  programa. Los cambios de constantes conservan el código. El evaluador ordenado
+  se usa para programas que escriben constantes y ante fallos transitorios.
+  La ruta de Game omite el catálogo previo de vértices preparados.
+- `pc_match_fragment.inc` interpreta entradas, productos, destinos y mezcla
+  final. Genera los materiales dinámicos incluidos los recortes de alfa. El
+  programa de fragmento se puede reutilizar con distintos valores uniformes.
+  `pc_shader_text.h` rechaza las fuentes que desbordan el búfer.
+
+## 2027-01-01 · Renderizador experimental de Game
+
+- `native-linux/src/main.c` limita la selección al módulo de partido en los dos sistemas.
+- `d3d8_vk_helpers.inc` conserva las vistas de color y profundidad y las etiquetas
+  de cada dibujo en la lista ordenada de órdenes. Las etiquetas de actor y de
+  repetición solo se usan para los contadores.
+- `pc_match_vk.inc` controla los pases, los pipelines, los descriptores y los dibujos.
+  La caché distingue programas, disposición de vértices, topología, formatos y
+  mezcla. Cada dibujo fija descarte de caras, sesgo, profundidad y esténcil,
+  incluso si reutiliza un pipeline. La transparencia conserva el orden de envío.
+- `d3d8_vk_between.inc` usa las vistas de la imagen intermedia. El empaquetado de
+  profundidad, la curva de color y la reducción de resolución también admiten
+  renderizado dinámico. La presentación y el intercambio de imágenes siguen
+  compartidos con los otros módulos.
+
 **S07 / G08 · Interpolación.** En ambos sistemas `graphics_settings.c` y
 `portable/install.py` guardan la opción en `graphics.ini`. `render_config.c`
 lee la copia de sesión y registra la selección efectiva tras consultar

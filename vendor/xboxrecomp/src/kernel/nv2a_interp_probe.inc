@@ -280,7 +280,7 @@ static void probe_classify(ProbeProgram *p)
 
 static unsigned probe_program(void)
 {
-    uint32_t hash = nv2a_vsh_program_hash();
+    uint32_t hash = mesh_program_hash();
     for (unsigned i = hash % IP_PROGRAMS, n = 0; n < IP_PROGRAMS; ++n, i = (i + 1) % IP_PROGRAMS) {
         ProbeProgram *p = &probe.program[i];
         if (p->hash == hash && p->kind) return i;
@@ -866,7 +866,7 @@ static uint64_t probe_signature(unsigned list, unsigned actor, unsigned inlined,
     uint32_t word[48], n = 0;
     word[n++] = list | actor << 8 | inlined << 16;
     word[n++] = s_gpu.prim;
-    word[n++] = nv2a_vsh_active() ? nv2a_vsh_program_hash() : 0;
+    word[n++] = nv2a_vsh_active() ? mesh_program_hash() : 0;
     word[n++] = sized ? s_gpu.clip_w | s_gpu.clip_h << 16 : 0;
     word[n++] = s_gpu.format;
     word[n++] = (uint32_t)interp_depth_only(s_gpu.format, s_gpu.color_offset);

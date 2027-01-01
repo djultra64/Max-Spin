@@ -1,5 +1,219 @@
 # Estado de la conversión nativa
 
+## 2027-01-01 · Candidata 0.4.0 de Exhibición y paquetes v2
+
+El menú de individuales masculinos y los bordes de Exhibición pasan del
+lanzador de pruebas al inicio normal. El lector común usa la fuente y los
+iconos de la instalación. Restaurar el catálogo reutiliza los datos locales
+cuando coinciden las huellas de los mods, las fuentes y el lector.
+
+La sesión de Windows pasó del menú a un punto de Nadal contra Agassi.
+Se mantuvo la validación de la plantilla durante la transición. La comprobación
+de glibc detectó una compilación con requisitos superiores al perfil de Linux.
+
+Se conservan los rostros y sus ajustes de UV al montar las piezas del creador.
+Las correcciones de las mallas usan referencias locales del disco y la misma
+ruta de validación en los dos sistemas.
+
+## 2027-01-01 · Tenistas y presentación de la pista, prueba 06
+
+En Linux se comprobó el selector A con los ocho paquetes Tour 06 extraídos
+de un ZIP en una copia privada. La presentación de pista lleva la barra gris
+hasta el borde. Los modelos, paquetes, fotos y capturas permanecen fuera del
+repositorio público. La herramienta de empaquetado usa el validador común.
+
+## 2027-01-01 · Selector A de Exhibición, prueba 05
+
+Se integró la opción A aprobada en la copia privada de Linux para individuales
+masculinos de Exhibición. Dos listas circulares muestran nombres y banderas.
+Custom, Career y Random se desplazan dentro de cada lista. La tabla del centro
+compara los cuatro golpes de los dos tenistas. Se conservan las correcciones de
+bordes de Menús 04 y las copias anteriores.
+
+## 2027-01-01 · Bordes de los menús de Exhibición, prueba 04
+
+La prueba privada Menús 04 corrige los bordes del recorrido de Exhibición.
+La geometría conserva las texturas y el movimiento de los títulos originales.
+El selector jugable sigue en la versión B. Las tres alternativas de composición
+y las nuevas tablas de habilidades están en revisión visual fuera del juego.
+
+## 2027-01-01 · Selección de tenistas B, prueba local de Linux
+
+Prueba local de Linux en ROG Ally X. Hay 16 tenistas originales, ocho adicionales
+y 12 poses por modelo. Izquierda y derecha desplazan la fila circular. Arriba
+cambia el retrato grande y abajo la portadilla. Las elecciones de pose se
+mantienen al navegar por la escena y se reinician al abrir otra selección. Custom
+salta al grupo importado. Career y Random conservan la ruta del menú. Se verificó
+la carga de Federer y Djokovic en Game.
+
+## 2027-01-01 · Control de presentación y precarga local, revisión 10
+
+El partido de prueba de Linux utiliza el reloj de PC, señales ordenadas,
+dos cuadros en vuelo y copias de geometría para el camino medido. La compilación
+comprueba 60 funciones de Game USA. Se han incorporado los productores de
+cierre y presentación de cuadro, avisos, constantes y formatos de vértice.
+
+En la copia privada de Linux, `Jugar-Vulkan --prepare-only` verifica y prepara
+517 programas de vértices antes de entrar al menú. Se restauran 38 módulos de
+fragmentos y un índice de 91 combinaciones conocidas si faltan o se dañan.
+La GPU crea estas combinaciones al inicializar Vulkan. Pueden aparecer otras
+combinaciones en escenas nuevas. La última versión también pide al sistema
+que adelante lecturas de tres archivos comunes antes del menú.
+
+En la Ally el p95 de juego activo fue de 17,00 ms y la entrada llegó a 86,23 ms
+sin compilación en ese cuadro. La HTPC se probó antes de las siete conversiones
+finales y de adelantar las lecturas. La mejora en tiempo de entrada sigue sin
+demostrarse. Persisten métodos de dispositivo, saltos indirectos y datos de
+programas originales. El selector circular es una propuesta separada a la
+espera de aprobación. Se aplaza la nueva validación de Windows hasta el final.
+No hay publicación de esta revisión.
+
+## 2027-01-01 · Entrada al partido y lotes directos, revisión 9
+
+El prototipo Vulkan de Game USA ejecuta lotes de comandos desde memoria
+de PC. La reanudación tras un aviso vuelve a validar y copiar el tramo
+pendiente. La carga de escena incorpora un bucle nativo de descompresión
+y las texturas pequeñas pueden compartir memoria de la GPU.
+
+En la última sesión aislada de Windows, el pico de entrada fue de 67,84 ms
+frente a 116,26 ms en la revisión 8. El primer corte de reacción midió
+32,64 ms. Hubo 20 intervalos tardíos antes de jugar. Persisten la dependencia
+de GET/PUT, las llamadas indirectas y los avisos del dispositivo.
+Linux y Windows pasaron las pruebas de GPU. Falta medir una partida en Linux
+y una repetición completa. Las copias de esta revisión son locales.
+
+## 2027-01-01 · Animación y sincronización del partido, revisión 8
+
+El prototipo Vulkan de Game USA descomprime y mezcla rotaciones en lotes
+y construye las dos paletas de matrices de los jugadores en código de PC.
+El perfil de la transición señaló estas rutinas en el hilo productor.
+La espera, la notificación y la cancelación de las señales de Game se
+registran en memoria del motor incluso después de publicar el identificador.
+
+En una pasada aislada de Windows el primer intervalo de reacción pasó de
+56,47 a 33,51 ms entre encolados. La espera de datos del productor pasó de
+41,54 a 3,17 ms. Queda un pico de 116,26 ms en la fase inicial sin clasificar.
+La precarga de 91 combinaciones se comprobó en NVIDIA, Intel y AMD.
+Siguen activos el transporte mixto y partes del dispositivo compatible.
+Las pruebas de Linux cubren el motor y la GPU. Falta medir allí el partido.
+
+## 2027-01-01 · Geometría y entrega de escenas, revisión 7
+
+En el prototipo de partido Vulkan, los productores de Game depositan
+índices, cámaras, paletas, matrices, disposiciones de atributos, materiales,
+programas sin identificar y vistas lineales en memoria del motor. El flujo
+mixto transporta una clave de 64 bits por envío, precedida de una cabecera.
+Los dibujos indexados pueden incluir una copia propia del tramo de vértices
+entre el índice menor y el mayor. Los tres casos de animación ponderada
+mantienen la imagen tras borrar los vértices e índices de origen.
+
+El reloj registra por separado la espera de nuevos datos, la demora tras
+su publicación y las operaciones de archivo entre peticiones. Un cambio de
+plano que ya perdió su plazo puede aprovechar el último pulso real bajo
+las condiciones que documenta el inventario. No se ha eliminado la espera
+del productor en todas las transiciones. Prueba local, sin publicación.
+
+## 2027-01-01 · Destinos de renderizado y preparación de Vulkan, revisión 6
+
+Game USA entrega seis grupos nuevos de comandos de escena. Las imágenes
+de color y profundidad, los recortes y los borrados pasan por descriptores
+de PC. Las vistas distinguen muestreo normalizado, coordenadas en píxeles,
+lectura de sombras y copia de profundidad con stencil. Se conserva la
+resolución de cada asignación antes de utilizarla.
+
+El dispositivo de partido aprende los estados de Vulkan que necesita. Los
+guarda en `Cache/Shaders/match-pipelines.bin` y reconstruye los pipelines
+antes de dibujar el primer fotograma de la siguiente sesión. Las dos copias
+privadas de prueba incluyen el índice aprendido en una exhibición. Un
+usuario sin índice comienza con compilación bajo demanda. Una pista o un
+material nuevos aún pueden producir compilaciones en medio de un partido.
+
+Se mantienen la resolución de 720p y SSAA 2×2 de la revisión 5. El modo de
+referencia y las instalaciones anteriores no se modifican.
+
+## 2027-01-01 · Materiales, mallas y shaders de Game, revisión 5
+
+Game puede entregar a Vulkan bloques de vértices, rangos, límites de
+primitiva, materiales completos, capas y samplers directamente desde sus
+productores. Los programas reconocidos se enlazan por identificador a la
+biblioteca privada de la instalación. El compilador de fragmentos y la
+configuración de mezcla, profundidad y stencil usan descripciones de PC.
+Se sigue respetando el orden de los dibujos transparentes y de las copias.
+
+Las copias de prueba 5 usan `resolution_height=720`, `aa=ssaa2x2` y ventana
+de 1280×720. La configuración de otras instalaciones se conserva. Comprobar
+`effective` en `[RENDER-CONFIG]` y `output=half` en `[RASTER]`. El contador
+`[CUTOUT-AA]` incluye ahora el primer intervalo con dibujos aptos, el primero
+con el filtro aplicado y los cambios hasta el cierre. `applied` cuenta los
+dibujos que consiguieron crear y usar el pipeline adicional.
+
+Es una prueba local de partido. Ver las dependencias restantes en AUDIT.md.
+
+## 2027-01-01 · Tenistas y vértices, revisión 4
+
+La ruta experimental de Game incorpora matrices de articulaciones, jerarquía,
+pose de referencia y remapeo por malla. Se procesan las declaraciones de
+vértices, las subidas directas de programas y las copias de programas en
+caché que contienen exclusivamente código. La reserva admite hasta 16346
+índices de 16 bits si la cola tiene capacidad. Las paletas de hasta 64
+entradas se validan y entregan como una unidad.
+
+`[PC-RIG]` identifica la jerarquía, el remapeo y el paso de pose completa
+cuando se ejecutan. `[PC-SCENE]` identifica la presentación de las paletas
+y las operaciones de dibujo. La prueba de partido y la comparación de
+tiempos de pantalla siguen a cargo del usuario. No se ha publicado una versión.
+
+El modo de referencia se selecciona con `MAXSPIN_VK_MATCH=0`.
+`MAXSPIN_NATIVE_SCENE=0` desactiva los interceptores de escena y mantiene
+el compilador de vértices actualizado en el modo Vulkan experimental.
+
+La revisión 4 prepara también los programas de vértices con el compilador
+de partido. Se verificó su reutilización en los dos sistemas. Esto evita
+compilar esos programas en su primer dibujo. La creación de pipelines de
+Vulkan y la selección de materiales pueden seguir consumiendo tiempo.
+
+## 2027-01-01 · Escena de Game, revisión 3
+
+Con `MAXSPIN_VK_MATCH=1` se activa la ruta de escena. El inicio se identifica
+con `[PC-SCENE]`. Para comparar con el lector de la revisión 2, mantener ese
+modo y definir `MAXSPIN_NATIVE_SCENE=0`. El modo de referencia sigue disponible.
+La protección de temporización se aplica por igual a los dos lectores.
+
+Los contadores de escena distinguen dibujos directos, dibujos con malla,
+cámara o textura identificadas, matrices de hueso, filas totales y dibujos
+que siguen el recorrido previo. Se muestrean en el registro. Una textura
+vinculada puede estar inactiva en el material final. Falta medir la cobertura
+en un partido del usuario y repetir la toma que perdió imágenes en la revisión 2.
+
+## 2027-01-01 · Comandos y shaders propios, revisión 2
+
+`vulkan-gameplay-prototype` revisión 2. En el modo opcional,
+`[MATCH-FIFO] Game command reader enabled` identifica el lector y
+`[MATCH-VK] Game renderer enabled` identifica Vulkan 1.3. Los contadores
+`vs` y `ps` registran fuentes generadas de vértices y fragmentos dinámicos.
+`rejected` registra fallos de generación de fuente. Los fallos de compilación
+o de creación del pipeline se comprueban también en el registro de Vulkan.
+Los contadores pueden repetir un programa y no miden el número de objetos.
+
+La referencia se conserva por separado. Ambos modos consumen datos de Game
+en el formato que produce hoy. La prueba sigue siendo local y sin publicación.
+Véanse las pruebas y la cobertura por plataforma en [Validación](VALIDATION.md).
+
+## 2027-01-01 · Prototipo local de Vulkan para el partido
+
+`vulkan-gameplay-prototype` revisión 1, sin publicación. Activar con
+`MAXSPIN_VK_MATCH=1` antes de iniciar Max Spin. Quitar la variable para
+repetir la prueba de referencia. El menú conserva su renderizador.
+En `Logs/MaxSpin.log`, buscar `[MATCH-VK] Game renderer enabled` al entrar
+en Exhibición. Los contadores se acumulan en el proceso Game y pueden
+solaparse. `replay` cuenta dibujos etiquetados durante la repetición e
+`intermediate` los de imágenes intermedias.
+
+En Windows se realizaron dos pruebas breves autorizadas en una instalación
+aislada. Se comprobó el paso del menú a Exhibición, el saque, un intercambio,
+la pausa, la reacción, la repetición y la vuelta al juego. En Linux se probó
+el renderizador en una GPU física sin ventana. Véase [Validación](VALIDATION.md).
+
 **0.3.0 · Alcance.** Cinco sesiones de juego automáticas por sistema
 cubrieron Exhibición, repeticiones, el Creador de jugadores, Salon, el guardado con
 recarga tras reiniciar y la entrada al mapa de Carrera. En Linux se usó una

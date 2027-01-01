@@ -3,7 +3,7 @@
  * Own work: djultra64. */
 #include "material_fixture.h"
 
-void __real_nv2a_pb_exec_method(uint32_t, uint32_t, uint32_t);
+void fixture_reference_write(uint32_t, uint32_t, uint32_t);
 
 typedef struct {
     __typeof__(s_gpu) gpu;
@@ -52,6 +52,20 @@ void fixture_material_begin(void)
     capture_executor(&material_before);
 }
 
+int fixture_surface_diagnostics(void)
+{
+    /* The old dispatcher records both sampling controls a second time
+     * as unknown writes. A native surface must report neither. Recreate
+     * that bookkeeping from the actual result only for comparison. */
+    if (s_gpu.unhandled_total != material_before.gpu.unhandled_total ||
+        s_unhandled_count != material_before.unhandled_count ||
+        memcmp(s_unhandled,material_before.unhandled,sizeof s_unhandled))
+        return 0;
+    note_unhandled(0x1e74,s_cmb_c[13]);
+    note_unhandled(0x1e78,s_cmb_c[14]);
+    return 1;
+}
+
 const char *fixture_material_check(const FixtureWrite *writes, unsigned count)
 {
     capture_executor(&material_seen);
@@ -61,7 +75,7 @@ const char *fixture_material_check(const FixtureWrite *writes, unsigned count)
     for (unsigned i = 0; i < count; ++i) {
         const FixtureWrite *w = &writes[i];
         for (unsigned j = 0; j < w->count; ++j)
-            __real_nv2a_pb_exec_method(w->subch,
+            fixture_reference_write(w->subch,
                 w->noninc ? w->method : w->method + 4u * j, w->words[j]);
     }
     capture_executor(&material_expected);

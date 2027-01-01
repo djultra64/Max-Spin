@@ -454,7 +454,7 @@ static void between_screen(const float *vertices, uint32_t count, uint32_t used,
                 in[a][0] = in[a][1] = in[a][2] = 0;
                 in[a][3] = 1;
             }
-        if (!nv2a_vsh_run_ready((const float (*)[4])in, &out)) return;
+        if (!mesh_vertex_run((const float (*)[4])in, &out)) return;
         memcpy(corner[i], out.pos, sizeof corner[i]);
     }
     pgraph_d3d11_replay_screen(corner);
@@ -2186,6 +2186,15 @@ static void between_released(const PcFrameTag *tag, int waited)
                                .sequence = tag->sequence, .next = next,
                                .flip = flip, .refresh = refresh };
     if (!replay || r.cut || tag->sequence != mid.hold.sequence) between_shot_line();
+    /* Retain the normal cadence through temporary pauses. Once the plan
+     * has stopped and originals have actually been lost, another refresh
+     * of buffering can only cost more originals. Reconsider on a new shot. */
+    if (replay && !r.cut && mid.hold.sequence == tag->sequence && mid.plan.ended &&
+        mid.shot.left_out && mid.hold.state == HOLD_ON) {
+        mid.hold.state = HOLD_REFUSED;
+        fprintf(stderr, "[BETWEEN] replay sequence=%u releasing originals immediately after %u losses\n",
+                tag->sequence, mid.shot.left_out);
+    }
     const uint64_t due = between_hold(&mid.hold, &r);
     pc_vk_between_keep(due);
     memset(&mid.turn, 0, sizeof mid.turn);

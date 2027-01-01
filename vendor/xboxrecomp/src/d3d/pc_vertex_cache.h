@@ -35,4 +35,20 @@ static inline size_t pc_vertex_key(PcVertexKey *key,uint32_t attributes,
 #endif
     return 0;
 }
+
+/* The same upload can produce different device programs in each renderer.
+ * The ABI also covers the blend and projection recognizers. */
+static inline size_t pc_match_vertex_key(PcVertexKey *key,uint32_t attributes,
+                                         const uint32_t (*program)[4],uint32_t capacity)
+{
+    size_t bytes=pc_vertex_key(key,attributes,program,capacity);
+#ifdef MAXSPIN_MATCH_CACHE_ABI
+    static const char abi[72]="\0pcv01:" MAXSPIN_MATCH_CACHE_ABI;
+    if(bytes) memcpy(key->abi,abi,sizeof abi);
+    return bytes;
+#else
+    (void)bytes;
+    return 0;
+#endif
+}
 #endif

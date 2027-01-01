@@ -76,12 +76,16 @@ static int rt_packed_depth_pipeline(void)
        || vkCreateDescriptorSetLayout(vk.dev,&descriptors,NULL,&vk.packed_depth_dsl)!=VK_SUCCESS
        || vkCreatePipelineLayout(vk.dev,&layout,NULL,&vk.packed_depth_pl)!=VK_SUCCESS)
         goto fail;
+    const VkPipelineRenderingCreateInfo target = {
+        .sType=VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO,
+        .colorAttachmentCount=1,.pColorAttachmentFormats=&att.format };
     const VkGraphicsPipelineCreateInfo pipe={
+        .pNext=match_vk.enabled ? &target : NULL,
         .sType=VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO,
         .stageCount=2,.pStages=stages,.pVertexInputState=&vi,.pInputAssemblyState=&ia,
         .pViewportState=&viewport,.pRasterizationState=&raster,.pMultisampleState=&ms,
         .pColorBlendState=&blend,.pDynamicState=&dynamic,
-        .layout=vk.packed_depth_pl,.renderPass=vk.packed_depth_pass
+        .layout=vk.packed_depth_pl,.renderPass=match_vk.enabled ? VK_NULL_HANDLE : vk.packed_depth_pass
     };
     if(create_cached_pipeline(&pipe,&vk.packed_depth_pipe)==VK_SUCCESS)
         return 1;
@@ -113,11 +117,11 @@ static void packed_depth_set(VkDescriptorSet set, VkImageView depth, VkImageView
     vkUpdateDescriptorSets(vk.dev,2,writes,0,NULL);
 }
 
-static void packed_depth_pass(VkFramebuffer fb, VkDescriptorSet set, uint32_t w, uint32_t h)
+static void packed_depth_pass(VkFramebuffer fb, VkImageView view, VkDescriptorSet set, uint32_t w, uint32_t h)
 {
     const VkViewport vp={0,0,(float)w,(float)h,0,1};
     const VkRect2D rect={{0,0},{w,h}};
-    put_pass(vk.packed_depth_pass,fb,rect);
+    put_pass(vk.packed_depth_pass,fb,rect,view,VK_NULL_HANDLE);
     put_viewport(&vp);
     put_scissor(&rect);
     put_pipeline(vk.packed_depth_pipe);
@@ -190,7 +194,7 @@ static int rt_snapshot_packed_depth(RtDepth *z)
     rt_depth_layout(z,VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
     VkImageLayout from=packed->written==UINT64_MAX?VK_IMAGE_LAYOUT_UNDEFINED:VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
     image_layout(vk.cmd,packed->tex.img,VK_IMAGE_ASPECT_COLOR_BIT,from,VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
-    packed_depth_pass(packed->framebuffer,packed->set,z->raster_width,z->raster_height);
+    packed_depth_pass(packed->framebuffer,packed->tex.view,packed->set,z->raster_width,z->raster_height);
     image_layout(vk.cmd,packed->tex.img,VK_IMAGE_ASPECT_COLOR_BIT,VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
                  VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
     rt_depth_layout(z,VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL);

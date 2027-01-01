@@ -18,6 +18,7 @@
 #include "d3d8_vk.h"
 #include "d3d8_vk_rt.h"
 #include "pc_vulkan.h"
+#include "kernel/pc_frame_tag.h"
 #include "pc_fixed_shaders.h"
 #include "kernel/resource_provenance.h"
 #include "kernel/resource_epoch_api.h"
@@ -96,7 +97,8 @@ static int device(unsigned num, unsigned den)
 {
     D3DPRESENT_PARAMETERS pp;
     IDirect3D8 *d3d;
-    set_env("RECOMP_SHADER_CACHE", "0");
+    const char *test_cache=getenv("MAXSPIN_TEST_PIPELINE_CACHE");
+    set_env("RECOMP_SHADER_CACHE",test_cache && *test_cache ? test_cache : "0");
     set_env("RECOMP_GUEST_AA1", "1");
     if (num != den && !d3d8_vk_set_guest_raster_scale(num, den)) return 0;
     d3d = xbox_Direct3DCreate8(0);
@@ -591,6 +593,22 @@ static void many_texture_changes_keep_drawing(void)
         CHECK(missing == 0, "%u of %u draws were dropped or used another texture", missing, (unsigned)DRAWS);
         free(p);
     }
+    /* Keep one image live across the retirement of all its neighbours. */
+    for (unsigned stage=0;stage<3;++stage) g_dev->lpVtbl->SetTexture(g_dev,stage,NULL);
+    for (unsigned i=0;i<N-1;i++) t[i]->lpVtbl->Release(t[i]);
+    for (unsigned round=0;round<8;round++) {
+        Vtx v[3]={{0,0,0,1,0xffffffffu,0,0},{4,0,0,1,0xffffffffu,0,0},
+                  {0,4,0,1,0xffffffffu,0,0}};
+        clear(0xff000000u);
+        g_dev->lpVtbl->SetTexture(g_dev,0,(IDirect3DBaseTexture8 *)t[N-1]);
+        g_dev->lpVtbl->DrawPrimitiveUP(g_dev,D3DPT_TRIANGLELIST,1,v,sizeof v[0]);
+        p=read_surface(0x80100000u,W,H);
+        CHECK(p && rgb_at(p,W,0,0)==N*0x0B0C05u,"live texture lost after retirement %u",round);
+        free(p);
+    }
+    g_dev->lpVtbl->SetTexture(g_dev,0,NULL);
+    t[N-1]->lpVtbl->Release(t[N-1]);
+    pc_vk_shutdown();
 }
 
 /* A draw larger than the whole ring is refused, not written past its end. */
@@ -690,6 +708,89 @@ static void present_survives_free(void)
     block_set(0x80100000u, 0x00400000u, 1, 0);
     CHECK(d3d8_vk_rt_present(0x80100000u) == 1, "present after free");
     present();
+}
+
+/* One pass, no disk resources. Two weighted joint translations, an occluder,
+ * an alpha-tested hole, a translucent layer, a stencil mask and a flat HUD.
+ * The reference renderer and the experimental one must give the same pixels. */
+static void match_layers(void)
+{
+    if (!device(1,1)) { CHECK(0,"no Vulkan device"); return; }
+    const uint32_t target = 0x80100000u;
+    CHECK(select_surface(surface(target,0x80500000u,640,480,0x128)) == 1,"match target");
+    combiner(NV2A_REG_V0,0);
+    g_dev->lpVtbl->Clear(g_dev,0,NULL,D3DCLEAR_TARGET|D3DCLEAR_ZBUFFER|D3DCLEAR_STENCIL,0xff000000u,1,0);
+    static const char skin[] = VS_OUT_DECL
+        "cbuffer Pose : register(b1) { float4 joint[2]; };\n"
+        "VS_OUT main(float4 p:ATTR0, float4 w:ATTR1) {\n"
+        " VS_OUT o = (VS_OUT)0; o.pos = p + joint[0]*w.x + joint[1]*w.y;\n"
+        " o.diffuse=float4(1,0,0,1); return o; }\n";
+    const float vertices[] = {
+        -0.75f,-0.5f,0.4f,1, 0.5f,0.5f,0,0,  0.25f,-0.5f,0.4f,1, 0.5f,0.5f,0,0,
+         0.25f, 0.5f,0.4f,1, 0.5f,0.5f,0,0, -0.75f, 0.5f,0.4f,1, 0.5f,0.5f,0,0
+    };
+    const uint16_t indices[] = {0,1,2,0,2,3};
+    const float pose[192*4] = {0.125f,0,0,0, 0.375f,0,0,0};
+    const PcVkMesh mesh = {PC_VK_TRIANGLES,0xa7710001,3,skin,pose,1,1,{1,1},vertices,4,indices,6,0,NULL};
+    PcFrameTag tag = {.version=PC_FRAME_TAG_VERSION,.valid=PC_TAG_HAS_ACTOR|PC_TAG_HAS_PHASE,
+                      .phase=PC_TAG_PHASE_REPLAY,.actor=1};
+    pc_vk_tag_draws(&tag);
+    PcVkMaterial m = {.depth_test=1,.depth_write=1,.depth_func=D3DCMP_LESS,
+                      .cull=D3DCULL_NONE,.color_mask=15};
+    CHECK(pc_vk_set_material(&m) && pc_vk_draw_mesh(&mesh)==PC_VK_MESH_DRAWN,"weighted mesh");
+    pc_vk_tag_draws(NULL);
+    /* These three draws use the same immutable pipeline. State must change
+     * even without a pipeline bind, including while compilation is pending. */
+    CHECK(SUCCEEDED(quad(0,0,640,480,.7f,0xff00ff00,0,0,1,1)),"court behind mesh");
+    m.depth_write = 0;
+    m.depth_func = D3DCMP_ALWAYS;
+    CHECK(pc_vk_set_material(&m) && SUCCEEDED(quad(0,0,80,480,.1f,0xff0000ff,0,0,1,1)),"no Z write");
+    m.depth_func = D3DCMP_LESS;
+    m.stencil_test = 1;
+    m.stencil_func = D3DCMP_ALWAYS;
+    m.stencil_read = m.stencil_write = 255;
+    m.stencil_ref = 2;
+    m.stencil_pass = 3; /* replace */
+    CHECK(pc_vk_set_material(&m) && SUCCEEDED(quad(0,0,80,240,.5f,0xffffff00,0,0,1,1)),"stencil mark");
+    m.depth_test = 0;
+    m.stencil_func = D3DCMP_EQUAL;
+    m.stencil_pass = 1;
+    CHECK(pc_vk_set_material(&m) && SUCCEEDED(quad(0,0,640,100,0,0xffffffff,0,0,1,1)),"mask");
+    m.stencil_test = 0;
+    m.alpha_test = 1;
+    m.alpha_func = D3DCMP_GREATER;
+    m.alpha_ref = 127;
+    CHECK(pc_vk_set_material(&m) && SUCCEEDED(quad(0,0,640,480,0,0x100000ff,0,0,1,1)),"cutout");
+    m.alpha_test = 0;
+    m.blend = 1;
+    m.src = D3DBLEND_SRCALPHA;
+    m.dst = D3DBLEND_INVSRCALPHA;
+    m.operation = 1;
+    CHECK(pc_vk_set_material(&m) && SUCCEEDED(quad(280,0,360,480,0,0x800000ff,0,0,1,1)),"transparent");
+    m.blend = 0;
+    CHECK(pc_vk_set_material(&m) && SUCCEEDED(quad(600,10,630,40,0,0xffff00ff,0,0,1,1)),"HUD");
+    uint8_t *p = read_surface(target,640,480);
+    CHECK(p != NULL,"layer readback");
+    if (p) {
+        CHECK_PIXEL(p,640,40,40,0xffffff);
+        CHECK_PIXEL(p,640,40,160,0xffff00);
+        CHECK_PIXEL(p,640,40,320,0x0000ff);
+        CHECK_PIXEL(p,640,120,240,0x00ff00);
+        CHECK_PIXEL(p,640,440,240,0xff0000);
+        CHECK_PIXEL(p,640,320,240,0x7f0080);
+        CHECK_PIXEL(p,640,320,40,0x007f80);
+        CHECK_PIXEL(p,640,615,25,0xff00ff);
+        free(p);
+    }
+    PcVkMatchStats stats;
+    if (pc_vk_match_stats(&stats)) {
+        CHECK(stats.draws==8 && stats.players==1 && stats.replay==1 && stats.indexed==1 &&
+              stats.screen==7 && stats.alpha_test==1 && stats.blended==1 && stats.stencil==2 &&
+              !stats.invalid && !stats.missing && stats.pipeline_binds < stats.draws,
+              "match draws=%llu binds=%llu invalid=%llu missing=%llu",
+              (unsigned long long)stats.draws,(unsigned long long)stats.pipeline_binds,
+              (unsigned long long)stats.invalid,(unsigned long long)stats.missing);
+    }
 }
 
 /* The canvas as a present leaves it. */
@@ -799,6 +900,9 @@ static void second_picture(void)
         CHECK_PIXEL(p, 640, 320, 240, 0x000030u);
     }
     free(p);
+    PcVkMatchStats stats;
+    if (pc_vk_match_stats(&stats))
+        CHECK(stats.intermediate && !stats.invalid && !stats.missing,"intermediate match draws");
     pc_vk_keep_draws(0);
 }
 
@@ -1834,6 +1938,7 @@ static void kept_picture_shown_quit_reduced(void) { kept_picture_at_the_end(960,
 
 static const struct { const char *name; void (*run)(void); } g_cases[] = {
 #define CASE(x) { #x, x }
+    CASE(match_layers),
     CASE(basic_surface_and_alias),
     CASE(budget_observed_surfaces_2160p),
     CASE(budget_reclaims_old_targets),
@@ -1877,6 +1982,7 @@ static const struct { const char *name; void (*run)(void); } g_cases[] = {
 
 int main(int argc, char **argv)
 {
+    pc_vk_select_match();
     unsigned n = sizeof g_cases / sizeof g_cases[0], failed = 0;
     setvbuf(stdout, NULL, _IONBF, 0);
     if (argc > 1) {

@@ -22,15 +22,51 @@
 extern void nv2a_pb_exec_method(uint32_t channel,uint32_t method,uint32_t value);
 extern uint32_t nv2a_vsh_program_hash(void);
 static unsigned translations, evaluated, recovery_vertices;
+uint32_t __real_nv2a_vsh_program_hash(void);
+uint32_t __wrap_nv2a_vsh_program_hash(void)
+{
+    if (pc_vk_match_stats(NULL)) abort();
+    return __real_nv2a_vsh_program_hash();
+}
+uint32_t __real_nv2a_vsh_inputs_used(int *);
+uint32_t __wrap_nv2a_vsh_inputs_used(int *writes)
+{
+    if (pc_vk_match_stats(NULL)) abort();
+    return __real_nv2a_vsh_inputs_used(writes);
+}
+static uint32_t selected_program_hash(void)
+{
+    uint32_t hash;
+    if (!pc_vk_match_stats(NULL)) return nv2a_vsh_program_hash();
+    pc_match_vertex_info(&hash,NULL);
+    return hash;
+}
+static int checking_reference;
+void __real_nv2a_pb_exec_method(uint32_t,uint32_t,uint32_t);
+void fixture_reference_write(uint32_t channel,uint32_t reg,uint32_t value)
+{
+    /* Only the independent expected-state calculation may use this path. */
+    checking_reference=1;
+    __real_nv2a_pb_exec_method(channel,reg,value);
+    checking_reference=0;
+}
+int __real_pgraph_d3d11_method(int,uint32_t,uint32_t);
+int __wrap_pgraph_d3d11_method(int channel,uint32_t reg,uint32_t value)
+{
+    if (!checking_reference && pc_vk_match_stats(NULL)) abort();
+    return __real_pgraph_d3d11_method(channel,reg,value);
+}
 int __real_nv2a_vsh_run_ready(const float in[16][4],NvVshOutput *out);
 int __wrap_nv2a_vsh_run_ready(const float in[16][4],NvVshOutput *out)
 {
+    if (pc_vk_match_stats(NULL)) abort();
     ++evaluated;
     return __real_nv2a_vsh_run_ready(in,out);
 }
 int __real_nv2a_vsh_emit_hlsl(char *,int,uint32_t *);
 int __wrap_nv2a_vsh_emit_hlsl(char *out,int bytes,uint32_t *inputs)
 {
+    if (pc_vk_match_stats(NULL)) abort();
     ++translations;
     return __real_nv2a_vsh_emit_hlsl(out,bytes,inputs);
 }
@@ -85,7 +121,13 @@ int __wrap_d3d8_Nv2aProgramDraw(uint32_t hash,const char *hlsl,uint32_t used,con
     legacy_meshes++;
     return __real_d3d8_Nv2aProgramDraw(hash,hlsl,used,constants,version,scale,uv,v,nv,i,ni);
 }
-static unsigned char backing[256*1024];
+#include "../src/match_scene.h"
+static unsigned char backing[4*1024*1024];
+/* Map only the high alias for the actual Game producer. The scanner sees
+ * the same RAM through the fixture's small physical aperture. */
+ptrdiff_t g_xbox_mem_offset;
+size_t g_xbox_total_ram=sizeof backing;
+size_t xbox_GetMappedSize(void) { return sizeof backing; }
 uint32_t g_xbox_image_lo,g_xbox_image_hi;
 extern uint32_t nv2a_pb_run(uint32_t,uint32_t,int *);
 extern void fixture_packets_begin(int);
@@ -114,18 +156,32 @@ int pc_commands_packet(uint32_t at,uint32_t end,PcFrameTag *out)
 uint64_t xbox_Nv2aProgressEpoch(void) {return 0;}
 static unsigned completed_flips, legacy_blits;
 void xbox_Nv2aFrameCounterFlip(void) {++completed_flips;}
-void xbox_Nv2aRegWrite(uint32_t a,uint32_t b) {(void)a;(void)b;abort();}
-void xbox_Nv2aSemaphoreRelease(uint32_t x) {(void)x;abort();}
+static unsigned signal_id,signal_stage;
+void xbox_Nv2aRegWrite(uint32_t a,uint32_t b) {
+    if (!signal_id || signal_stage || a!=0xfd400b10u || b!=((0x20000u<<5)|(signal_id&31))) abort();
+    signal_stage=1;
+}
+void xbox_Nv2aSemaphoreRelease(uint32_t x) {
+    if (!signal_id || signal_stage!=1 || x!=signal_id) abort();
+    signal_stage=2;
+}
 static unsigned release_pumps;
 void xbox_Nv2aReleasePump(int x) {if(x)abort();++release_pumps;}
 void xbox_FramebufferWindowSet(uint32_t a,uint32_t b) {(void)a;(void)b;++legacy_blits;}
 void xbox_FramebufferWindowStart(void) {++legacy_blits;}
 void xbox_FramebufferWindowFrameStats(uint32_t a) {(void)a;++legacy_blits;}
 void xbox_FramebufferWindowPresent(uint32_t a,uint32_t b) {(void)a;(void)b;++legacy_blits;}
+static unsigned flow_interrupts;
+static int testing_flow;
 void kernel_nv2a_software_method(uint32_t a,uint32_t b,uint32_t c)
-{(void)a;(void)b;(void)c;abort();}
+{
+    if (signal_id && !a && b==0x100 && c==5 && signal_stage==2) { signal_stage=3; return; }
+    if (!testing_flow || a || b!=0x100 || c!=0x40) abort();
+    ++flow_interrupts;
+}
 int nv2a_flip_enabled(void) {return 0;}
 uint32_t nv2a_flip_surface(void) {abort();}
+uint32_t pc_flip_index(int writing) {(void)writing;abort();}
 void nv2a_flip_set_read(uint32_t x) {(void)x;abort();}
 void nv2a_flip_set_write(uint32_t x) {(void)x;abort();}
 void nv2a_flip_set_modulo(uint32_t x) {(void)x;abort();}
@@ -135,7 +191,87 @@ int nv2a_flip_stalled(void) {return 0;}
 int nv2a_flip_wait_until(uint64_t deadline) {(void)deadline;abort();}
 void nv2a_flip_rest(uint64_t ns) {(void)ns;abort();}
 
-static void method(unsigned offset,uint32_t value) {nv2a_pb_exec_method(0,offset,value);}
+#include "kernel/pc_match_commands.h"
+#include "d3d/d3d8_combiners.h"
+extern void fixture_match_begin(void);
+int __real_pc_match_vertex_run(const float in[16][4],NvVshOutput *out);
+int __wrap_pc_match_vertex_run(const float in[16][4],NvVshOutput *out)
+{
+    ++evaluated;
+    return __real_pc_match_vertex_run(in,out);
+}
+int __real_d3d8_combiners_generate_hlsl(const NV2ACombinerState *,char *,int);
+int __wrap_d3d8_combiners_generate_hlsl(const NV2ACombinerState *state,char *out,int size)
+{
+    if (pc_vk_match_stats(NULL)) abort();
+    return __real_d3d8_combiners_generate_hlsl(state,out,size);
+}
+static void method(unsigned offset,uint32_t value)
+{
+    if (pc_vk_match_stats(NULL)) pc_match_execute(0,offset,value);
+    else nv2a_pb_exec_method(0,offset,value);
+}
+/* The high address bit belongs to the fixture's contiguous window.
+ * Exercise CALL to a subroutine past PUT, RETURN, both forward jumps and
+ * a software method split between submissions. The skipped words abort. */
+static int control_flow(void)
+{
+    const uint32_t base=0x20000u, call=0x100u;
+    uint32_t stream[]={
+        call|2u, 0x10u|1u, (1u<<18)|0x1d70u, 0,
+        0x20000020u, (1u<<18)|0x1d70u, 0, 0,
+        0x40000100u|(2u<<18),0x40,0x40, (1u<<18)|0x43cu, 32
+    };
+    uint32_t subroutine[]={(1u<<18)|0x043cu, 16, 0x20000u};
+    memcpy(backing+base,stream,sizeof stream);
+    memcpy(backing+base+call,subroutine,sizeof subroutine);
+    testing_flow=1;
+    int stalled=0;
+    uint32_t cursor=nv2a_pb_run(base,base+40,&stalled);
+    if (cursor!=base+40 || stalled || flow_interrupts!=1) return 1;
+    cursor=nv2a_pb_run(cursor,base+sizeof stream,&stalled);
+    if (cursor!=base+44 || !stalled || flow_interrupts!=2) return 1;
+    cursor=nv2a_pb_run(cursor,base+sizeof stream,&stalled);
+    if (cursor!=base+sizeof stream || stalled || flow_interrupts!=2) return 1;
+    puts("PASS call, return, both jump encodings, split packet and ordered stall");
+    return 0;
+}
+/* c[17] is read before v3.xz overwrites it. The second vertex must see
+ * the new x and z without losing the previous y and w. */
+static int ordered_vertices(void)
+{
+    const uint32_t program[]={
+        0,(1u<<21)|(17u<<13)|0x1bu,3u<<26,0xf800u,
+        0,(1u<<21)|(3u<<9)|0x1bu,2u<<26,0xa000u|(17u<<3)|1u
+    };
+    const float initial[4]={1,2,3,4}, next[4]={5,2,7,4};
+    const float inputs[16][4]={[3]={5,6,7,8}};
+    NvVshOutput out;
+    const int match=pc_vk_match_stats(NULL);
+    method(NV097_SET_TRANSFORM_PROGRAM_LOAD,4);
+    for (unsigned i=0;i<8;++i) method(NV097_SET_TRANSFORM_PROGRAM+4*i,program[i]);
+    method(NV097_SET_TRANSFORM_PROGRAM_START,4);
+    nv2a_vsh_set_constant(17,initial);
+    int writes=0;
+    unsigned used=match?pc_match_vertex_info(NULL,&writes):nv2a_vsh_inputs_used(&writes);
+    if (used!=8 || !writes) return 1;
+    int (*execute)(const float [16][4],NvVshOutput *)=match?pc_match_vertex_run:nv2a_vsh_run_ready;
+    method(0x1e98,0);
+    if (!execute(inputs,&out) || memcmp(initial,out.pos,sizeof initial) ||
+        memcmp(initial,nv2a_vsh_constant(17),sizeof initial)) return 1;
+    method(0x1e98,1);
+    if (!execute(inputs,&out) || memcmp(initial,out.pos,sizeof initial) ||
+        !execute(inputs,&out) || memcmp(next,out.pos,sizeof next)) return 1;
+    puts("PASS ordered vertices, masked constant writes, disabled writes");
+    return 0;
+}
+static unsigned generated_programs(void)
+{
+    PcVkMatchStats stats;
+    if (!pc_vk_match_stats(&stats)) return translations;
+    if (stats.shader_errors || translations) abort();
+    return (unsigned)stats.vertex_sources;
+}
 static void real_value(unsigned offset,float x)
 {
     uint32_t bits;
@@ -335,6 +471,236 @@ static int packet_uploads(int mode)
     return failures!=0;
 }
 
+extern int fixture_scene_texture(unsigned,unsigned,uint32_t,uint32_t);
+extern void fixture_binding_baseline(void);
+extern int fixture_binding_result(uint32_t,const uint32_t *,unsigned,int);
+extern int fixture_stream_pending(void);
+static void scene_run(uint32_t from,uint32_t to)
+{
+    int stalled=0;
+    if (nv2a_pb_run(from,to,&stalled)!=to || stalled) abort();
+}
+#define SCENE_FAIL() do { fprintf(stderr,"FAIL native scene at line %u\n",__LINE__); ++failures; } while (0)
+#include "scene_rig.inc"
+#include "material_fixture.h"
+static void scene_frame_records(void)
+{
+    const uint32_t start=0x20000;
+    uint32_t values[32],version;
+    for (unsigned i=0;i<32;++i) values[i]=0x3f800000u+i;
+    for (unsigned count=4;count<=32;count+=4) {
+        const uint32_t prefix[]={
+            pc_scene_marker(PC_SCENE_BARRIER,1),0,
+            pc_scene_marker(PC_SCENE_NOTICE,1),0,
+            pc_scene_marker(PC_SCENE_CLEAR_VALUES,2),0xffffff00u,0,
+            pc_scene_marker(PC_SCENE_CONSTANT_CURSOR,1),64,
+            pc_scene_marker(PC_SCENE_CONSTANTS,count)
+        };
+        memcpy(backing+start,prefix,sizeof prefix);
+        memcpy(backing+start+sizeof prefix,values,count*4);
+        const uint32_t end=start+sizeof prefix+count*4;
+        for (uint32_t at=start;at<end;at+=4) scene_run(at,at+4);
+        if (fixture_stream_pending() || memcmp(nv2a_vsh_constants(&version)+64*4,values,count*4))
+            SCENE_FAIL();
+    }
+    for (unsigned kind=PC_SCENE_BARRIER;kind<=PC_SCENE_LAST;++kind)
+        if (pc_scene_execute(kind,values,3)) SCENE_FAIL();
+    if (pc_scene_execute(PC_SCENE_CONSTANTS,values,0) ||
+        pc_scene_execute(PC_SCENE_CONSTANTS,values,36)) SCENE_FAIL();
+    if (!failures) puts("PASS split frame records and 1..8 constant rows");
+}
+
+static void scene_signals(void)
+{
+    const unsigned start=0x20000,put=start+0x80000000u;
+    for (int run=0;run<3;++run) {
+        signal_id=42+run*2;
+        signal_stage=0;
+        if (!topspin_scene_signal_begin(put,signal_id)) abort();
+        for (unsigned i=0;i<7;++i) {
+            scene_run(start+i*4,start+i*4+4);
+            if (fixture_stream_pending()!=(i%2==0)) SCENE_FAIL();
+        }
+        if (signal_stage!=2) SCENE_FAIL();
+        if (run && !topspin_scene_signal_change(2,put,signal_id)) abort();
+        if (run==1 && !topspin_scene_signal_change(3,put,signal_id)) abort();
+        int stalled=0;
+        if (nv2a_pb_run(start+28,start+32,&stalled)!=start+32 ||
+            !!stalled!=(run==2) || signal_stage!=2+(run==2)) SCENE_FAIL();
+        signal_id=0;
+    }
+    if (!failures) puts("PASS split native signals, late cancellation and ordered wake");
+}
+
+static void scene_materials(void)
+{
+    const uint32_t start=0x20000,put=start+0x80000000u,source=0x18000;
+    uint32_t fields[57];
+    for (unsigned i=0;i<57;++i) fields[i]=0x127346u*(i+1);
+    fields[53]=2;
+    memcpy(backing+source,fields,sizeof fields);
+    if (topspin_scene_surface(put,put) || topspin_scene_layers(put,put,1) ||
+        topspin_scene_surface(put,source+1) || pc_scene_execute(PC_SCENE_SURFACE,fields,53) ||
+        pc_scene_execute(PC_SCENE_LAYERS,fields,32) ||
+        pc_scene_execute(PC_SCENE_SAMPLER,fields,4)) SCENE_FAIL();
+    for (int layers=0;layers<=1;++layers) {
+        const FixtureWrite table[]={
+            {0,0x260,8,0,fields},{0,0xa60,32,0,fields+10},{0,0x17f8,1,0,fields+42},
+            {0,0x1e20,2,0,fields+43},{0,0x1e40,9,0,fields+45},{0,0x1e74,2,0,fields+55}
+        };
+        const FixtureWrite partial[]={
+            {0,0x1e60,1,0,fields+53},{0,0xac0,8,0,fields},{0,0x1e40,8,0,fields+9},
+            {0,0x260,8,0,fields+18},{0,0xaa0,8,0,fields+27}
+        };
+        uint32_t next=layers ? topspin_scene_layers(put,source,fields[53]) :
+                              topspin_scene_surface(put,source);
+        if (next!=put+12 || rig_read(start)!=pc_scene_marker(PC_SCENE_KEY,2)) abort();
+        memset(backing+source,0,sizeof fields);
+        fixture_material_begin();
+        for (uint32_t i=start;i<next-0x80000000u;i+=4) scene_run(i,i+4);
+        memcpy(backing+source,fields,sizeof fields);
+        if (!layers && !fixture_surface_diagnostics()) SCENE_FAIL();
+        const char *diff=fixture_material_check(layers?partial:table,layers?5:6);
+        if (diff) {fprintf(stderr,"surface %d mismatch %s\n",layers,diff);SCENE_FAIL();}
+    }
+    for (unsigned i=0;i<4;++i) {
+        unsigned first=0x1b08+64*i;
+        const FixtureWrite texture[]={{0,first,2,0,fields},{0,first+12,1,0,fields+3}};
+        rig_word(start,topspin_scene_sampler(first+0x80000));
+        rig_word(start+4,fields[0]);rig_word(start+8,fields[1]);
+        rig_word(start+12,0);rig_word(start+16,fields[3]);
+        fixture_material_begin();
+        scene_run(start,start+12);scene_run(start+12,start+20);
+        const char *diff=fixture_material_check(texture,2);
+        if (diff) {fprintf(stderr,"sampler %u mismatch %s\n",i,diff);SCENE_FAIL();}
+    }
+    if (!failures) puts("PASS PC material snapshots, layers and four sampler descriptors");
+}
+
+static uint32_t owned_words[1024],owned_end;
+static const uint32_t *owned_view(uint32_t at,uint32_t *limit)
+{
+    if (at<0x20000 || at>=owned_end) abort();
+    if (*limit>owned_end) *limit=owned_end;
+    return owned_words+(at-0x20000)/4;
+}
+
+static void scene_images(void)
+{
+    const uint32_t alias=0x80000000u, start=0x20000, put=alias+start, source=alias+0x12000;
+    g_xbox_mem_offset=(ptrdiff_t)backing-(ptrdiff_t)alias;
+    topspin_scene_start();
+    const float eye[]={10,20,30},target[]={7,8,9};
+    topspin_scene_camera(37,eye,target);
+    topspin_scene_actor(41);
+    topspin_scene_mesh(42);
+    uint32_t previous=topspin_scene_mesh(43);
+    if (previous!=42 || topspin_scene_mesh(previous)!=43) SCENE_FAIL();
+    const uint32_t textures[]={0x11,0x22,0x33,0x44};
+    memcpy(backing+0x10f78,textures,16);
+    PcSceneState state={0};
+    topspin_scene_snapshot(&state,alias+0x10000,59);
+    topspin_scene_camera(0,NULL,NULL);
+    topspin_scene_actor(0);
+    topspin_scene_mesh(0);
+    memset(backing+0x10f78,0,16);
+    if (state.actor!=41 || state.mesh!=42 || state.shader!=59 || state.camera!=37 ||
+        memcmp(state.eye,eye,12) || memcmp(state.target,target,12) ||
+        memcmp(state.texture,textures,16)) SCENE_FAIL();
+    if (topspin_scene_draw(put,5,3,put,&state,PC_SCENE_RESERVE) || topspin_scene_draw(put,5,0xffffffffu,source,&state,PC_SCENE_RESERVE) ||
+        topspin_scene_draw(put,5,3,alias+sizeof backing-4,&state,PC_SCENE_RESERVE) ||
+        topspin_scene_rows(put,190,source,12,0x74581) || topspin_scene_texture(put,4,1,0,0,0)) SCENE_FAIL();
+    const uint16_t idx[]={0,1,2};
+    memcpy(backing+0x12000,idx,sizeof idx);
+    uint32_t end=topspin_scene_draw(put,5,3,source,&state,PC_SCENE_RESERVE)-alias;
+    if (end!=start+4*(1+PC_SCENE_FIXED+2)) abort();
+    memset(backing+0x12000,0,sizeof idx);
+    for (uint32_t cut=start+4;cut<end;cut+=4) {
+        if (!pc_vk_clear(NULL,PC_VK_CLEAR_COLOR,0xff000000,1,0)) abort();
+        unsigned before=draw_count();
+        scene_run(start,cut);
+        if (!fixture_stream_pending() || draw_count()!=before) SCENE_FAIL();
+        scene_run(cut,end);
+        if (fixture_stream_pending()) SCENE_FAIL();
+        image("native scene triangle",before);
+    }
+    if (end-start>sizeof owned_words) abort();
+    owned_end=end;
+    memcpy(owned_words,backing+start,end-start);
+    memset(backing+start,0,end-start);
+    pc_match_batch_source(owned_view);
+    if (!pc_vk_clear(NULL,PC_VK_CLEAR_COLOR,0xff000000,1,0)) abort();
+    unsigned owned_before=draw_count();
+    scene_run(start,start+4);
+    if (!fixture_stream_pending() || draw_count()!=owned_before) SCENE_FAIL();
+    scene_run(start+4,end);
+    image("detached command triangle",owned_before);
+    pc_match_batch_source(NULL);
+    if (topspin_scene_range(put,5,0,32769) || topspin_scene_range(put,5,0xffffff,3) ||
+        topspin_scene_range(put,5,0,0) || topspin_scene_range(put,11,0,3) ||
+        topspin_scene_block(0x40001818u)!=0x40001818u ||
+        topspin_scene_block(0x40001810u+(3u<<18))!=0x40001810u+(3u<<18)) SCENE_FAIL();
+    for (int direct=0;direct<2;++direct) {
+        if (!direct) {
+            end=topspin_scene_range(put,5,0,3)-alias;
+            if (end!=start+16) abort();
+        } else {
+            rig_word(start,topspin_scene_boundary());
+            rig_word(start+4,5);
+            rig_word(start+8,topspin_scene_block(0x40001818u+(12u<<18)));
+            memcpy(backing+start+12,backing+0x11000,48);
+            rig_word(start+60,topspin_scene_boundary());
+            rig_word(start+64,0);
+            end=start+68;
+        }
+        for (uint32_t cut=start+4;cut<end;cut+=4) {
+            unsigned before=draw_count();
+            if (!pc_vk_clear(NULL,PC_VK_CLEAR_COLOR,0xff000000,1,0)) abort();
+            scene_run(start,cut);
+            if (draw_count()!=before) SCENE_FAIL();
+            scene_run(cut,end);
+            image(direct?"PC inline span":"PC contiguous range",before);
+        }
+    }
+    if (pc_scene_execute(PC_SCENE_BIND,(uint32_t[]){0,0},2) ||
+        pc_scene_execute(PC_SCENE_BIND,(uint32_t[]){136,1},2) ||
+        pc_scene_execute(PC_SCENE_RANGE,(uint32_t[]){5,0,32769},3)) SCENE_FAIL();
+    /* Discontinuity cancels the incomplete draw before the next row block. */
+    if (!topspin_scene_draw(put,5,3,source,&state,PC_SCENE_RESERVE)) abort();
+    scene_run(start,start+8);
+    const float pose[]={1,0,0,10,0,1,0,20,0,0,1,30,0,0,0,1};
+    for (int bone=0;bone<2;++bone) {
+        const uint32_t n=bone?12:16, slot=192-n/4;
+        uint32_t revision,after;
+        memcpy(backing+0x12000,pose,sizeof pose);
+        end=topspin_scene_rows(put,slot,source,n,bone?0x74581:0x12345)-alias;
+        if (end!=start+12+4*n) abort();
+        memset(backing+0x12000,0,sizeof pose);
+        nv2a_vsh_constants(&revision);
+        scene_run(start,end-4);
+        nv2a_vsh_constants(&after);
+        if (after!=revision) SCENE_FAIL();
+        scene_run(end-4,end);
+        const float *current=nv2a_vsh_constants(&after);
+        if (after!=revision+n || memcmp(current+slot*4,pose,4*n)) SCENE_FAIL();
+    }
+    for (unsigned stage=0;stage<4;++stage) for (int type=0;type<3;++type) {
+        const unsigned offset=0x14000+stage*1024,format=0x11200;
+        const uint32_t size=type==1 ? 0x0100700fu : 0;
+        const unsigned words=type==2 ? 1 : type==1 ? 6 : 2;
+        end=topspin_scene_texture(put,stage,type==2 ? 0 : 1,offset,format,size)-alias;
+        if (end!=start+4*(words+1)) abort();
+        fixture_binding_baseline();
+        scene_run(start,end-4);
+        if (!fixture_binding_result(0,NULL,0,0)) SCENE_FAIL();
+        scene_run(end-4,end);
+        if (!fixture_scene_texture(stage,words,offset,format)) SCENE_FAIL();
+    }
+    scene_rig();
+    printf("%s scene producers, split draws, camera, bones and 12 texture changes\n",failures?"FAIL":"PASS");
+}
+
+#undef SCENE_FAIL
 static int packet_images(int mode)
 {
     uint32_t vertices[12];
@@ -372,7 +738,17 @@ static int packet_images(int mode)
         ++failures;
     }
     if(!fixture_packets_end(mode,packet_count,packet_words)) ++failures;
+    /* packet_uploads leaves a strict observer installed for its own rows. */
+    if (pc_vk_match_stats(NULL) && mode==1) {
+        scene_images();
+        scene_frame_records();
+    }
     packet_uploads(mode);
+    if (pc_vk_match_stats(NULL) && mode==1) {
+        scene_materials();
+        scene_signals();
+        topspin_scene_delivery_report();
+    }
     pgraph_d3d11_shutdown();
     return failures!=0;
 }
@@ -557,6 +933,23 @@ static void paint(uint32_t address,uint32_t color,unsigned aa)
     uint32_t w=aa && logical_width==1280?640:logical_width;
     uint32_t h=aa && logical_height==720?480:logical_height;
     uint32_t pitch=w*4*(aa?2:1);
+    if (pc_vk_match_stats(NULL)) {
+        /* No register stream or legacy surface callback in the match.
+         * Split after each word, including the middle of the clear. */
+        const uint32_t args[]={
+            pc_scene_marker(PC_SCENE_TARGET,1),aa?0x1128:0x0128,
+            pc_scene_marker(PC_SCENE_COLOR,1),address,
+            pc_scene_marker(PC_SCENE_DEPTH,1),paint_zeta,
+            pc_scene_marker(PC_SCENE_PITCH,1),(pitch<<16)|pitch,
+            pc_scene_marker(PC_SCENE_CLIP,2),w<<16,h<<16,
+            pc_scene_marker(PC_SCENE_CLEAR,2),((pitch/4)-1)<<16,(h-1)<<16,
+            pc_scene_marker(PC_SCENE_CLEAR,3),0xffffff00u,color,paint_zeta?0xf3:0xf0
+        };
+        const uint32_t base=0x20000u;
+        memcpy(backing+base,args,sizeof args);
+        for (unsigned i=0;i<sizeof args;i+=4) scene_run(base+i,base+i+4);
+        return;
+    }
     method(NV097_SET_SURFACE_FORMAT,aa?0x1128:0x0128);
     method(NV097_SET_SURFACE_COLOR_OFFSET,address);
     method(NV097_SET_SURFACE_ZETA_OFFSET,paint_zeta);
@@ -652,7 +1045,15 @@ static int check_display(void)
 {
     const uint32_t a=0x80104000u,b=0x80500000u,c=0x80e00000u;
     const uint32_t red=0xffff0000u,green=0xff00ff00u,blue=0xff0000ffu;
-    pgraph_d3d11_set_surface_callback(choose_surface);
+    if (pc_vk_match_stats(NULL)) {
+        const uint32_t bad[4]={0,0,0,0};
+        if (pc_scene_execute(PC_SCENE_CLEAR,bad,1) ||
+            pc_scene_execute(PC_SCENE_CLEAR,bad,4) ||
+            pc_scene_execute(PC_SCENE_TARGET,bad,2) ||
+            pc_scene_execute(PC_SCENE_CLIP,bad,1)) return 1;
+        pc_scene_install(pc_scene_execute);
+        pgraph_d3d11_set_surface_callback(NULL);
+    } else pgraph_d3d11_set_surface_callback(choose_surface);
     pgraph_d3d11_set_stage_surface_callback(pc_vk_stage_display);
     pgraph_d3d11_set_present_surface_callback(choose_display);
     pgraph_d3d11_set_frame_end_callback(host_display);
@@ -717,9 +1118,13 @@ static int check_display(void)
 
 #include "vulkan_texture_bindings.inc"
 #include "vulkan_material_spans.inc"
+#include "vertex_library.inc"
 
 int main(int argc,char **argv)
 {
+    if (argc==3 && !strcmp(argv[1],"--vertex-library")) return check_vertex_library(argv[2]);
+    pc_vk_select_match();
+    if (pc_vk_match_stats(NULL)) fixture_match_begin();
     /* A refused pipeline has to reach the caller of that same draw here.
      * topspin_vulkan_pipeline covers the draws held back for the helpers. */
 #ifdef _WIN32
@@ -730,6 +1135,8 @@ int main(int argc,char **argv)
     int large=argc==2 && !strcmp(argv[1],"--display-1440");
     int display=large || (argc==2 && !strcmp(argv[1],"--display"));
     int prepared=argc==2 && !strcmp(argv[1],"--prepared");
+    int ordered=argc==2 && !strcmp(argv[1],"--vertex-order");
+    int flow=argc==2 && !strcmp(argv[1],"--flow");
     int dynamic=argc==2 && !strcmp(argv[1],"--dynamic");
     int bench=argc==2 && !strcmp(argv[1],"--packets-bench") ? 1 :
               argc==2 && !strcmp(argv[1],"--packets-bench-scalar") ? 2 : 0;
@@ -745,7 +1152,7 @@ int main(int argc,char **argv)
                   argc==2 && !strcmp(argv[1],"--materials-scalar") ? 2 :
                   argc==2 && !strcmp(argv[1],"--materials-observed") ? 3 : 0;
     const int scalar_materials=materials==2 || material_bench==2;
-    if(argc!=1 && !display && !prepared && !dynamic && !packets && !bindings &&
+    if(argc!=1 && !ordered && !flow && !display && !prepared && !dynamic && !packets && !bindings &&
        !materials && !material_bench) return 2;
 #ifdef _WIN32
     _putenv_s("RECOMP_PB_EXEC","1");
@@ -776,6 +1183,8 @@ int main(int argc,char **argv)
     }
     if(!pc_vk_open_canvas(logical_width,logical_height)) return 2;
     pgraph_d3d11_init();
+    if(ordered) return ordered_vertices();
+    if(flow) return control_flow();
     if(bench) return packet_benchmark(bench);
     if(material_bench) return material_benchmark(material_bench);
     if(display) return check_display();
@@ -793,13 +1202,13 @@ int main(int argc,char **argv)
         mesh(5,3,"prepared triangle",PC_VK_TRIANGLES,3);
         vertex_program_at(3,49);
         mesh(5,3,"relocated triangle",PC_VK_TRIANGLES,3);
-        printf("Vertex translations=%u meshes=%u\n",translations,mesh_draws);
-        if(translations!=(prepared?0u:2u) || mesh_draws!=2) ++failures;
-        unsigned before=translations;
+        printf("Vertex translations=%u meshes=%u\n",generated_programs(),mesh_draws);
+        if(generated_programs()!=(prepared?0u:2u) || mesh_draws!=2) ++failures;
+        unsigned before=generated_programs();
         /* A point sprite needs a distinct prologue and must never borrow the triangle program. */
         method(NV097_SET_POINT_SIZE,32);
         mesh(1,1,"prepared sized point fallback",PC_VK_POINTS,1);
-        if(translations!=before+1u) ++failures;
+        if(generated_programs()!=before+1u) ++failures;
         pgraph_d3d11_shutdown();
         return failures!=0;
     }
@@ -814,11 +1223,11 @@ int main(int argc,char **argv)
     method(NV097_SET_POINT_SIZE,32);
     immediate(1,1,"sized point");
     vertex_program(3);
-    uint32_t first=nv2a_vsh_program_hash();
+    uint32_t first=selected_program_hash();
     method(NV097_SET_TRANSFORM_PROGRAM_START,1);
-    if(first==nv2a_vsh_program_hash()) {puts("FAIL changed program start");++failures;}
+    if(first==selected_program_hash()) {puts("FAIL changed program start");++failures;}
     method(NV097_SET_TRANSFORM_PROGRAM_START,0);
-    if(first!=nv2a_vsh_program_hash()) {puts("FAIL restored program start");++failures;}
+    if(first!=selected_program_hash()) {puts("FAIL restored program start");++failures;}
     reject_shader=1;
     immediate(5,3,"transient shader failure triangle");
     if(reject_shader || mesh_draws) {puts("FAIL shader refusal did not select host fallback");++failures;}
@@ -836,9 +1245,9 @@ int main(int argc,char **argv)
     if(reject_pipeline || mesh_draws!=before_point) {puts("FAIL point pipeline refusal");++failures;}
     mesh(1,1,"programmable sized point",PC_VK_POINTS,1);
     vertex_program(4);
-    if(first==nv2a_vsh_program_hash()) {puts("FAIL changed vertex program identity");++failures;}
+    if(first==selected_program_hash()) {puts("FAIL changed vertex program identity");++failures;}
     vertex_program(3);
-    if(first!=nv2a_vsh_program_hash()) {puts("FAIL restored vertex program identity");++failures;}
+    if(first!=selected_program_hash()) {puts("FAIL restored vertex program identity");++failures;}
     immediate(5,3,"restored triangle");
     mesh(6,4,"strip rectangle",PC_VK_STRIP,4);
     mesh(7,4,"fan rectangle",PC_VK_FAN,4);

@@ -1,8 +1,7 @@
 /* Host ordering and wakeup for the command stream. djultra64.
  *
- * The mapped cursor is still visible to existing consumers. It is also the
- * release/acquire handoff for the completed command bytes. Do not introduce
- * a second cursor that could go stale at wrap or on a compatibility write.
+ * Each run uses one cursor pair, either private or mapped. Selection
+ * must precede creation of both threads and is final for their lifetime.
  */
 #include "pc_commands.h"
 #include "pc_frame_tag.h"
@@ -26,9 +25,38 @@
 #include <emmintrin.h>
 #endif
 
+static int private_port;
+static volatile uint32_t submitted, port_read;
+static _Atomic uint32_t completed_record;
+
+void pc_port_enable(void) { private_port=1; }
+int pc_port_active(void) { return private_port; }
+volatile uint32_t *pc_port_writer(void) { return &submitted; }
+volatile uint32_t *pc_port_reader(void) { return &port_read; }
+uint32_t pc_port_consumed(void) { return pc_commands_position(&port_read); }
+uint32_t pc_port_record(void) { return atomic_load_explicit(&completed_record,memory_order_acquire); }
+
+/* One writer. The CPU polls the low five bits of the record and the
+ * completed reference as a pair. Ignore duplicates and out-of-window
+ * references even across uint32_t rollover. */
+int pc_port_complete(volatile uint32_t *done, uint32_t issued,
+                     uint32_t record, uint32_t value)
+{
+    uint32_t current=pc_commands_position(done);
+    if (value-current-1u>=issued-current || ((record^value)&31u)) return 0;
+    atomic_store_explicit(&completed_record,record,memory_order_release);
+#if defined(_MSC_VER) && !defined(__clang__)
+    InterlockedExchange((volatile LONG *)done,(LONG)value);
+#else
+    __atomic_store_n(done,value,__ATOMIC_RELEASE);
+#endif
+    return 1;
+}
+
 static _Atomic(PcCommandRead) reader;
 static _Atomic int allow_wait, published, sleeping;
 static _Atomic uint32_t serial;
+static _Atomic uint64_t wait_notice;
 _Static_assert(sizeof serial == 4 && _Alignof(_Atomic uint32_t) >= 4,
                "the OS wait address must be a 32-bit aligned word");
 
@@ -57,7 +85,7 @@ uint32_t pc_commands_fence(uint32_t base)
 #else
     atomic_thread_fence(memory_order_seq_cst);
 #endif
-    return read_register(0xfd100410u) | 0x10000u;
+    return private_port ? 0x10000u : read_register(0xfd100410u) | 0x10000u;
 }
 
 uint32_t pc_commands_ticket(void)
@@ -88,6 +116,7 @@ void pc_commands_publish(volatile uint32_t *word, uint32_t address, uint32_t val
         *word = value;  /* dummy channel, unrecognised device or diagnostic fallback */
         return;
     }
+    if (private_port) word=&submitted;
     int tagged = pc_commands_tagging();
     if (tagged) {
         lock_tags();
@@ -101,6 +130,13 @@ void pc_commands_publish(volatile uint32_t *word, uint32_t address, uint32_t val
     if (tagged) unlock_tags();
     if (!atomic_load_explicit(&published, memory_order_relaxed))
         atomic_store(&published, 1);
+    /* The timer may expire even if there is no work. Only a completed
+     * PUT can start a command wake latency measurement. */
+    if (atomic_load_explicit(&sleeping, memory_order_relaxed)) {
+        uint64_t armed = PC_FRAME_NS_UNKNOWN;
+        uint64_t now = pc_commands_now();
+        atomic_compare_exchange_strong(&wait_notice, &armed, now);
+    }
     pc_commands_notify();
 }
 
@@ -115,9 +151,33 @@ uint32_t pc_commands_position(const volatile uint32_t *word)
 
 int pc_commands_wait(uint32_t ticket)
 {
+    return pc_commands_wait_timed(ticket, NULL);
+}
+
+int pc_commands_wait_timed(uint32_t ticket, uint64_t *published_ns)
+{
+    if (published_ns) *published_ns = 0;
     /* Other host services still require a periodic tick. If a producer is
      * racing into this window, either serial changes first or it wakes us. */
     if (!atomic_load(&published) || !atomic_load(&allow_wait)) return 0;
+    if (pc_commands_ticket() != ticket) return 1;
+#if defined(__x86_64__) || defined(_M_X64)
+    /* Only the first gap after new work can be a burst. No spinning
+     * on periodic idle ticks, even on a system with a broken clock. */
+    static _Thread_local uint32_t last_burst;
+    if (last_burst != ticket) {
+        last_burst = ticket;
+        const uint64_t begin = pc_commands_now();
+        for (unsigned i = 0; i < 128; ++i) {
+            for (unsigned j = 0; j < 8; ++j) {
+                _mm_pause();
+                if (pc_commands_ticket() != ticket) return 1;
+            }
+            if (pc_commands_now() - begin >= 24000) break;
+        }
+    }
+#endif
+    atomic_store(&wait_notice, PC_FRAME_NS_UNKNOWN);
     atomic_store(&sleeping, 1);
     int okay = 1;
     if (atomic_load(&serial) == ticket) {
@@ -133,6 +193,9 @@ int pc_commands_wait(uint32_t ticket)
 #endif
     }
     atomic_store(&sleeping, 0);
+    uint64_t notice = atomic_exchange(&wait_notice, 0);
+    if (published_ns && notice != PC_FRAME_NS_UNKNOWN && pc_commands_ticket() != ticket)
+        *published_ns = notice;
     return okay;
 }
 
@@ -340,6 +403,8 @@ static int append_range(uint32_t begin, uint32_t end)
     return 1;
 }
 
+#include "pc_command_batch.inc"
+
 static void attach_marks(uint32_t previous, uint32_t value)
 {
     uint32_t at = previous & 0x0fffffffu, put = value & 0x0fffffffu;
@@ -358,7 +423,7 @@ static void attach_marks(uint32_t previous, uint32_t value)
         (mark_count && owner != (uintptr_t)&tag_producer)) broken = 1;
     incarnation = epoch;
     const PcFrameTag *deferred = NULL;
-    int addressed = 0;
+    int addressed = 0, wrapped = 0;
     for (unsigned i = 0; i < mark_count && !broken; ++i) {
         TagMark *m = &pending[i];
         /* A leading MARK_NEXT starts at the previous PUT. Once a precise
@@ -373,6 +438,9 @@ static void attach_marks(uint32_t previous, uint32_t value)
             /* The old interval includes the jump word itself. */
             if (allocation(next, 4) != epoch || allocation(m->reset, 4) != epoch ||
                 !append_range(at, next + 4)) broken = 1;
+            if (!broken) batch_append(previous & 0x0fffffffu,next+4,epoch,wrapped);
+            previous=m->reset;
+            wrapped=1;
             ++wrap;
             at = m->reset;
         } else {
@@ -395,7 +463,13 @@ static void attach_marks(uint32_t previous, uint32_t value)
         invalid_before = written = start;
         pc_frame_tag_init(&active);
         owner = 0;
-    } else if (deferred) active = *deferred;
+        batch_drop();
+    } else {
+        batch_append(previous & 0x0fffffffu,put,epoch,wrapped);
+        if (deferred) active = *deferred;
+    }
+    if (private_port && batch.pending)
+        atomic_store_explicit(&batch.queued_bytes,batch.pending->used,memory_order_relaxed);
     last_put = put;
     mark_count = broken = 0;
     mark_epoch = 0;
@@ -422,6 +496,12 @@ uint32_t pc_commands_snapshot(const volatile uint32_t *put, uint32_t get)
     if (p == get || !pc_commands_tagging()) return p;
     lock_tags();
     p = pc_commands_position(put) & 0x0fffffffu;
+    p = batch_acquire(get,p);
+    if (private_port && batch.pending) {
+        atomic_store_explicit(&batch.queued_bytes,batch.pending->used,memory_order_relaxed);
+        /* Do not consume the tags of a newer publication on resumption. */
+        if (p!=last_put) { unlock_tags(); return p; }
+    }
     snapshot_end = written;
     if (!get || p != last_put) pc_commands_skip();
     else if (tag_consumed < invalid_before) {

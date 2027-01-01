@@ -1,0 +1,391 @@
+{
+  "Textures/Tex.pak": {
+    "sha256": "bec69274131c0a627bcf68becfaab9e939e6b9be258956bb25bb6f7249f3c6b3",
+    "textures": {
+      "e7c43836c311af04ae2611f1064fd83a1c91d2981aaf9f6c25bbe108c9e161f2": [
+        "",
+        5349144,
+        10960
+      ]
+    }
+  },
+  "Wads/PlayerCreatorMaleCloth.wad": {
+    "sha256": "120712918865ecee5b98328aa637aedf8f4ee303451eeaf4a3b8bc78b3b614a5",
+    "textures": {
+      "030cecf80f3f8d0322bfc5ce211e7214b9d16258ac3c2663a689ce0fa90f9ed7": [
+        "media/playercreatorpart/male/cloth/top/top_00/diff_00/24000_m_a_t_comp.dds",
+        128,
+        349440
+      ],
+      "04a6c830163ef3774692cea0097cd1553bd0e0e264408b1671b1bab56b0bc251": [
+        "media/playercreatorpart/male/cloth/short/short_02/diff_00/16000_m_r_b_wova.dds",
+        128,
+        174592
+      ],
+      "088e6d5811efd4251a5965f0a31017b8299a7393d7ca500061459755622f9f0a": [
+        "media/playercreatorpart/male/cloth/socks/socks_00/diff_00/6000_diffus_chsstt.dds",
+        128,
+        10880
+      ],
+      "141c26cf23216e5be66f82ba4310f89ed2d5e140a28445853d351a2854071975": [
+        "media/playercreatorpart/male/cloth/shoes/shoes_01/diff_00/0000_m_g_s_sblck.dds",
+        128,
+        43648
+      ],
+      "190a3c98ad50e32fb6ccda25ff073dad3e9ec456e27c82a604186305bd00301a": [
+        "media/playercreatorpart/male/cloth/top/top_01/diff_00/4000_m_a_t_comp.dds",
+        128,
+        349440
+      ],
+      "2228b5915fa31fc2bb6305416c90dfdafd061b38414721a60e201a1435b66f98": [
+        "media/playercreatorpart/male/cloth/short/short_03/diff_00/10000_m_p_b_micha.dds",
+        128,
+        87296
+      ],
+      "2c3c2e66863e2a0eb6cab2abef42e33c905028bcdc003fc44167bae05befdc71": [
+        "media/playercreatorpart/male/cloth/top/top_00/diff_00/15000_m_y_t_1485.dds",
+        128,
+        349440
+      ],
+      "3253f6625cf651cbf8a6b25af40d7b7a85fb79109542b1e0fc4d020fdd1b9d60": [
+        "media/playercreatorpart/male/cloth/short/short_02/diff_00/14000_m_o_b_trenc.dds",
+        128,
+        174592
+      ],
+      "3d75dfb8b882b0d74f2de0c0efcfa230911fdc59fdff66192936f2480308f75e": [
+        "media/playercreatorpart/male/cloth/shoes/shoes_01/diff_00/5000_m_r_s_gj.dds",
+        128,
+        43648
+      ],
+      "46fd674a23c2f1e0be6ae6824f6e63c38ba5ce3fbdd4d12868d9be7b1591372a": [
+        "media/playercreatorpart/male/cloth/top/top_01/diff_00/2000_m_y_t_237r.dds",
+        128,
+        349440
+      ],
+      "5145daad017d6726993a30b6650166e2fb1d30cfa2e5fe0ccd1ea3ff9f8953fa": [
+        "media/playercreatorpart/male/cloth/short/short_02/diff_00/7000_m_a_b_comps.dds",
+        128,
+        174592
+      ],
+      "57ec3909fa58ea8e67b8a9da4f8ba29d3d260d60fd2fa45b351b7a1f9ffd9648": [
+        "media/playercreatorpart/male/cloth/top/top_00/diff_00/21000_m_p_t_tommy.dds",
+        128,
+        349440
+      ],
+      "59409c0fe93d993fa347011889b4bdcfaf99c5a1e2487d968622faab799a528d": [
+        "media/playercreatorpart/male/cloth/short/short_02/diff_00/21000_m_g_ch_eap01.dds",
+        128,
+        174592
+      ],
+      "5fef286615512b95e39d286833a575de43ae10566bef0f32af9ae8054a4d3420": [
+        "media/playercreatorpart/male/cloth/top/top_00/diff_00/10000_m_y_t_1458.dds",
+        128,
+        349440
+      ],
+      "71fdb165c23a9715cb922b90e3d25714f014ebe368d91e4bbf2c7b7b82ff7734": [
+        "media/playercreatorpart/male/cloth/short/short_03/diff_00/4000_m_w_b_sidpi.dds",
+        128,
+        87296
+      ],
+      "7d2feee0155521051dfc3ed184026e4664e2d903fc63c09560fd0f92c0cd1a15": [
+        "media/playercreatorpart/male/cloth/top/top_01/diff_00/8000_m_p_t_neal.dds",
+        128,
+        349440
+      ],
+      "8de0cc094cd72dca24b7e13965d35e83a2fab8afd3c7520854e3a5c08bc37603": [
+        "media/playercreatorpart/male/cloth/top/top_00/diff_00/44000_m_g_ch_band1.dds",
+        128,
+        349440
+      ],
+      "9808fe0eba06caad18bc2e0ec801a3c230291ddd9c34b6f7f30d7a47417764b7": [
+        "media/playercreatorpart/male/cloth/top/top_00/diff_00/51000_m_r_t_chang.dds",
+        128,
+        349440
+      ],
+      "99ccce23448a1d9ddd89827785af93d57d659878176722deda865171cb21910a": [
+        "media/playercreatorpart/male/cloth/top/top_00/diff_00/16000_m_y_t_1486.dds",
+        128,
+        349440
+      ],
+      "a342731b563b2db7349ac5c0da07a2b4aa2ac48486d0409d3bb57abb3f63a4df": [
+        "media/playercreatorpart/male/cloth/top/top_00/diff_00/32000_m_p_t_nelso.dds",
+        128,
+        349440
+      ],
+      "deb699c52a816591c281dd0e2add02b02054d188dad442bb2400c4ca1602659f": [
+        "media/playercreatorpart/male/cloth/short/short_03/diff_00/12000_m_p_b_tcspw.dds",
+        128,
+        87296
+      ],
+      "df5791485f233f931068616ef7dacf4cf5d0b7a39cfae728436524305fd3e2f7": [
+        "media/playercreatorpart/male/cloth/short/short_02/diff_00/8000_m_a_b_unk.dds",
+        128,
+        174592
+      ],
+      "e18c2db3fd08c3020b07a327da509d315975e66c4caeff1c3e76eed56fdd81fc": [
+        "media/playercreatorpart/male/cloth/short/short_03/diff_00/19000_m_g_ch_jean1.dds",
+        128,
+        87296
+      ],
+      "ecf844deb9c9c1626e26adb4935c427dde80005559636d74a9ae723e2dc8f6ad": [
+        "media/playercreatorpart/male/cloth/short/short_03/diff_00/13000_m_p_b_tyler.dds",
+        128,
+        87296
+      ],
+      "f34755e6b2a710ea8b87bfd2a448a0c525ac69dfa9c032e9f3159b7f01f2a69b": [
+        "media/playercreatorpart/male/cloth/top/top_01/diff_00/7000_m_k_t_birm2.dds",
+        128,
+        349440
+      ]
+    }
+  },
+  "Wads/PlayerCreatorMaleHairCut.wad": {
+    "sha256": "f2b2c8bfd27616d756f009fc5967cb29723be222764fd8bcece46c1861f7b0da",
+    "textures": {
+      "063d0320a42100b88424bb8641af511147fc95071a6fdd2ec21db81e9c3b45c7": [
+        "media/playercreatorpart/male/haircut/haircut_03/diff_06/0010_bandana_cheveux.dds",
+        128,
+        43728
+      ],
+      "1b5cf431772f5194de13d2cd38090790cb70f56b786da3d3942d76693069a602": [
+        "media/playercreatorpart/male/haircut/haircut_05/spec_00/0020_ivan_chev_s.dds",
+        128,
+        174080
+      ],
+      "3bc5e427cbff58b77fdef69c74029b56e64fad4f4ca0c05a2e85701ca4b3f3fa": [
+        "media/playercreatorpart/male/haircut/haircut_12/diff_00/0020_hc12_chev_d.dds",
+        128,
+        174800
+      ],
+      "54e012dbe43149669ba35d4165467d3baf4528396d2e439af72edec698293f7e": [
+        "media/playercreatorpart/male/haircut/haircut_03/diff_05/0010_bandana_cheveux_meche03.dds",
+        128,
+        10960
+      ],
+      "5fd3f36e6f1ff7c6923218685936dd2448a47323154828a0b42d13c7907d2bf0": [
+        "media/playercreatorpart/male/haircut/haircut_08/diff_00/0010_chev_k2_d.dds",
+        128,
+        174080
+      ],
+      "5ff1321695a6bd6330d87a7d8e463d6c76548ef1829ea7e6a5da8e6e232eff67": [
+        "media/playercreatorpart/male/haircut/haircut_12/refl_00/0020_hc12_chev_e.dds",
+        128,
+        2720
+      ],
+      "6d0d169d211d25faca3fb34ae128cc361262cae719af5401bfe76cb147ac4ad8": [
+        "media/playercreatorpart/male/haircut/haircut_03/diff_04/0010_bandana_cheveux_meche01.dds",
+        128,
+        43728
+      ],
+      "6ffc45d854fd146b970170885ce636b0f3238fe577c57a1b6009d21269fea351": [
+        "media/playercreatorpart/male/haircut/haircut_03/diff_02/0010_bandana_cheveux_top.dds",
+        128,
+        10960
+      ],
+      "7384191767457b1de6233412e052939326aac825d2f45f7c82d1bda7d5f7fa1b": [
+        "media/playercreatorpart/male/haircut/haircut_08/refl_00/0010_chev_k2_e.dds",
+        128,
+        2744
+      ],
+      "753420e322778e46eb5ffad448b913a8dd1bebafcba0dce6add6732107b24a07": [
+        "media/playercreatorpart/male/haircut/haircut_03/diff_03/0010_bandana_cheveux_meche04.dds",
+        128,
+        10960
+      ],
+      "a8aca5f123fe4325ac2d5d1cee65c448bc9a3eaebaaf01975f800f6f44c8a5f7": [
+        "media/playercreatorpart/male/haircut/haircut_03/diff_00/0010_bandana_meche_top_01.dds",
+        128,
+        10960
+      ],
+      "ad7a1741773218efbff8d6718413a7b7e9748053ace5f1cf083b60828b4bc57e": [
+        "media/playercreatorpart/male/haircut/haircut_11/diff_01/0000_mech_11_d.dds",
+        128,
+        21872
+      ],
+      "c209ebf1d29e4def76d3cb15e34cc43281e7cfbfe23abc2b886f46eb5c6eabeb": [
+        "media/playercreatorpart/male/haircut/haircut_08/spec_01/0030_mch_k2_s.dds",
+        128,
+        43728
+      ],
+      "c5bb3f745aa4e967af6b2087fceafcfba095965d6545a064917e6bdb94cb01ba": [
+        "media/playercreatorpart/male/haircut/haircut_08/diff_01/0010_mch_k2_d.dds",
+        128,
+        43728
+      ],
+      "df69a60b0beb506af710ff395789f93da64aed07a128e303994b56890c82866c": [
+        "media/playercreatorpart/male/haircut/haircut_11/spec_02/default.dds",
+        128,
+        21872
+      ],
+      "ea74eb694def90b4aafc2ce52bd48a9cf23d35663384443b2f7d87b24af44c69": [
+        "media/playercreatorpart/male/haircut/haircut_11/diff_02/0000_mecc_11_d.dds",
+        128,
+        87408
+      ],
+      "fe68b8065f319ee136269e99cb52a5106e87d0d867f6ee9c2ca686db4a40c4f8": [
+        "media/playercreatorpart/male/haircut/haircut_11/diff_00/0000_calott_11_d.dds",
+        128,
+        87408
+      ]
+    }
+  },
+  "Wads/PlayerCreatorPart.wad": {
+    "bases": {
+      "037a82866e553c7c8f8648103a626a0b6b7bc60e5228e0bee32131aa8ef1e515": "d40d84ed5c6b8b31b0f2165c0db17b9c62fb1f6e431f6a394e41682d6841f00c",
+      "1c6ec9d11beeb027e36297ce63449fc73d915eb57f3c2c79004266463e106720": "5523ce1aebfd44e535cb3df382cf0b20242db706c215c2fd3de903f657b4aff9",
+      "3379fd9f7da54fc8b2b2f0a6b9b5b09b519f6bf2d5c63cf0bf9e0ee2c53ee906": "8265fd3a09abb96774a9472d386c9a1a647f38fa549fe2ab577dc166cdaaa243",
+      "38a10c6942a18bb3529990cbedada700736a91c924f6a87e7eaee9ed103e8e81": "77129d12b4915ee3aad9be21df48c54c7f369c4c2d97e31595e4fcf3898ec1d2",
+      "4d264073056e4002d30254a3d10410c74c13dd6e4f0a76836042d1fa318a7e2d": "c489a642d4fcf7392ec845b2d6d65d0695331c9ee55ea8fe9b3d01d76e4db85b",
+      "89c43a40088822047cb9e7073f9b7099b66dee090d29fb2499294e9e1f8fb43c": "77129d12b4915ee3aad9be21df48c54c7f369c4c2d97e31595e4fcf3898ec1d2",
+      "d23f3949de82d5e68a05a1812b7f4545b860e176146f72b1a5cdff41f336b105": "98d2aea20493edfd3e422ec339e0e83f7c2c94e14520bfb7fa181139aa5f420d"
+    },
+    "sha256": "f4765fe6b5b69a3ae98b33510bc71befb8fab048d661c132aa820a304ddc4c28",
+    "textures": {
+      "5523ce1aebfd44e535cb3df382cf0b20242db706c215c2fd3de903f657b4aff9": [
+        "media/playercreatorpart/male/player/membre/diff_00/2040_m_peau_membres_nordique05.dds",
+        128,
+        349440
+      ],
+      "77129d12b4915ee3aad9be21df48c54c7f369c4c2d97e31595e4fcf3898ec1d2": [
+        "media/playercreatorpart/male/player/head/eyes/eyes_00/diff_00/0090_oeil_ma.dds",
+        128,
+        2560
+      ],
+      "8265fd3a09abb96774a9472d386c9a1a647f38fa549fe2ab577dc166cdaaa243": [
+        "media/playercreatorpart/male/player/head/eyes/eyes_00/diff_00/0080_oeil_ma.dds",
+        128,
+        2560
+      ],
+      "98d2aea20493edfd3e422ec339e0e83f7c2c94e14520bfb7fa181139aa5f420d": [
+        "media/playercreatorpart/male/player/head/eyes/eyes_00/diff_00/0250_oeil_v.dds",
+        128,
+        2560
+      ],
+      "c489a642d4fcf7392ec845b2d6d65d0695331c9ee55ea8fe9b3d01d76e4db85b": [
+        "media/playercreatorpart/male/player/body/refl_00/2000_nordiq_00_e.dds",
+        128,
+        2688
+      ],
+      "d40d84ed5c6b8b31b0f2165c0db17b9c62fb1f6e431f6a394e41682d6841f00c": [
+        "media/playercreatorpart/male/player/head/eyes/eyes_00/diff_00/0150_oeil_bl.dds",
+        128,
+        2560
+      ]
+    }
+  },
+  "Wads/Players/Kuerten01.wad": {
+    "sha256": "a4b9873f6c57d71afdcd6b1780c6d77647d6a051c51aecd6fd40732b4ff0e0d0",
+    "textures": {
+      "50bb33d48fb5a17719f6e6bc367c301ce419f07d52e6c8dde674508f3ad12525": [
+        "media/gamepart/players/kuerten01/textures/tex.pak",
+        281300,
+        174080
+      ]
+    }
+  },
+  "Wads/Players/MADID0200.wad": {
+    "sha256": "1933c78cf8bb57ca8423f7bda0ce522af770504c3cebbdeea934b158f0f93f50",
+    "textures": {
+      "9843fd368ef475c0f8857f1c739ded578557e07539e8e891d46b89c9bdd76255": [
+        "media/gamepart/players/madid0200/textures/tex.pak",
+        350316,
+        87408
+      ]
+    }
+  },
+  "Wads/Players/MGENE1600.wad": {
+    "sha256": "b94ef225c3e0db4ddbf5461f5d94611c06960c13746025c796598afbfb28b100",
+    "textures": {
+      "38723a2e5e8a17aa7950dc008209944e898f69a7bd10a23c839d341e935fd5ca": [
+        "media/gamepart/players/mgene1600/textures/tex.pak",
+        2361060,
+        128
+      ],
+      "d0c407f37522f16a1418906f9500b230f228b3d08168e20e2b3e07ebcefcf82f": [
+        "media/gamepart/players/mgene1600/textures/tex.pak",
+        356020,
+        2744
+      ]
+    }
+  },
+  "Wads/Players/MREEB0000.wad": {
+    "sha256": "e774f1995b37fa464777e00f08a25487729f9897c4b7d081c05ec9d79485b5b4",
+    "textures": {
+      "60a19ca6a8bcc53c96a6d736e70949d8ccc7c2275fe74d600acc0a87b5793326": [
+        "media/gamepart/players/mreeb0000/textures/tex.pak",
+        2128032,
+        43728
+      ],
+      "f59ebc9c5613905459b13ae4be40258e6abc2c94c706661e422dfbeb575d5db1": [
+        "media/gamepart/players/mreeb0000/textures/tex.pak",
+        2269872,
+        2744
+      ]
+    }
+  },
+  "Wads/Players/MYONE0200.wad": {
+    "sha256": "4486357ebd53f0e95c5e8c2e24e24d5777b373a510231b478c8275df05ad9e4a",
+    "textures": {
+      "15cd94ee337c65e241399fbdd4683d3f4a1f40a7f4585c76caf4dd24e6b79ddc": [
+        "media/gamepart/players/myone0200/textures/tex.pak",
+        1783920,
+        43728
+      ],
+      "2e68b38b3862ae88fc7a6b10970574863fa3cf12f884e570272970b37d656ea4": [
+        "media/gamepart/players/myone0200/textures/tex.pak",
+        1259504,
+        43728
+      ],
+      "7ee266d7efea09e08cd38d8c4f88017e5e4b6a3172fc0a3a4e2eddd0a5c35aa2": [
+        "media/gamepart/players/myone0200/textures/tex.pak",
+        721608,
+        2720
+      ],
+      "87ac037e6f1bf617db696fa6b5e345fdacb46328863bbc8e59ab1484effd118f": [
+        "media/gamepart/players/myone0200/textures/tex.pak",
+        1303232,
+        87408
+      ],
+      "e3db408f946bd7085681228546e09902a5dd8ddab32b46a2794347ead069bab3": [
+        "media/gamepart/players/myone0200/textures/tex.pak",
+        1922992,
+        174800
+      ]
+    }
+  },
+  "Wads/Players/WGENE1000.wad": {
+    "sha256": "406d47cd2d29cc74b0253be177d8edae84b02454985be55dfa17d93f34580216",
+    "textures": {
+      "6966e081c0036d4647de772d46137b6979edc4d9c9001be40c5648556414fb96": [
+        "media/gamepart/players/wgene1000/textures/tex.pak",
+        466184,
+        174800
+      ]
+    }
+  },
+  "Wads/Players/WPRIN0400.wad": {
+    "sha256": "274f1aa418548ab4c4fb5a92ad5c21ffc2c3531fd99c04106866c624ff41ce31",
+    "textures": {
+      "870b53ab9db7af50471d9cb83d0698fded1f997000864c3dfd3018feea3d38e9": [
+        "media/gamepart/players/wprin0400/textures/tex.pak",
+        710948,
+        5488
+      ]
+    }
+  },
+  "Wads/Players/WangXXX00.wad": {
+    "sha256": "062b73501c22daee1300b73606b8195e2105e66c2577090c7fe0f065ee29e18e",
+    "textures": {
+      "beb88bd6b8a33ad8c3efe33387d4cc108451c416d1f7a501420b17aac9c46b74": [
+        "media/gamepart/players/wangxxx00/textures/tex.pak",
+        653808,
+        2560
+      ],
+      "e2afad68165fc2b1e239d8e2cb2cce2cb44e5b8045d3707a50dbf1f279f749c9": [
+        "media/gamepart/players/wangxxx00/textures/tex.pak",
+        361432,
+        10952
+      ]
+    }
+  }
+}

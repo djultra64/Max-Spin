@@ -1,5 +1,8 @@
 /* Full represented guest CPU/fenv preserved around observations. djultra64. */
 #include "actor_draw_hooks.h"
+#ifdef TOPSPIN_MATCH_SCENE
+#include "match_scene.h"
+#endif
 #include "visual_pb_hooks.h"
 #include "scene_rate_hooks.h"
 #ifndef RECOMP_GENERATED_CODE
@@ -46,9 +49,30 @@ extern void sub_000F1A30_vadb_original(void);
 void sub_000F1A30(void){uint32_t owner=g_ecx;topspin_motion_actors(owner,g_esp,1);call_original(0xf1a30,sub_000F1A30_vadb_original);topspin_motion_actors(owner,0,0);}
 WRAP(sub_00074B90,0x74b90)
 extern void sub_00146320_vadb_original(void);
-void sub_00146320(void){int token=topspin_motion_body(g_ecx,g_esp);call_original(0x146320,sub_00146320_vadb_original);topspin_motion_body_end(token);}
+void sub_00146320(void)
+{
+#ifdef TOPSPIN_MATCH_SCENE
+    uint32_t previous=topspin_scene_actor(g_ecx);
+#endif
+    int token=topspin_motion_body(g_ecx,g_esp);
+    call_original(0x146320,sub_00146320_vadb_original);
+    topspin_motion_body_end(token);
+#ifdef TOPSPIN_MATCH_SCENE
+    topspin_scene_actor(previous);
+#endif
+}
 WRAP(sub_000857C0,0x857c0)
+#ifdef TOPSPIN_MATCH_SCENE
+extern void sub_00086A00_vadb_original(void);
+void sub_00086A00(void)
+{
+    uint32_t previous=topspin_scene_mesh(g_ecx);
+    call_original(0x86a00,sub_00086A00_vadb_original);
+    topspin_scene_mesh(previous);
+}
+#else
 WRAP(sub_00086A00,0x86a00)
+#endif
 /* The bones of one mesh. */
 extern void sub_00074520_vadb_original(void);
 void sub_00074520(void){topspin_motion_palette(g_esp);call_original(0x74520,sub_00074520_vadb_original);}

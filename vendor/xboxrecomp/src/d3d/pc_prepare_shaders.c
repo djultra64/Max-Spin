@@ -13,16 +13,7 @@
 
 #define MAX_PROGRAMS 1024u
 static Nv2aVshInstruction code[NV2A_VSH_SLOTS];
-static uint32_t revision;
 static char hlsl[96*1024];
-
-/* Supply the same read-only upload view as the live renderer. */
-const Nv2aVshInstruction *nv2a_vsh_program_data(uint32_t *version,uint32_t *start)
-{
-    *version=revision;
-    *start=0;
-    return code;
-}
 
 static int read_program(void)
 {
@@ -32,7 +23,7 @@ static int read_program(void)
     if(fread(code,sizeof code[0],count,stdin)!=count) return 0;
     for(uint32_t i=0;i<count;++i)
         if(code[i][0] || (code[i][3]&1u)!=(i+1u==count)) return 0;
-    ++revision;
+    for(uint32_t i=0;i<count;++i) nv2a_vsh_set_instruction(i,code[i]);
     return 1;
 }
 
@@ -43,7 +34,9 @@ int main(int argc,char **argv)
     shaderc_compiler_t compiler=NULL;
     shaderc_compile_options_t options=NULL;
     int status=2;
-    if(argc!=2 || strcmp(argv[1],"--prepare-vertices")) return 2;
+    if(argc!=2) return 2;
+    const int match=!strcmp(argv[1],"--prepare-match");
+    if(!match && strcmp(argv[1],"--prepare-vertices")) return 2;
 #ifdef _WIN32
     if(_setmode(_fileno(stdin),_O_BINARY)<0) return 2;
 #endif
@@ -53,8 +46,8 @@ int main(int argc,char **argv)
     for(uint32_t i=0;i<count;++i) {
         if(!read_program()) goto done;
         PcVertexKey key;
-        uint32_t inputs=nv2a_vsh_inputs_used(NULL);
-        size_t length=pc_vertex_key(&key,inputs,code,NV2A_VSH_SLOTS),bytes=0;
+        uint32_t inputs=match?pc_match_vertex_info(NULL,NULL):nv2a_vsh_inputs_used(NULL);
+        size_t length=(match?pc_match_vertex_key:pc_vertex_key)(&key,inputs,code,NV2A_VSH_SLOTS),bytes=0;
         if(!length) goto done;
         uint32_t *hit=vkc_spirv_load((const char *)&key,length,1,&bytes);
         if(hit) {
@@ -62,7 +55,7 @@ int main(int argc,char **argv)
             ++reused;
             continue;
         }
-        int n=nv2a_vsh_emit_hlsl(hlsl,sizeof hlsl,NULL);
+        int n=(match?pc_match_vertex_shader:nv2a_vsh_emit_hlsl)(hlsl,sizeof hlsl,NULL);
         if(n<=0) { ++skipped; continue; }
         if(!compiler) compiler=shaderc_compiler_initialize();
         if(!options) options=pc_hlsl_options();

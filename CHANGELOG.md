@@ -2,6 +2,26 @@
 
 Notable changes to Max Spin. Dates are GitHub publication dates (UTC).
 
+## [0.4.0] - Unreleased
+
+### Added
+
+- Windows and Linux share a two-list men's Exhibition singles selector,
+  comparison stars, player names and flags loaded from the player's own game.
+- Additive athlete patches can supply two outfits per player in slots 1–16.
+  Both platforms validate and reconstruct the same resources at session start.
+  The next start can reuse the validated roster when its inputs match.
+- RecompLauncher continues to use Open Mods Folder for manual ZIP extraction.
+
+### Fixed
+
+- Extended the menu stripes and the Exhibition introduction bar to the frame
+  edges and corrected the venue video bounds.
+- Kept disc UI reads compatible with Windows session validation.
+- Fixed Windows error 74 when starting a match with the roster locked.
+- Check the Linux game and setup libraries against the declared glibc minimum
+  during packaging.
+
 ## [0.3.1] - 2026-12-26
 
 ### Fixed

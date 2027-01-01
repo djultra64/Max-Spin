@@ -16,6 +16,7 @@
 extern ptrdiff_t g_xbox_mem_offset;
 extern void __real_sub_0002CF60(void);
 void __wrap_sub_0002CF60(void);
+extern void menu_selector_update(uint32_t scene, int modal);
 
 enum { MAX_SCENES = 128, MAX_LINES = 2000, NAME = 48, TEXT = 1024 };
 
@@ -177,6 +178,14 @@ void __wrap_sub_0002CF60(void)
     static int enabled = -1;
     static unsigned long long updates;
     __real_sub_0002CF60();
+    if (getenv("MAXSPIN_SELECTOR_A")) {
+        uint32_t active=word(word(MANAGER_PTR)+MANAGER_ACTIVE);
+        uint8_t modal=0;
+        guest(word(UI_PTR)+UI_MODAL,&modal,1);
+        char current[NAME];
+        name(word(active+SCENE_NAME),current);
+        menu_selector_update(!strcmp(current,"newplayerselect")?active:0,modal);
+    }
     if (enabled < 0) {
         const char *value = getenv("TOPSPIN_SCENE_TRACE");
         enabled = value && !strcmp(value, "1");

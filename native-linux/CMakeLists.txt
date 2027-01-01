@@ -233,7 +233,7 @@ target_include_directories(topspin_vulkan_pc_draw PRIVATE "${SDK}/src" "${SDK}/s
 target_link_libraries(topspin_vulkan_pc_draw PRIVATE xbox_nv2a xbox_d3d8 SDL3::SDL3 ${TOPSPIN_MATH_LIBRARY})
 target_link_options(topspin_vulkan_pc_draw PRIVATE "-Wl,--wrap=xbox_GetD3DDevice"
     "-Wl,--wrap=d3d8_combiners_generate_hlsl" "-Wl,--wrap=vkCreateGraphicsPipelines")
-add_executable(topspin_vulkan_pc_commands EXCLUDE_FROM_ALL tests/vulkan_pc_commands.c
+add_executable(topspin_vulkan_pc_commands EXCLUDE_FROM_ALL tests/vulkan_pc_commands.c src/match_scene.c
     tests/geometry_scan.c tests/texture_bindings.c
     "${SDK}/src/kernel/nv2a_vsh_interp.c"
     "${SDK}/src/kernel/nv2a_vsh_cpu.c" "${SDK}/src/kernel/nv2a_rhw_rebase.c"
@@ -244,6 +244,8 @@ target_link_libraries(topspin_vulkan_pc_commands PRIVATE xbox_nv2a xbox_d3d8 ${T
 target_link_options(topspin_vulkan_pc_commands PRIVATE "-Wl,--wrap=d3d8_Nv2aProgramDraw"
     "-Wl,--wrap=nv2a_pb_exec_method"
     "-Wl,--wrap=nv2a_vsh_emit_hlsl" "-Wl,--wrap=nv2a_vsh_run_ready"
+    "-Wl,--wrap=nv2a_vsh_program_hash" "-Wl,--wrap=nv2a_vsh_inputs_used"
+    "-Wl,--wrap=pgraph_d3d11_method" "-Wl,--wrap=pc_match_vertex_run" "-Wl,--wrap=d3d8_combiners_generate_hlsl"
     "-Wl,--wrap=vkCmdCopyImage" "-Wl,--wrap=vkCmdBlitImage" "-Wl,--wrap=vkQueueSubmit"
     "-Wl,--wrap=pc_vk_draw_mesh" "-Wl,--wrap=vkCreateShaderModule"
     "-Wl,--wrap=vkCreateGraphicsPipelines")
@@ -385,6 +387,7 @@ set_property(CACHE TOPSPIN_IMAGE PROPERTY STRINGS ${TOPSPIN_IMAGE_NAMES})
 set(TOPSPIN_ADDITIONAL_IMAGES "" CACHE STRING "Additional whitelisted images to build")
 include(cmake/FrameQueue.cmake)
 include(cmake/CommandProducers.cmake)
+include(cmake/MatchScene.cmake)
 include(cmake/TrainingPan.cmake)
 function(topspin_add_image image target_name)
     set(TOPSPIN_IMAGE "${image}")
@@ -395,6 +398,9 @@ function(topspin_add_image image target_name)
     endif()
     topspin_frame_queue("${image}" GENERATED)
     topspin_command_producers("${image}" GENERATED)
+    if(image STREQUAL "game")
+        topspin_match_scene(GENERATED)
+    endif()
     set(training_pan FALSE)
     if(image STREQUAL "training")
         topspin_training_markers(GENERATED training_pan pan)
@@ -446,7 +452,8 @@ function(topspin_add_image image target_name)
     topspin_port_adapter(${target_name} "${image}" "${image_digest}")
     if(image STREQUAL "game")
         target_sources(${target_name} PRIVATE src/game_loading_hooks.c src/loading_layout.c)
-        target_sources(${target_name} PRIVATE src/scene_rate_hooks.c src/scene_rate_adapter.c)
+        target_sources(${target_name} PRIVATE src/scene_rate_hooks.c src/scene_rate_adapter.c src/match_scene.c)
+        target_compile_definitions(${target_name} PRIVATE TOPSPIN_MATCH_SCENE=1)
         target_compile_definitions(${target_name} PRIVATE TOPSPIN_SCENE_RATE=1)
         # The director is a same-file call and uses the pipeline's manual route.
         # The first two lines only observe. The third serves the opt-in loading path,
@@ -481,7 +488,7 @@ function(topspin_add_image image target_name)
         target_link_options(${target_name} PRIVATE "-Wl,--wrap=sub_0009E4E0" "-Wl,--wrap=sub_000CCE50" "-Wl,--wrap=sub_0015B180" "-Wl,--wrap=sub_00161650" "-Wl,--wrap=sub_000A67D0")
         target_link_options(${target_name} PRIVATE "-Wl,--wrap=sub_00162700" "-Wl,--wrap=sub_00155A80" "-Wl,--wrap=sub_000C98F0" "-Wl,--wrap=sub_0004CB00" "-Wl,--wrap=sub_0004C820" "-Wl,--wrap=sub_00137BA0" "-Wl,--wrap=sub_00137B80" "-Wl,--wrap=sub_0013B840")
         # Opt-in TOPSPIN_SCENE_TRACE=1: focused scene and popups drawn above it.
-        target_sources(${target_name} PRIVATE src/menu_scene_stack_trace.c)
+        target_sources(${target_name} PRIVATE src/menu_scene_stack_trace.c src/menu_selector.c)
         target_link_options(${target_name} PRIVATE "-Wl,--wrap=sub_0002CF60")
     elseif(image STREQUAL "training" OR image STREQUAL "online")
         target_sources(${target_name} PRIVATE src/selector_video_hooks.c)

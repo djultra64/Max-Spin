@@ -3,6 +3,9 @@
  * that updates the match. Another one finds an empty state, writes no line and
  * is counted. Own work: djultra64. */
 #include "scene_rate_hooks.h"
+#ifdef TOPSPIN_MATCH_SCENE
+#include "match_scene.h"
+#endif
 #include "pc_frame_queue.h"
 #include "kernel/pc_frame_tag.h"
 #include "kernel/pc_between_options.h"
@@ -546,11 +549,19 @@ static uint32_t director(uint32_t app)
 void topspin_motion_camera(uint32_t app)
 {
     m.applied.known = 0;
-    if (!ram(app,0x647c) || word(app) != 0x2366fc) return;
+    if (!ram(app,0x647c) || word(app) != 0x2366fc) {
+#ifdef TOPSPIN_MATCH_SCENE
+        topspin_scene_camera(0,NULL,NULL);
+#endif
+        return;
+    }
     m.applied.object = word(app+0x10);
     memcpy(m.applied.eye,address(app+0xd4),sizeof m.applied.eye);
     memcpy(m.applied.target,address(app+0xe0),sizeof m.applied.target);
     m.applied.known = m.applied.object != 0;
+#ifdef TOPSPIN_MATCH_SCENE
+    topspin_scene_camera(m.applied.object,m.applied.eye,m.applied.target);
+#endif
 }
 
 /* One camera that moves far or turns sharply in a single step has probably cut

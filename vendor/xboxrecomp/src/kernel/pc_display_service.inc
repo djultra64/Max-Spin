@@ -99,6 +99,7 @@ void pc_display_clock(PcDisplayClock *clock)
 
 void pc_display_acknowledge(uint32_t event_address)
 {
+    if (pumping) { (void)kernel_set_event(event_address); return; }
     /* Only the display bit belongs to this clock. Keep other sources live. */
     nv2a_wr(NV2A_PCRTC_INTR_0, nv2a_rd(NV2A_PCRTC_INTR_0) & ~NV2A_PCRTC_INTR_VBLANK);
     xbox_Nv2aIntrUpdate();

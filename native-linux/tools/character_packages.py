@@ -4,6 +4,7 @@ Original resources are never opened for writing. Package payloads are read once
 before launch; only owned read-only copies are placed in the temporary view.
 """
 from contextlib import contextmanager
+from athlete_delta import SCHEMA as DELTA_SCHEMA, restore
 import configparser
 from pathlib import Path, PurePosixPath
 import hashlib
@@ -133,11 +134,19 @@ def _load(package, assets):
                               parse_constant=lambda value: (_ for _ in ()).throw(ValueError(f'nonfinite JSON value: {value}')))
     except RecursionError as error:
         raise ValueError('character manifest exceeds JSON nesting limit') from error
-    if not isinstance(manifest, dict) or manifest.get('schema') != SCHEMA:
+    if not isinstance(manifest, dict) or manifest.get('schema') not in (SCHEMA, DELTA_SCHEMA):
         raise ValueError('unsupported character manifest schema')
     slot = manifest.get('slot')
     if type(slot) is not int or not 1 <= slot <= len(SLOTS) or str(slot) != package.name:
         raise ValueError('slot does not match numbered folder')
+    delta = manifest['schema'] == DELTA_SCHEMA
+    if delta:
+        from local_textures import LocalTextures
+        from local_meshes import LocalMeshes
+        textures = LocalTextures(assets)
+        meshes = LocalMeshes(assets)
+    if delta and slot > 16:
+        raise ValueError('Additive packages require a male exhibition slot')
     gender = slot_info(slot)['gender']
     if manifest.get('gender', gender) != gender:
         raise ValueError('gender does not match native slot')
@@ -198,6 +207,23 @@ def _load(package, assets):
         total += len(data)
         if total > MAX_PACKAGE or hashlib.sha256(data).hexdigest() != _hash(row.get('sha256')):
             raise ValueError('package payload hash mismatch or package too large')
+        if delta:
+            if not relative.endswith('.msd'):
+                raise ValueError('Expected athlete patch')
+            if archive is not None:
+                outfit = archive[-6:-4]
+            else:
+                member = row.get('member')
+                allowed = {f'media/gamepart/players/{target.lower()}{o:02}/player.ini':f'{o:02}' for o in (0,1)}
+                if not isinstance(member,str) or member not in allowed:
+                    raise ValueError('Unsupported shared athlete patch')
+                outfit = allowed[member]
+            prefix = f'media/gamepart/players/{target.lower()}{outfit}/'
+            data = restore(originals[archive or 'Media/Wads/GameIni.wad'], data, prefix,
+                           shared=archive is None, textures=textures, meshes=meshes)
+            total += len(data)
+            if total > MAX_PACKAGE:
+                raise ValueError('Expanded athlete package is too large')
         payloads[relative] = data
         if archive is not None:
             replacements[archive] = data
@@ -382,7 +408,7 @@ def asset_session(assets: Path, packages: Path, *, temporary_root: Path | None =
         yield selected
 
 
-def collect_replacements(assets: Path, packages: Path):
+def collect_replacements(assets: Path, packages: Path, *, additions=None):
     """Freeze one shared validation/composition result and its validated sources.
 
     Keys retain actual disc filename case, so the Linux overlay and the Windows
@@ -399,10 +425,19 @@ def collect_replacements(assets: Path, packages: Path):
                 if not any(path.name.casefold() == 'manifest.json' for path in package.iterdir()):
                     continue
                 loaded = _load(package, assets)
+                if additions is None and loaded[0]['schema'] == DELTA_SCHEMA:
+                    raise ValueError('This package requires the exhibition list')
                 for archive, data in loaded[1].items():
                     if archive in originals and originals[archive] != hashlib.sha256(data).digest():
                         raise ValueError('original source changed between character packages')
                 composed, accepted_claims = _compose(loaded, replacements, claims)
+                if additions is not None:
+                    if loaded[0]['schema'] == SCHEMA:
+                        # Build the base roster with legacy replacements only.
+                        retained, _ = _compose(loaded, additions['base'], set())
+                        additions['base'] = retained
+                    else:
+                        additions['slots'].add(loaded[0]['slot'])
                 replacements, claims = composed, accepted_claims
                 originals.update({archive: hashlib.sha256(data).digest() for archive, data in loaded[1].items()})
                 source_paths.update(loaded[4]['source_paths'])

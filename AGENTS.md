@@ -21,8 +21,10 @@ Update FEATURES.json when introducing or changing a user-facing feature and run
 tools/check_feature_parity.py. The packager refuses unequal feature sets or
 revisions and records the matching capabilities in both release manifests.
 Exercise actual platform behavior with appropriate CPU/integration tests. The
-declaration is a release gate, not a substitute for functional tests. The user
-performs gameplay tests; do not launch, control or close their game sessions.
+declaration is a release gate, not a substitute for functional tests. Both the
+user and the agent may perform gameplay tests. Keep agent tests to the minimum
+necessary and use separate sessions with isolated data. Never control or close
+the user's sessions.
 
 ## Graphics hardware
 

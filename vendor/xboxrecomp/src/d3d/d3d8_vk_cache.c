@@ -189,6 +189,16 @@ static void *read_file(const char *path, size_t max, size_t *size)
     return p;
 }
 
+void *vkc_match_index(size_t *bytes)
+{
+    const char *dir=vkc_environment_dir();
+    char path[1100];
+    *bytes=0;
+    if (!dir || !*dir || strlen(dir)>=1024 || !strcmp(dir,"0") || !strcmp(dir,"off")) return NULL;
+    snprintf(path,sizeof path,"%s/match-programs.bin",dir);
+    return read_file(path,12+1024*(4+136*16),bytes);
+}
+
 /* Header and payload to a temporary file, then renamed over `path`. */
 static int write_file(const char *path, const void *head, size_t hn, const void *body, size_t bn)
 {
@@ -226,29 +236,59 @@ static void spv_path(char *out, size_t n, uint64_t key, int stage)
     snprintf(out, n, "%s/spirv/%016llx.%s.spv", s.dir, (unsigned long long)key, stage ? "vs" : "ps");
 }
 
+/* Keep the driver cache device-local. This separate file contains only
+ * native state descriptors and keys for individually checked modules. */
+int vkc_match_path(char *out,size_t capacity)
+{
+    if (!s.on || !out || !capacity) return 0;
+    int n=snprintf(out,capacity,"%s/match-pipelines.bin",s.dir);
+    return n>0 && (size_t)n<capacity;
+}
+
+void *vkc_match_load(size_t limit,size_t *bytes)
+{
+    char path[1200];
+    *bytes=0;
+    return vkc_match_path(path,sizeof path)?read_file(path,limit,bytes):NULL;
+}
+
+int vkc_match_store_at(const char *path,const void *data,size_t size)
+{
+    return path && *path && data && size && write_file(path,data,size,"",0);
+}
+
+VkcShaderId vkc_shader_id(const char *src,size_t len,int stage)
+{
+    return (VkcShaderId){spv_key(src,len,stage),spv_check(src,len),(uint32_t)len,!!stage};
+}
+
 uint32_t *vkc_spirv_load(const char *src, size_t len, int stage, size_t *bytes)
+{
+    *bytes=0;
+    if (!s.on || !src || len>UINT32_MAX) return NULL;
+    return vkc_spirv_by_id(vkc_shader_id(src,len,stage),bytes);
+}
+
+uint32_t *vkc_spirv_by_id(VkcShaderId id, size_t *bytes)
 {
     char path[1200];
     SpvHeader h;
     uint8_t *file;
     uint32_t *code;
     size_t n;
-    uint64_t key;
-
     *bytes = 0;
-    if (!s.on || !src)
+    if (!s.on || id.vertex>1)
         return NULL;
-    key = spv_key(src, len, stage);
-    spv_path(path, sizeof path, key, stage);
+    spv_path(path, sizeof path, id.key, id.vertex);
     file = (uint8_t *)read_file(path, sizeof h + SPV_MAX, &n);
     if (!file)
         return NULL;
     if (n < sizeof h)
         goto bad;
     memcpy(&h, file, sizeof h);
-    if (memcmp(h.magic, SPV_MAGIC, 8) || h.seed != s.seed || h.key != key
-            || h.check != spv_check(src, len) || h.text_len != (uint64_t)len
-            || h.stage != (uint32_t)(stage ? 1 : 0) || h.bytes < 20 || (h.bytes & 3)
+    if (memcmp(h.magic, SPV_MAGIC, 8) || h.seed != s.seed || h.key != id.key
+            || h.check != id.check || h.text_len != id.length
+            || h.stage != id.vertex || h.bytes < 20 || (h.bytes & 3)
             || n != sizeof h + h.bytes
             || h.payload != vkc_hash64(file + sizeof h, h.bytes, VKC_HASH_SEED))
         goto bad;

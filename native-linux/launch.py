@@ -296,7 +296,9 @@ def _supervise_session(image, build_dir, assets, saves, child_env, initial_comma
             if closing is not None:
                 return closing
             filename = IMAGES[image]
-            command = image_command(image, build_dir, assets, saves)
+            base = (child_env.get('MAXSPIN_SELECTOR_ORIGINAL')
+                    if image not in ('menu','game') and child_env.get('MAXSPIN_SELECTOR_A') else None)
+            command = image_command(image, build_dir, Path(base) if base else assets, saves)
             output = session / f'{generation:06d}-{image}.page'
             env = child_env.copy()
             # A selected AUTO must replace an initial environment override.
@@ -414,12 +416,27 @@ def launch_session(args, lock_fd):
     print(f'[BUILD] {build_dir.name!r}; fixed for this session', flush=True)
     assets = args.assets.resolve()
     cache = resource_root(os.environ)
+    originals = assets
     layout = cache / 'ui-layout-v1'
     sys.path.insert(0, str(HERE / 'tools'))
     if (layout.exists() or layout.is_symlink()) and (
             os.environ.get('RECOMPLAUNCHER_DATA') or assets == (HERE.parent / 'assets').resolve()):
         from ui_layout import select_assets
         assets = select_assets(assets, layout)
+        from exhibition import linux_session
+        with linux_session(originals, args.characters.absolute(), assets, cache/'session-tmp') as (directory, index):
+            os.environ['MAXSPIN_SELECTOR_A'] = str(index)
+            os.environ.pop('MAXSPIN_SELECTOR_ORIGINAL', None)
+            return supervise(args.image, build_dir, directory, args.saves.resolve(), lock_fd=lock_fd)
+    if os.environ.get('MAXSPIN_SELECTOR_A') == '1':
+        from selector_roster import library_for, prepared_session
+        library = library_for(cache / 'selector-a', args.characters.absolute())
+        with tempfile.TemporaryDirectory(prefix='maxspin-selector-') as temp:
+            directory = Path(temp)
+            prepared_session(assets, args.characters.absolute(), library, directory)
+            os.environ['MAXSPIN_SELECTOR_A'] = str(library)
+            os.environ['MAXSPIN_SELECTOR_ORIGINAL'] = str(assets)
+            return supervise(args.image, build_dir, directory, args.saves.resolve(), lock_fd=lock_fd)
     from character_packages import asset_session
     # Freeze one view for the complete session, including every original
     # image handoff. Keep it alive until the persistent window has closed.

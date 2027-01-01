@@ -1,5 +1,532 @@
 # Validación del port en Windows y Linux
 
+## 2027-01-01 · Candidata 0.4.0 de Exhibición y paquetes v2
+
+El contrato compara 36 funciones. La preparación desde carpeta extraída
+mediante los argumentos de RecompLauncher terminó en Windows y Linux. La
+primera ejecución en la ROG Ally X con RADV Phoenix mostró el selector con la
+máscara ff00 y pasó a la pista con dos jugadores añadidos. El primer arranque
+con la GeForce RTX 2060 en Windows descubrió lecturas exclusivas de MainMenu
+que chocaban con la validación. La corrección afecta a los recursos de interfaz
+del disco. Las evidencias de ejecución y las capturas se conservan fuera del
+código público. La prueba de un tramo de juego no acredita un partido completo.
+
+En Windows la primera transición con los jugadores añadidos devolvió 74.
+Tras aislar la carpeta, se superaron los once casos nativos, incluidos el
+bloqueo del directorio padre, el archivo ocupado temporalmente y el ocupado
+de forma persistente. En la RTX 2060 se registraron dos procesos Vulkan,
+el envío de 4096 bytes y el marcador Nadal 0, Agassi 15. La sesión salió
+con estado cero. En ambas plataformas coincidieron el índice y el manifiesto
+con ocho tenistas, solo Federer, una instalación vacía y la restauración.
+Una copia dañada de Nadal produjo el mismo resultado que la carpeta vacía.
+El empaquetador rechazó un binario que exigía glibc 2.38 con perfil 2.35.
+
+La cabeza neutra tiene 3.284 filas y coincide con la malla local en los 4.360
+triángulos UV sin degenerar. Las pruebas de CPU verifican el rechazo de
+referencias desconocidas, archivos o miembros alterados, tramos cortados y
+rangos fuera de límites.
+
+## 2027-01-01 · Tenistas y presentación de la pista, prueba 06
+
+En Linux se ejecutaron 85 pruebas del empaquetado, lectores, sesiones y perfil
+del launcher y 6 de geometría de interfaz. Esquema de RecompLauncher validado.
+Los ocho ZIP coinciden con el conjunto y pasan la validación con dos atuendos
+por tenista. La prueba de retirada restauró el catálogo base. Se revisaron las
+mallas en Vulkan con Intel UHD Graphics ADL-S GT1 8086:4688. En una ROG Ally X
+con RADV Phoenix 1002:15bf y datos aislados se comprobaron Agassi y McEnroe y
+después Nadal y Federer. En siete capturas de la presentación a 2560 × 1440,
+la franja cubrió la primera columna de la pantalla. No se probó la interfaz
+de RecompLauncher ni se ejecutó la versión de Windows.
+
+## 2027-01-01 · Selector A de Exhibición, prueba 05
+
+Dos sesiones acotadas en la ROG Ally X con Linux, Vulkan en AMD Ryzen Z1 Extreme
+(RADV Phoenix 1002:15bf), entradas virtuales, partidas aisladas y capturas a
+2560 × 1440. La segunda confirmó el salto de Custom a Federer, la selección
+de Nadal y después de Federer para COM. El registro mostró que el gatillo
+derecho pasó a potencia y el izquierdo volvió a dominio. Se inició Game y
+se leyeron los dos uniformes elegidos, MSPIN1000 y MSPIN0900. La sesión
+terminó durante el arranque del partido. Sin partida de Carrera ni partido
+completo. Se validaron 11 pruebas de datos y bordes, incluidos los 16 perfiles
+originales y los 8 añadidos. Windows pendiente. El control de paridad mantiene
+bloqueada la publicación.
+
+## 2027-01-01 · Bordes de los menús de Exhibición, prueba 04
+
+Linux en ROG Ally X con AMD Ryzen Z1 Extreme, RADV Phoenix 1002:15bf. Los
+procesos de prueba usaron mando virtual y partidas aisladas. Se comprobó a
+2560 × 1440 el menú principal, Ajustes, tipo de estadio, pista y asignación de
+mando. Antes del ajuste del video, las siete columnas finales de la pista tenían
+el color RGB (35, 65, 195) en la fila central. En la última captura desapareció
+y las franjas alcanzan ambos extremos. Se verificaron también los bordes del
+video de Ajustes. Las cinco pruebas de geometría y tres de plantilla pasaron.
+Las otras modalidades no tuvieron revisión visual completa. No se compiló ni
+probó Windows y el contrato de paridad sigue bloqueando la publicación.
+
+## 2027-01-01 · Selección de tenistas B, prueba local de Linux
+
+Linux, ROG Ally X, AMD Ryzen Z1 Extreme, RADV Phoenix 1002:15bf. Se recorrió el
+menú con mando virtual y partidas aisladas. La tabla del menú pasó de 99 a 107
+registros, con máscara adicional ff00. Se observó la elección de Pioline y Sampras
+y se verificaron las dos rutas MSPIN0900 y MSPIN1100 en la página de lanzamiento
+de Federer contra Djokovic y en el proceso Game. El ensayo final verificó el
+desplazamiento y el cambio separado de ambas poses en capturas de 2560 × 1440. Los
+288 retratos se prepararon en la Intel UHD 8086:4688 con Vulkan. Pasaron 34
+pruebas de formatos, selección, arranque y paquetes con datos privados. No se jugó
+un partido completo. Sin compilación ni pruebas en Windows. La comprobación de
+paridad detectó la diferencia declarada de Linux y bloquea la publicación.
+
+## 2027-01-01 · Precarga y presentación de partido, revisión 10
+
+Se usaron datos aislados y GPU física. Los intervalos se refieren a presentaciones
+encoladas por la aplicación. No se observó el barrido de pantalla. Todas las
+sesiones breves terminaron antes de validar una repetición completa.
+
+### Linux
+
+* Intel UHD ADL-S GT1, `8086:4688`, `06402008`. En la compilación de 60
+  funciones pasaron los 44 pares de escenarios Vulkan y los tres estados de
+  caché con validación. Se comprobaron avisos y bloques de 1 a 8 filas
+  fragmentados palabra a palabra. Pasaron 98.304 pulsos, 15.360 solicitudes,
+  8.193 señales, 4.099 lotes, 2.048 casos de descompresión y 4.096 rotaciones.
+  El p95 de 512 avisos fue de 9 µs. En la base se comprobaron además 531
+  programas con 6.372 muestras y cuatro pruebas de ritmo de fotogramas.
+* ROG Ally X, AMD Z1 Extreme RADV PHOENIX, `1002:15bf`, `06802006`. En una
+  sesión de 25 s de la compilación de 60 funciones se precargaron 91/91
+  combinaciones en 32,59 ms. Se procesaron 893 cuadros y 14.183 señales,
+  sin rechazos del reloj ni avisos de compatibilidad. Hubo 304.736 dibujos
+  con copia de vértices sin agotar el almacén. Se contaron 923 lotes,
+  83 desajustes, 166 cancelaciones y cero errores de copia. Quedaron 3.536
+  registros en vuelo al cortar la prueba. Hubo 3.440.788 palabras escalares
+  en el último muestreo del lector, con cero cabeceras desconocidas.
+  El juego activo registró p95 de 17,00 ms, máximo de 20,26 ms y dos
+  tardíos entre 291 intervalos. En reacción fueron 33,75 y 37,81 ms con
+  un tardío entre 113. En la entrada hubo siete tardíos y un máximo de
+  86,23 ms en el cuadro 25, con 60,60 ms de inactividad del consumidor,
+  9,88 ms de GPU y cero de compilación. La base anterior midió 77,88 ms
+  en ese mismo cuadro. El consejo de lectura anticipada se añadió después.
+* HTPC, AMD Radeon RX 9070 XT RADV GFX1201, `1002:7550`, `06803002`.
+  Prueba de la base de 53 funciones. Caché vacía en 6,828 s y reutilización
+  en 0,094 s. El sondeo de capas cargó 91/91 y guardó 94 combinaciones.
+  Pasaron 68 comprobaciones de paquetes. La sesión de 25,10 s cargó 94/94
+  con 95 módulos en 2,65 ms. Sobre 927 cuadros, el tramo activo de 5,60 s
+  midió 336 intervalos con p95 de 16,75 ms y máximo de 17,80 ms sin tardíos.
+  La entrada tuvo dos tardíos de 54,31 y 40,63 ms. El cuadro 25 registró
+  40,51 ms de inactividad y 6,76 ms de GPU sin compilación.
+  Se observaron 94 desajustes, 188 cancelaciones, cero errores de copia,
+  2.601 registros pendientes al cierre, 197 aperturas fallidas y un aviso
+  de conformidad de RADV. Se reconstruyeron 103 enlaces de la interfaz
+  en la copia temporal por limitaciones del montaje. Se validó la copia.
+* Ubuntu 24, preparación sin renderizado. Seis pruebas unitarias. En una
+  copia limpia, 517 compilados y 39 archivos restaurados en 10,399 s. La
+  segunda ejecución reutilizó los 517 en 0,149 s. Tras dañar un módulo de
+  cada etapa y el índice en la copia, recompiló uno, reutilizó 516 y restauró
+  dos archivos en 0,182 s. La petición anticipada cubrió 59.634.773 bytes.
+  No se ha medido su efecto en un partido.
+
+### Windows, evidencia previa a la decisión de continuar solo en Linux
+
+GeForce RTX 2060, `10de:1e89`, `98960000`, base de 53 funciones. Pasaron
+44 pares de escenarios y tres estados de caché. Con precarga se registraron
+993 cuadros, 14.914 señales sin rechazo y 333.726 dibujos con copia de
+vértices. El p95 fue de 16,75 ms en juego activo y 33,50 ms en reacción
+sin tardíos en ambas fases. El tramo inicial de dos pulsos tuvo diez tardíos
+y máximo de 51,09 ms. Una caché desactualizada había provocado 437 ms de
+compilación en un intervalo de 490 ms. Las últimas modificaciones de Linux
+siguen pendientes de compilación y pruebas funcionales en Windows.
+
+## 2027-01-01 · Entrada al partido y memoria de GPU, revisión 9
+
+| Equipo físico | Comprobaciones |
+|---|---|
+| Windows, GeForce RTX 2060, `10de:1e89`, `98960000` | 44 pares de escenarios Vulkan y tres estados de caché. 512 avisos con p95 de 3 µs |
+| Linux, Intel UHD ADL-S GT1, `8086:4688`, `06402008` | 44 pares de escenarios y tres estados de caché con validación. 512 avisos con p95 de 12 µs |
+| Linux, ROG Ally X, AMD Ryzen Z1 Extreme RADV PHOENIX, `1002:15bf`, `06802006` | Pruebas de materiales, señales, geometría y retiro de texturas |
+
+Los tres adaptadores cargaron 91 de 91 combinaciones y dibujaron un triángulo
+de 344 píxeles desde una copia de PC tras sobrescribir el flujo original.
+La prueba de 9.000 dibujos comprobó los colores y conservó una textura durante
+ocho lecturas tras liberar sus vecinas. Las 22 imágenes agrupadas compartieron
+una asignación en cada GPU.
+
+Windows y Linux con Intel verificaron 4.099 lotes con publicación parcial,
+sobrescritura, vuelta, agotamiento, invalidación de asignación y modificación
+del tramo pendiente. Se compararon 2.048 casos de DEFLATE contra la rutina
+de Game, incluidos datos, posición de lectura y registros. Pasaron también las
+pruebas de 4.096 rotaciones, 8.128 matrices, 8.193 señales y 1.028 entregas,
+15.360 solicitudes, 98.304 pulsos y 15.360 estados de cola más 192 límites.
+
+En Windows se hicieron dos diagnósticos breves de la entrada, una comprobación
+intermedia y una final, con datos de prueba aislados. El muestreo del hilo de
+Game localizó trabajo en 0x1808F0 durante la espera de datos del cuadro 26.
+La versión intermedia midió 110,29 ms y descartó 1.087 lotes pendientes.
+Tras revisar la reanudación, la descompresión y las asignaciones de Vulkan,
+se registraron 4.006 lotes aceptados, 2.698 reanudaciones, 329 cancelaciones
+y 255 discrepancias de posición o generación. Los contadores pueden solaparse.
+No hubo saturación. El motor agrupó 119 imágenes en siete asignaciones.
+Al cerrar la sesión quedaban 850 entregas por delante del lector y seis
+señales abiertas, sin entregas atrasadas ni claves caducadas.
+
+El máximo inicial entre encolados fue 67,84 ms en el cuadro 26, con 28,85 ms
+de trabajo del consumidor, 21,35 ms de espera de datos, 7,69 ms de GPU y
+0 ms de compilación. El p95 inicial fue 34,25 ms, con 20 tardíos de 464.
+La revisión 8 registró 116,26 ms de máximo, 40,25 ms de p95 y 29 tardíos
+de 472. El primer corte de reacción midió 32,64 ms sin recuperación.
+Los 271 intervalos en vivo y los 113 de reacción tuvieron p95 de 16,75 ms
+y 33,50 ms respectivamente, sin intervalos tardíos en la cola. Hubo 873
+resultados sin pérdidas de eventos ni desbordamiento. Estos datos corresponden
+a una pasada final con caché preparada. No miden la latencia física ni
+garantizan el resultado en otras transiciones o en una partida de Linux.
+
+Después de la medición se añadió una protección para los modos de diagnóstico
+y la colisión de señales. El lector conserva la memoria original durante
+el resto de la sesión si una señal necesita cambios en sitio. La prueba de
+CPU verifica la selección de la ruta antes y después de la colisión. La
+sesión medida no registró ninguna colisión. El binario con esta protección
+se comprobó sin abrir otra partida.
+
+## 2027-01-01 · Animación, señales y primer corte, revisión 8
+
+| Equipo físico | Resultado |
+|---|---|
+| Windows, GeForce RTX 2060, `10de:1e89`, `98960000` | 44 pares Vulkan y 3 pruebas de caché. 512 avisos con p95 de 3 µs. Precarga de 91/91 en Game |
+| Linux, Intel UHD ADL-S GT1, `8086:4688`, `06402008` | 44 pares Vulkan y 3 pruebas de caché con validación. 512 avisos con p95 de 14 µs. Precarga de 91/91 |
+| Linux, ROG Ally X, AMD Ryzen Z1 Extreme RADV PHOENIX, `1002:15bf`, `06802006` | Precarga de 91/91 y pruebas de materiales, capas, geometría y señales |
+
+En los tres adaptadores se probaron publicación parcial, aviso tardío
+y cancelación. Se completaron las tres señales sin errores ni desvíos
+a la ruta anterior. Los tres dibujos con geometría propia conservaron
+344 píxeles cada uno después de sobrescribir las fuentes.
+
+Las pruebas de Windows y Linux con Intel compararon 4.096 rotaciones
+descomprimidas y mezcladas y 8.128 matrices en dos precisiones con las
+rutinas de referencia, con igualdad byte a byte. Incluyeron 8.193 señales
+con vuelta del índice, colisión y cambios tardíos, así como 1.028 envíos
+de escena. Se comprobaron 531 programas SPIR-V, 184 con esqueleto,
+15.360 solicitudes, 98.304 pulsos, 15.360 estados de cola y 192 límites.
+La matriz de Vulkan registró 26 cambios de imagen y 32 transferencias
+por sistema, sin fallos.
+
+Se hicieron dos sesiones aisladas y breves en Windows. La primera recogió
+muestras del hilo productor alrededor del corte. La segunda usó el binario
+final sin muestreo. En ella se observaron paletas de 25 y 26 articulaciones
+y ambas rutas de mezcla. Se registraron 816 resultados de presentación
+sin identificadores perdidos ni etapas omitidas. Hubo 259.315 dibujos
+con vértices propios, 969.408 entregas y 12.699 señales con 267 cambios.
+Al salir quedaban 1.762 entregas por delante del lector y 12 señales sin
+completar. No hubo claves caducadas, señales inválidas ni desbordamientos.
+
+En el primer corte a reacción los intervalos entre encolados fueron
+33,51, 33,16 y 33,36 ms. El primero registró 13,32 ms de CPU, 3,17 ms
+esperando datos, 16,16 ms de espera de presentación y 0 ms de compilación.
+No se activó la recuperación de plazo. En la revisión 7 se habían medido
+56,47 ms en total y 41,54 ms esperando datos. Los 114 intervalos de
+reacción tuvieron p95 de 33,50 ms y los 205 en vivo, p95 de 16,75 ms.
+Ninguno se marcó tardío. En la fase inicial sin clasificar de intervalo 2
+hubo 29 tardíos de 472 y un máximo de 116,26 ms, frente a 112,24 ms antes.
+
+La medición es de la cola de presentación. Falta medir la salida física,
+repetir los cortes y probar una repetición completa y una partida de Linux.
+Una sola muestra final y la diferencia de precarga entre revisiones impiden
+atribuir toda la mejora a un cambio concreto. Las copias son locales.
+
+## 2027-01-01 · Entregas, vértices y primer corte, revisión 7
+
+| Equipo físico | Resultados funcionales |
+|---|---|
+| Windows, GeForce RTX 2060, `10de:1e89`, `98960000` | 44 pares Vulkan y 3 casos de caché. 26 cambios de imagen, 32 transferencias, 0 fallos. Se midieron 512 avisos con p95 de 3 µs |
+| Linux, Intel UHD ADL-S GT1, `8086:4688`, `06402008` | 44 pares y 3 casos de caché con validación. 26 cambios, 32 transferencias y 0 fallos. Se midieron 512 avisos con p95 de 14 µs |
+| Linux, ROG Ally X, AMD Ryzen Z1 Extreme RADV, `1002:15bf`, `06802006` | Precarga de 85/85 pipelines, materiales y tres dibujos con vértices e índices de origen sobrescritos. 540 bytes de geometría propios y 344 píxeles cubiertos por dibujo |
+
+Las pruebas de Windows y Linux con Intel incluyen 91 ejecuciones de la
+matriz de Vulkan por sistema, 531 programas (184 con esqueleto), 517
+programas indexados, 16 pruebas de caché y 1.028 envíos de CPU con
+reutilización, claves repetidas, saturación y recuperación en línea. Se
+comprobaron 15.360 solicitudes, 98.304 pulsos, 15.360 estados de cola y
+192 límites. La prueba de corte incluye desbordamiento del contador,
+cambio de época, etiqueta incompleta y rechazo durante juego en vivo.
+La prueba de vértices destruye los originales antes de terminar de publicar
+la clave. Los tres dibujos se verificaron por lectura de imagen en cada GPU.
+
+Pruebas breves de Game USA en Windows con datos aislados y sin capturas.
+La versión intermedia registró 83,53 ms en el primer corte y 3.514 envíos
+pendientes al solicitar la salida. No se pudo determinar la antigüedad de
+esas entradas en esa ejecución. La versión final registró 858 resultados,
+1.075.244 envíos por clave, 322.061.864 bytes de registros y 12.902.928
+bytes de control. No quedaron entradas pendientes, claves caducadas ni
+desbordamientos. En 284.165 dibujos se utilizaron 1.332.783.640 bytes
+acumulados de vértices propios. Es volumen de tráfico, no memoria residente.
+
+El primer corte de reacción midió 56,47 ms entre encolados respecto a
+66,85 ms en la muestra de revisión 6. El objetivo es 33,33 ms. Hubo una
+recuperación, 0,0021 ms de espera de presentación, 13,97 ms de trabajo de
+CPU, 41,54 ms a la espera de nuevos datos y 4,59 ms de GPU. No hubo
+compilación en ese cuadro. Las aperturas y lecturas sumaron 1,19 y 1,19 ms
+respectivamente. El siguiente intervalo fue de 26,88 ms y luego de 33,35 ms.
+La fase de reacción tuvo un intervalo tardío entre 112. Los 249 intervalos
+en vivo dieron p95 de 16,75 ms y máximo de 16,76 ms, sin retrasos. Antes
+del primer corte hubo un máximo de 112,24 ms en la fase sin clasificar.
+Estos tiempos son de la cola y no miden la latencia física de la pantalla.
+Una transición por pasada no permite generalizar la mejora. Sin repetición
+completa ni partida de Linux. No se publica una versión.
+
+## 2027-01-01 · Destinos y transición a reacción, revisión 6
+
+| Equipo físico | Resultado |
+|---|---|
+| Windows, NVIDIA GeForce RTX 2060, `10de:1e89`, `98960000` | 44 pares y 3 casos de caché. 26 presentaciones, 32 transferencias y 0 fallos. El índice final reconstruyó 85/85 pipelines |
+| Linux, Intel UHD ADL-S GT1, `8086:4688`, `06402008` | 44 pares y 3 casos de caché con validación. 26 presentaciones, 32 transferencias y 0 fallos. Índice final 85/85 |
+| Linux, Ally X, AMD Ryzen Z1 Extreme, `1002:15bf`, `06802006` | Prueba sintética de materiales y lectura de imagen con 85/85 pipelines. Sin partida de Linux |
+
+`check_vulkan_match.py` verifica que una caché nueva se escriba, que el
+siguiente proceso reconstruya los estados y que un byte alterado invalide
+el índice sin impedir el dibujo. La prueba de presentación divide los
+comandos de imagen palabra por palabra y desconecta el callback de destinos
+en el recorrido de PC. En los dos sistemas también pasaron los 531 programas,
+6372 vértices, 1062 cambios de enlace y las 16 pruebas de preparación.
+
+En Windows se compararon muestras breves de exhibición sin capturas, con
+SSAA 2×2 a 720p. La reacción inicial se identificó por fase y número de
+actualización. En la revisión 5 el intervalo de cola fue de 124,68 ms y la
+compilación registrada de 67,63 ms. En la 6 fueron 66,85 y 0,15 ms.
+La muestra de calibración con la caché anterior ya caliente también dio
+66,85 ms, con 1,82 ms de compilación. Las diferencias incluyen el estado
+previo de las cachés y no permiten atribuir toda la mejora a un solo cambio.
+
+En la muestra de comprobación se cargaron 84 estados y se aprendió uno
+adicional. Se observaron 424591 comandos de destino y 45836 borrados en la
+última muestra de escena, sin fallos de selección registrados. En juego
+normal se midieron 314 intervalos, p95 de 16,75 ms y máximo de 16,81 ms.
+El primer fotograma de reacción aún acumuló 29,31 ms de inactividad y
+14,11 ms registrados como exceso sobre el plazo de espera. Este último
+contador no mide por sí solo el retraso desde la publicación de comandos.
+En la introducción se observó otro intervalo de 93,44 ms.
+
+La precarga desplaza trabajo al arranque. En pruebas sintéticas sin caché
+de pipelines del dispositivo, reconstruir la primera tanda de 84 costó
+350 ms en la Ally y 1,1 s en la Intel. Una prueba de los 85 en Windows
+tardó 1,50 s. La caché interna del controlador también afecta a estas cifras.
+No se distribuyen en la fuente pública índices ni shaders de la partida.
+
+## 2027-01-01 · Partidos y reducción de imagen, revisión 5
+
+| Plataforma y adaptador físico | Comprobaciones |
+|---|---|
+| Windows, RTX 2060, `10de:1e89`, `98960000` | 44 pares Vulkan, 531 programas, 6372 vértices, 1062 cambios de enlace. SSAA de ventana `#7f7f00` |
+| Linux, Intel UHD ADL-S GT1, `8086:4688`, `06402008` | 44 pares Vulkan con validación, 531 programas, 6372 vértices, 1062 cambios de enlace |
+| Linux, Ally X, AMD Ryzen Z1 Extreme, `1002:15bf`, `06802006` | Prueba sintética `window-ssaa` en Vulkan con ventana oculta y salida `#808000` |
+
+El patrón cubre con verde la mitad de un píxel rojo. Los dos resultados
+son la mezcla esperada a un nivel de redondeo. La superficie interna fue
+de 2560×1440 y la imagen de presentación de 1280×720. Los dos equipos de
+compilación aprobaron las 16 pruebas de preparación, la reutilización de 517
+programas y tres triángulos con pesos de dos a cuatro articulaciones.
+Se cotejaron las instantáneas de material, las capas y cuatro samplers con
+el estado de referencia, incluso con publicaciones divididas palabra a palabra.
+
+En Windows se probó una sesión propia de exhibición, con capturas. Se vieron
+la pista y los dos tenistas en el saque. Se observaron 85927 enlaces por ID
+y cero cargas directas en la última muestra de escena. De 357297 intentos de
+dibujo registrados en Game, ninguno pasó a la CPU. La fase de juego registró
+308 intervalos, p95 de 16,75 ms, tres superiores a 20 ms y máximo de 111,48 ms.
+El p95 de GPU fue de 2,50 ms. El contador de contornos se ajustó después de
+esta medición para evitar perder el final de sesiones cortas.
+
+En una segunda comprobación de Windows con el binario final, sin capturas,
+se aplicó el filtro adicional a 9949 de 9949 dibujos compatibles. Fueron
+3262 de cobertura y 6687 de bordes con mezcla, con 7908 usos de contorno.
+Los 260 dibujos excluidos por ser de tenistas conservaron el SSAA de escena.
+Los 145 intervalos de la fase de juego tuvieron p95 de 16,75 ms y máximo de
+16,76 ms. La fase de reacción tuvo un pico de 124,68 ms. La muestra es breve
+y no acredita estabilidad durante todo un partido.
+
+Se verificaron los manifiestos locales y los diez ejecutables de cada
+instalación. Las copias privadas de Windows y de la Ally prepararon 517
+programas, reutilizaron los 517 en la segunda pasada y no omitieron ninguno.
+
+No se ha medido una partida de Linux ni una repetición completa en esta
+revisión. La prueba de ventana de la Ally acredita la reducción de imagen.
+No mide la cadencia de un partido en esa GPU.
+
+## 2027-01-01 · Vértices y esqueleto, revisión 4
+
+Pruebas privadas de Game USA en x64. No se inició el juego. No se usó un
+adaptador gráfico de software ni un servidor de pantalla virtual.
+
+| Sistema y GPU física | Pares Vulkan | Programas compilados | Vértices cotejados | Cambios de programa | Reloj simulado |
+|---|---|---|---|---|---|
+| Windows, NVIDIA GeForce RTX 2060, `10de:1e89`, `98960000` | 44/44 | 531/531 | 6372/6372 | 1062/1062 | 0 errores |
+| Linux, Intel UHD Graphics ADL-S GT1, `8086:4688`, `06402008` | 44/44 | 531/531 | 6372/6372 | 1062/1062 | 0 errores |
+
+Cada matriz de Vulkan comprueba el adaptador de sus 88 procesos. Linux
+también activa la validación. El proceso adicional de `--packets` utiliza
+la misma GPU física de cada sistema. Las tres pruebas de dos, tres y cuatro
+influencias cubren 344 píxeles y coinciden con la imagen de referencia.
+La prueba usa un triángulo sintético y programas leídos del Game local.
+Comprueba los cambios de base, los cortes de publicación y la ausencia de
+evaluación de vértices en CPU durante estos tres dibujos.
+
+`check_scene_math.py <build> --game-wad <GamePart.wad>` extrae en una
+carpeta temporal las rutinas privadas necesarias. Compara 1024 cuaterniones
+en dos modos de precisión, 1024 productos y 312 transformaciones en espacio
+de mundo. La primera comparación descubrió una diferencia de redondeo de
+un bit que se corrigió. Se verificaron las jerarquías de 26 pistas de
+player, player50, playerw y playerw50 con poses controladas, además de las
+312 transformaciones de men.fig y las 254 de women.fig. No se comprobó
+la reproducción temporal de un clip de animación.
+
+`topspin_vulkan_pc_commands --vertex-library <Game.xbe>` no dibuja. Coteja
+las 32 componentes de salida con la referencia en CPU y compila HLSL a
+SPIR-V. Encontró 184 programas de mezcla, repartidos en 51, 83 y 50 de dos,
+tres y cuatro influencias, y 517 con proyección reconocida. Recompila cada
+programa en dos posiciones para comprobar la caché.
+
+Para repetir el banco de imágenes definir `MAXSPIN_TEST_GAME_IMAGE` con la
+ruta absoluta del Game local y usar `check_vulkan_match.py <build>`.
+Ejecutar también `topspin_between_turns_test`. En Windows usar la carpeta
+`title` del árbol de compilación. Los resultados no sustituyen la prueba de
+un partido del usuario ni demuestran la eliminación de todas las dependencias.
+
+En Windows (RTX 2060) y Linux (Intel UHD ADL-S GT1), las 15 pruebas de
+`tests/test_shader_cache.py` pasaron en cada sistema, incluidos directorios
+Unicode, recuperación de una entrada dañada y aislamiento entre compiladores.
+La preparación de la imagen privada encontró 517 programas únicos al
+deduplicar e incorporar los construidos por código. Esta cifra y la de las
+531 entradas de la prueba de matrices corresponden a inventarios distintos.
+Cada sistema compiló los 517 y reutilizó los 517 en la segunda pasada.
+Con `MAXSPIN_TEST_PREPARED_MATCH=1`, la caché preparada y el archivo Game,
+los tres dibujos con pesos conservaron 344 píxeles sin traducir programas
+durante el dibujo. También pasaron de nuevo los 44 pares sin caché por
+plataforma. Estas pruebas no miden la cadencia de una partida.
+
+## 2027-01-01 · Escena de Game y temporización, revisión 3
+
+Se compilaron los trabajadores de Game x64 y se ejecutaron las pruebas sin
+abrir una partida. La revisión 3 de `vulkan-gameplay-prototype` y la 46 de
+`native-frame-pacing` son iguales en ambas plataformas.
+
+| Sistema | Adaptador físico y controlador | Matriz de Vulkan | Reloj simulado |
+|---|---|---|---|
+| Windows | NVIDIA GeForce RTX 2060, `10de:1e89`, `98960000` | 44 de 44 pares en 88 procesos | 0 errores |
+| Linux | Intel UHD Graphics ADL-S GT1, `8086:4688`, `06402008` | 44 de 44 pares en 88 procesos con validación | 0 errores |
+
+`check_vulkan_match.py` exige la evidencia de escena en `--packets`. Con
+memoria sintética comprueba el aislamiento del actor, malla, cámara y cuatro
+enlaces, el rechazo de rangos inválidos, el salto de cursor y las cargas de
+tres y cuatro filas. Se compara el triángulo de índices impares píxel por
+píxel en cada corte de la orden. Se coteja el estado de doce operaciones
+de textura, incluidas las dimensiones y el paso de una superficie lineal.
+
+Antes de la corrección el nuevo caso de `topspin_between_turns_test` producía
+65 errores. Tras tres pérdidas forzadas los 64 originales siguientes se
+entregan sin la retención adicional y la próxima repetición vuelve a admitirla.
+La prueba distingue el descarte de un original de un retraso recuperable.
+
+El banco cubre los productores de PC y el consumidor de Vulkan en memoria
+de prueba. Quedan sin medir las llamadas reales desde Game y la regularidad
+de la presentación en pantalla. Para el ensayo del usuario, comparar
+`[PC-SCENE]`, `[FRAME-PACING]` y `[BETWEEN]` por fase y por toma. Las
+62 omisiones de la ejecución anterior siguen siendo la referencia histórica.
+
+## 2027-01-01 · Comandos y shaders de Game, revisión 2
+
+Compilar los seis objetivos de la revisión 1 y `topspin_between_turns_test`.
+Ejecutar el segundo y después
+`python native-linux/tests/check_vulkan_match.py <directorio-de-ejecutables>`.
+La matriz ejecuta cada caso en dos procesos, uno con la referencia y otro
+con el modo experimental. Se comprueba el adaptador de cada proceso, la
+activación del modo elegido y los diagnósticos de validación disponibles.
+
+| Plataforma | GPU física y controlador | Casos emparejados | Interpolación y cámara |
+|---|---|---|---|
+| Windows x64 | NVIDIA GeForce RTX 2060, `10de:1e89`, `98960000` | 44 de 44, 88 procesos | 0 errores |
+| Linux x64 | Intel UHD Graphics ADL-S GT1, `8086:4688`, `06402008` | 44 de 44, 88 procesos con `RECOMP_VK_VALIDATE=1` | 0 errores |
+
+Los casos de comandos interceptan el lector escalar anterior, su envío a
+PGRAPH, el análisis de entradas y la identificación del programa de vértices,
+su generador, su evaluador y el generador anterior de fragmentos. Una llamada a
+ellos en el modo experimental hace fallar la prueba. El cálculo independiente
+del estado esperado de los materiales usa explícitamente la referencia. La
+matriz incluye saltos en las dos codificaciones, llamada y retorno, interrupción
+diferida hasta el fin de un paquete, 1120 paquetes de carga partidos, rutas por
+bloques, individuales y observadas, y escrituras enmascaradas de constantes
+entre vértices. La prueba de cámara comprueba tiempos y estados sin dibujar.
+
+En ambas GPU, `helpers-match` conservó la huella `40579c38` de 1688 píxeles
+para 60 variantes. Se usaron 60 pipelines en la referencia y 3 en la prueba.
+Las demás escenas verifican sus propias muestras y condiciones. Estos datos
+no implican igualdad píxel a píxel de un partido completo.
+
+En Windows se comprobó Exhibición en una instalación privada a 1280 × 720
+con mando virtual, captura y diagnóstico. La primera sesión registró 186
+actualizaciones de repetición y 27 presentaciones omitidas. En juego en vivo
+el p95 fue de 16,75 ms y el máximo de 211,65 ms. En la fase de reacción hubo
+un máximo de 606,37 ms. El p95 de repetición llegó a 66,75 ms. Después de
+esa sesión se cambió el cálculo de esquinas de las imágenes intermedias y
+la identificación de programas para que usen la ruta seleccionada.
+
+La segunda sesión usó el ejecutable final, con la caché disponible. Completó
+el saque, la reacción, 186 actualizaciones de repetición, el regreso al juego
+y la salida con código 0. El último informe periódico del lector registró
+37 748 737 cabeceras y `unknown=0`. El del renderizador registró 938 190
+dibujos, 171 331 durante la repetición, 59 fuentes de vértices y 112 de
+fragmentos dinámicos, con `missing=0`, `invalid=0` y `rejected=0`. La caché
+de Game registró cero programas preparados por el traductor de vértices anterior.
+Se ven bordes dentados en sombras y geometría. Los contadores no detectan
+defectos visuales de esa clase.
+
+| Fase en la segunda sesión | Intervalos medidos | Mediana | p95 | Máximo |
+|---|---|---|---|---|
+| Juego | 1559 | 16,75 ms | 16,75 ms | 35,11 ms |
+| Reacción | 44 | 33,50 ms | 37,00 ms | 94,01 ms |
+| Repetición | 124 | 33,50 ms | 100,25 ms | 199,98 ms |
+
+Quedaron 62 presentaciones omitidas durante la repetición. En esa fase
+`gpu_p95=3.25`, `gpu_misses=0` y `display_p95=100.25`. La causa sigue
+abierta. Las sesiones usaron tomas distintas, diagnósticos activos y capturas
+en diferentes instantes. No aíslan el efecto de la caché ni el del cambio
+de lector. Falta comparar la presentación en condiciones controladas. En
+Linux se verificaron las bibliotecas del ejecutable y el arranque configurado
+en ambos modos sin abrir el juego. La prueba de partido en pantalla sigue
+pendiente por falta de una pantalla conectada a la GPU del servidor.
+
+Comprobados los cuatro parches de Windows y el contrato de funciones para
+las dos plataformas. Las instalaciones de prueba conservan los recursos
+locales y los nueve módulos, con datos de usuario separados. Sin publicación.
+
+## 2027-01-01 · Vulkan de Game, revisión 1
+
+Compilar los seis objetivos `topspin_vulkan_` con sufijos `pipeline`,
+`pc_draw`, `pc_commands`, `rt_regression`, `replay_raster` y `video_plane`.
+Ejecutar `python native-linux/tests/check_vulkan_match.py <directorio-de-ejecutables>`.
+Cada caso arranca una vez por modo, exige un registro de GPU física, comprueba
+la activación y rechaza diagnósticos de validación. Estas pruebas no abren
+el juego. Las 34 parejas pasaron por sistema.
+
+| Sistema | GPU y controlador registrados | Pruebas sin ventana | Partido en pantalla |
+|---|---|---|---|
+| Windows x64 | NVIDIA GeForce RTX 2060, `10de:1e89`, `98960000` | 68 procesos | Dos sesiones breves de Exhibición, 1280 × 720, salida 0 |
+| Linux x64 | Intel UHD Graphics ADL-S GT1, `8086:4688`, `06402008` | 68 procesos con `RECOMP_VK_VALIDATE=1` | Pendiente. La GPU del servidor no tiene pantalla conectada |
+
+En `helpers-match`, las 60 variantes usaron 60 pipelines de referencia y
+3 dinámicos, con 1688 píxeles dibujados y la misma huella `40579c38` en ambas
+GPU. La prueba compara el resultado inmediato con el diferido. `match_layers`
+lee ocho puntos de una escena con una malla animada por dos articulaciones,
+ocultación por profundidad, esténcil, recorte alfa, mezcla y marcador. Los
+demás casos comprueban sus propios resultados esperados. Esta reducción de
+pipelines corresponde a la prueba sintética.
+
+En Windows se usaron capturas de la imagen de juego y un mando virtual
+privado con autorización para pruebas limitadas. La segunda sesión registró
+1618 intervalos de juego en vivo (mediana 16,75 ms, p95 17,00 ms, máximo
+68,59 ms) y 182 de repetición (p95 33,50 ms, máximo 100,06 ms). La reacción
+tras el punto llegó a 151,82 ms. El último informe periódico contó 343437
+dibujos en repetición y 188580 en imágenes intermedias, con `missing=0` e
+`invalid=0`. La repetición completó 186 actualizaciones. Las capturas y el
+registro de diagnóstico estaban activos. Falta comparar tiempos sin captura
+frente a la referencia. No se han validado todas las pistas ni las dos
+presentaciones en pantalla.
+
 ## Inicio directo desde RecompLauncher
 
 En la revisión 6 de `recomplauncher`, el perfil pasa el esquema oficial y

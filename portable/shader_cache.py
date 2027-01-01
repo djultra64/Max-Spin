@@ -9,6 +9,7 @@ import re
 import struct
 import subprocess
 import sys
+import tempfile
 
 # A normal vertex program has a header, a bounded array of 16-byte
 # instructions and a single FINAL bit. No fixed file offsets or payloads.
@@ -217,7 +218,8 @@ def helper_name(platform):
 def _compile(helper, shaders, entries, env):
     payload = struct.pack('<8sI', b'MSVSH001', len(entries)) + b''.join(
         struct.pack('<I', len(entry)//16) + entry for entry in entries)
-    result = subprocess.run([str(helper), '--prepare-vertices'], input=payload,
+    mode = '--prepare-match' if env.get('MAXSPIN_VK_MATCH') == '1' else '--prepare-vertices'
+    result = subprocess.run([str(helper), mode], input=payload,
                             cwd=shaders, env=env, capture_output=True, timeout=60,
                             creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
     match = re.fullmatch(rb'compiled=(\d+) reused=(\d+) skipped=(\d+)', result.stdout.strip())
@@ -225,6 +227,24 @@ def _compile(helper, shaders, entries, env):
         return None
     counts = tuple(int(number) for number in match.groups())
     return counts if sum(counts) == len(entries) else None
+
+
+def _write_match_index(shaders, entries):
+    """Installation-local identity table. Never include it in a distribution."""
+    target = shaders / 'match-programs.bin'
+    # Keep exact source bytes only as a lookup key. The executable modules
+    # are separately validated SPIR-V entries, shared across load positions.
+    payload = struct.pack('<8sI', b'MSPROG01', len(entries)) + b''.join(
+        struct.pack('<I', len(entry) // 16) + entry for entry in entries)
+    with tempfile.NamedTemporaryFile(dir=shaders, delete=False) as staged:
+        name = Path(staged.name)
+        try:
+            staged.write(payload)
+            staged.close()
+            os.replace(name, target)
+        finally:
+            staged.close()
+            name.unlink(missing_ok=True)
 
 
 def prepare(root, platform, files, assets, shaders, progress=None, cancelled=None):
@@ -274,6 +294,8 @@ def prepare(root, platform, files, assets, shaders, progress=None, cancelled=Non
             for i, number in enumerate(result):
                 totals[i] += number
         _cancel(cancelled)
+        if env.get('MAXSPIN_VK_MATCH') == '1' and not totals[2]:
+            _write_match_index(shaders, entries)
         if progress:
             progress(len(entries), len(entries))
         return tuple(totals)

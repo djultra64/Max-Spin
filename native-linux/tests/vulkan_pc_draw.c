@@ -22,6 +22,8 @@ int nv2a_executor_is_owner(void) { return 0; }
 /* This fixture exercises transformed geometry. Calling the original
  * vertex-program compiler would invalidate the comparison. */
 int nv2a_vsh_emit_hlsl(char *p,int n,uint32_t *u) { (void)p;(void)n;(void)u;abort(); }
+uint32_t pc_match_vertex_info(uint32_t *hash,int *writes) { (void)hash;(void)writes;abort(); }
+int pc_match_vertex_shader(char *p,int n,uint32_t *u) { (void)p;(void)n;(void)u;abort(); }
 uint32_t nv2a_vsh_program_hash(void) { abort(); }
 const Nv2aVshInstruction *nv2a_vsh_program_data(uint32_t *v,uint32_t *s)
 { (void)v;(void)s;abort(); }
@@ -44,9 +46,17 @@ VKAPI_ATTR VkResult VKAPI_CALL __wrap_vkCreateGraphicsPipelines(VkDevice device,
     return __real_vkCreateGraphicsPipelines(device,cache,count,info,allocator,out);
 }
 static unsigned fragment_emissions;
+static unsigned emitted_fragments(void)
+{
+    PcVkMatchStats stats;
+    if (!pc_vk_match_stats(&stats)) return fragment_emissions;
+    if (stats.shader_errors || fragment_emissions) abort();
+    return (unsigned)stats.fragment_sources;
+}
 int __real_d3d8_combiners_generate_hlsl(const NV2ACombinerState *,char *,int);
 int __wrap_d3d8_combiners_generate_hlsl(const NV2ACombinerState *state,char *text,int capacity)
 {
+    if (pc_vk_match_stats(NULL)) abort();
     ++fragment_emissions;
     return __real_d3d8_combiners_generate_hlsl(state,text,capacity);
 }
@@ -483,7 +493,7 @@ static void perspective(void)
 static void color_animation(void)
 {
     DWORD zero[8]={0},factors[8]={0},unused[8]={0};
-    unsigned before=fragment_emissions;
+    unsigned before=emitted_fragments();
     uint32_t color=0;
     clear(0xff000000);
     for(unsigned i=0;i<512;++i) {
@@ -497,13 +507,13 @@ static void color_animation(void)
     PcVkPixels pixels=snapshot();
     pixel("initial constant",pixels,16,4,0xff000000);
     pixel("animated constant",pixels,44,4,color);
-    printf("Fragment sources for 512 color changes: %u\n",fragment_emissions-before);
-    require_probe(fragment_emissions==before+1,"constant changes rebuilt a fragment program");
+    printf("Fragment sources for 512 color changes: %u\n",emitted_fragments()-before);
+    require_probe(emitted_fragments()==before+1,"constant changes rebuilt a fragment program");
     d3d8_combiners_set_nv2a(zero,zero,zero,zero,zero,zero,1,2,0x1200,
                            0xff112233,0xffee7724,0);
     rectangle(0,32,0xffffffff);
     pixel("different combiner",snapshot(),4,4,0xffee7724);
-    require_probe(fragment_emissions==before+2,"program changes need a different fragment source");
+    require_probe(emitted_fragments()==before+2,"program changes need a different fragment source");
     d3d8_combiners_clear_nv2a();
 }
 
@@ -579,6 +589,7 @@ static void bench(int large)
 
 int main(int argc,char **argv)
 {
+    pc_vk_select_match();
     /* A refused pipeline has to reach the caller of that same draw here.
      * topspin_vulkan_pipeline covers the draws held back for the helpers. */
 #ifdef _WIN32

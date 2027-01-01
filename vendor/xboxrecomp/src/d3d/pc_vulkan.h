@@ -54,6 +54,16 @@ typedef struct {
     uint32_t cull,color_mask;
 } PcVkMaterial;
 
+/* Select once, before creating the device. The Game worker and synthetic
+ * fixtures can opt in. Other workers retain their usual device. */
+void pc_vk_select_match(void);
+typedef struct {
+    uint64_t passes, draws, indexed, blended, stencil, depth_only, intermediate;
+    uint64_t players, alpha_test, replay, screen, missing, invalid, pipeline_binds;
+    uint64_t vertex_sources, fragment_sources, shader_errors;
+} PcVkMatchStats;
+void pc_vk_match_shader(int stage); /* 1 vertex, 2 fragment, 0 rejected source */
+int pc_vk_match_stats(PcVkMatchStats *out); /* render owner only */
 int pc_vk_ready(void);
 /* Check whether the executor can publish a CPU-side progress marker.
  * Only the host shutdown gate can run concurrently with the render owner. */

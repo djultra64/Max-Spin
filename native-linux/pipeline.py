@@ -391,7 +391,7 @@ def main():
         staged = Path(staged)
         hook_sources = {
             'game': [HERE/'src/timing_hooks.c', HERE/'src/video_hooks.c', HERE/'src/replay_sample_hooks.c', HERE/'src/scene_rate_hooks.c', HERE/'src/game_canvas_hooks.c', HERE/'src/game_rumble_hooks.c', HERE/'src/game_scene_lifecycle_hooks.c', HERE/'src/prompt_hooks_game.c'],
-            'menu': [HERE/'src/menu_canvas_hooks.c', HERE/'src/prompt_hooks_menu.c', HERE/'src/menu_pc_entries.c', HERE/'src/menu_career_save_hooks.c', HERE/'src/menu_loading_ball_hooks.c'],
+            'menu': [HERE/'src/menu_canvas_hooks.c', HERE/'src/menu_selector.c', HERE/'src/prompt_hooks_menu.c', HERE/'src/menu_pc_entries.c', HERE/'src/menu_career_save_hooks.c', HERE/'src/menu_loading_ball_hooks.c'],
             'career': [HERE/'src/career_canvas_hooks.c', HERE/'src/prompt_hooks_career.c'],
             'training': [HERE/'src/training_canvas_hooks.c', HERE/'src/training_rumble_hooks.c', HERE/'src/prompt_hooks_training.c'],
             'playercreator': [HERE/'src/playercreator_canvas_hooks.c', HERE/'src/playercreator_career_save_hooks.c', HERE/'src/creator_appearance_import.c', HERE/'src/creator_input_observer.c', HERE/'src/playercreator_preview_hooks.c', HERE/'src/playercreator_material_read_trace.c', HERE/'src/playercreator_material_tracking_hooks.c', HERE/'src/playercreator_material_export_hooks.c', HERE/'src/playercreator_save_operation_hooks.c', HERE/'src/prompt_hooks_playercreator.c'],

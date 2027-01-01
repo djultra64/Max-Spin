@@ -2538,6 +2538,11 @@ static void nv2a_latch(uint32_t off, uint32_t bits)
  * Schedule them with a monotonic host clock. The original interrupt remains
  * the event adapter until the last guest display callback is migrated. */
 #include "pc_frame_clock.h"
+#include "pc_display.h"
+static _Atomic(PcDisplayPump) display_pump;
+static _Atomic uint32_t display_pending;
+static _Atomic uint64_t compatibility_notifications;
+static int display_due, pumping;
 static LONGLONG g_vblank_wait_deadline;
 static void kernel_vblank_tick(void)
 {
@@ -2586,7 +2591,8 @@ static void kernel_vblank_tick(void)
             }
         }
     }
-    nv2a_latch(NV2A_PCRTC_INTR_0, NV2A_PCRTC_INTR_VBLANK);
+    if (atomic_load_explicit(&display_pump,memory_order_acquire)) display_due=1;
+    else nv2a_latch(NV2A_PCRTC_INTR_0, NV2A_PCRTC_INTR_VBLANK);
 }
 
 /*
@@ -2787,6 +2793,7 @@ static struct { uint32_t method, data; } g_swm_queue[PGRAPH_SWM_QUEUE];
 
 void kernel_nv2a_software_method(uint32_t subch, uint32_t method, uint32_t data)
 {
+    if (atomic_load(&display_pump)) ++compatibility_notifications;
     LONG tail = g_swm_tail, next = (tail + 1) % PGRAPH_SWM_QUEUE;
     if (next == g_swm_head) {
         static int dropped;
@@ -2847,6 +2854,10 @@ static int kernel_pgraph_present(void)
  * while this holds (nv2a_pb_stall). */
 int kernel_nv2a_swm_busy(void)
 {
+    if (atomic_load_explicit(&display_pump,memory_order_acquire) &&
+        !atomic_load(&compatibility_notifications))
+        return atomic_load_explicit(&display_pending,memory_order_acquire)!=0;
+    if (atomic_load(&display_pending)) return 1;
     /* And while the handler runs: Direct3D's (Def Jam: sub_00223760) turns
      * PGRAPH's FIFO access off, clears the interrupt, handles the method --
      * patching the commands just past it, for a fixup -- and turns access back
@@ -2865,7 +2876,13 @@ int kernel_nv2a_swm_busy(void)
 /* For the hitch probe (xbox_nv2a_probe_json). */
 void kernel_nv2a_swm_state(int *queued, uint32_t *intr, int *servicing, uint32_t *fifo)
 {
-    *queued = (int)((g_swm_tail - g_swm_head + PGRAPH_SWM_QUEUE) % PGRAPH_SWM_QUEUE);
+    if (atomic_load(&display_pump) && !atomic_load(&compatibility_notifications)) {
+        *queued = !!atomic_load(&display_pending);
+        *intr = *servicing = 0;
+        *fifo = 1;
+        return;
+    }
+    *queued = !!atomic_load(&display_pending) + (int)((g_swm_tail - g_swm_head + PGRAPH_SWM_QUEUE) % PGRAPH_SWM_QUEUE);
     *intr = nv2a_rd(NV2A_PGRAPH_INTR);
     *servicing = (int)g_gpu_servicing;
     *fifo = nv2a_rd(0x00400720u);              /* NV_PGRAPH_FIFO */
@@ -3277,6 +3294,8 @@ static DWORD WINAPI kernel_timer_thread(LPVOID unused)
         kernel_timer_wait(g_timer_wake);
         kernel_vblank_tick();  /* the GPU's frame clock latches */
         kernel_ptimer_tick();  /* and its programmable alarm */
+        if (atomic_load_explicit(&display_pump,memory_order_acquire))
+            pc_display_dispatch();
         w32_sched_observer_service(1);
         /* Present software methods one at a time and deliver while the
          * line is up; a frame raises dozens, so keep going until neither
@@ -10649,6 +10668,8 @@ extern uint32_t xbox_Nv2aBacklog(void);
  * movie crawled to a stop, 3 start-ups in ~10). */
 static int kernel_nv2a_swm_waiting(void)
 {
+    /* Private requests cannot patch the producer's next packet. */
+    if (atomic_load(&display_pump) && !atomic_load(&compatibility_notifications)) return 0;
     return g_swm_head != g_swm_tail || nv2a_rd(NV2A_PGRAPH_INTR) != 0 || g_gpu_servicing;
 }
 

@@ -11,7 +11,8 @@ static size_t initial_size;
 static unsigned shutdowns;
 int xbox_SetInitialLaunchDataPage(const void *page,size_t bytes){
     if(bytes!=0 && bytes!=sizeof initial)return 0;
-    if(bytes)memcpy(initial,page,bytes);initial_size=bytes;return 1;
+    if(bytes)memcpy(initial,page,bytes);
+    initial_size=bytes;return 1;
 }
 void xbox_SetFirmwareReturnCallback(int (*fn)(uint32_t,const void*,size_t)){callback=fn;}
 void topspin_host_input_shutdown(void){shutdowns++;}
@@ -26,6 +27,10 @@ static int read_exact(const wchar_t *path,unsigned char *bytes){
     DWORD n=0;LARGE_INTEGER size={0};if(f==INVALID_HANDLE_VALUE)return 0;
     int ok=GetFileSizeEx(f,&size)&&size.QuadPart==4096&&ReadFile(f,bytes,4096,&n,NULL)&&n==4096;
     return CloseHandle(f)&&ok;
+}
+static DWORD WINAPI unlock_page(void *handle){
+    Sleep(65);
+    return CloseHandle((HANDLE)handle) ? 0 : 1;
 }
 int main(void){
     wchar_t temp[MAX_PATH],dir[MAX_PATH],input[MAX_PATH],output[MAX_PATH],invalid[MAX_PATH];
@@ -50,6 +55,20 @@ int main(void){
     callback(2,page,4096);CHECK(read_exact(output,got)&&!memcmp(got,page,4096));
     memset(page,0xA7,4096);callback(2,page,4096);CHECK(read_exact(output,got)&&!memcmp(got,page,4096));
     puts("PASS exact publication and replacing an existing output on Windows");
+    HANDLE pin=CreateFileW(output,GENERIC_READ,FILE_SHARE_READ,NULL,OPEN_EXISTING,0,NULL);
+    CHECK(pin!=INVALID_HANDLE_VALUE);
+    page[0]^=1;
+    CHECK(callback(2,page,4096)==TOPSPIN_HANDOFF_IO_ERROR);
+    CHECK(read_exact(output,got)&&got[0]!=page[0]&&!memcmp(got+1,page+1,4095));
+    puts("PASS persistent sharing conflict preserves the previous page");
+    HANDLE thread=CreateThread(NULL,0,unlock_page,pin,0,NULL);
+    CHECK(thread!=NULL);
+    CHECK(callback(2,page,4096)==0);
+    CHECK(WaitForSingleObject(thread,2000)==WAIT_OBJECT_0);
+    DWORD status=1;
+    CHECK(GetExitCodeThread(thread,&status)&&!status&&CloseHandle(thread));
+    CHECK(read_exact(output,got)&&!memcmp(got,page,4096));
+    puts("PASS transient sharing conflict retries the exact same page");
     SetEnvironmentVariableW(L"TOPSPIN_LAUNCH_PAGE_IN",output);SetEnvironmentVariableW(L"TOPSPIN_LAUNCH_PAGE_OUT",output);
     CHECK(topspin_image_handoff_init());CHECK(!memcmp(initial,page,4096));
     CHECK(GetFileAttributesW(output)==INVALID_FILE_ATTRIBUTES);callback(2,page,4096);CHECK(read_exact(output,got));
@@ -70,8 +89,20 @@ int main(void){
     WIN32_FIND_DATAW find;wchar_t pattern[MAX_PATH];CHECK(swprintf(pattern,MAX_PATH,L"%ls\\*.tmp",dir)>0);
     HANDLE h=FindFirstFileW(pattern,&find);CHECK(h==INVALID_HANDLE_VALUE);
     puts("PASS failed atomic replacement preserves destination and cleans own temporary");
+    wchar_t pages[MAX_PATH],transfer[MAX_PATH];
+    CHECK(swprintf(pages,MAX_PATH,L"%ls\\handoff",dir)>0);
+    CHECK(swprintf(transfer,MAX_PATH,L"%ls\\launch-out.bin",pages)>0);
+    CHECK(CreateDirectoryW(pages,NULL));
+    pin=CreateFileW(dir,GENERIC_READ,FILE_SHARE_READ,NULL,OPEN_EXISTING,
+                    FILE_FLAG_BACKUP_SEMANTICS|FILE_FLAG_OPEN_REPARSE_POINT,NULL);
+    CHECK(pin!=INVALID_HANDLE_VALUE);
+    SetEnvironmentVariableW(L"TOPSPIN_LAUNCH_PAGE_OUT",transfer);
+    CHECK(topspin_image_handoff_init()&&callback(2,page,4096)==0);
+    CHECK(read_exact(transfer,got)&&!memcmp(got,page,4096));
+    CHECK(CloseHandle(pin)&&DeleteFileW(transfer)&&RemoveDirectoryW(pages));
+    puts("PASS launch-page transfer with the athlete session root pinned");
     DeleteFileW(input);DeleteFileW(invalid);CHECK(RemoveDirectoryW(dir));
     SetEnvironmentVariableW(L"TOPSPIN_LAUNCH_PAGE_IN",NULL);SetEnvironmentVariableW(L"TOPSPIN_LAUNCH_PAGE_OUT",NULL);
     CHECK(topspin_image_handoff_init());
-    puts("8 native Windows handoff scenarios PASS; no game/save filesystem used");return 0;
+    puts("11 native Windows handoff scenarios PASS; no game/save filesystem used");return 0;
 }

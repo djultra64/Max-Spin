@@ -74,6 +74,16 @@ def reset_menu_panels(actions):
 def patch(layout,events,options):
  original=decode(layout)['SceneData'];original_options=decode(options)['SceneData']
  out=patch_pc(layout,events,options);a,b,o=map(decode,out);m=a['SceneData'];bindings=b['Scenes']['newmain']['Controls'];controls=m['Controls'];actions=m['Actions'];menu=m['Graph']['Children'][2.]
+ # Main and Exhibition Settings share this animated movie parent. The old
+ # right edge landed at 319.916 on the 640-unit canvas, exposing the clay.
+ # Keep the left edge and move only the outside edge past the viewport.
+ preview=find(menu,'ph_video')
+ matrix=bytearray(preview['LPM'].encode('latin1'))
+ if len(matrix)!=48 or struct.unpack_from('<f',matrix,12)[0]!=400:
+  raise ValueError('Unexpected menu video transform')
+ struct.pack_into('<f',matrix,0,struct.unpack_from('<f',matrix)[0]+1)
+ struct.pack_into('<f',matrix,12,402)
+ preview['LPM']=matrix.decode('latin1')
  shipped_instance=original['Graph']['Children'][2.]['Children'][7.]['Children'][1.]['ChangedAttributes']
  group=copy.deepcopy(menu['Children'][7.]);group['Name']='graphicsrules'
  embedded=copy.deepcopy(original_options['Graph']['Children'][1.]);embedded.update(copy.deepcopy(shipped_instance.get('Menu',{})));embedded['Name']='pc_graphics_menu'
