@@ -1,5 +1,3 @@
-https://github.com/user-attachments/assets/fa050e4f-2aa7-4cd5-9d32-646ec3d4edac
-
 # Max Spin
 
 <a href="https://recomplauncher.com/game/max-spin"><picture><source media="(prefers-color-scheme: dark)" srcset="https://recomplauncher.com/assets/press/launcher/badge-light.svg"><img alt="Get it on RecompLauncher" src="https://recomplauncher.com/assets/press/launcher/badge-dark.svg" height="48"></picture></a>
@@ -105,7 +103,7 @@ your previous installation until your player loads in the new one.
 - **Controls mapped by action and physical position**, including Nintendo's A/B and X/Y layout, with keyboard remapping and adjustable stick dead zones.
 - **Controller vibration** with adjustable strength.
 - **Career and player saves** that carry over between sessions and stay separate from graphics settings.
-- **Athlete packages** that replace roster players without rebuilding the game.
+- **Athlete packages** to add or replace players without rebuilding the game.
 
 ## Getting started
 
@@ -124,7 +122,9 @@ See [controls](docs/controls.md), [graphics settings](docs/graphics.md) and [tro
 
 ## Athlete packages
 
-Use **Open Mods Folder** in RecompLauncher and extract your mod directly there. Version 2 packages add players to men's Exhibition singles. Version 1 packages keep their replacement behavior. Put each package in its numbered folder under `characters/` (1–16 for men, 17–32 for women) and restart Max Spin. Empty or invalid folders keep the original athlete, and your game files and saves stay unchanged. The download includes the tools and empty folders, but no athlete art. The [authoring guide](characters/AUTHORING.md) covers the folder structure, required files, validation and removal.
+[Download all eight players](https://github.com/djultra64/Max-Spin/releases/download/v0.4.0/MaxSpin-Athletes.zip) or [choose individual players](https://github.com/djultra64/Max-Spin/releases/tag/v0.4.0). The pack adds Roger Federer, Rafael Nadal, Novak Djokovic, Andre Agassi, Boris Becker, John McEnroe, Cédric Pioline and Tommy Haas. Back up any existing mods in slots 9–16 before extracting the archive.
+
+Use **Open Mods Folder** in RecompLauncher and extract your mod directly there. Version 2 packages add players to men's Exhibition singles. Version 1 packages keep their replacement behavior. Put each package in its numbered folder under `characters/` (1–16 for men, 17–32 for women) and restart Max Spin. Empty or invalid folders keep the original athlete, and your game files and saves stay unchanged. The base game download includes the loader and empty mod folders. The [authoring guide](characters/AUTHORING.md) covers the folder structure, required files, validation and removal.
 
 ## Bringing the Xbox game to PC
 

@@ -2,7 +2,7 @@
 
 Own work: djultra64.
 
-Folders 1 through 32 are empty in this public distribution. They keep the original Xbox roster until you provide a validated compatible package. The private eight-athlete review artwork, WADs, textures, meshes and portrait inputs are not distributed. `slots.json` records the original selector order and measured roster IDs.
+Folders 1 through 32 are empty in this public distribution. They keep the original Xbox roster until you provide a validated compatible package. The [eight-player download](https://github.com/djultra64/Max-Spin/releases/download/v0.4.0/MaxSpin-Athletes.zip) contains separate patches for slots 9–16. Max Spin applies them to your own game files. `slots.json` records the original selector order and measured roster IDs.
 
 The optional Linux and Windows loaders validate source hashes, both outfits and LODs, bounded resource paths and typed changes before freezing a private asset view. Invalid slots retain their original athlete. Original game files and saves remain user supplied. Both launchers automatically load these folders at session start using the bundled preparation runtime; no separate Python installation is needed. Windows uses native authenticated routes for its frozen archives and needs neither administrator privileges nor filesystem links.
 
