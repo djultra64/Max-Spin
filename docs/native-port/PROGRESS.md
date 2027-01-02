@@ -1,5 +1,22 @@
 # Estado de la conversión nativa
 
+## 2027-01-01 · Correcciones locales posteriores a 0.4.0
+
+El selector de Exhibición admite dos y cuatro puestos en ambas categorías.
+En dobles, el equipo izquierdo agrupa los puestos 1 y 2. El derecho agrupa
+3 y 4. Cada equipo conserva el foco y las estrellas del jugador activo.
+Las 16 tenistas originales tienen sus propios nombres, banderas y valores.
+Los paquetes aditivos v2 siguen ampliando la lista masculina. Se mantienen
+la importación, Carrera y la selección aleatoria. Al entrar en el duelo
+se conserva la última lista mientras se inicializan los mandos. Una ventana
+modal interrumpe la superposición y no se reutilizan punteros de la escena
+anterior.
+
+El instalador y RecompLauncher preparan las combinaciones Vulkan conocidas
+con la copia verificada del usuario. La caché conserva las combinaciones
+adicionales aprendidas por el equipo. Si falla la preparación se utiliza
+la compilación en ejecución.
+
 ## 2027-01-01 · Candidata 0.4.0 de Exhibición y paquetes v2
 
 El menú de individuales masculinos y los bordes de Exhibición pasan del

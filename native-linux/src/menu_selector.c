@@ -1,4 +1,4 @@
-/* Exhibition singles. The host owns the two vertical lists, while the title
+/* Exhibition singles and doubles. The host owns both teams, while the title
  * remains responsible for the player records, saves and match transition.
  * Own work by djultra64. */
 #include <stdint.h>
@@ -42,18 +42,24 @@ static int enabled(void) {
 }
 static uint32_t side(unsigned s) { return read32(pick.scene+SIDE_TABLE+s*4); }
 static unsigned from_slot(unsigned i) {
-    return i==8?PC_CAREER:i==17?PC_RANDOM:i>8?i-1:i;
+    return i==8?PC_CAREER:i==17?PC_RANDOM:(pick.view.women?PC_WOMEN:0)+(i>8?i-1:i);
 }
 static unsigned slot(unsigned id) {
     if (id==PC_CAREER) return 8;
     if (id>=PC_CUSTOM) return 17;
     return (id%16)+(id%16>=8);
 }
-static int custom(unsigned id) { return id>=16 && id<32; }
+static int custom(unsigned id) { return id>=16 && id<PC_WOMEN; }
 
 static void begin(uint32_t scene) {
     memset(&pick,0,sizeof pick);
-    if (!pc_selector_ready() || !valid(scene,0x398) || read32(scene+SIDES)!=2 || read32(scene+GENDER)!=0) return;
+    if (!pc_selector_ready() || !valid(scene,0x398)) return;
+    pick.view.sides=read32(scene+SIDES);
+    pick.view.women=read32(scene+GENDER);
+    if (getenv("TOPSPIN_SCENE_TRACE"))
+        fprintf(stderr,"[SELECTOR] sides=%u gender=%u\n",pick.view.sides,pick.view.women);
+    if ((pick.view.sides!=2 && pick.view.sides!=4) || pick.view.women>1) return;
+    pick.view.focus[1]=pick.view.sides/2;
     uint32_t manager=read32(scene+DATABASE);
     uint32_t list=read32(manager+0x120), count=read32(manager+0x124);
     if (!count || count>512 || !valid(list,640*count)) return;
@@ -62,11 +68,11 @@ static void begin(uint32_t scene) {
     pick.seed=(unsigned)now.tv_nsec;
     pick.jump=-1;
     pick.scene=scene;
-    for (unsigned i=0;i<16;i++) pick.view.roster[pick.view.count++]=i;
+    for (unsigned i=0;i<16;i++) pick.view.roster[pick.view.count++]=(pick.view.women?PC_WOMEN:0)+i;
     pick.view.roster[pick.view.count++]=PC_CUSTOM;
     pick.view.roster[pick.view.count++]=PC_CAREER;
     pick.view.roster[pick.view.count++]=PC_RANDOM;
-    for (unsigned i=0;i<16;i++) {
+    for (unsigned i=0;!pick.view.women && i<16;i++) {
         char alias[16];
         snprintf(alias,sizeof alias,"MSPIN%02u00",i+1);
         for (unsigned j=0;j<count;j++) {
@@ -84,19 +90,21 @@ static void begin(uint32_t scene) {
             break;
         }
     }
-    for (unsigned s=0;s<2;s++) {
+    for (unsigned s=0;s<pick.view.sides;s++) {
         uint32_t row=side(s);
         if (!valid(row,0x16a)) {pick.scene=0;return;}
         pick.view.human[s]=read32(row+HUMAN)&1;
+        pick.view.id[s]=pick.view.roster[0];
     }
-    fprintf(stderr,"[SELECTOR] exhibition singles, catalogue=%u extra=%04x human=%u,%u\n",
-        count,pick.view.mask,pick.view.human[0],pick.view.human[1]);
+    fprintf(stderr,"[SELECTOR] exhibition sides=%u catalogue=%u extra=%04x human=%u,%u,%u,%u\n",
+        pick.view.sides,count,pick.view.mask,pick.view.human[0],pick.view.human[1],
+        pick.view.human[2],pick.view.human[3]);
 }
 
 static unsigned advance(unsigned id,int delta) {
     for (int i=0;i<(int)pick.view.count;i++)
         if (pick.view.roster[i]==id) return pick.view.roster[(i+delta+(int)pick.view.count)%pick.view.count];
-    return 0;
+    return pick.view.roster[0];
 }
 
 /* Original per-side selection change. Route only the directional callers,
@@ -104,7 +112,7 @@ static unsigned advance(unsigned id,int delta) {
 void sub_000680B0(void) {
     uint32_t caller=read32(g_esp), who=read32(g_esp+4), requested=read32(g_esp+8);
     if (enabled() && caller==0x66645 && who==0) begin(g_ecx);
-    if (!pick.scene || pick.scene!=g_ecx || who>=2 || requested>=18) {
+    if (!pick.scene || pick.scene!=g_ecx || who>=pick.view.sides || requested>=18) {
         sub_000680B0_gen(); return;
     }
     unsigned id=from_slot(requested);
@@ -129,8 +137,8 @@ void sub_000680B0(void) {
  * the original sharing its template can both be selected in one match. */
 void sub_00069440(void) {
     if (g_ecx!=pick.scene || !pick.scene) {sub_00069440_gen();return;}
-    uint32_t rows[2],old[2],other[2];
-    for (unsigned s=0;s<2;s++) {
+    uint32_t rows[4],old[4],other[4];
+    for (unsigned s=0;s<pick.view.sides;s++) {
         unsigned id=pick.view.id[s];
         rows[s]=custom(id)?side(s):0;
         if (!rows[s]) continue;
@@ -140,7 +148,7 @@ void sub_00069440(void) {
         write32(rows[s]+CURSOR,17);
     }
     sub_00069440_gen();
-    for (unsigned s=0;s<2;s++) if (rows[s]) {
+    for (unsigned s=0;s<pick.view.sides;s++) if (rows[s]) {
         if (read32(rows[s]+CURSOR)==17) write32(rows[s]+CURSOR,old[s]);
         write32(rows[s]+INDIRECT,other[s]);
     }
@@ -149,8 +157,9 @@ void sub_00069440(void) {
 /* Already decoded title actions, independent of physical button family. */
 void sub_00068B20(void) {
     unsigned s=read32(g_esp+4), action=read32(g_esp+8);
-    if (!pick.scene || g_ecx!=pick.scene || s>=2) { sub_00068B20_gen(); return; }
+    if (!pick.scene || g_ecx!=pick.scene || s>=pick.view.sides) { sub_00068B20_gen(); return; }
     unsigned id=pick.view.id[s];
+    pick.view.focus[s/(pick.view.sides/2)]=s;
     // The title's horizontal change paths perform the sound and move the
     // original cursor to the slot resolved by sub_000680B0 above.
     if (action==3 || action==4) {
@@ -176,16 +185,23 @@ void sub_00068B20(void) {
     pick.jump=-1;
 }
 
-void menu_selector_update(uint32_t scene, int modal) {
+void menu_selector_update(uint32_t scene, int modal, int faceoff) {
     if (!enabled()) return;
-    if (!pick.scene || pick.scene!=scene || modal || read32(scene+SIDES)!=2) {
+    if (faceoff && !modal) {
+        /* The old scene's pointers may have been destroyed already. */
+        pc_selector_faceoff();
+        return;
+    }
+    if (!pick.scene || pick.scene!=scene || modal || read32(scene+SIDES)!=pick.view.sides) {
         pc_selector_publish(NULL);
         return;
     }
-    for (int s=0;s<2;s++) {
+    for (unsigned s=0;s<pick.view.sides;s++) {
         uint32_t mode=read32(side(s)+MODE);
         if (mode==1 || mode==2) {pc_selector_publish(NULL); return;}
         pick.view.locked[s]=mode==3;
+        if (pick.view.sides==4 && mode==0 && read32(side(s^1)+MODE)==3)
+            pick.view.focus[s/2]=s;
     }
     pc_selector_publish(&pick.view);
 }

@@ -175,8 +175,8 @@ static int validate(const wchar_t *assets,const wchar_t *session,const char *pin
  size_t offset=12;
  if(exhibition){
   if(manifest_size<44||!joined(path,current.session,"lists.bin"))goto fail;
-  file=secure_file(path,4201808,&size,&remaining);
-  if(file==BAD_FILE||size!=4201808||!hash_file(file,sha,NULL,0,size)||memcmp(sha,manifest+offset,32))goto fail;
+  file=secure_file(path,4203808,&size,&remaining);
+  if(file==BAD_FILE||size!=4203808||!hash_file(file,sha,NULL,0,size)||memcmp(sha,manifest+offset,32))goto fail;
   offset+=32;
  }
  for(unsigned i=0;i<records;i++){

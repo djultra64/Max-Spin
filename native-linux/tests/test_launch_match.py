@@ -43,6 +43,12 @@ class StartupTests(unittest.TestCase):
         self.compile = compiler.start()
         self.addCleanup(compiler.stop)
 
+    def test_public_package_uses_local_materials(self):
+        (self.root/'RELEASE_MANIFEST.json').write_text(json.dumps({'platform': 'linux', 'files': {}}))
+        self.assertIn('restaurados=0', launcher.preflight(self.root))
+        self.compile.assert_called_once_with(self.root, 'linux', {}, self.root/'assets', self.cache)
+        self.assertFalse((self.cache/self.book).exists())
+
     def test_repair_and_reuse(self):
         self.assertIn('restaurados=2', launcher.preflight(self.root))
         self.assertIn('restaurados=0', launcher.preflight(self.root))

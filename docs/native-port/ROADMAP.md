@@ -1,5 +1,14 @@
 # Roadmap de conversión nativa
 
+## 2027-01-01 · Correcciones locales posteriores a 0.4.0
+
+Antes de publicar, separar el tiempo de cambio de proceso del tiempo de
+dibujo en la primera panorámica. Localizar la espera anterior al primer
+cuadro de pista y medir por separado el acceso a los modelos, la creación
+de recursos Vulkan y la subida de texturas antes de presentar los equipos. Comparar los picos por fase en frío y en caliente con la misma
+cámara y los mismos tenistas. Mantener las pruebas de otras GPU en la ruta
+indexada y validar los dos paquetes finales con el contrato común.
+
 ## 2027-01-01 · Candidata 0.4.0 de Exhibición y paquetes v2
 
 Conservar la prueba de regresión de los archivos RUI en Windows y el montaje

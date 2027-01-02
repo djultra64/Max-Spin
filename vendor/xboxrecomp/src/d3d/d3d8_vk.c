@@ -290,6 +290,7 @@ typedef struct {
 } VkBackSurface;
 
 #include "pc_pipeline_cache.h"
+#include "pc_mesh_upload.h"
 #include "pc_attachment_import.h"
 #include "pc_view_import.h"
 
@@ -535,6 +536,7 @@ static struct {
     shaderc_compile_options_t sc_opts;
     VkPipelineCache pcache;
     VkcDevice       pcache_dev;
+    int             expand_indices;
     uint32_t        pcache_new;     /* unsaved changes since the last snapshot */
     uint64_t        pcache_hash;    /* of the data last read or written: unchanged is not written */
     ULONGLONG       pcache_last_new;
@@ -4230,6 +4232,8 @@ static void cache_open(void)
     memset(&vk.pcache_dev, 0, sizeof vk.pcache_dev);
     vk.pcache_dev.vendor_id = props.vendorID;
     vk.pcache_dev.device_id = props.deviceID;
+    vk.expand_indices = pc_expand_mesh_indices(props.vendorID, props.deviceID);
+    if (vk.expand_indices) LOG("[PC-MESH] Raphael: using ordered vertex streams");
     vk.pcache_dev.driver_version = props.driverVersion;
     memcpy(vk.pcache_dev.uuid, props.pipelineCacheUUID, 16);
     data = vkc_pipeline_load(&vk.pcache_dev, &size);
@@ -5896,6 +5900,7 @@ static PcVkMeshResult record_mesh(const PcVkMesh *m)
        (m->topology==PC_VK_TRIANGLES && nidx%3u) || (m->topology==PC_VK_LINES && nidx%2u))
         return PC_VK_MESH_FAILED;
     uint32_t submitted=nidx+(m->topology==PC_VK_LINE_LOOP);
+    const int gather=points || vk.expand_indices;
     PcVkMeshResult ready=pc_vk_prepare_program(hash,used,points,hlsl);
     if(ready!=PC_VK_MESH_READY) return ready;
     e=vk.last_prog;
@@ -5903,8 +5908,8 @@ static PcVkMeshResult record_mesh(const PcVkMesh *m)
 
     /* All ring space first: a full ring flushes the frame, which would end
      * the pass under a bound pipeline. */
-    if (!draw_reserve((VkDeviceSize)stride * (points ? nidx : nverts) + 16,
-                      points ? 0 : (VkDeviceSize)submitted * 2 + 2,
+    if (!draw_reserve(stride * (gather ? submitted : nverts) + 16,
+                      gather ? 0 : (VkDeviceSize)submitted * 2 + 2,
                       192 * 16 + sizeof(NV2APSConstants) + 48 + 3 * vk.ubo_align)) {
         static unsigned oversized;
         if (oversized++ < 4)
@@ -5916,12 +5921,9 @@ static PcVkMeshResult record_mesh(const PcVkMesh *m)
      * not turn into an unrelated sprite at the first vertex. */
     for(uint32_t i=0;i<nidx;++i)
         if(idx[i]>=nverts) return PC_VK_MESH_FAILED;
-    if (points) {
-        uint32_t i;
-        vat = ring_take(&vk.work->vtx, stride * nidx, 16);
-        for (i = 0; i < nidx; i++)
-            memcpy(vk.work->vtx.map + vat + stride * i,
-                   (const uint8_t *)verts + stride * idx[i], stride);
+    if (gather) {
+        vat = ring_take(&vk.work->vtx, stride * submitted, 16);
+        pc_gather_vertices(vk.work->vtx.map+vat,verts,(size_t)stride,idx,nidx,submitted>nidx);
     } else {
         vat = ring_take(&vk.work->vtx, stride * nverts, 16);
         memcpy(vk.work->vtx.map + vat, verts, stride * nverts);
@@ -5960,15 +5962,17 @@ static PcVkMeshResult record_mesh(const PcVkMesh *m)
     if (points) {
         put_draw(4, nidx);
     } else {
-        put_indices(vk.work->idx.buf, iat);
-        put_draw_indexed(submitted);
+        if (!gather) put_indices(vk.work->idx.buf, iat);
+        if (gather) put_draw(submitted,1);
+        else put_draw_indexed(submitted);
         if (cut_rest) {
             /* The canvas pixels of a blended cutout that write no depth. */
             gpu_work.draws++;
             gpu_work.pipeline_binds++;
             put_draw_pipeline(&(HeldPipeline){ .pipe = cut_rest, .other = cut_first, .second = 1 });
             vk.bound_pipe = cut_rest;
-            put_draw_indexed(submitted);
+            if (gather) put_draw(submitted,1);
+            else put_draw_indexed(submitted);
         }
     }
     sn_targets(3);

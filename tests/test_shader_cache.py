@@ -222,8 +222,62 @@ class ShaderSetup(unittest.TestCase):
         self.assertEqual(updates[-1], (1, 1))
         self.assertEqual(run.call_args.kwargs['input'], struct.pack('<8sII',b'MSVSH001',1,2)+SYNTHETIC)
         self.assertEqual(run.call_args.kwargs['cwd'], self.shaders)
-        self.assertEqual(run.call_args.args[0], [str(self.helper), '--prepare-vertices'])
+        self.assertEqual(run.call_args.args[0], [str(self.helper), '--prepare-match'])
+        self.assertTrue((self.shaders/'match-programs.bin').is_file())
         self.assertEqual(list(self.assets.iterdir()), [self.game])
+
+    @patch.dict(os.environ, MAXSPIN_VK_MATCH='0')
+    @patch('subprocess.run')
+    def test_compatibility_mode_does_not_seed_match_cache(self, run):
+        run.return_value = subprocess.CompletedProcess([], 0, stdout=b'compiled=1 reused=0 skipped=0')
+        self.assertEqual(self.prepare(), (1, 0, 0))
+        self.assertEqual(run.call_args.args[0][-1], '--prepare-vertices')
+        self.assertFalse((self.shaders/'match-programs.bin').exists())
+
+    @patch.dict(os.environ, MAXSPIN_VK_MATCH='auto', MAXSPIN_VK_PREWARM='1')
+    @patch.object(cache, 'programs', return_value=[SYNTHETIC]*517)
+    @patch('subprocess.run')
+    def test_full_catalogue_precedes_court_preparation(self, run, programs):
+        def compile_batch(args, **kwargs):
+            count = struct.unpack_from('<I', kwargs['input'], 8)[0]
+            if args[-1] == '--prepare-court':
+                self.assertEqual(count, 517)
+                self.assertTrue((self.shaders/'match-programs.bin').exists())
+                stdout = b'materials=25 compiled=25 pipelines=77'
+            else:
+                self.assertEqual(args[-1], '--prepare-match')
+                stdout = f'compiled={count} reused=0 skipped=0'.encode()
+            return subprocess.CompletedProcess(args, 0, stdout=stdout)
+        run.side_effect = compile_batch
+        self.assertEqual(self.prepare(), (517, 0, 0))
+        self.assertEqual(run.call_args.args[0][-1], '--prepare-court')
+        self.assertEqual(sum(c.args[0][-1] == '--prepare-court' for c in run.call_args_list), 1)
+
+    @patch.dict(os.environ, MAXSPIN_VK_MATCH='auto', MAXSPIN_VK_PREWARM='1')
+    @patch.object(cache, 'prepare', return_value=(0, 517, 0))
+    @patch('subprocess.run')
+    def test_install_warms_only_verified_game_without_opening_a_session(self, run, prepare):
+        def install(cancelled=None):
+            return cache.prepare_install(self.root, PLATFORM, self.files, self.assets, self.shaders,
+                                         cancelled=cancelled)
+        relative = 'topspin_game.exe' if PLATFORM == 'windows' else 'bin/topspin_game'
+        game = self.root/relative
+        game.write_bytes(self.fake)
+        (self.shaders/'match-pipelines.bin').write_bytes(b'local')
+        install()
+        self.files[relative] = '0'*64
+        install()
+        self.files[relative] = hashlib.sha256(self.fake).hexdigest()
+        with self.assertRaises(InterruptedError):
+            install(lambda: True)
+        run.assert_not_called()
+        run.return_value = subprocess.CompletedProcess([], 0, stderr=b'')
+        self.assertEqual(install(), (0, 517, 0))
+        self.assertEqual(run.call_args.args[0], [str(game), '--prewarm-court'])
+        self.assertEqual(run.call_args.kwargs['cwd'], self.shaders)
+        self.assertEqual(run.call_args.kwargs['env']['RECOMP_SHADER_CACHE'], str(self.shaders))
+        run.side_effect = subprocess.TimeoutExpired('synthetic', 1)
+        self.assertEqual(install(), (0, 517, 0))
 
     @unittest.skipUnless(os.getenv('MAXSPIN_SHADER_HELPER'), 'requires CPU-only native setup tool')
     def test_native_roundtrip_and_corruption(self):

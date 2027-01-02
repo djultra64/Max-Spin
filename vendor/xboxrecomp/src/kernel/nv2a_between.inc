@@ -172,6 +172,7 @@ static struct {
     uint32_t ball_trails, ball_trail_kept;
     int placed, adrift;                 /* the last step named the shot; the camera is not known since then */
     BetweenHold hold;                   /* of a replay's pictures */
+    int priming;                        /* no intermediate has filled a turn yet */
     BetweenReturn home;
     uint64_t later;                     /* when the title's picture of a replay is due, or 0 */
     int leaving;                        /* successor known, its interval not known yet */
@@ -2195,7 +2196,16 @@ static void between_released(const PcFrameTag *tag, int waited)
         fprintf(stderr, "[BETWEEN] replay sequence=%u releasing originals immediately after %u losses\n",
                 tag->sequence, mid.shot.left_out);
     }
-    const uint64_t due = between_hold(&mid.hold, &r);
+    /* A replay normally has a turn reserved for each intermediate. At a
+     * transition there is no previous pose to interpolate. Do not spend a
+     * third refresh on the old scene while an original is already available.
+     * Work out the next target as usual, but start buffering only when an
+     * intermediate has actually taken an original's turn. Once paired, keep
+     * the same timing across refusals and camera cuts within the sequence. */
+    if (mid.hold.state!=HOLD_ON) mid.priming=replay && r.cut;
+    const uint64_t target = between_hold(&mid.hold, &r);
+    if (!target || mid.paired) mid.priming=0;
+    const uint64_t due = mid.priming ? 0 : target;
     pc_vk_between_keep(due);
     memset(&mid.turn, 0, sizeof mid.turn);
     mid.turn.tick = told ? gone.due : now;
@@ -2261,11 +2271,11 @@ static void between_presented(const PcFrameTag *tag)
             mid.queued = PC_VK_NS_UNKNOWN;
             return;
         }
-        if (result == PC_VK_QUEUED && mid.hold.state == HOLD_ON) mid.hold.state = HOLD_REFUSED;
+        if (result == PC_VK_QUEUED && !mid.priming && mid.hold.state == HOLD_ON) mid.hold.state = HOLD_REFUSED;
     }
     if (queued == mid.queued) return;   /* the host showed another one */
     mid.queued = queued;
-    if (mid.hold.state == HOLD_ON && queued != PC_VK_NS_UNKNOWN) mid.hold.state = HOLD_REFUSED;
+    if (!mid.priming && mid.hold.state == HOLD_ON && queued != PC_VK_NS_UNKNOWN) mid.hold.state = HOLD_REFUSED;
     between_judge(queued);
 }
 

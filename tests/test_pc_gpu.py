@@ -10,6 +10,18 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 class GpuSelection(unittest.TestCase):
+    def test_raphael_and_ordered_mesh_upload(self):
+        compiler = shutil.which('clang') or shutil.which('gcc')
+        if not compiler:
+            self.skipTest('C compiler required')
+        with tempfile.TemporaryDirectory() as tmp:
+            exe = Path(tmp) / ('mesh.exe' if os.name == 'nt' else 'mesh')
+            subprocess.run([compiler, '-std=c11', '-Wall', '-Wextra', '-Werror',
+                            '-I', ROOT / 'vendor/xboxrecomp/src/d3d',
+                            ROOT / 'native-linux/tests/mesh_upload.c', '-o', exe],
+                           cwd=tmp, check=True)
+            subprocess.run([exe], cwd=tmp, check=True, timeout=10)
+
     def test_physical_graphics_and_present(self):
         compilers = [cc for cc in ('clang', 'gcc') if shutil.which(cc)]
         if not compilers:

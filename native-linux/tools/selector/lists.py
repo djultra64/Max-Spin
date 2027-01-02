@@ -66,24 +66,36 @@ def labels(assets):
                 yield text(label, 24)
 
 
+# The first eight women's profiles in the supported database use empty or
+# placeholder country fields. Match the original identity only, never a mod.
+_COUNTRIES = {'Martina Hingis': 'Switzerland', 'Anna Kournikova': 'Russia',
+              'Barbara Schett': 'Austria', 'Daniela Hantuchova': 'Slovakia',
+              'Elena Dementieva': 'Russia', 'Amanda Coetzer': 'SouthAfrica',
+              'Ashley Harkleroad': 'UnitedStates', 'Meghann Shaughnessy': 'UnitedStates'}
+
+
 def players(assets, changes, mask):
     def read(path):
         return changes[path] if path in changes else (assets/path).read_bytes()
 
-    with ZipFile(assets/MENU/'ST_Profils_M.rui') as archive:
-        names = strings(archive.read('StringTables/eng/ST_Profils(M).dat'))
     database = payloads(read(DATABASE))
-    table = Pml(unpack_zlb(database['media/db/players(m).pml']))
     configs = payloads(read(INI))
+    for group in ('M', 'W'):
+        with ZipFile(assets/MENU/f'ST_Profils_{group}.rui') as archive:
+            names = strings(archive.read(f'StringTables/eng/ST_Profils({group}).dat'))
+        table = Pml(unpack_zlb(database[f'media/db/players({group.lower()}).pml']))
+        yield from profiles(table, names, configs, mask, group == 'W')
 
+
+def profiles(table, names, configs, mask, women):
     def fields(node):
         return {table.names[k]: value for k, value in node.properties}
 
-    for i in range(32):
-        if i >= 16 and not mask & (1 << (i-16)):
-            continue
-        path, ident = SLOTS[i % 16]
-        if i >= 16:
+    for i in (range(32, 48) if women else range(32)):
+        path, ident = SLOTS[i-16 if women else i % 16]
+        if 16 <= i < 32:
+            if not mask & (1 << (i-16)):
+                continue
             path, ident = f'MSPIN{i-15:02}', 200+i-16
         node = table.node(f'TRPlayer/Id={ident}')
         row = fields(node)
@@ -94,7 +106,10 @@ def players(assets, changes, mask):
         stats = {f['Name']:f['Value'] for f in map(fields,node.children) if 'Value' in f}
         values = bytes(max(0, min(10, int(stats[shot+cat]))) for cat in CATEGORIES for shot in SHOTS)
         country = nation.replace(' ', '')
-        yield i, (first+' '+last).strip(), short, country, values
+        full = (first+' '+last).strip()
+        if women:
+            country = _COUNTRIES.get(full, country)
+        yield i, full, short, country, values
 
 
 def blit(atlas, pixels, width, height, left, top):
@@ -167,19 +182,19 @@ def build_index(assets, changes, mask):
         texture(ui,'PselectBg',atlas,512,0)
         for i, key in enumerate(('Star','PselectXboxIcon','PselectQwikGenIcon')):
             texture(ui,key,atlas,512+i*64,768)
-    records = [bytes(125) for _ in range(32)]
+    records = [bytes(125) for _ in range(48)]
     with ZipFile(assets/'Media/PlayerCreatorMenuPart/Rui/Flags.ruirr') as flags:
         for i, full, short, nation, values in players(assets, changes, mask):
             code = CODES.get(nation, '')
             flag = 0
             if code and 'Textures/'+nation+'.xpr' in flags.namelist():
-                texture(flags,nation,atlas,512+(i%8)*64,512+(i//8)*64)
+                texture(flags,nation,atlas,512+(i%8)*64,512+(i//8+(i>=32))*64)
                 flag = 1
             elif nation == 'Serbia':
                 # The original atlas predates the current Serbian tricolour.
                 flag = 2
             records[i] = text(full,64)+text(short,40)+text(code,4)+values+bytes([flag])
-    return (struct.pack('<II',0x3141534d,mask)+metrics+b''.join(records)+
+    return (struct.pack('<II',0x3241534d,mask)+metrics+b''.join(records)+
             b''.join(labels(assets))+bytes(atlas))
 
 
@@ -206,7 +221,7 @@ def ensure_index(root):
     import tempfile
     from selector_roster import library_for
     packages = root/'characters'
-    base = root/'native-linux/cache/selector-a'
+    base = root/'native-linux/cache/selector-a-v2'
     target = library_for(base, packages)
     if (target/'lists.bin').is_file() and (target/'library.json').is_file():
         return

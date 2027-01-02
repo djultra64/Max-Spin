@@ -1,5 +1,59 @@
 # Validación del port en Windows y Linux
 
+## 2027-01-01 · Correcciones locales posteriores a 0.4.0
+
+Estas mediciones corresponden a compilaciones locales. La versión publicada
+0.4.0 no contiene estos cambios. Las pruebas de menú y partido usaron datos
+aislados. FRAME-OUTPUT registra el intervalo entre presentaciones aceptadas por
+Vulkan, incluidas las intermedias. La medición termina antes del barrido físico.
+
+### Linux
+
+- HTPC con RADV. En 0.4.0, Sampras contra Hewitt en Melbourne producía
+  triángulos estirados en Raphael (1002:164e). En el mismo equipo, la
+  expansión de índices dejó limpios el saque, la repetición y la vuelta.
+  La RX 9070 XT (1002:7550) conservó los índices, sin artefactos observados.
+- En el cierre con 77 combinaciones, Raphael registró 918 intervalos en juego
+  con p95 de 16,75 ms y máximo de 33,357 ms. La repetición tuvo 349 intervalos
+  con 171 intermedias, p95 de 17,00 ms y máximo de 33,398 ms. La apertura
+  alcanzó 56,634 ms con 41,137 ms de inactividad y sin compilación.
+- Ally con Ryzen Z1 Extreme (1002:15bf). Individuales femeninos con selección
+  aleatoria, dobles femeninos y dobles masculinos. En estos últimos se
+  confirmó la pareja de dos altas v2 frente a dos originales.
+- Pruebas de CPU e integración en Linux, 152 casos, 13 omitidos.
+  El reloj pasó 52 pruebas y la simulación de turnos terminó sin errores.
+
+### Windows
+
+- RTX 2060 (10de:1e89). Selección de dos y cuatro puestos. En dobles
+  masculinos, 1 272 intervalos de juego con p95 de 17,00 ms y máximo de
+  18,196 ms. En la reacción hubo 68,152 ms con 48,65 ms de compilación.
+  En dobles femeninos se registró hasta 121,256 ms en la reacción al
+  preparar materiales ausentes. Ambas mediciones preceden al catálogo de 102.
+- Pruebas de CPU e integración en Windows, 145 casos, 28 omitidos.
+  El reloj pasó 52 pruebas y la simulación de turnos terminó sin errores.
+
+### Comprobación de la preparación
+
+La precarga final sin iniciar el partido produjo el mismo índice en la Ally y
+en Windows. Se generaron 517 programas de vértice y 31 materiales locales.
+Cada GPU cargó 102 de 102 combinaciones y 99 módulos en frío y al repetir.
+El segundo arranque reutilizó los 517 programas. El índice incluye las 78
+combinaciones observadas en el cierre de Raphael y las 79 de su comparación
+anterior, incluida la vista de repetición de 640 × 360. Tres combinaciones
+del mismo material de profundidad observado en otros partidos quedan bajo
+demanda. La comparación de índices no mide el tiempo del siguiente partido.
+
+### Cambio de la lista a la presentación de equipos
+
+Se capturaron los cuadros consecutivos 2470 a 2485 en dobles masculinos
+en la Ally y femeninos en Windows. En ambos equipos, 2470 a 2477 son
+idénticos entre sí en cada sistema. El cuadro 2478 ya muestra los cuatro
+modelos. Antes se intercalaban la cuadrícula original y un cuadro con
+cuatro mandos sin asignar. El salto de carga en 2476 duró 148,195 ms
+en la Ally y 512,750 ms en Windows. Se corrigió el contenido visible
+durante esa espera. Sigue pendiente reducir la espera en sí.
+
 ## 2027-01-01 · Candidata 0.4.0 de Exhibición y paquetes v2
 
 El contrato compara 36 funciones. La preparación desde carpeta extraída

@@ -86,7 +86,10 @@ def preflight(root):
     (cache/'spirv').mkdir(parents=True, exist_ok=True)
     with os.fdopen(os.open(cache/'.prepare.lock', os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600), 'r+b') as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
-        restored = restore_materials(root, files, cache)
+        # Private prototypes may have supplied an initial cache. Retail
+        # packages build the complete catalogue locally with ShaderPrep.
+        restored = (restore_materials(root, files, cache)
+                    if any(k.startswith('native-linux/cache/match-startup/') for k in files) else 0)
         result = shader_cache.prepare(root, 'linux', files, root/'assets', cache)
         if not result or result[2] or not sum(result):
             raise ValueError('No se completó la preparación de los shaders de partido')

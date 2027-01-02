@@ -5,17 +5,28 @@
 
 static pthread_mutex_t selector_lock=PTHREAD_MUTEX_INITIALIZER;
 static PcSelector selector_snapshot;
-static int selector_visible;
+static enum { LIST_OFF, LIST_PICKING, LIST_LEAVING, LIST_WAIT_TEAMS } selector_phase;
 static _Atomic int selector_menu, selector_ready;
 int pc_selector_ready(void) {return atomic_load(&selector_ready);}
 
 void pc_selector_publish(const PcSelector *s)
 {
     pthread_mutex_lock(&selector_lock);
-    selector_visible=s!=NULL;
+    selector_phase=s?LIST_PICKING:LIST_OFF;
     if (s) selector_snapshot=*s;
     pthread_mutex_unlock(&selector_lock);
     atomic_store(&selector_menu,1);
+}
+
+/* Focus already belongs to the matchup when the final selection picture
+ * is presented. The following picture initializes the controller panels
+ * before the models arrive. Keep the last list and its original background
+ * across that picture so neither the legacy grid nor unassigned pads flash. */
+void pc_selector_faceoff(void)
+{
+    pthread_mutex_lock(&selector_lock);
+    if (selector_phase==LIST_PICKING) selector_phase=LIST_LEAVING;
+    pthread_mutex_unlock(&selector_lock);
 }
 
 typedef struct {
@@ -36,20 +47,20 @@ typedef struct {
 typedef struct {
     uint32_t magic, mask;
     SelectorGlyph glyph[256];
-    SelectorPlayer player[32];
+    SelectorPlayer player[PC_CUSTOM];
     char language[3][13][24];
 } SelectorIndex;
-_Static_assert(sizeof(SelectorIndex)==7504,"Unexpected player list format");
+_Static_assert(sizeof(SelectorIndex)==9504,"Unexpected player list format");
 typedef struct {
     int last, step;
     uint64_t moved;
 } SelectorScroll;
 
 static struct {
-    int initialized, failed, clipping, locale;
+    int initialized, failed, clipping, locale, has_background;
     SelectorScroll scroll[2];
     SelectorIndex data;
-    unsigned flag_top[32], flag_rows[32];
+    unsigned flag_top[PC_CUSTOM], flag_rows[PC_CUSTOM];
     SelectorImage art;
     VkDescriptorSet bound;
     VkImage original;
@@ -107,16 +118,16 @@ static int selector_resources(void)
     size_t size=1024u*1024*4;
     SelectorIndex *data=&selector.data;
     uint8_t *pixels=malloc(size);
-    int ok=pixels && fread(data,sizeof *data,1,file)==1 && data->magic==0x3141534d &&
+    int ok=pixels && fread(data,sizeof *data,1,file)==1 && data->magic==0x3241534d &&
         data->mask<=65535 && fread(pixels,size,1,file)==1 && fgetc(file)==EOF && !ferror(file);
     fclose(file);
-    for (int i=0;ok && i<32;i++) {
+    for (int i=0;ok && i<PC_CUSTOM;i++) {
         const SelectorPlayer *p=&data->player[i];
         if (p->full[63] || p->short_name[39] || p->code[3]) ok=0;
         // The flags in the original atlas include different amounts of
         // transparent padding. Measure the content once, before uploading.
         if (p->flag==1) {
-            int base=512+i%8*64+(512+i/8*64)*1024;
+            int base=512+i%8*64+(512+(i/8+(i>=PC_WOMEN))*64)*1024;
             int top=64, bottom=-1;
             for (int y=0;y<64;y++) for (int x=0;x<64;x++)
                 if (pixels[4*(base+y*1024+x)+3]>=128) {
@@ -266,10 +277,10 @@ static void selector_text(const char *label,float x,float y,float height,float m
     }
 }
 
-static const char *selector_name(unsigned id,int full)
+static const char *selector_name(const PcSelector *s,unsigned id,int full)
 {
     if (id>=PC_CUSTOM)
-        return selector_string(id==PC_CUSTOM && full && !selector.data.mask?3:id-PC_CUSTOM);
+        return selector_string(id==PC_CUSTOM && full && !s->mask?3:id-PC_CUSTOM);
     SelectorPlayer *p=&selector.data.player[id];
     return full?p->full:p->short_name;
 }
@@ -306,7 +317,7 @@ static void selector_badge(unsigned id,float x,float y,float w)
             selector_panel(SEL_SOLID,x,y,w,h/3,0,0xffbd1929);
         } else {
             selector_quad(selector.art.set,SEL_IMAGE,0,0,x,y,w,h,512+id%8*64,
-                          512+id/8*64+selector.flag_top[id],64,selector.flag_rows[id],SEL_WHITE);
+                          512+(id/8+(id>=PC_WOMEN))*64+selector.flag_top[id],64,selector.flag_rows[id],SEL_WHITE);
         }
     }
 }
@@ -325,8 +336,8 @@ static void selector_comparison(const PcSelector *s)
     selector_panel(SEL_METAL,404,265,465,43,11,SEL_WHITE);
     selector_text(selector_string(5+s->category),641,286,24,376,1,SEL_WHITE);
     for (unsigned k=0;k<2;k++) {
-        unsigned id=s->id[k];
-        if (id<32)
+        unsigned id=s->id[s->focus[k]];
+        if (id<PC_CUSTOM)
             selector_text(selector.data.player[id].code,k?803:478,241,17,84,1,SEL_WHITE);
     }
     for (unsigned i=0;i<4;i++) {
@@ -336,7 +347,7 @@ static void selector_comparison(const PcSelector *s)
         selector_panel(SEL_BLUE,x+304,y,162,43,9,0x78ffffff);
         selector_text(selector_string(9+i),x+237,y+21,19,129,1,SEL_WHITE);
         for (unsigned k=0;k<2;k++) {
-            unsigned id=s->id[k];
+            unsigned id=s->id[s->focus[k]];
             if (id>=PC_CUSTOM) {
                 selector_text("-",x+85+k*304,y+20,21,28,1,0xafffffff);
                 continue;
@@ -366,7 +377,7 @@ static void selector_column(const PcSelector *s,unsigned k,uint64_t now)
         selector_text(selector_string(4),x+174,157,17,114,1,SEL_GOLD);
     }
     selector_badge(id,x+21,183,38);
-    selector_text(selector_name(id,1),x+184,195,25,224,1,SEL_WHITE);
+    selector_text(selector_name(s,id,1),x+184,195,25,224,1,SEL_WHITE);
 
     int n=(int)s->count, focus=0;
     for (int i=0;i<n;i++) if (s->roster[i]==id) focus=i;
@@ -404,10 +415,41 @@ static void selector_column(const PcSelector *s,unsigned k,uint64_t now)
             selector_panel(SEL_SOLID,left+8,top+36,274,1,0,0x3affffff);
         }
         selector_badge(entry,left+18,top+9,28);
-        selector_text(selector_name(entry,0),left+65,top+17.8f,selected?21.6f:18,
+        selector_text(selector_name(s,entry,0),left+65,top+17.8f,selected?21.6f:18,
                       221,0,selected?SEL_GOLD:(i==7?0xbbffffff:0xeaffffff));
     }
     selector.clipping=0;
+}
+/* Two compact independent lists per team. Always show each partner's
+ * selection, including when two local controllers move at the same time.
+ * Ratings follow the most recent active player on each team. */
+static void selector_doubles(const PcSelector *s)
+{
+    unsigned human=0;
+    for (unsigned i=0;i<4;i++) {
+        unsigned team=i/2, id=s->id[i], focus=0;
+        int paint=team?SEL_BLUE:SEL_RED;
+        float x=team?895:58, y=145+(i%2)*216;
+        char tag[8]="COM";
+        if (s->human[i]) snprintf(tag,sizeof tag,"%uP",++human);
+        int active=s->focus[team]==i;
+        selector_panel(SEL_SOLID,x,y+27,301,160,12,team?0xd4091c39:0xd44d110a);
+        selector_panel(paint,x+5,y,292,34,10,active?SEL_WHITE:0xb0ffffff);
+        selector_text(tag,x+52,y+16,18,64,1,SEL_WHITE);
+        if (s->locked[i]) selector_text(selector_string(4),x+211,y+16,17,135,1,SEL_GOLD);
+        for (unsigned j=0;j<s->count;j++) if (s->roster[j]==id) focus=j;
+        for (int j=-1;j<=1;j++) {
+            unsigned entry=s->roster[(focus+s->count+j)%s->count];
+            float top=y+87+j*46;
+            if (!j) {
+                selector_panel(paint,x-2,top,311,45,9,SEL_WHITE);
+                if (active) selector_arrow(team?x+329:x-19,top+22,22,team);
+            }
+            selector_badge(entry,x+18,top+13,29);
+            selector_text(selector_name(s,entry,!j),x+61,top+21,j?18:21,229,0,
+                          j?0xcaffffff:active?SEL_GOLD:SEL_WHITE);
+        }
+    }
 }
 #undef SEL_WHITE
 #undef SEL_GOLD
@@ -423,22 +465,34 @@ static void selector_draw(void)
     PcSelector state;
     pthread_mutex_lock(&selector_lock);
     state=selector_snapshot;
-    int visible=selector_visible;
+    int visible=selector_phase!=LIST_OFF;
+    int reuse=selector_phase==LIST_WAIT_TEAMS;
+    if (selector_phase==LIST_LEAVING) selector_phase=LIST_WAIT_TEAMS;
+    else if (reuse) selector_phase=LIST_OFF;
     pthread_mutex_unlock(&selector_lock);
-    if (!visible || state.mask!=selector.data.mask || state.count<19 || state.count>35 ||
-        state.id[0]>PC_RANDOM || state.id[1]>PC_RANDOM) {
+    if (reuse && getenv("TOPSPIN_SCENE_TRACE"))
+        LOG("[SELECTOR] last list presentation=%llu",(unsigned long long)(rt_presents+1));
+    int valid=visible && (!reuse || selector.has_background) && (state.sides==2 || state.sides==4) &&
+        state.mask==(state.women?0:selector.data.mask) && state.count>=19 && state.count<=35;
+    for (unsigned i=0;valid && i<state.sides;i++) valid=state.id[i]<=PC_RANDOM;
+    for (unsigned i=0;valid && i<2;i++) valid=state.focus[i]<state.sides;
+    if (!valid) {
+        selector.has_background=0;
         selector.scroll[0].last=selector.scroll[1].last=-1;
         return;
     }
     pass_end();
-    VkImageAspectFlags aspect=VK_IMAGE_ASPECT_COLOR_BIT;
-    image_layout(vk.cmd,vk.color,aspect,VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
-    image_layout(vk.cmd,selector.original,aspect,VK_IMAGE_LAYOUT_UNDEFINED,VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
-    VkImageCopy region={.srcSubresource={aspect,0,0,1},.dstSubresource={aspect,0,0,1},.extent={vk.tw,vk.th,1}};
-    vkCmdCopyImage(vk.cmd,vk.color,VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,selector.original,
-                   VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,1,&region);
-    image_layout(vk.cmd,selector.original,aspect,VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
-    image_layout(vk.cmd,vk.color,aspect,VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
+    if (!reuse) {
+        VkImageAspectFlags aspect=VK_IMAGE_ASPECT_COLOR_BIT;
+        image_layout(vk.cmd,vk.color,aspect,VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
+        image_layout(vk.cmd,selector.original,aspect,VK_IMAGE_LAYOUT_UNDEFINED,VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
+        VkImageCopy region={.srcSubresource={aspect,0,0,1},.dstSubresource={aspect,0,0,1},.extent={vk.tw,vk.th,1}};
+        vkCmdCopyImage(vk.cmd,vk.color,VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,selector.original,
+                       VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,1,&region);
+        image_layout(vk.cmd,selector.original,aspect,VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+        image_layout(vk.cmd,vk.color,aspect,VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
+        selector.has_background=1;
+    }
     VkRenderPassBeginInfo pass={VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO};
     pass.renderPass=vk.pass; pass.framebuffer=vk.fb; pass.renderArea.extent=(VkExtent2D){vk.tw,vk.th};
     vkCmdBeginRenderPass(vk.cmd,&pass,VK_SUBPASS_CONTENTS_INLINE);
@@ -446,10 +500,14 @@ static void selector_draw(void)
     selector.bound=VK_NULL_HANDLE;
     selector_quad(selector.current,0,0,0,0,0,1280,720,0,0,0,0,0xffffffff);
     selector_quad(selector.art.set,1,0,0,0,0,1280,720,0,0,0,0,0xffffffff);
+    if (state.sides==4) {
+        selector_doubles(&state);
+    } else {
+        uint64_t now=GetTickCount64();
+        selector_column(&state,0,now);
+        selector_column(&state,1,now);
+    }
     selector_comparison(&state);
-    uint64_t now=GetTickCount64();
-    selector_column(&state,0,now);
-    selector_column(&state,1,now);
     vkCmdEndRenderPass(vk.cmd);
     vk.bound_pipe=VK_NULL_HANDLE;vk.bound_set=VK_NULL_HANDLE;vk.scissor_dirty=1;
 }

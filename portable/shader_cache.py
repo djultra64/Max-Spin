@@ -215,10 +215,31 @@ def helper_name(platform):
     return 'MaxSpin-ShaderPrep.exe' if platform == 'windows' else 'bin/MaxSpin-ShaderPrep'
 
 
-def _compile(helper, shaders, entries, env):
-    payload = struct.pack('<8sI', b'MSVSH001', len(entries)) + b''.join(
+def _match_enabled(env):
+    return env.get('MAXSPIN_VK_MATCH', 'auto') in ('auto', '1')
+
+
+def _payload(entries):
+    return struct.pack('<8sI', b'MSVSH001', len(entries)) + b''.join(
         struct.pack('<I', len(entry)//16) + entry for entry in entries)
-    mode = '--prepare-match' if env.get('MAXSPIN_VK_MATCH') == '1' else '--prepare-vertices'
+
+
+def _prepare_court(helper, shaders, entries, env):
+    # One full catalogue gives the helper stable ordinals for the programmes
+    # in this edition. No game code or compiled cache ships in the package.
+    result = subprocess.run([str(helper), '--prepare-court'], input=_payload(entries),
+                            cwd=shaders, env=env, capture_output=True, timeout=60,
+                            creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
+    counts = re.fullmatch(rb'materials=(\d+) compiled=(\d+) pipelines=(\d+)', result.stdout.strip())
+    if result.returncode or not counts:
+        return False
+    materials, compiled, pipelines = map(int, counts.groups())
+    return 0 <= compiled <= materials and materials > 0 and 0 < pipelines <= 256
+
+
+def _compile(helper, shaders, entries, env):
+    payload = _payload(entries)
+    mode = '--prepare-match' if _match_enabled(env) else '--prepare-vertices'
     result = subprocess.run([str(helper), mode], input=payload,
                             cwd=shaders, env=env, capture_output=True, timeout=60,
                             creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
@@ -245,6 +266,44 @@ def _write_match_index(shaders, entries):
         finally:
             staged.close()
             name.unlink(missing_ok=True)
+
+
+def prepare_install(root, platform, files, assets, shaders, progress=None, cancelled=None):
+    """Install-time preparation. Keep the lower-level prepare() CPU-only."""
+    from portable.install import _cancel, _plain_parents
+    totals = prepare(root, platform, files, assets, shaders, progress, cancelled)
+    if (not totals or totals[2] or not _match_enabled(os.environ) or
+            os.environ.get('MAXSPIN_VK_PREWARM') == '0'):
+        return totals
+    _cancel(cancelled)
+    relative = 'topspin_game.exe' if platform == 'windows' else 'bin/topspin_game'
+    exe = root/relative
+    book = shaders/'match-pipelines.bin'
+    if relative not in files or not book.is_file():
+        return totals
+    try:
+        _plain_parents(exe)
+        _plain_parents(book)
+        _plain_parents(shaders/'pipelines.bin')
+        if not exe.is_file() or hashlib.sha256(exe.read_bytes()).hexdigest() != files[relative]:
+            return totals
+        env = dict(os.environ, RECOMP_SHADER_CACHE=str(shaders),
+                   MESA_SHADER_CACHE_DIR=str(shaders), __GL_SHADER_DISK_CACHE_PATH=str(shaders))
+        env.setdefault('MAXSPIN_VK_MATCH', 'auto')
+        if platform == 'linux':
+            env['LD_LIBRARY_PATH'] = str(exe.parent)
+        result = subprocess.run([str(exe), '--prewarm-court'], env=env, cwd=shaders,
+                                stdin=subprocess.DEVNULL, capture_output=True, timeout=45,
+                                creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
+        for line in result.stderr.decode('utf-8', 'replace').splitlines():
+            if '[PC-GPU]' in line or '[PC-WARM]' in line:
+                print(line, file=sys.stderr)
+        if result.returncode:
+            print('Vulkan pipeline warm-up unavailable. Using runtime setup.', file=sys.stderr)
+    except (OSError, subprocess.SubprocessError, ValueError) as exc:
+        print(f'Vulkan warm-up unavailable ({exc}). Using runtime setup.', file=sys.stderr)
+    _cancel(cancelled)
+    return totals
 
 
 def prepare(root, platform, files, assets, shaders, progress=None, cancelled=None):
@@ -294,13 +353,18 @@ def prepare(root, platform, files, assets, shaders, progress=None, cancelled=Non
             for i, number in enumerate(result):
                 totals[i] += number
         _cancel(cancelled)
-        if env.get('MAXSPIN_VK_MATCH') == '1' and not totals[2]:
+        if _match_enabled(env) and not totals[2]:
             _write_match_index(shaders, entries)
+            if len(entries) == 517 and env.get('MAXSPIN_VK_PREWARM') != '0':
+                _cancel(cancelled)
+                _plain_parents(shaders/'match-pipelines.bin')
+                if not _prepare_court(helper, shaders, entries, env):
+                    print('Court cache unavailable. Preparing materials on demand.', file=sys.stderr)
         if progress:
             progress(len(entries), len(entries))
         return tuple(totals)
     except InterruptedError:
         raise
-    except (OSError, subprocess.SubprocessError) as exc:
+    except (OSError, subprocess.SubprocessError, ValueError) as exc:
         print(f'Vertex cache unavailable ({exc}). Compiling on demand.', file=sys.stderr)
         return None

@@ -1,18 +1,7 @@
 /* Native Vulkan state used by Game. Own work: djultra64.
  * Recipes have no guest addresses, input bytecode, driver handles or runtime
  * shader numbers. Reconstitute them before the first command buffer. */
-enum { PC_WARM_LIMIT=256 };
-typedef struct {
-    VkcShaderId vertex, fragment;
-    PipeKey state;
-} PcRecipe;
-typedef struct {
-    char magic[8];
-    uint64_t seed, digest;
-    uint32_t count, stride;
-    PcRecipe items[PC_WARM_LIMIT];
-} PcWarmFile;
-_Static_assert(sizeof(PipeKey)==32 && sizeof(PcRecipe)==80,"pipeline recipe ABI");
+#include "pc_warm_file.h"
 static PcRecipe pc_recipes[PC_WARM_LIMIT];
 static _Atomic unsigned pc_published;
 static int pc_warm_enabled;
@@ -111,11 +100,7 @@ static void pc_warm_start(void)
     const uint64_t begin=usec_now();
     PcWarmFile *book=vkc_match_load(sizeof *book,&bytes);
     if (!book) return;
-    if (bytes<offsetof(PcWarmFile,items) || memcmp(book->magic,"MSVKPS01",8) ||
-        book->stride!=sizeof(PcRecipe) || book->seed!=pc_shader_cache_seed() ||
-        !book->count || book->count>PC_WARM_LIMIT ||
-        bytes!=offsetof(PcWarmFile,items)+book->count*sizeof(PcRecipe) ||
-        book->digest!=vkc_hash64(book->items,book->count*sizeof(PcRecipe),book->seed)) {
+    if (!pc_warm_file_valid(book,bytes,pc_shader_cache_seed())) {
         LOG("[PC-WARM] discarded invalid or incompatible index");
         free(book);
         return;

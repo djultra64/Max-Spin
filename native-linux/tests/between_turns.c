@@ -522,8 +522,8 @@ static void expect(unsigned line, uint64_t from, uint64_t to, int when)
 }
 #define EXPECT(...) expect(__LINE__, __VA_ARGS__)
 
-/* The first picture of a replay and every other come one refresh later, with a
- * picture in between or without. */
+/* Opening originals are delivered at their own time until the display
+ * receives an intermediate. Then the offset stays fixed for the shot. */
 static void check_constant(void)
 {
     BEGIN();
@@ -531,9 +531,27 @@ static void check_constant(void)
     run(REPLAY(1, .cut = 1), 40);                       /* 7..46 */
     run(LIVE(1), 5);
     EXPECT(2, 6, NOW);
-    EXPECT(7, 45, LATER);
+    EXPECT(7, 7, NOW);
+    EXPECT(8, 45, LATER);
     EXPECT(47, 51, NOW);
     CHECK(between_shown() == 39 && mid.delayed == 0, "%u in between, %u delays", between_shown(), mid.delayed);
+
+    /* Multiple views, a cold pipeline or insufficient GPU time may leave
+     * the first few slots without an intermediate. Keep every original. */
+    BEGIN();
+    run(SCENE(2, .cut=1),5);
+    run(LIVE(1),1);
+    v.result=PC_VK_BETWEEN_REFUSED;
+    run(REPLAY(3, .cut=1, .views=1),6);
+    EXPECT(8,13,NOW);
+    CHECK(!mid.later && mid.priming && !v.waiting,"buffered an empty turn");
+    const unsigned earlier=between_shown();
+    v.result=PC_VK_BETWEEN_DRAWN;
+    run(REPLAY(3, .views=1),10);
+    settle(R);
+    CHECK(between_shown()>earlier && !mid.priming,"never got the first pair");
+    for (unsigned i=1;i<v.n;i++) if (v.shown[i].at>=slot_of[8])
+        CHECK(v.shown[i].at-v.shown[i-1].at<2*R+MS,"three-refresh gap in displayed output");
 
     /* Shown, failed, shown: attempts without a picture, refusals, pauses. */
     BEGIN();
@@ -547,14 +565,16 @@ static void check_constant(void)
     v.result = PC_VK_BETWEEN_DRAWN;
     run(REPLAY(1, .cut = 1), 20);                       /* a cut in the replay */
     settle(R);
-    EXPECT(2, id, LATER);
+    EXPECT(2, 2, NOW);
+    EXPECT(3, id, LATER);
     CHECK(between_shown() > 25 && mid.delayed == 0, "%u in between", between_shown());
 
     /* The one before is due while the picture in between is drawn. */
     BEGIN();
     run(REPLAY(1, .cut = 1, .work = 14 * MS), 20);
     settle(R);
-    EXPECT(2, id, LATER);
+    EXPECT(2, 2, NOW);
+    EXPECT(3, id, LATER);
     CHECK(between_shown() == 19 && !mid.delayed && !mid.left_out, "%u in between", between_shown());
 
     /* One that is finished after its slot, and ticks that come late. */
@@ -566,7 +586,8 @@ static void check_constant(void)
     run(REPLAY(1), 6);
     jitter = 0;
     settle(R);
-    EXPECT(2, 7, LATER);
+    EXPECT(2, 2, NOW);
+    EXPECT(3, 7, LATER);
     EXPECT(8, 8, LATER);
     EXPECT(9, id, LATER);
 }
@@ -597,8 +618,9 @@ static void check_ends(void)
                 slot_known = known;
                 run(ends[e].next, 4);
                 settle(2 * R);
-                EXPECT(5, 4 + length - 1, LATER);
-                EXPECT(4 + length, 4 + length, ends[e].last);
+                EXPECT(5, 5, NOW);
+                EXPECT(6, 4 + length - 1, LATER);
+                if (length>1) EXPECT(4 + length, 4 + length, ends[e].last);
                 EXPECT(5 + length, 8 + length, NOW);
                 CHECK(!mid.later && mid.hold.state == HOLD_NONE && !v.waiting, "nothing is left");
                 if (errors != before) fprintf(stderr, "  %s, %u pictures, slot %d\n", ends[e].what, length, known);
@@ -609,7 +631,8 @@ static void check_ends(void)
     run(REPLAY(2, .cut = 1), 8);
     run(REPLAY(3), 8);                                  /* without a mark */
     run(LIVE(1), 3);
-    EXPECT(2, 24, LATER);
+    EXPECT(2, 2, NOW);
+    EXPECT(3, 24, LATER);
     EXPECT(26, 28, NOW);
     CHECK(between_shown() == 21, "%u in between", between_shown());
     /* The game quits with one kept: nobody asks any more. */
@@ -662,7 +685,9 @@ static void check_original_receipt(void)
     run(REPLAY(1), 2);
     CHECK(!mid.later && mid.hold.state == HOLD_REFUSED, "restarted a hold in mid-shot");
     run(REPLAY(1, .cut = 1), 2);
-    CHECK(mid.hold.state == HOLD_ON && mid.later, "did not resume after a cut");
+    CHECK(mid.hold.state == HOLD_ON && (mid.later || mid.priming), "did not resume after a cut");
+    run(REPLAY(1), 12);
+    CHECK(mid.later && !mid.priming, "did not buffer after the first new pair");
     settle(2*R);
 }
 
@@ -688,11 +713,14 @@ static void check_never_back(void)
     run(REPLAY(1, .interval = 1), 1);
     run(REPLAY(1), 5);                                  /* 48..52 */
     settle(2 * R);
-    EXPECT(2, 6, LATER);
+    EXPECT(2, 2, NOW);
+    EXPECT(3, 6, LATER);
     EXPECT(7, 17, NOW);
-    EXPECT(18, 22, LATER);
+    EXPECT(18, 18, NOW);
+    EXPECT(19, 22, LATER);
     EXPECT(23, 41, NOW);
-    EXPECT(42, 45, LATER);
+    EXPECT(42, 42, NOW);
+    EXPECT(43, 45, LATER);
     EXPECT(46, 46, NEVER);                              /* its successor had the same refresh */
     EXPECT(47, 52, NOW);
 }
@@ -730,7 +758,8 @@ static void check_delays(void)
     from = id + 1;
     run(REPLAY(2, .cut = 1), 5);
     settle(R);
-    EXPECT(from, id, LATER);
+    EXPECT(from, from, NOW);
+    EXPECT(from+1, id, LATER);
     CHECK(pose_reads == reads_then + 200 && v.draws == draws_then + 4,
           "missed the first pose of another sequence (%u reads, %u attempts)", pose_reads - reads_then, v.draws - draws_then);
 
@@ -765,7 +794,8 @@ static void check_delays(void)
     from = id + 1;
     run(REPLAY(2, .cut = 1), 8);
     settle(R);
-    EXPECT(from, id, LATER);
+    EXPECT(from, from, NOW);
+    EXPECT(from+1, id, LATER);
 
     /* A scene: at its own time, one before it. The first delay ends it. */
     BEGIN();
@@ -790,7 +820,8 @@ static void check_delays(void)
     v.busy = 1;
     run(REPLAY(1, .cut = 1), 40);
     settle(R);
-    EXPECT(2, id, LATER);
+    EXPECT(2, 2, NOW);
+    EXPECT(3, id, LATER);
     CHECK(between_shown() == 39 && !mid.delayed, "%u in between, %u delays", between_shown(), mid.delayed);
     BEGIN();
     v.busy = 1;
@@ -966,7 +997,8 @@ static void check_estimates(void)
                   between_shown() - shown);
         } else CHECK(tries < 8 && between_shown() == shown, "ignored a real timeout");
         CHECK(!mid.delayed && !mid.overran, "cost an original");
-        EXPECT(2, id, LATER);
+        EXPECT(2, 2, NOW);
+        EXPECT(3, id, LATER);
     }
 }
 
@@ -1064,7 +1096,8 @@ static void check_endpoints(void)
     run(REPLAY(1), 1);
     settle(R);
     CHECK(before + 1 == between_shown(), "did not resume on two whole steps");
-    EXPECT(2, id, LATER);
+    EXPECT(2, 2, NOW);
+    EXPECT(3, id, LATER);
 
     BetweenStep *p = mid.step[0];
     PcFrameTag t = current;
@@ -1109,7 +1142,8 @@ static void check_refused_turn(void)
         run(REPLAY(1), 1);
         settle(R);
         CHECK(between_shown() == shown + 1 && !mid.delayed, "lost the next turn");
-        EXPECT(2, id, LATER);
+        EXPECT(2, 2, NOW);
+        EXPECT(3, id, LATER);
     }
 
     /* The previous original is due while drawing the next intermediate.
@@ -1268,7 +1302,8 @@ static void check_clock(void)
             const uint64_t late = id;
             run(replay ? REPLAY(1) : SCENE(3), 20);
             settle(R);
-            EXPECT(2, late - 1, replay ? LATER : NOW);
+            EXPECT(2, 2, NOW);
+            EXPECT(3, late - 1, replay ? LATER : NOW);
             EXPECT(late + 1, id, replay ? LATER : NOW);
             const int64_t at = behind(late), want = (int64_t)((replay ? R : 0) + (skip ? R : replay ? 0 : 5 * MS));
             CHECK(at >= want && at < want + (int64_t)MS, "%lld us after its slot", (long long)at / 1000);
@@ -1289,8 +1324,22 @@ static void check_clock(void)
     run(REPLAY(1), 1);
     clock_silent = 0;
     run(REPLAY(1), 6);
-    EXPECT(2, 7, LATER);
+    EXPECT(2, 2, NOW);
+    EXPECT(3, 7, LATER);
     EXPECT(8, id, NOW);
+}
+
+static unsigned uneven_replay_intervals(void)
+{
+    if (v.n<3) { CHECK(0, "missing replay frames"); return 1; }
+    unsigned n = 0;
+    /* The original at the cut is shown immediately. The next original
+     * supplies the first possible pair. Never leave a three-refresh hole. */
+    CHECK(behind(2)>=0 && behind(2)<(int64_t)MS, "late first replay original");
+    const uint64_t first=refresh_of(v.shown[2].at)-refresh_of(v.shown[1].at);
+    CHECK(first==R || first==2*R, "opening gap %llu", (unsigned long long)first);
+    for (unsigned i = 3; i < v.n; ++i) n += refresh_of(v.shown[i].at) - refresh_of(v.shown[i - 1].at) != R;
+    return n;
 }
 
 /* On a display with its refresh so long after the beats. The ticks come up to
@@ -1310,8 +1359,7 @@ static unsigned uneven(unsigned line, uint64_t at, int told, uint64_t needs, uin
     }
     jitter = 0;
     settle(R);
-    unsigned n = 0;
-    for (unsigned i = 2; i < v.n; ++i) n += refresh_of(v.shown[i].at) - refresh_of(v.shown[i - 1].at) != R;
+    const unsigned n = uneven_replay_intervals();
     CHECK(between_shown() + 1 >= pictures && !mid.delayed && !mid.plan.ended && !mid.left_out,
           "phase %llu us, told %d: %u in between, %u delays", (unsigned long long)at / 1000, told, between_shown(), mid.delayed);
     return n;
@@ -1378,8 +1426,7 @@ static void check_switches(void)
         }
         jitter = 0;
         settle(R);
-        unsigned n = 0;
-        for (unsigned i = 2; i < v.n; ++i) n += refresh_of(v.shown[i].at) - refresh_of(v.shown[i - 1].at) != R;
+        const unsigned n = uneven_replay_intervals();
         CHECK((on ? !n && mid.hold.lead == 2600000 : n > 20 && !mid.hold.lead) && between_shown() == 299 && !mid.delayed,
               "refresh known %d: %u uneven of %u, lead %llu us", on, n, between_shown(), (unsigned long long)mid.hold.lead / 1000);
     }
@@ -1431,7 +1478,8 @@ static void check_room(void)
     for (unsigned i = 0; i < 40; ++i) run(REPLAY(1, .work = i % 4 ? 9 * MS : 30 * MS), 1);
     settle(R);
     CHECK(between_shown() >= first + 28, "%u of 40", between_shown() - first);
-    EXPECT(2, id, LATER);
+    EXPECT(2, 2, NOW);
+    EXPECT(3, id, LATER);
 
     /* Presentation starts at the turn. When the lead covers its measured
      * cost and the original's margin, finishing just before the turn fits.
@@ -1477,7 +1525,8 @@ static void check_untold(void)
         run(REPLAY(1, .work = R + 100000), 30);
         CHECK(between_shown() == 31 && !mid.delayed, "told %llu us after: %u of 31", (unsigned long long)late / 1000, between_shown());
         settle(R);
-        EXPECT(2, id, LATER);
+        EXPECT(2, 2, NOW);
+        EXPECT(3, id, LATER);
         BEGIN();
         run(SCENE(3, .cut = 1), 2);
         untold = late;
@@ -1639,9 +1688,11 @@ static void check_live(void)
     run(REPLAY(1), 3);                                  /* ..13 */
     run(REPLAY(1, .cut = 1), 4);                        /* 14..17 */
     settle(2 * R);
-    EXPECT(2, 6, LATER);
+    EXPECT(2, 2, NOW);
+    EXPECT(3, 6, LATER);
     EXPECT(7, 13, NOW);
-    EXPECT(14, 17, LATER);
+    EXPECT(14, 14, NOW);
+    EXPECT(15, 17, LATER);
 }
 
 static void check_submission_budget(void)
@@ -1679,7 +1730,8 @@ static void check_submission_budget(void)
     CHECK(mid.work.short_count && mid.work.short_ns == 200000u * mid.work.short_count,
           "lost the estimate deficit");
     settle(2*R);
-    EXPECT(2, id, LATER);
+    EXPECT(2, 2, NOW);
+    EXPECT(3, id, LATER);
     between_line();
     CHECK(!mid.work.record_ns && !mid.work.searched && !mid.work.timeouts && !mid.work.short_count,
           "carried timings across sequences");

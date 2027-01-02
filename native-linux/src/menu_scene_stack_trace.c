@@ -16,7 +16,7 @@
 extern ptrdiff_t g_xbox_mem_offset;
 extern void __real_sub_0002CF60(void);
 void __wrap_sub_0002CF60(void);
-extern void menu_selector_update(uint32_t scene, int modal);
+extern void menu_selector_update(uint32_t scene, int modal, int faceoff);
 
 enum { MAX_SCENES = 128, MAX_LINES = 2000, NAME = 48, TEXT = 1024 };
 
@@ -184,7 +184,8 @@ void __wrap_sub_0002CF60(void)
         guest(word(UI_PTR)+UI_MODAL,&modal,1);
         char current[NAME];
         name(word(active+SCENE_NAME),current);
-        menu_selector_update(!strcmp(current,"newplayerselect")?active:0,modal);
+        menu_selector_update(!strcmp(current,"newplayerselect")?active:0,modal,
+                             !strcmp(current,"newfacetoface"));
     }
     if (enabled < 0) {
         const char *value = getenv("TOPSPIN_SCENE_TRACE");

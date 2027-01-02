@@ -1,5 +1,17 @@
 # Inventario de subsistemas
 
+## 2027-01-01 · Correcciones locales posteriores a 0.4.0
+
+| Subsistema | Ruta compartida | Alcance |
+|---|---|---|
+| Mallas | pc_mesh_upload.h, pc_match_vk.inc | Expansión de índices en Raphael. Los demás adaptadores conservan su ruta. |
+| Preparación | portable/shader_cache.py, pc_prepare_shaders.c, pc_court_presets.h | Materiales locales, estados de dibujado y caché del controlador. |
+| Repeticiones | nv2a_between.inc, pc_frame_queue.c | Inicio sin adelantar la espera. FRAME-OUTPUT incluye intermedias y FRAME-PACING cuenta originales. |
+| Exhibición | menu_selector.c, selector/lists.py, pc_selector.inc | Equipos de uno o dos miembros, metadatos de las dos categorías y caché del selector v2. |
+
+La geometría aún se alimenta del traductor del juego. El catálogo se genera
+desde los archivos locales y la preparación no elimina esa dependencia.
+
 ## 2027-01-01 · Candidata 0.4.0 de Exhibición y paquetes v2
 
 La ruta compartida pasa por exhibition.py, character_packages.py, athlete_delta.py,

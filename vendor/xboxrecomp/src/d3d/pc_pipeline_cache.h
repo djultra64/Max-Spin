@@ -21,6 +21,9 @@ typedef struct {
     uint8_t  ztest, zfunc, zwrite, has_depth;
     uint8_t  polygon_offset;
     uint8_t  stencil, sfunc, sfail, szfail, spass;
+    /* Hashed and compared as bytes. Struct assignment and return by value
+     * need not preserve implicit tail padding on all ABIs. */
+    uint8_t  reserved;
 } PipeKey;
 
 /* Keep the previous 1024-entry footprint as a residency target. A frame

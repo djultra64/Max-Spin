@@ -260,8 +260,9 @@ def prepare(root, data, game):
         atomic_write(data/FIRST_PLAY, OWNER)
     # Cached programs are disposable. A newer build may replace the GPU
     # translator without changing the version of menus or other resources.
-    shader_cache.prepare(root, platform, json.loads(manifest)['files'], assets, cache/'Shaders',
-                         lambda done, count: line(f'progress {0.75+0.12*done/count:.3f} Preparing Vulkan shaders'))
+    shader_cache.prepare_install(root, platform, json.loads(manifest)['files'], assets, cache/'Shaders',
+                                 lambda done, count: line(
+                                     f'progress {0.75+0.12*done/count:.3f} Preparing Vulkan shaders'))
     if ready(resources, assets):
         line('progress 1 Already built')
         return

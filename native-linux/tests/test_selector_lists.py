@@ -36,14 +36,14 @@ class SelectorResources(unittest.TestCase):
         changes = {k:(index/'private'/k).read_bytes() for k in (lists.INI,lists.DATABASE)}
         original = list(lists.players(assets, {}, 0))
         combined = list(lists.players(assets, changes, 0xff00))
-        self.assertEqual(len(original), 16)
-        self.assertEqual(combined[:16], original)
-        self.assertEqual([p[0] for p in combined[16:]], list(range(24,32)))
+        self.assertEqual(len(original), 32)
+        self.assertEqual(combined[:16]+combined[24:], original)
+        self.assertEqual([p[0] for p in combined[16:]], list(range(24,48)))
         data = (index/'lists.bin').read_bytes()
-        self.assertEqual(struct.unpack_from('<II', data), (0x3141534d, 0xff00))
+        self.assertEqual(struct.unpack_from('<II', data), (0x3241534d, 0xff00))
         record = struct.Struct('<64s40s4s16sB')
         base = 8 + 256*10
-        self.assertEqual(len(data), base+32*record.size+39*24+1024*1024*4)
+        self.assertEqual(len(data), base+48*record.size+39*24+1024*1024*4)
         for i, full, short, nation, values in combined:
             row = record.unpack_from(data, base+record.size*i)
             self.assertEqual(row[:4], (lists.text(full,64), lists.text(short,40),
@@ -52,9 +52,11 @@ class SelectorResources(unittest.TestCase):
             self.assertLessEqual(max(values), 10)
         self.assertEqual(combined[16][4][:4], bytes([9,10,9,9]))
         self.assertEqual(combined[17][4][:4], bytes([5,10,10,3]))
+        self.assertEqual(combined[24][1:4], ('Martina Hingis', 'M. Hingis', 'Switzerland'))
+        self.assertEqual(combined[25][3], 'Russia')
         labels = list(lists.labels(assets))
         self.assertEqual(len(labels), 39)
-        self.assertEqual(data[base+32*record.size:][:39*24], b''.join(labels))
+        self.assertEqual(data[base+48*record.size:][:39*24], b''.join(labels))
 
 
 if __name__ == '__main__':

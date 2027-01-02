@@ -980,6 +980,17 @@ int wmain(int argc,wchar_t **wide_argv) {
 #else
 int main(int argc,char **argv) {
 #endif
+#ifdef TOPSPIN_MATCH_SCENE
+    /* Setup asks the actual Game executable to populate the driver's cache.
+     * No guest, audio, input, display surface or saved game is opened. */
+    if (argc==2 && !strcmp(argv[1],"--prewarm-court")) {
+        pc_vk_select_match();
+        if (!pc_vk_match_stats(NULL)) return 3;
+        /* Canvas setup loads the recipes. The registered exit handler
+         * flushes the validated device-specific cache before returning. */
+        return pc_vk_open_canvas(64,64) ? 0 : 4;
+    }
+#endif
     /* Read-only startup query for the persistent owner. Before SDL, GPU,
      * guest memory, assets or saves; stdout has one machine-readable object. */
     if(argc==2 && !strcmp(argv[1],"--query-video-size")) {

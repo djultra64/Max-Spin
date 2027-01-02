@@ -1,10 +1,10 @@
 /* When the pictures of a replay are shown. djultra64.
  *
  * A picture of the title is due at a tick of the display clock. All of a
- * replay's are shown one refresh after theirs, the first one too, so that the
- * picture in between can take the turn: the distance to the sound and to the
- * controls is the same for each of them. Without a picture in between the one
- * before stays for two refreshes, as ever.
+ * replay's targets are one refresh after theirs. At a discontinuity the
+ * executor uses those targets for prediction only until an intermediate
+ * actually takes a turn. Thereafter the offset stays constant, including
+ * when an individual intermediate cannot be supplied.
  *
  * This begins with a replay or with a shot in it and never inside a shot. If it
  * stops being possible inside one, it is over until the next. It ends with the

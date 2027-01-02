@@ -925,6 +925,19 @@ static void schedule_frame(JoinedFrame *f)
         p->missed=f->host.stages.completed>p->deadline_ns ? PC_FRAME_MISS_SERVICE : 0;
 }
 
+/* Timing the original pictures alone includes the intervening present
+ * when a replay starts interpolation. Track all successful submissions
+ * independently. These are queue times, not display scanout timestamps. */
+static uint64_t last_output;
+static Intervals output_gaps[PC_TAG_PHASES];
+static void observe_output(unsigned phase, uint64_t when)
+{
+    if (!valid_time(when)) return;
+    if (last_output && when>=last_output)
+        interval_sample(&output_gaps[phase],when-last_output,2);
+    last_output=when;
+}
+
 static void observe_queue(JoinedFrame *f)
 {
     PcFrameSample *p=&f->sample;
@@ -935,6 +948,7 @@ static void observe_queue(JoinedFrame *f)
         f->post_gap=difference(f->host.post,last_post);
         last_post=f->host.post;
         if (valid_time(q)) {
+            observe_output(p->phase,q);
             if (!first_queue) first_queue=q;
             if (p->present_id && !first_draw) first_draw=q;
             f->queue_gap=difference(q,last_queue);
@@ -1043,6 +1057,8 @@ static void observe_between(const PcVkFrameEvent *e)
 {
     if (e->kind != PC_VK_EVENT_QUEUED || e->result != PC_VK_QUEUED) return;
     const unsigned i = e->source_id % PC_EXEC_HISTORY;
+    unsigned phase=e->source_id && feedback[i].id==e->source_id ? feedback[i].phase : shown_phase;
+    observe_output(atomic_load(&hidden) ? PC_TAG_PHASE_SUSPENDED : phase,e->time_ns);
     ++totals.between;
     if (e->source_id && feedback[i].id == e->source_id) ++phases[feedback[i].phase][feedback[i].interval].between;
     else ++phases[shown_phase][shown_interval].between;
@@ -1200,6 +1216,14 @@ void pc_frame_stats_report(const char *image)
     print_pacing(&totals,"all",0,0,0,"worker");
     for (unsigned i=0; i<PC_TAG_PHASES; ++i) for (unsigned j=0; j<8; ++j)
         if (phases[i][j].count) print_pacing(&phases[i][j],phase_names[i],j,0,0,"phase");
+    for (unsigned i=0; i<PC_TAG_PHASES; ++i) {
+        const Intervals *out=&output_gaps[i];
+        if (!out->h.n) continue;
+        fprintf(stderr,"[FRAME-OUTPUT] phase=%s n=%"PRIu64" p50=%.2f p95=%.2f max_ns=%"PRIu64
+                " over20ms=%"PRIu64" late30hz=%"PRIu64" over50ms=%"PRIu64"\n",
+                phase_names[i],out->h.n,percentile(&out->h,50),percentile(&out->h,95),
+                out->h.maximum,out->over20,out->late,out->over50);
+    }
     fprintf(stderr,"[FRAME-CUT] recovered=%"PRIu64"\n",atomic_load(&recovered_cuts));
     print_context(&played_ring,"played");
     print_context(&replay_ring,"replay");

@@ -1,5 +1,18 @@
 # Auditoría de Max Spin
 
+## 2027-01-01 · Correcciones locales posteriores a 0.4.0
+
+El defecto en la integrada Radeon de Raphael (1002:164e) se reproduce al
+dibujar con índices en la HTPC. Persiste con índices de 16 y 32 bits. El
+envío de los mismos vértices en orden de dibujo elimina el defecto en las
+tomas de saque, repetición y regreso. La comparación aísla el camino de
+dibujo, sin determinar por sí sola si el fallo es del controlador.
+
+La entrada en repetición reservaba un turno para una imagen intermedia
+antes de disponer de dos poses válidas. Ahora se presenta el original hasta
+que haya una pareja confirmada. Aún hay picos de carga y variantes de
+material que requieren preparación en el primer uso.
+
 ## 2027-01-01 · Candidata 0.4.0 de Exhibición y paquetes v2
 
 Ambos arranques preparan una sesión de Exhibición con los archivos locales.

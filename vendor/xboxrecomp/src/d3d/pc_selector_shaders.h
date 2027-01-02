@@ -30,6 +30,7 @@ void main(){
         // Retain the title, current controller family and action prompts.
         // The shared Menu geometry already extends both stripes.
         if(line<131.) {
+            if (line>113. && x>103. && x<244.) p=vec2(x,110.-x*.05241);
             if (y>95. && x>242. && x<590.) p=vec2(78.+x*.06,line-6.);
         } else if (line>=653.) {
             if (x>974. && y<619.) p.y=627.;

@@ -313,11 +313,11 @@ def install(iso, destination, payload, progress=None, cancelled=None):
             _verify_copied(destination, files, cancelled)
             prepare_resources(destination, platform, progress=report, cancelled=cancelled)
             _relocatable_layout(destination)
-            shader_cache.prepare(destination, platform, json.loads(manifest_bytes)['files'],
-                                 destination/'assets', destination/'Cache/Shaders',
-                                 lambda done, count: report('prepare', done, count,
-                                                            'Preparando los sombreadores de Vulkan…'),
-                                 cancelled)
+            shader_cache.prepare_install(destination, platform, json.loads(manifest_bytes)['files'],
+                                         destination/'assets', destination/'Cache/Shaders',
+                                         lambda done, count: report(
+                                             'prepare', done, count, 'Preparando los sombreadores de Vulkan…'),
+                                         cancelled)
             _verify_copied(destination, files, cancelled)
             _cancel(cancelled)
             with (destination/MARKER).open('x', encoding='utf-8') as stream:
@@ -474,6 +474,9 @@ def launch_command(root, platform=None, *, data=None, assets=None):
         state, cache, resources, assets = root, root/'Cache', root/'native-linux/cache', root/'assets'
     _state_directories(state, managed)
     env = os.environ.copy()
+    # Match shader preparation and both launcher paths must agree. The worker
+    # checks Vulkan 1.3 support before installing the new command reader.
+    env.setdefault('MAXSPIN_VK_MATCH', 'auto')
     env.update({'MAX_SPIN_PORTABLE_ROOT':str(root), 'PYTHONDONTWRITEBYTECODE':'1',
                 'TOPSPIN_GRAPHICS_INI':str(state/'Settings/graphics.ini'),
                 'TOPSPIN_PERSISTENT_WINDOW':'1', 'RECOMP_SHADER_CACHE':str(cache/'Shaders'),

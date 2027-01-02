@@ -430,7 +430,7 @@ def launch_session(args, lock_fd):
             return supervise(args.image, build_dir, directory, args.saves.resolve(), lock_fd=lock_fd)
     if os.environ.get('MAXSPIN_SELECTOR_A') == '1':
         from selector_roster import library_for, prepared_session
-        library = library_for(cache / 'selector-a', args.characters.absolute())
+        library = library_for(cache / 'selector-a-v2', args.characters.absolute())
         with tempfile.TemporaryDirectory(prefix='maxspin-selector-') as temp:
             directory = Path(temp)
             prepared_session(assets, args.characters.absolute(), library, directory)

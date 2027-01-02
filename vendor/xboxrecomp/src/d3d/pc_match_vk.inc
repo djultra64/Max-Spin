@@ -31,11 +31,51 @@ static struct {
 
 static void match_material_import(int enabled);
 
+/* Select the command reader before the producer starts. At this point
+ * there is no surface. Check every eligible graphics adapter, since a
+ * display on a hybrid machine may narrow the choice once a surface exists. */
+static int match_available(void)
+{
+    VkApplicationInfo app={.sType=VK_STRUCTURE_TYPE_APPLICATION_INFO,
+                           .pApplicationName="Max Spin",.apiVersion=VK_API_VERSION_1_3};
+    VkInstanceCreateInfo info={.sType=VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO,
+                               .pApplicationInfo=&app};
+    VkInstance instance;
+    if (vkCreateInstance(&info,NULL,&instance)!=VK_SUCCESS) return 0;
+    VkPhysicalDevice devices[32];
+    uint32_t count=sizeof devices/sizeof devices[0];
+    int usable=0;
+    if (vkEnumeratePhysicalDevices(instance,&count,devices)==VK_SUCCESS) {
+        for (uint32_t i=0;i<count;i++) {
+            VkPhysicalDeviceProperties props;
+            vkGetPhysicalDeviceProperties(devices[i],&props);
+            if ((props.deviceType!=VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU &&
+                 props.deviceType!=VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU) ||
+                props.apiVersion<VK_API_VERSION_1_1) continue;
+            int portability;
+            if (!pc_gpu_extensions(devices[i],1,&portability) ||
+                pc_gpu_queue(devices[i],VK_NULL_HANDLE)==UINT32_MAX) continue;
+            if (props.apiVersion<VK_API_VERSION_1_3) { usable=0; break; }
+            VkPhysicalDeviceDynamicRenderingFeatures dynamic={
+                .sType=VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DYNAMIC_RENDERING_FEATURES};
+            VkPhysicalDeviceFeatures2 features={
+                .sType=VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2,.pNext=&dynamic};
+            vkGetPhysicalDeviceFeatures2(devices[i],&features);
+            usable=dynamic.dynamicRendering!=0;
+            if (!usable) break;
+        }
+    }
+    vkDestroyInstance(instance,NULL);
+    return usable;
+}
+
 void pc_vk_select_match(void)
 {
     const char *mode = getenv("MAXSPIN_VK_MATCH");
     if (vk.inst || vk.dev) return;
-    match_vk.enabled = mode && !strcmp(mode,"1");
+    if (!mode && getenv("MAX_SPIN_PORTABLE_ROOT")) mode="auto";
+    match_vk.enabled = mode && (!strcmp(mode,"1") ||
+                                (!strcmp(mode,"auto") && match_available()));
     match_material_import(match_vk.enabled);
 }
 
@@ -93,6 +133,7 @@ static inline unsigned match_tags(int alpha_test)
 
 static PipeKey match_static_key(PipeKey k)
 {
+    k.reserved = 0;
     k.cull = k.polygon_offset = k.ztest = k.zwrite = k.zfunc = 0;
     k.stencil = k.sfunc = k.sfail = k.szfail = k.spass = 0;
     return k;

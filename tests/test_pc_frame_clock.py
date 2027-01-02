@@ -26,6 +26,9 @@ def tick(tmp_path_factory):
 #include <stdlib.h>
 #include <string.h>
 #include "pc_frame_clock.h"
+#include <stdatomic.h>
+static _Atomic(void (*)(void)) display_pump;
+static int display_due;
 typedef long long LONGLONG;
 typedef struct { LONGLONG QuadPart; } LARGE_INTEGER;
 #define NV2A_PCRTC_INTR_0 4
