@@ -2,8 +2,8 @@
 
 ## 2027-01-01 · Correcciones locales posteriores a 0.4.0
 
-Estas mediciones corresponden a compilaciones locales. La versión publicada
-0.4.0 no contiene estos cambios. Las pruebas de menú y partido usaron datos
+Estas mediciones corresponden a las pruebas de desarrollo de 0.4.1.
+La versión 0.4.0 no contiene estos cambios. Las pruebas de menú y partido usaron datos
 aislados. FRAME-OUTPUT registra el intervalo entre presentaciones aceptadas por
 Vulkan, incluidas las intermedias. La medición termina antes del barrido físico.
 

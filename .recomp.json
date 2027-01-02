@@ -17,5 +17,5 @@
       "link": "https://github.com/djultra64"
     }
   ],
-  "notes": "Playable preview for the original Xbox USA disc, with a choice of English, French or German. Windows and Linux have reached the Career map after creating, saving and reloading a player. Exhibition shows graphical corruption on the integrated Radeon in AMD Raphael under Linux. Live play targets 60 FPS. Adaptive interpolation can add frames in player entrances, replays and scenes between points. Some shots still play at 30 FPS. French, German, online play and full Career progression remain unverified."
+  "notes": "Playable preview for the original Xbox USA disc, with a choice of English, French or German. Windows and Linux have reached the Career map after creating, saving and reloading a player. Exhibition has list selection for singles and doubles in both categories. Version 0.4.1 fixes stretched triangles on the integrated Radeon in AMD Raphael. Live play targets 60 FPS. Adaptive interpolation can add frames in player entrances, replays and scenes between points. Some shots still play at 30 FPS. French, German, online play and full Career progression remain unverified."
 }

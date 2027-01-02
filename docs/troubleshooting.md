@@ -147,13 +147,12 @@ If the next part never appears, close the window and report it with
 
 ### The court is covered by stretched triangles
 
-This was reproduced in Melbourne on a Radeon integrated in an AMD Raphael
-processor under Linux, even at 720p. Max Spin prefers a compatible discrete
-GPU when the system makes it available. Check the **[PC-GPU]** entries in
-the game log for the adapter selected by each mode. If the computer has
-two GPUs, try launching on the dedicated card. The same match and replay
-displayed correctly on the RX 9070 XT with RADV. A fix for the integrated
-GPU is still pending.
+Update to v0.4.1 or later. Max Spin now sends the vertices in draw order
+on the integrated Radeon in AMD Raphael processors. This fixed the distortion
+in Melbourne on Linux with RADV. Other GPUs keep their usual drawing path.
+
+If the problem recurs, include the court, camera, a screenshot and the
+`[PC-GPU]` and `[PC-MESH]` entries from the game log in your report.
 
 ### Black screen, rendering defects or a crash
 

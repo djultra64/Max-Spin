@@ -2,6 +2,30 @@
 
 Notable changes to Max Spin. Dates are GitHub publication dates (UTC).
 
+## [0.4.1] - 2027-01-02
+
+### Changed
+
+- Exhibition now uses the list selector for men's and women's singles and
+  doubles. In doubles, each column shows one team. The comparison follows
+  the active player on each side.
+- Men's doubles accepts the same additive athlete mods as singles. The eight
+  existing downloads still work and keep the original roster available.
+- Fixed stretched triangles on the integrated Radeon in AMD Raphael processors.
+  The fix activates automatically.
+- Setup and RecompLauncher prepare common Vulkan shaders and pipelines before
+  the first match on supported GPUs. Replays can start without waiting for
+  the first interpolated frame.
+- The last player list stays visible while the matchup loads. This prevents
+  the old grid and unassigned controller panels from flashing on screen.
+- Frame diagnostics now report the spacing of all queued presentations,
+  including interpolated frames, separately from original frames.
+
+### Known issues
+
+- Transitions can still pause while loading players or entering a match.
+  A material outside the prepared set may compile the first time it appears.
+
 ## [0.4.0] - 2027-01-01
 
 ### Added
@@ -262,6 +286,8 @@ Notable changes to Max Spin. Dates are GitHub publication dates (UTC).
 
 - First native preview for Windows and Linux (prerelease).
 
+[0.4.1]: https://github.com/djultra64/Max-Spin/compare/v0.4.0...v0.4.1
+[0.4.0]: https://github.com/djultra64/Max-Spin/compare/v0.3.1...v0.4.0
 [0.3.1]: https://github.com/djultra64/Max-Spin/compare/v0.3.0...v0.3.1
 [0.3.0]: https://github.com/djultra64/Max-Spin/compare/v0.2.2...v0.3.0
 [0.2.2]: https://github.com/djultra64/Max-Spin/compare/v0.2.1...v0.2.2

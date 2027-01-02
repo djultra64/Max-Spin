@@ -17,7 +17,20 @@ package, see [Getting started](#getting-started).
 
 *Captured from our Linux build at 3840 × 2160. Click the image for full resolution.*
 
-## What's new in v0.4.0
+## What's new in v0.4.1
+
+- Exhibition now uses the list selector for men's and women's singles and
+  doubles. In doubles, each column shows one team. The comparison follows
+  the active player on each side.
+- Men's doubles accepts the same additive athlete mods as singles. The eight
+  existing downloads still work and keep the original roster available.
+- Fixed stretched triangles on the integrated Radeon in AMD Raphael processors.
+  The fix activates automatically.
+- Setup and RecompLauncher prepare common Vulkan shaders and pipelines before
+  the first match on supported GPUs. Replays can start without waiting for
+  the first interpolated frame.
+
+## Highlights from v0.4.0
 
 - Men's Exhibition singles has two scrolling lists. Compare Serve, Forehand,
   Backhand and Volley using Mastery, Power, Accuracy or Angle.
@@ -63,8 +76,6 @@ The [changelog](CHANGELOG.md) has the full list, including earlier versions.
 
 ## Known limitations
 
-- On Linux, Exhibition can show stretched triangles on the integrated Radeon
-  in AMD Raphael processors. Use a dedicated GPU if you have one.
 - [Adaptive interpolation](docs/graphics.md#frame-interpolation) can bring
   player entrances, replays and scenes between points up to 60 FPS. Some
   shots still play at 30. Interpolated replays add one refresh of video delay.
@@ -73,8 +84,8 @@ The [changelog](CHANGELOG.md) has the full list, including earlier versions.
 - Some edges still look stepped, such as seat rims and some flowers, because
   the steps are painted in the original textures. The players' hair, Training
   and Online keep their original edges.
-- The first scene can pause once for several tenths of a second while shaders
-  are compiled.
+- Loading the players and starting a match can still cause a pause. The first
+  use of a material outside the prepared set may also briefly interrupt play.
 - Rarely, the "1P" flag over a player collapses for one or two images, or a scene
   shows one image of the next shot just before play.
 - French and German have not been verified in play. Menus added for PC, such as
@@ -122,9 +133,9 @@ See [controls](docs/controls.md), [graphics settings](docs/graphics.md) and [tro
 
 ## Athlete packages
 
-[Download all eight players](https://github.com/djultra64/Max-Spin/releases/download/v0.4.0/MaxSpin-Athletes.zip) or [choose individual players](https://github.com/djultra64/Max-Spin/releases/tag/v0.4.0). The pack adds Roger Federer, Rafael Nadal, Novak Djokovic, Andre Agassi, Boris Becker, John McEnroe, Cédric Pioline and Tommy Haas. Back up any existing mods in slots 9–16 before extracting the archive.
+[Download all eight players](https://github.com/djultra64/Max-Spin/releases/download/v0.4.1/MaxSpin-Athletes.zip) or [choose individual players](https://github.com/djultra64/Max-Spin/releases/tag/v0.4.1). The pack adds Roger Federer, Rafael Nadal, Novak Djokovic, Andre Agassi, Boris Becker, John McEnroe, Cédric Pioline and Tommy Haas. Back up any existing mods in slots 9–16 before extracting the archive.
 
-Use **Open Mods Folder** in RecompLauncher and extract your mod directly there. Version 2 packages add players to men's Exhibition singles. Version 1 packages keep their replacement behavior. Put each package in its numbered folder under `characters/` (1–16 for men, 17–32 for women) and restart Max Spin. Empty or invalid folders keep the original athlete, and your game files and saves stay unchanged. The base game download includes the loader and empty mod folders. The [authoring guide](characters/AUTHORING.md) covers the folder structure, required files, validation and removal.
+Use **Open Mods Folder** in RecompLauncher and extract your mod directly there. Version 2 packages add players to men's Exhibition singles and doubles. Version 1 packages keep their replacement behavior. Put each package in its numbered folder under `characters/` (1–16 for men, 17–32 for women) and restart Max Spin. Empty or invalid folders keep the original athlete, and your game files and saves stay unchanged. The base game download includes the loader and empty mod folders. The [authoring guide](characters/AUTHORING.md) covers the folder structure, required files, validation and removal.
 
 ## Bringing the Xbox game to PC
 

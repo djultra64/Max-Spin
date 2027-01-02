@@ -135,6 +135,11 @@ installation). These files can be rebuilt, and **Clear Shader Cache** removes
 them too. Deleting them does not remove players or careers. The renderer can translate missing programs on demand.
 No vertex programs from the disc are included in the download.
 
+On compatible Vulkan 1.3 hardware, setup also prepares common match materials
+and asks the GPU driver to cache pipelines. If the driver cannot do this
+during setup, the renderer can create them during play. The first use of
+a new material or a different GPU can still cause a short pause.
+
 For manual headless use, set `RECOMPLAUNCHER_DATA` to a separate absolute
 writable directory to move everything at once. Without a launcher or an override,
 the default is `%LOCALAPPDATA%\MaxSpin` on Windows and `$XDG_DATA_HOME/MaxSpin`

@@ -2,7 +2,7 @@
 
 Own work: **djultra64**.
 
-Version 2 packages add a player to men's Exhibition singles. The 16 original
+Version 2 packages add a player to men's Exhibition singles and doubles. The 16 original
 men remain selectable alongside up to 16 imports. Version 1 retains the
 replacement behavior of earlier builds, including the provisional women's
 slots. Use one format per numbered folder. A portrait alone cannot provide

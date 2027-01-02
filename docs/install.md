@@ -34,8 +34,9 @@ resources automatically. When preparation finishes, click **Play**. You do not
 need Python, a terminal, PowerShell or administrator
 access. The package includes its preparation tools and runtime libraries.
 You need an integrated or discrete GPU with a driver that supports Vulkan 1.1 or newer.
-Max Spin prefers a compatible discrete GPU. On Linux, the integrated Radeon
-in AMD Raphael processors can show [distorted geometry in Exhibition](troubleshooting.md#the-court-is-covered-by-stretched-triangles). If startup fails, update the
+Max Spin prefers a compatible discrete GPU. On supported hardware, setup
+prepares common Vulkan pipelines for that GPU before the first match.
+If startup fails, update the
 graphics driver and check the `[PC-GPU]` line in `MaxSpin.log` for the
 adapter and driver selected by the game. Software adapters are unsupported.
 
